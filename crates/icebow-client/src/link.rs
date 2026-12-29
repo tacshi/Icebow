@@ -376,6 +376,7 @@ pub enum Update {
     },
     SupportsBoard(bool),
     SupportsTeamTasks(bool),
+    SupportsTeamStart(bool),
     SupportsManagedRepos(bool),
     SupportsAutoMerge(bool),
     RewindsFiles(bool),

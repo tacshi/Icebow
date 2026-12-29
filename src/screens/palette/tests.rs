@@ -365,6 +365,7 @@ fn open_session_commands_reflect_pin_mute_and_results() {
         pull_request: Some("#112 Rex UX".into()),
         files: Some("2 files to save".into()),
         background: Some("1 background task".into()),
+        team: None,
         sidecars: Vec::new(),
     };
     let toggled = build_commands(true, Some(true), true, true, true, &with_results, desktop);
@@ -376,6 +377,20 @@ fn open_session_commands_reflect_pin_mute_and_results() {
     assert!(toggled.iter().any(|e| e.title == "Open Pull Request"));
     assert!(toggled.iter().any(|e| e.title == "Open files for you"));
     assert!(toggled.iter().any(|e| e.title == "Open Background Tasks"));
+
+    let solo_team = SessionResults { team: Some(false), ..SessionResults::default() };
+    let solo_cmds = build_commands(true, None, false, false, false, &solo_team, desktop);
+    assert!(
+        solo_cmds
+            .iter()
+            .any(|e| e.title == "Start a team…" && matches!(e.kind, EntryKind::Command(CommandId::OpenTeam)))
+    );
+
+    let live_team = SessionResults { team: Some(true), ..SessionResults::default() };
+    let live_cmds = build_commands(true, None, false, false, false, &live_team, desktop);
+    assert!(
+        live_cmds.iter().any(|e| e.title == "Open Team" && matches!(e.kind, EntryKind::Command(CommandId::OpenTeam)))
+    );
 }
 
 #[test]

@@ -388,6 +388,13 @@ fn migrate_sessions_team(tx: &Transaction<'_>) -> Result<()> {
     if !exists {
         tx.execute("ALTER TABLE sessions ADD COLUMN team_meta TEXT", [])?;
     }
+    let has_planned: bool =
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('teams') WHERE name = 'planned')", [], |r| {
+            r.get(0)
+        })?;
+    if !has_planned {
+        tx.execute("ALTER TABLE teams ADD COLUMN planned INTEGER NOT NULL DEFAULT 0", [])?;
+    }
     Ok(())
 }
 

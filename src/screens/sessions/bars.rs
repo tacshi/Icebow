@@ -202,6 +202,7 @@ impl Bars {
                     press: Rc::new(move || new_session(desk, field, composing, rex)),
                 });
             }
+            items.extend(team::bar_action(desk));
             items.extend(files::bar_action(desk));
             items.extend(self.computer_actions());
             items

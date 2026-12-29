@@ -1681,7 +1681,12 @@
       "waiting": "대기 중",
       "waiting_for_permission": "권한 대기 중",
       "working": "작업 중",
-      "you": "나"
+      "you": "나",
+      "make_this_session_a_team": "이 세션을 팀으로 전환",
+      "make_this_session_a_team_about": "아래에 작업을 추가해 계획을 시작하거나, 지금까지 논의한 맥락을 유지한 채 팀원을 선택해 협업하세요.",
+      "start_a_team": "팀 시작",
+      "start_a_team_ellipsis": "팀 시작…",
+      "team_ready_waiting_for_approval": "팀이 준비되었습니다 — 대기 중인 요청에 응답하면 팀원이 시작됩니다."
     },
     "settings_general": {
       "app_icon": "앱 아이콘",
@@ -2179,6 +2184,34 @@
       "give_name_its_password": "%{name}에 암호를 전달합니다",
       "give_password": "허용",
       "use_face_id": "Face ID 사용"
+    },
+    "line_team": {
+      "add_agent_to_team": "팀에 %{agent} 추가",
+      "add_teammate": "팀원 추가",
+      "auto_lead_plans_and_picks": "자동 — 리드가 작업을 계획하고 팀원을 선택합니다",
+      "choose_teammate": "팀원 선택",
+      "click_to_switch_back_to_solo": "클릭하여 단독 세션으로 전환",
+      "coordinate_multiple_agents": "여러 에이전트 협업",
+      "coordinate_multiple_agents_from_this_session": "이 세션에서 여러 에이전트와 협업",
+      "focus_is_optional": "담당 내용은 선택 사항",
+      "lead_name": "리드: %{name}",
+      "n_teammates": "팀원 %{n}명",
+      "new_worktree": "새 워크트리",
+      "optional_focus_for_agent": "%{agent} 담당 내용(선택)",
+      "optional_focus_placeholder": "담당 내용(선택)…",
+      "remove_agent_from_team": "팀에서 %{agent} 제거",
+      "shared_folder": "공유",
+      "start_as_a_team": "팀으로 시작",
+      "start_team": "팀 시작",
+      "start_team_auto": "팀 시작(자동)",
+      "switch_to_solo": "단독 세션으로 전환",
+      "team_mode_auto_on": "팀 모드 켜짐, 자동",
+      "team_mode_n_members_on": "팀 모드 켜짐, %{n}명",
+      "worktree_for_agent_mode": "%{agent} 작업 공간: %{mode}",
+      "change_agent": "에이전트 변경",
+      "computer": "컴퓨터",
+      "edit_focus": "역할 편집",
+      "one_teammate": "팀원 1명"
     }
   },
   "common": {
@@ -2255,7 +2288,9 @@
       "quote": "이 내용에 대해 질문…",
       "quote_plan": "이 부분에서 변경할 내용을 입력…",
       "working": "에이전트가 작업하는 동안 지시를 추가하세요…",
-      "working_short": "다음에 할 일을 입력…"
+      "working_short": "다음에 할 일을 입력…",
+      "new_team": "팀의 목표를 입력하세요. @로 멘션하거나 /로 명령 실행",
+      "new_team_short": "팀 목표…"
     },
     "session_folders": "세션 폴더…"
   },
@@ -2636,7 +2671,9 @@
     "you_answered_answers": "답변: %{answers}",
     "you_answered_nothing": "답하지 않음",
     "you_chose_choice": "“%{choice}” 선택함",
-    "you_chose_choice_title": "“%{choice}” 선택 — %{title}"
+    "you_chose_choice_title": "“%{choice}” 선택 — %{title}",
+    "started_team_auto": "팀 시작됨 (자동)",
+    "started_team_members": "팀 시작됨 · %{members}"
   },
   "language": {
     "en": "영어",
@@ -2747,6 +2784,14 @@
       "zoom": {
         "sub": "선택한 분할 창 전체 확대 또는 복원",
         "title": "터미널 창 확대 / 복원"
+      },
+      "start_team": {
+        "sub": "이 세션에서 작업을 계획하거나 팀원 추가",
+        "title": "팀 시작…"
+      },
+      "team": {
+        "sub": "이 세션의 팀, 보드, 작업 열기",
+        "title": "팀 열기"
       }
     },
     "footer": {

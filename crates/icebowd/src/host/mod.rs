@@ -623,6 +623,11 @@ impl Host {
         let done = |()| Value::Null;
         match call {
             Call::Send(said) => sessions.take_said(said, screen).await,
+            Call::StartTeam { session, team } => {
+                let sessions = Arc::clone(sessions);
+                let sent = tokio::task::spawn_blocking(move || sessions.start_team(&session, &team, screen)).await??;
+                Ok(sent.answer())
+            }
             Call::Consult(req) => self.consult_on(req, screen, agent_peer).await,
             Call::ResetSidecar { session, agent } => sessions.reset_sidecar(&session, &agent).map(done),
             Call::SetSidecarAccess { session, access, retry } => {

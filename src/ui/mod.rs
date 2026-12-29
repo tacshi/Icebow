@@ -50,11 +50,13 @@ pub(crate) use layout::{
 pub(crate) use line::{
     AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, CloudRepo,
     CloudReposPicker, CloudReposStatus, CloudReposView, Computer, ContextMeter, ContextNudgeBar, ContextSnapshot,
-    Given, Line, LineField, MachinePicker, Offer, OfferPin, PhoneComposerMenu, PickedRemoteFile, Place, QuickAction,
-    QuickActionKind, QuickActionsBar, RemoteFilePicker, ReplyNames, SessionContextPicker, SessionOffer, SessionPlace,
-    Shown, SidecarAccessPicker, SidecarBlockedBar, SidecarOptionChoice, SidecarRouteBar, Stop, Taker, WherePicker,
-    add_menu, afloat, afloat_surface, agent_tag, along_row, context_nudge_reason, file_size, just_chat_row, offer_list,
-    offer_list_pinnable, quotes_going, this_device_label,
+    Given, Line, LineField, MachinePicker, Offer, OfferPin, PhoneComposerMenu, PhoneTeamState, PickedRemoteFile, Place,
+    QuickAction, QuickActionKind, QuickActionsBar, RemoteFilePicker, ReplyNames, SessionContextPicker, SessionOffer,
+    SessionPlace, Shown, SidecarAccessPicker, SidecarBlockedBar, SidecarOptionChoice, SidecarRouteBar, Stop, Taker,
+    TeamDraftBar, TeamMemberPick, TeamProviderChoice, TeamProviderHost, TeamRow, WherePicker, add_menu, afloat,
+    afloat_surface, agent_tag, along_row, context_nudge_reason, file_size, just_chat_row, offer_list,
+    offer_list_pinnable, promote_team_button, quotes_going, team_member_rows, team_pick_chip, team_toggle_chip,
+    teammate_picker_button, this_device_label,
 };
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::{

@@ -24,7 +24,7 @@ const COURSE: [TeamTaskStatus; 4] =
 /// The width from which there is room for all of [`COURSE`] side by side.
 const SIDE_BY_SIDE: f32 = 760.0;
 
-const TASK_ENTRY: Entry = Entry {
+pub(super) const TASK_ENTRY: Entry = Entry {
     asks: "app.sessions_team.add_a_task",
     spoken: "app.sessions_team.add_a_task",
     send: "common.add",
@@ -468,6 +468,9 @@ mod tests {
         assert_eq!(TeamTab::Members.opening(&team, true), TeamTab::Members);
         team.members.clear();
         assert_eq!(TeamTab::Members.opening(&team, true), TeamTab::Tasks);
+        // Auto teams with no members and no tasks yet also open on Tasks.
+        team.tasks.clear();
+        assert_eq!(TeamTab::Members.opening(&team, true), TeamTab::Tasks);
         assert_eq!(TeamTab::Board.opening(&team, true), TeamTab::Board);
         assert_eq!(TeamTab::Tasks.opening(&team, false), TeamTab::Members);
     }
@@ -493,6 +496,7 @@ mod tests {
                 needs_you: 0,
                 total_members: 0,
                 has_tasks: true,
+                planned: false,
             }),
             ..gone(&root)
         };

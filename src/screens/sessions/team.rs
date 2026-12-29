@@ -5,24 +5,29 @@
 //! status, approval requests, and to-do list), the shared `@mention` board, and one-tap live
 //! drill-down into any member session.
 
+use std::rc::Rc;
+
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
-use icebow_proto::{BoardPost, HostId, SessionId, TaskState, TeamMember, TeamMemberState, TeamSnapshot};
+use icebow_proto::{
+    BoardPost, HostId, SessionId, TaskState, TeamMember, TeamMemberState, TeamSnapshot, TeamStartMember, TeamTaskEdit,
+};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
 use super::super::github;
-use super::{composer::reply_bar, feed::opened_feed};
+use super::{composer::reply_bar, composer::team::team_provider_choices, feed::opened_feed};
 use crate::{
-    desk::{Desk, order::leads_team},
+    desk::{Desk, TeamDraftMember},
     host::Host,
     keybindings::NavZone,
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        BarButton, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, TreeStep, TreeStepStatus, TreeTone, Type, Variant,
-        auto_collapse_hold, branch_status_mark, brief_text, button, concise_outcome, crisp_ring, disclosure_chevron,
-        fingers, format_elapsed_ms, icon, ink, is_own_worktree_branch, label, live_clock_ms, pressable,
-        quiet_tree_card, small_icon_button, stage_scroll, step_rail_list, tool_button, touch_target, tree_divider,
-        tree_header_glyph, tree_meta_text, tree_row_divider,
+        BarAction, BarButton, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, TeamMemberPick, TeamProviderChoice,
+        TeamRow, TreeStep, TreeStepStatus, TreeTone, Type, Variant, auto_collapse_hold, branch_status_mark, brief_text,
+        button, concise_outcome, crisp_ring, disclosure_chevron, fingers, format_elapsed_ms, icon, ink,
+        is_own_worktree_branch, label, live_clock_ms, panes, pressable, promote_team_button, quiet_tree_card,
+        small_icon_button, stage_scroll, step_rail_list, team_member_rows, team_pick_chip, teammate_picker_button,
+        tool_button, touch_target, tree_divider, tree_header_glyph, tree_meta_text, tree_row_divider,
     },
 };
 
@@ -40,12 +45,13 @@ enum TeamTab {
 }
 
 impl TeamTab {
-    /// The tab a team first shows, coming from `self`: one that is only planned has nothing but its
-    /// tasks, and one kept by an older Icebow has none.
+    /// The tab a team first shows, coming from `self`: a planned/Auto team with no members yet
+    /// opens on its tasks (whether tasks are already seeded or the lead is about to plan them),
+    /// while a team kept by an older Icebow without task support stays on Members.
     fn opening(self, team: &TeamSnapshot, has_tasks: bool) -> Self {
         match self {
             Self::Tasks if !has_tasks => Self::Members,
-            Self::Members if has_tasks && team.members.is_empty() && !team.tasks.is_empty() => Self::Tasks,
+            Self::Members if has_tasks && team.members.is_empty() => Self::Tasks,
             tab => tab,
         }
     }
@@ -95,14 +101,7 @@ fn member_display_name(member: &TeamMember) -> String {
 
 /// Resolves the root `(Host, SessionId)` of the team for the currently open session, if any.
 pub(crate) fn active_team_target(desk: Desk) -> Option<(Host, SessionId)> {
-    let host = desk.current();
-    let open = host.open_session()?;
-    let meta = open.team?;
-    let root_host = match meta.root_host.as_ref() {
-        Some(id) => desk.host_by_id(id)?,
-        None => host,
-    };
-    (root_host.supports_board() && leads_team(root_host, &meta.root)).then_some((root_host, meta.root))
+    desk.open_session_team_root()
 }
 
 /// Companion Team workspace registered as a built-in [`Surface`] inside the Right Stage.
@@ -111,11 +110,16 @@ pub(crate) struct TeamSurface {
     gh: github::Open,
     tab: Signal<TeamTab>,
     focused_member: Signal<Option<FocusedMember>>,
+    /// Set when an empty/Auto team automatically opened on Tasks so the panel can advance to
+    /// Members once the first teammate starts (cleared if the user manually picks a tab).
+    auto_opened_tasks: Stored<Option<SessionId>>,
     /// The post being written, kept while the panel shows something else.
     draft: Signal<String>,
     task_draft: Signal<String>,
     /// The task whose details show.
     opened_task: Signal<Option<u32>>,
+    /// Teammates configured in the mid-session empty Team setup panel.
+    promote_members: Signal<Vec<TeamDraftMember>>,
     board_seen: Signal<Option<(SessionId, u64)>>,
     side_width: Signal<f32>,
 }
@@ -127,9 +131,11 @@ impl TeamSurface {
             gh,
             tab: signal(TeamTab::Members),
             focused_member: signal(None),
+            auto_opened_tasks: stored(None),
             draft: signal(String::new()),
             task_draft: signal(String::new()),
             opened_task: signal(None),
+            promote_members: signal(Vec::new()),
             board_seen: signal(None),
             side_width: signal(wide::SIDE),
         }
@@ -219,7 +225,12 @@ fn team_line(team: &TeamSnapshot) -> SharedString {
     team_summary_line(&team.members)
 }
 
-fn switcher_tab_bar(desk: Desk, tab: Signal<TeamTab>, focused: Signal<Option<FocusedMember>>) -> AnyElement {
+fn switcher_tab_bar(
+    desk: Desk,
+    tab: Signal<TeamTab>,
+    focused: Signal<Option<FocusedMember>>,
+    auto_opened_tasks: Stored<Option<SessionId>>,
+) -> AnyElement {
     let counts = computed(move || {
         TeamSurface::active_team(desk).map_or((0, 0), |(_, team)| (team.posts.len(), tasks::left_to_do(&team)))
     });
@@ -259,10 +270,12 @@ fn switcher_tab_bar(desk: Desk, tab: Signal<TeamTab>, focused: Signal<Option<Foc
             .role(AccessibilityRole::Tab)
             .selected(active)
             .on_press(move || {
+                auto_opened_tasks.replace(None);
                 focused.set(None);
                 tab.set(which);
             })
             .nav_focus_scoped(NavZone::Stage, 0, 160 + idx, false, move || {
+                auto_opened_tasks.replace(None);
                 focused.set(None);
                 tab.set(which);
                 true
@@ -1176,7 +1189,7 @@ impl Surface for TeamSurface {
             min_width: 360.0,
             can_split_bottom: false,
             keep_alive: false,
-            available: computed(move || active_team_target(desk).is_some()),
+            available: computed(move || active_team_target(desk).is_some() || desk.team_setup_target().is_some()),
             badge: computed(move || {
                 let (_, snap) = Self::active_team(desk)?;
                 let (working, needs_you, _, _) = member_counts(&snap.members);
@@ -1194,13 +1207,14 @@ impl Surface for TeamSurface {
     }
 
     fn active_tab_content(&self, ctx: SurfaceContext) -> Option<AnyElement> {
-        if is_wide(ctx) || self.focused_member.get().is_some() {
+        if is_wide(ctx) || self.focused_member.get().is_some() || active_team_target(self.desk).is_none() {
             return None;
         }
         let desk = self.desk;
         let tab = self.tab;
         let focused = self.focused_member;
-        Some(untracked(move || switcher_tab_bar(desk, tab, focused)))
+        let auto_opened_tasks = self.auto_opened_tasks;
+        Some(untracked(move || switcher_tab_bar(desk, tab, focused, auto_opened_tasks)))
     }
 
     /// The way back from an opened member, which has no place in the switcher's tab.
@@ -1212,8 +1226,21 @@ impl Surface for TeamSurface {
         let focused = self.focused_member;
         let desk = self.desk;
         let tab = self.tab;
+        let auto_opened_tasks = self.auto_opened_tasks;
         Some(
             dynamic(move || {
+                if active_team_target(desk).is_none() && desk.team_setup_target().is_some() {
+                    return view()
+                        .flex_row()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .items_center()
+                        .gap_1p5()
+                        .pl_1p5()
+                        .child(view().text_color(crate::ui::paint::LIVE).child(icon(Icon::People, 13.5)))
+                        .child(label(Tr("app.sessions_team.start_a_team"), Type::Meta).font_weight(STRONG))
+                        .into_element();
+                }
                 if is_wide(ctx) {
                     return untracked(|| team_title(desk));
                 }
@@ -1247,7 +1274,7 @@ impl Surface for TeamSurface {
                         )
                         .into_element();
                 }
-                untracked(move || switcher_tab_bar(desk, tab, focused))
+                untracked(move || switcher_tab_bar(desk, tab, focused, auto_opened_tasks))
             })
             .into_element(),
         )
@@ -1260,26 +1287,63 @@ impl Surface for TeamSurface {
         let focused = self.focused_member;
         let field = ctx.field;
         let drafts = self.draft;
-        let (task_draft, opened_task) = (self.task_draft, self.opened_task);
+        let (task_draft, opened_task, promote_members, auto_opened_tasks) =
+            (self.task_draft, self.opened_task, self.promote_members, self.auto_opened_tasks);
         let team = computed(move || Self::active_team(desk));
+        let setup_target = computed(move || desk.team_setup_target());
         let opened = stored(None::<SessionId>);
         effect(move || {
-            let opening = team.with(|team| {
+            if active_team_target(desk).is_some() {
+                untracked(|| {
+                    desk.clear_team_setup();
+                    promote_members.set(Vec::new());
+                });
+            }
+        });
+        effect(move || {
+            let outcome = team.with(|team| {
                 let (host, snap) = team.as_ref()?;
-                let first = opened.with(|opened| opened.as_ref() != Some(&snap.root));
-                first.then(|| (snap.root.clone(), untracked(|| tab.get().opening(snap, host.supports_team_tasks()))))
+                let has_tasks = host.supports_team_tasks();
+                let first_open = opened.with(|opened| opened.as_ref() != Some(&snap.root));
+                if first_open {
+                    let next = untracked(|| tab.get().opening(snap, has_tasks));
+                    let auto_tasks = (next == TeamTab::Tasks && snap.members.is_empty() && snap.tasks.is_empty())
+                        .then(|| snap.root.clone());
+                    return Some((Some(snap.root.clone()), next, Some(auto_tasks)));
+                }
+                let should_advance = auto_opened_tasks.with(|slot| slot.as_ref() == Some(&snap.root))
+                    && !snap.members.is_empty()
+                    && untracked(|| {
+                        tab.get() == TeamTab::Tasks
+                            && opened_task.with(Option::is_none)
+                            && task_draft.with(|d| d.trim().is_empty())
+                    });
+                if should_advance {
+                    return Some((None, TeamTab::Members, Some(None)));
+                }
+                None
             });
-            if let Some((root, first)) = opening {
-                opened.replace(Some(root));
-                opened_task.set(None);
-                tab.set(first);
+            if let Some((new_root, next_tab, next_auto)) = outcome {
+                if let Some(root) = new_root {
+                    opened.replace(Some(root));
+                    opened_task.set(None);
+                }
+                if let Some(auto_state) = next_auto {
+                    auto_opened_tasks.replace(auto_state);
+                }
+                tab.set(next_tab);
             }
         });
         // Updates arrive for as long as a member works. Only a change of what is shown builds the
         // panel again: a member's feed keeps its scroll, and a post its words.
         let shown = computed(move || {
             team.with(|team| {
-                let Some((root_host, snap)) = team else { return Shown::Loading };
+                let Some((root_host, snap)) = team else {
+                    return match setup_target.get() {
+                        Some((host, sid)) => Shown::Setup(host, sid),
+                        None => Shown::Loading,
+                    };
+                };
                 let member = focused.get().filter(|fm| snap.members.iter().any(|m| m.session == fm.session));
                 match (member, tab.get()) {
                     (Some(fm), _) => match resolve_member_host(desk, *root_host, fm.host.as_ref()) {
@@ -1301,13 +1365,14 @@ impl Surface for TeamSurface {
                 focused.set(None);
             }
         });
-        let wide = computed(move || is_wide(ctx));
+        let wide = computed(move || is_wide(ctx) && team.with(Option::is_some));
         let beside = Wide { desk, gh, team, tab, focused, board_seen: self.board_seen, width: self.side_width };
         beside.keep_chosen(wide);
         beside.keep_seen();
         let chosen = dynamic(move || {
             let shown = shown.get();
             untracked(move || match shown {
+                Shown::Setup(host, root) => render_team_setup(desk, host, root, task_draft, promote_members),
                 Shown::Loading => view()
                     .flex_1()
                     .p_4()
@@ -1357,12 +1422,252 @@ impl Surface for TeamSurface {
 /// What the Team panel has built, changed only by going somewhere else in it.
 #[derive(Clone, PartialEq)]
 enum Shown {
+    Setup(Host, SessionId),
     Loading,
     Member(Host, FocusedMember),
     Unpaired(SessionId),
     Roster(Host, SessionId),
     Board(Host, SessionId),
     Tasks(Host, SessionId),
+}
+
+/// Empty Team setup panel shown when the user opens Team on an active solo session before any
+/// teammates or board tasks exist. Lets them either pick teammates (with model, effort, computer,
+/// worktree, and optional focus — or Auto) and start the team, or add a first task directly onto
+/// the board.
+fn render_team_setup(
+    desk: Desk,
+    host: Host,
+    session_id: SessionId,
+    task_draft: Signal<String>,
+    members: Signal<Vec<TeamDraftMember>>,
+) -> AnyElement {
+    let providers_fn: Stored<Rc<dyn Fn() -> Vec<TeamProviderChoice>>> =
+        stored(Rc::new(move || team_provider_choices(desk)));
+    let providers_memo = computed(move || providers_fn.get()());
+    let has_tasks = move || host.supports_team_tasks();
+    let can_branch = move || host.open_session_can_branch();
+    let rows_memo = computed(move || {
+        members.with(|list| {
+            list.iter()
+                .map(|m| TeamRow {
+                    uid: m.uid,
+                    pick: TeamMemberPick {
+                        agent_id: SharedString::from(m.spec.agent.clone()),
+                        agent_name: SharedString::from(m.spec.agent_name.clone()),
+                        model: m.spec.model.clone().map(SharedString::from),
+                        model_name: m.model_name.clone().map(SharedString::from),
+                        effort: m.spec.effort.clone().map(SharedString::from),
+                        effort_name: m.effort_name.clone().map(SharedString::from),
+                        computer: m.spec.computer.clone().map(SharedString::from),
+                    },
+                    worktree: m.spec.worktree,
+                    focus: SharedString::from(m.spec.focus.clone()),
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    let add_pick = move |pick: TeamMemberPick| {
+        let uid = desk.next_team_member_uid();
+        let worktree = untracked(can_branch);
+        members.update(|list| {
+            list.push(TeamDraftMember {
+                uid,
+                spec: TeamStartMember {
+                    agent: pick.agent_id.to_string(),
+                    agent_name: pick.agent_name.to_string(),
+                    model: pick.model.map(|s| s.to_string()),
+                    effort: pick.effort.map(|s| s.to_string()),
+                    computer: pick.computer.map(|s| s.to_string()),
+                    worktree,
+                    focus: String::new(),
+                },
+                model_name: pick.model_name.map(|s| s.to_string()),
+                effort_name: pick.effort_name.map(|s| s.to_string()),
+            });
+        });
+    };
+    let change_pick = move |uid: u64, pick: TeamMemberPick| {
+        members.update(|list| {
+            if let Some(m) = list.iter_mut().find(|m| m.uid == uid) {
+                m.spec.agent = pick.agent_id.to_string();
+                m.spec.agent_name = pick.agent_name.to_string();
+                m.spec.model = pick.model.map(|s| s.to_string());
+                m.model_name = pick.model_name.map(|s| s.to_string());
+                m.spec.effort = pick.effort.map(|s| s.to_string());
+                m.effort_name = pick.effort_name.map(|s| s.to_string());
+                m.spec.computer = pick.computer.map(|s| s.to_string());
+            }
+        });
+    };
+    let toggle_worktree = move |uid: u64| {
+        members.update(|list| {
+            if let Some(m) = list.iter_mut().find(|m| m.uid == uid) {
+                m.spec.worktree = !m.spec.worktree;
+            }
+        });
+    };
+    let set_focus = move |uid: u64, focus: String| {
+        let bounded: String = focus.chars().take(icebow_proto::MAX_TASK_TITLE_CHARS).collect();
+        members.update(|list| {
+            if let Some(m) = list.iter_mut().find(|m| m.uid == uid) {
+                m.spec.focus = bounded;
+            }
+        });
+    };
+    let remove_member = move |uid: u64| {
+        members.update(|list| list.retain(|m| m.uid != uid));
+    };
+
+    let pick_chips = move || {
+        each(
+            move || providers_memo.get(),
+            |p: &TeamProviderChoice| p.agent_id.clone(),
+            move |p, idx| {
+                let (agent_id, name, about) =
+                    p.with_untracked(|p| (p.agent_id.clone(), p.agent_name.clone(), p.about()));
+                let id_check = stored(agent_id.clone());
+                let id_toggle = stored(agent_id.clone());
+                let order = 10 + idx.get_untracked().min(50) as u16;
+                let test_id = format!("team-promote-pick-{}", agent_id.as_str());
+                team_pick_chip(
+                    name,
+                    about,
+                    move || members.with(|list| id_check.with(|id| list.iter().any(|m| m.spec.agent == id.as_str()))),
+                    move || {
+                        let already = members.with_untracked(|list| {
+                            id_toggle.with(|id| list.iter().any(|m| m.spec.agent == id.as_str()))
+                        });
+                        if already {
+                            members.update(|list| {
+                                id_toggle.with(|id| list.retain(|m| m.spec.agent != id.as_str()));
+                            });
+                        } else if let Some(prov) = providers_memo.with_untracked(|list| {
+                            id_toggle.with(|id| list.iter().find(|p| p.agent_id == *id).cloned())
+                        }) {
+                            add_pick(prov.default_pick(None));
+                        }
+                    },
+                    order,
+                    &test_id,
+                )
+            },
+        )
+    };
+
+    let start_team = move || {
+        let specs: Vec<TeamStartMember> = members.with_untracked(|list| {
+            list.iter()
+                .map(|m| {
+                    let mut spec = m.spec.clone();
+                    spec.focus = spec.focus.trim().to_owned();
+                    spec
+                })
+                .collect()
+        });
+        if desk.promote_open_session_to_team(specs) {
+            members.set(Vec::new());
+        }
+    };
+    let sid = stored(session_id);
+    let add_first_task = move || {
+        let title = task_draft.get_untracked().trim().to_owned();
+        if title.is_empty() {
+            return;
+        }
+        let edit = TeamTaskEdit { title: Some(title), ..TeamTaskEdit::default() };
+        if sid.with(|sid| host.change_task(sid, edit)) {
+            task_draft.set(String::new());
+        }
+    };
+
+    let configured_rows = when(
+        move || members.with(|list| !list.is_empty()),
+        move || {
+            view()
+                .gap_1p5()
+                .child(team_member_rows(
+                    NavZone::Stage,
+                    can_branch,
+                    rows_memo,
+                    providers_fn,
+                    change_pick,
+                    toggle_worktree,
+                    set_focus,
+                    remove_member,
+                ))
+                .child(when(
+                    move || providers_memo.with(|p| !p.is_empty()),
+                    move || {
+                        view().flex_row().child(teammate_picker_button(
+                            NavZone::Stage,
+                            2,
+                            900,
+                            providers_fn,
+                            || None,
+                            || tr("app.line_team.add_teammate"),
+                            || Icon::Plus,
+                            || tr("app.line_team.add_teammate"),
+                            "team-setup-add-member",
+                            add_pick,
+                        ))
+                    },
+                ))
+        },
+    );
+
+    let card = view()
+        .p_4()
+        .gap_3()
+        .rounded(crate::ui::paint::CORNER_MD)
+        .bg(crate::ui::paint::CARD)
+        .border_1()
+        .border_color(crate::ui::paint::BORDER)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(view().text_color(crate::ui::paint::LIVE).child(icon(Icon::People, 16.0)))
+                .child(label(Tr("app.sessions_team.make_this_session_a_team"), Type::Step).font_weight(STRONG)),
+        )
+        .child(
+            label(Tr("app.sessions_team.make_this_session_a_team_about"), Type::Meta)
+                .text_pretty()
+                .text_color(crate::ui::paint::MUTED_FG),
+        )
+        .child(when(
+            move || providers_memo.with(|p| !p.is_empty()),
+            move || view().flex_row().flex_wrap().gap_1p5().child(pick_chips()),
+        ))
+        .child(configured_rows)
+        .child(view().flex_row().pt_1().child(promote_team_button(move || members.with(Vec::len), start_team)));
+
+    let task_entry = when(has_tasks, move || {
+        view()
+            .border_t(px(0.5))
+            .border_color(crate::ui::paint::BORDER)
+            .bg(crate::ui::paint::BACKGROUND)
+            .items_center()
+            .child(
+                view()
+                    .w_full()
+                    .max_w(px(BOARD_COLUMN))
+                    .p_2p5()
+                    .child(tasks::TASK_ENTRY.field(task_draft, add_first_task)),
+            )
+    });
+
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .test_id("team-setup-panel")
+        .child(
+            stage_scroll()
+                .child(view().p_3().items_center().child(view().w_full().max_w(px(BOARD_COLUMN)).child(card))),
+        )
+        .child(task_entry)
+        .into_element()
 }
 
 /// The newest snapshot of the team led by `root`, holding the last one while the panel moves on to
@@ -1396,6 +1701,11 @@ pub(super) fn sync_team(desk: Desk) {
     let stage = desk.stage();
     let last_auto_team = stored(None::<(std::path::PathBuf, SessionId)>);
     effect(move || {
+        if !stage.is_surface_open(&SurfaceId::team()) {
+            untracked(|| desk.clear_team_setup());
+        }
+    });
+    effect(move || {
         let target = active_team_target(desk);
         untracked(|| match target {
             Some((root_host, root_id)) => {
@@ -1418,37 +1728,41 @@ pub(super) fn sync_team(desk: Desk) {
     });
 }
 
-/// Desktop top-bar button toggling the Team panel when the open session belongs to a team.
+/// Desktop top-bar button toggling the Team panel once a team exists (or while mid-session Team
+/// setup is open from Session `⋯` or the Command Palette). Solo sessions show no Team button at
+/// rest.
 pub(super) fn toolbar_button(desk: Desk) -> impl IntoElement {
     let stage = desk.stage();
     when(
-        move || active_team_target(desk).is_some(),
+        move || active_team_target(desk).is_some() || desk.team_setup_target().is_some(),
         move || {
             let tip = move || {
                 TeamSurface::active_team(desk).map_or_else(
-                    || tr("app.sessions_team.team"),
+                    || tr("app.sessions_team.start_a_team_ellipsis"),
                     |(_, snap)| tr_args("app.sessions_team.team_n", &[("n", &team_line(&snap))]),
                 )
             };
             tool_button(Icon::People, tip, move || stage.is_surface_visible(&SurfaceId::team()))
                 .test_id("team-button")
                 .on_press(move || {
-                    stage.toggle(SurfaceId::team());
+                    desk.toggle_team_panel();
                 })
                 .nav_focus_scoped(NavZone::Session, 0, 275, false, move || {
-                    stage.toggle(SurfaceId::team());
+                    desk.toggle_team_panel();
                     true
                 })
         },
     )
 }
 
-/// Mobile / tablet system bar button toggling the Team panel when the open session belongs to a team.
+/// Mobile / tablet system bar button toggling the Team panel once a team exists (or while
+/// mid-session Team setup is open on tablets). Solo sessions promote via Session `⋯` or the
+/// Command Palette.
 pub(super) fn bar_button(desk: Desk) -> BarButton {
     let stage = desk.stage();
     let name = move || {
         TeamSurface::active_team(desk).map_or_else(
-            || tr("app.sessions_team.team"),
+            || tr("app.sessions_team.start_a_team_ellipsis"),
             |(_, snap)| tr_args("app.sessions_team.team_summary", &[("summary", &team_line(&snap))]),
         )
     };
@@ -1457,12 +1771,30 @@ pub(super) fn bar_button(desk: Desk) -> BarButton {
             .is_some_and(|(_, snap)| snap.members.iter().any(|m| m.state == TeamMemberState::NeedsYou))
     };
     BarButton::new("team-button", Icon::People, "person.2", name, move || {
-        stage.toggle(SurfaceId::team());
+        desk.toggle_team_panel();
     })
-    .shown_when(move || active_team_target(desk).is_some())
+    .shown_when(move || active_team_target(desk).is_some() || (panes() && desk.team_setup_target().is_some()))
     .open_while(move || stage.is_surface_open(&SurfaceId::team()), "person.2.fill")
     .waiting(needs_you, "person.2.fill")
     .badge(move || needs_you().then_some(SharedString::default()))
+}
+
+/// Phone `session_more` menu row for promoting an open solo session into a team.
+pub(super) fn bar_action(desk: Desk) -> Option<BarAction> {
+    if active_team_target(desk).is_some() {
+        return None;
+    }
+    desk.can_start_team_in_open_session()?;
+    Some(BarAction {
+        key: "start-team".into(),
+        icon: Icon::People,
+        symbol: "person.2",
+        name: tr("app.sessions_team.start_a_team_ellipsis"),
+        checked: desk.stage().is_surface_open(&SurfaceId::team()),
+        press: Rc::new(move || {
+            desk.open_team_panel();
+        }),
+    })
 }
 
 #[cfg(test)]
@@ -1577,6 +1909,7 @@ pub(super) mod tests {
                     needs_you: 1,
                     total_members: 2,
                     has_tasks: false,
+                    planned: false,
                 }),
                 ..gone(&SessionId(id.into()))
             };
@@ -1662,6 +1995,7 @@ pub(super) mod tests {
                 needs_you: 0,
                 total_members: if is_root { started.len() as u16 } else { 0 },
                 has_tasks: false,
+                planned: false,
             };
             SessionSummary { turns: 1, team: Some(team), ..gone(&SessionId(id.into())) }
         };
@@ -1763,8 +2097,8 @@ pub(super) mod tests {
             let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
 
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
-                view().flex_1().child(view().p_2().child(switcher_tab_bar(desk, tab, focused))).child(dynamic(
-                    move || {
+                view().flex_1().child(view().p_2().child(switcher_tab_bar(desk, tab, focused, stored(None)))).child(
+                    dynamic(move || {
                         let current = snap.get();
                         if let Some(fm) = focused.get()
                             && let Some(m) = current.members.iter().find(|m| m.session == fm.session)
@@ -1775,8 +2109,8 @@ pub(super) mod tests {
                             TeamTab::Members => render_team_roster(desk, gh, host, move || snap.get(), focused),
                             TeamTab::Board | TeamTab::Tasks => render_board(host, move || snap.get(), draft),
                         }
-                    },
-                ))
+                    }),
+                )
             })
         }
 
@@ -1818,12 +2152,12 @@ pub(super) mod tests {
             let snap = stored(sample_snapshot());
             let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
 
-            view().flex_1().child(view().p_2().child(switcher_tab_bar(desk, tab, focused))).child(dynamic(move || {
-                match tab.get() {
+            view().flex_1().child(view().p_2().child(switcher_tab_bar(desk, tab, focused, stored(None)))).child(
+                dynamic(move || match tab.get() {
                     TeamTab::Members => render_team_roster(desk, gh, host, move || snap.get(), focused),
                     TeamTab::Board | TeamTab::Tasks => render_board(host, move || snap.get(), draft),
-                }
-            }))
+                }),
+            )
         }
 
         let mut config = EngineConfig::new(Root::of::<MobileTeamHarness>());
@@ -1855,5 +2189,571 @@ pub(super) mod tests {
         own.branch = Some("fix/oauth".into());
         assert_eq!(member_custom_branch(&own), Some("fix/oauth"));
         assert_eq!(member_subtitle(&own), "Codex \u{00b7} o3 \u{00b7} fix/oauth \u{00b7} RockyMac");
+    }
+
+    #[test]
+    fn solo_session_hides_toolbar_button_at_rest_and_auto_team_opens_on_tasks_then_advances() {
+        #[component]
+        fn SoloTeamSetupHarness() -> impl IntoElement {
+            let home = std::env::temp_dir().join(format!("icebow-team-setup-{}", nsh_core::time::unix_ms()));
+            let _ = std::fs::remove_dir_all(&home);
+            let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+            let host = desk.hosts().into_iter().next().expect("test host");
+            let sid = SessionId("w-solo".into());
+            host.hear_for_test(Update::SupportsBoard(true));
+            host.hear_for_test(Update::SupportsTeamTasks(true));
+            host.hear_for_test(Update::Projects(vec![icebow_proto::Project {
+                id: icebow_proto::ProjectId("p1".into()),
+                name: "Icebow".into(),
+                path: "/repo/Icebow".into(),
+                repository: true,
+                branch: Some("main".into()),
+                added_ms: 1,
+                managed: false,
+                github: false,
+                github_repo: None,
+                forge: None,
+                forge_host: None,
+                forge_repo: None,
+                logo: None,
+            }]));
+            host.hear_for_test(Update::Sessions(vec![SessionSummary {
+                state: SessionState::Done,
+                turns: 1,
+                projects: vec!["Icebow".into()],
+                project_paths: vec!["/repo/Icebow".into()],
+                ..gone(&sid)
+            }]));
+            host.open(&sid);
+            assert!(
+                untracked(|| host.open_session_can_branch()),
+                "open git-backed solo session must report open_session_can_branch == true"
+            );
+
+            let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+            desk.stage().register(TeamSurface::new(desk, gh));
+            sync_team(desk);
+
+            let sid_open = sid.clone();
+            let sid_auto = sid.clone();
+            let sid_member = sid.clone();
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .flex_1()
+                    .child(
+                        view()
+                            .h(px(40.0))
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(toolbar_button(desk))
+                            .child(
+                                nsh_base::button()
+                                    .test_id("trigger-session-more-start-team")
+                                    .on_press({
+                                        let sid = sid_open.clone();
+                                        move || desk.open_team_setup_for(host, &sid)
+                                    })
+                                    .child(text("Start team")),
+                            )
+                            .child(
+                                nsh_base::button()
+                                    .test_id("trigger-auto-team")
+                                    .on_press({
+                                        let sid = sid_auto.clone();
+                                        move || {
+                                            host.hear_for_test(Update::Sessions(vec![SessionSummary {
+                                                state: SessionState::Running,
+                                                turns: 2,
+                                                team: Some(SessionTeam {
+                                                    root: sid.clone(),
+                                                    root_host: None,
+                                                    root_computer: None,
+                                                    is_root: true,
+                                                    working: 0,
+                                                    waiting: 0,
+                                                    needs_you: 0,
+                                                    total_members: 0,
+                                                    has_tasks: false,
+                                                    planned: true,
+                                                }),
+                                                ..gone(&sid)
+                                            }]));
+                                            host.hear_for_test(Update::Team(Box::new(TeamSnapshot {
+                                                root: sid.clone(),
+                                                title: "Auto team".into(),
+                                                members: Vec::new(),
+                                                posts: Vec::new(),
+                                                tasks: Vec::new(),
+                                                wakes_paused: false,
+                                                updated_ms: 100,
+                                            })));
+                                        }
+                                    })
+                                    .child(text("Auto active")),
+                            )
+                            .child(
+                                nsh_base::button()
+                                    .test_id("trigger-member-arrives")
+                                    .on_press({
+                                        let sid = sid_member.clone();
+                                        move || {
+                                            let mut snap = sample_snapshot();
+                                            snap.root = sid.clone();
+                                            host.hear_for_test(Update::Team(Box::new(snap)));
+                                        }
+                                    })
+                                    .child(text("Member arrives")),
+                            ),
+                    )
+                    .child(view().flex_1().flex_row().child(view().flex_1()).child(crate::screens::stage::docked(
+                        desk,
+                        || false,
+                        LineField::default(),
+                    )))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<SoloTeamSetupHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = ViewportSize::new(Points(1200.0), Points(720.0));
+        let mut app = Headless::start(config).unwrap();
+
+        // Solo session at rest hides the toolbar Team button (promoted from Session ⋯ / Command Palette).
+        app.wait_for("id:trigger-session-more-start-team").unwrap();
+        assert!(app.screen().layout("id:team-button").unwrap().is_none());
+        assert!(app.screen().layout("id:team-setup-panel").unwrap().is_none());
+
+        // Opening via Session ⋯ / Command Palette shows Team setup panel + toolbar toggle while open.
+        app.press("id:trigger-session-more-start-team").unwrap();
+        app.wait_for("id:team-setup-panel").unwrap();
+        app.wait_for("id:team-promote-start").unwrap();
+        app.wait_for("id:team-task-input").unwrap();
+        app.wait_for("id:team-button").unwrap();
+
+        // Closing removes the setup panel and hides the solo toolbar button again.
+        app.press("id:team-button").unwrap();
+        assert!(app.screen().layout("id:team-setup-panel").unwrap().is_none());
+        assert!(app.screen().layout("id:team-button").unwrap().is_none());
+
+        // Once an Auto team activates (0 members, 0 tasks), Team panel opens on Tasks (not empty Members).
+        app.press("id:trigger-auto-team").unwrap();
+        app.wait_for("id:team-task-input").unwrap();
+        assert!(app.screen().layout("id:team-roster").unwrap().is_none());
+
+        // When the first teammate starts, the panel automatically switches from Tasks to Members.
+        app.press("id:trigger-member-arrives").unwrap();
+        app.wait_for("id:team-roster").unwrap();
+    }
+
+    #[test]
+    fn team_button_closes_and_reopens_panel_on_teammate_and_archived_lead_sessions() {
+        #[component]
+        fn TeammateToggleHarness() -> impl IntoElement {
+            let home = std::env::temp_dir().join(format!("icebow-team-reopen-{}", nsh_core::time::unix_ms()));
+            let _ = std::fs::remove_dir_all(&home);
+            let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+            let host = desk.hosts().into_iter().next().expect("test host");
+            let root = SessionId("w-root".into());
+            let child = SessionId("w-fe".into());
+            host.hear_for_test(Update::SupportsBoard(true));
+            host.hear_for_test(Update::Sessions(vec![
+                SessionSummary {
+                    state: SessionState::Done,
+                    archived: true,
+                    turns: 2,
+                    team: Some(SessionTeam {
+                        root: root.clone(),
+                        root_host: None,
+                        root_computer: None,
+                        is_root: true,
+                        working: 0,
+                        waiting: 2,
+                        needs_you: 0,
+                        total_members: 2,
+                        has_tasks: false,
+                        planned: false,
+                    }),
+                    ..gone(&root)
+                },
+                SessionSummary {
+                    state: SessionState::Running,
+                    turns: 1,
+                    team: Some(SessionTeam {
+                        root: root.clone(),
+                        root_host: None,
+                        root_computer: None,
+                        is_root: false,
+                        working: 0,
+                        waiting: 0,
+                        needs_you: 0,
+                        total_members: 0,
+                        has_tasks: false,
+                        planned: false,
+                    }),
+                    ..gone(&child)
+                },
+            ]));
+            host.hear_for_test(Update::Team(Box::new(sample_snapshot())));
+            host.open(&child);
+
+            let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+            desk.stage().register(TeamSurface::new(desk, gh));
+            sync_team(desk);
+
+            let root_btn = root.clone();
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .flex_1()
+                    .child(
+                        view().h(px(40.0)).flex_row().items_center().gap_2().child(toolbar_button(desk)).child(
+                            nsh_base::button()
+                                .test_id("open-archived-lead")
+                                .on_press({
+                                    let root = root_btn.clone();
+                                    move || host.open(&root)
+                                })
+                                .child(text("Open archived lead")),
+                        ),
+                    )
+                    .child(view().flex_1().flex_row().child(view().flex_1()).child(crate::screens::stage::docked(
+                        desk,
+                        || false,
+                        LineField::default(),
+                    )))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<TeammateToggleHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = ViewportSize::new(Points(1200.0), Points(720.0));
+        let mut app = Headless::start(config).unwrap();
+
+        // Teammate session auto-opens the Team panel, closes it, AND reopens it via team-button.
+        app.wait_for("id:team-roster").unwrap();
+        app.press("id:team-button").unwrap();
+        assert!(app.screen().layout("id:team-roster").unwrap().is_none());
+        app.press("id:team-button").unwrap();
+        app.wait_for("id:team-roster").unwrap();
+
+        // Archived lead session can also close AND reopen the Team panel via team-button.
+        app.press("id:open-archived-lead").unwrap();
+        app.press("id:team-button").unwrap();
+        assert!(app.screen().layout("id:team-roster").unwrap().is_none());
+        app.press("id:team-button").unwrap();
+        app.wait_for("id:team-roster").unwrap();
+    }
+
+    #[test]
+    fn failed_send_preserves_team_draft_and_focus_bounds_through_desk() {
+        #[component]
+        fn PutBackHarness() -> impl IntoElement {
+            let home = std::env::temp_dir().join(format!("icebow-team-putback-{}", nsh_core::time::unix_ms()));
+            let _ = std::fs::remove_dir_all(&home);
+            let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+            let host = desk.hosts().into_iter().next().expect("test host");
+            host.hear_for_test(Update::SupportsBoard(true));
+            host.hear_for_test(Update::SupportsTeamStart(true));
+            desk.set_team_mode(true);
+            desk.add_team_member(
+                TeamStartMember {
+                    agent: "claude-agent-acp".into(),
+                    agent_name: "Claude Code".into(),
+                    model: Some("opus".into()),
+                    effort: Some("high".into()),
+                    computer: Some("ROCKYPC".into()),
+                    worktree: true,
+                    focus: String::new(),
+                },
+                Some("Opus".into()),
+                Some("High".into()),
+            );
+            let overlong = "x".repeat(icebow_proto::MAX_TASK_TITLE_CHARS + 50);
+            desk.set_team_member_focus(1, overlong);
+            let clamped = untracked(|| desk.team_draft().members[0].spec.focus.chars().count());
+            assert_eq!(clamped, icebow_proto::MAX_TASK_TITLE_CHARS);
+
+            // Bind the Line draft to this host, send into outgoing, then fail via Update::Unsent.
+            desk.drafts().speak_to(host.line_of());
+            desk.send("Ship search".into());
+            assert!(host.fail_latest_send_for_test("Connection lost"), "expected pending outgoing send");
+            let restored = untracked(|| desk.team_draft());
+            assert!(restored.enabled, "failed send must restore team mode");
+            assert_eq!(restored.members.len(), 1);
+            assert_eq!(restored.members[0].spec.agent, "claude-agent-acp");
+            assert_eq!(restored.members[0].spec.model.as_deref(), Some("opus"));
+            assert_eq!(restored.members[0].spec.effort.as_deref(), Some("high"));
+            assert_eq!(restored.members[0].spec.computer.as_deref(), Some("ROCKYPC"));
+            assert_eq!(untracked(|| desk.drafts().draft().get()), "Ship search");
+            let _ = std::fs::remove_dir_all(&home);
+            view().child(text("put-back-ok"))
+        }
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<PutBackHarness>())).unwrap();
+        app.wait_for("text:put-back-ok").unwrap();
+    }
+
+    #[test]
+    fn real_desk_inline_team_composer_supports_model_effort_computer_and_reactive_picker() {
+        use icebow_client::Link;
+        use icebow_proto::{AgentOffer, AgentOption, HostSettings, OptionChoice, Project, ProjectId};
+
+        #[component]
+        fn RealDeskInlineTeamHarness() -> impl IntoElement {
+            let stamp = nsh_core::time::unix_ms();
+            let home_mac = std::env::temp_dir().join(format!("icebow-team-desk-mac-{stamp}"));
+            let home_pc = std::env::temp_dir().join(format!("icebow-team-desk-pc-{stamp}"));
+            let _ = std::fs::remove_dir_all(&home_mac);
+            let _ = std::fs::remove_dir_all(&home_pc);
+            let desk = Desk::test_with_homes(&[home_mac.clone(), home_pc.clone()]);
+            let hosts = desk.hosts();
+            let mac = hosts[0];
+            let pc = hosts[1];
+
+            let claude_offer = || AgentOffer {
+                id: "claude-agent-acp".into(),
+                name: "Claude Code".into(),
+                found: true,
+                options: vec![
+                    AgentOption {
+                        id: "model".into(),
+                        name: "Model".into(),
+                        about: String::new(),
+                        category: "model".into(),
+                        choices: vec![
+                            OptionChoice { value: "sonnet".into(), name: "Sonnet".into(), about: String::new() },
+                            OptionChoice { value: "opus".into(), name: "Opus".into(), about: String::new() },
+                        ],
+                        current: "sonnet".into(),
+                        chosen: String::new(),
+                    },
+                    AgentOption {
+                        id: "effort".into(),
+                        name: "Effort".into(),
+                        about: String::new(),
+                        category: "thought_level".into(),
+                        choices: vec![
+                            OptionChoice { value: "medium".into(), name: "Medium".into(), about: String::new() },
+                            OptionChoice { value: "high".into(), name: "High".into(), about: String::new() },
+                        ],
+                        current: "high".into(),
+                        chosen: String::new(),
+                    },
+                ],
+                ..AgentOffer::default()
+            };
+            let codex_offer = AgentOffer {
+                id: "codex-acp".into(),
+                name: "Codex".into(),
+                found: true,
+                options: vec![AgentOption {
+                    id: "model".into(),
+                    name: "Model".into(),
+                    about: String::new(),
+                    category: "model".into(),
+                    choices: vec![OptionChoice { value: "o3".into(), name: "o3".into(), about: String::new() }],
+                    current: "o3".into(),
+                    chosen: String::new(),
+                }],
+                ..AgentOffer::default()
+            };
+
+            mac.hear_for_test(Update::Link(Link::Connected));
+            mac.hear_for_test(Update::SupportsBoard(true));
+            mac.hear_for_test(Update::Projects(vec![Project {
+                id: ProjectId("p1".into()),
+                name: "Icebow".into(),
+                path: "/repo/Icebow".into(),
+                repository: true,
+                branch: Some("main".into()),
+                added_ms: 1,
+                managed: false,
+                github: false,
+                github_repo: None,
+                forge: None,
+                forge_host: None,
+                forge_repo: None,
+                logo: None,
+            }]));
+            mac.work_in(&ProjectId("p1".into()));
+            mac.hear_for_test(Update::Settings(Box::new(HostSettings {
+                name: "RockyMac".into(),
+                taking: Some("Codex".into()),
+                agents: vec![claude_offer(), codex_offer],
+                ..HostSettings::default()
+            })));
+
+            pc.hear_for_test(Update::Link(Link::Connected));
+            pc.hear_for_test(Update::Host("ROCKYPC".into()));
+            pc.hear_for_test(Update::Settings(Box::new(HostSettings {
+                name: "ROCKYPC".into(),
+                agents: vec![claude_offer()],
+                ..HostSettings::default()
+            })));
+
+            let draft_summary = move || {
+                let d = desk.team_draft();
+                let parts: Vec<String> = d
+                    .members
+                    .iter()
+                    .map(|m| {
+                        format!(
+                            "{}|{}|{}|{}|wt={}|{}",
+                            m.spec.agent,
+                            m.spec.model.as_deref().unwrap_or(""),
+                            m.spec.effort.as_deref().unwrap_or(""),
+                            m.spec.computer.as_deref().unwrap_or("local"),
+                            m.spec.worktree,
+                            m.spec.focus
+                        )
+                    })
+                    .collect();
+                format!("on={}:{}", d.enabled, parts.join(";"))
+            };
+
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .flex_1()
+                    .p_4()
+                    .gap_2()
+                    .child(text(draft_summary))
+                    .child(super::super::composer::team::team_draft_strip(desk))
+                    .child(super::super::composer::team::team_toggle(desk))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<RealDeskInlineTeamHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = ViewportSize::new(Points(760.0), Points(580.0));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:composer-team-toggle").unwrap();
+        app.wait_for("text:on=false:").unwrap();
+
+        // Turn on Team mode via real Desk toggle.
+        app.press("id:composer-team-toggle").unwrap();
+        app.wait_for("id:team-draft-strip").unwrap();
+        app.wait_for("id:team-add-member").unwrap();
+
+        // Open picker: Claude Code runs on BOTH computers, with models & effort slider.
+        app.press("id:team-add-member").unwrap();
+        app.wait_for("id:team-agent-picker").unwrap();
+        app.wait_for("id:team-picker-computer-ROCKYPC").unwrap();
+        app.press("id:team-picker-computer-ROCKYPC").unwrap();
+        app.press("id:team-picker-model-opus").unwrap();
+        app.wait_for("text:on=true:claude-agent-acp|opus|high|ROCKYPC|wt=true|").unwrap();
+
+        // Change that row to Codex / o3, then reopen picker and verify Codex/o3 is selected (Bug 6).
+        app.press("id:team-member-agent-1").unwrap();
+        app.wait_for("id:team-agent-picker").unwrap();
+        app.press("id:team-picker-provider-codex-acp").unwrap();
+        app.press("id:team-picker-model-o3").unwrap();
+        app.wait_for("text:on=true:codex-acp|o3||local|wt=true|").unwrap();
+
+        app.press("id:team-member-agent-1").unwrap();
+        app.wait_for("id:team-picker-model-o3").unwrap();
+        // Close popover by re-clicking model o3.
+        app.press("id:team-picker-model-o3").unwrap();
+
+        // Toggle worktree and type optional focus directly through real Desk state.
+        app.press("id:team-member-worktree-1").unwrap();
+        app.type_text("id:team-member-focus-1", "Write integration tests").unwrap();
+        app.wait_for("text:on=true:codex-acp|o3||local|wt=false|Write integration tests").unwrap();
+
+        // Remove returns to Auto mode and close turns Team off.
+        app.press("id:team-member-remove-1").unwrap();
+        app.wait_for("text:Auto — lead plans tasks and picks teammates").unwrap();
+        app.press("id:team-strip-close").unwrap();
+        app.wait_for("text:on=false:").unwrap();
+    }
+
+    #[test]
+    fn phone_floating_team_strip_fits_narrow_viewport_with_worktree_focus_and_touch_controls() {
+        use icebow_client::Link;
+        use icebow_proto::{AgentOffer, HostSettings, Project, ProjectId};
+
+        #[component]
+        fn PhoneTeamStripHarness() -> impl IntoElement {
+            let home = std::env::temp_dir().join(format!("icebow-team-phone-{}", nsh_core::time::unix_ms()));
+            let _ = std::fs::remove_dir_all(&home);
+            let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+            let host = desk.hosts().into_iter().next().expect("test host");
+            host.hear_for_test(Update::Link(Link::Connected));
+            host.hear_for_test(Update::SupportsBoard(true));
+            host.hear_for_test(Update::Projects(vec![Project {
+                id: ProjectId("p1".into()),
+                name: "Icebow".into(),
+                path: "/repo/Icebow".into(),
+                repository: true,
+                branch: Some("main".into()),
+                added_ms: 1,
+                managed: false,
+                github: false,
+                github_repo: None,
+                forge: None,
+                forge_host: None,
+                forge_repo: None,
+                logo: None,
+            }]));
+            host.work_in(&ProjectId("p1".into()));
+            host.hear_for_test(Update::Settings(Box::new(HostSettings {
+                name: "RockyMac".into(),
+                taking: Some("Codex".into()),
+                agents: vec![AgentOffer {
+                    id: "claude-agent-acp".into(),
+                    name: "Claude Code".into(),
+                    found: true,
+                    ..AgentOffer::default()
+                }],
+                ..HostSettings::default()
+            })));
+            desk.set_team_mode(true);
+            desk.add_team_member(
+                TeamStartMember {
+                    agent: "claude-agent-acp".into(),
+                    agent_name: "Claude Code".into(),
+                    model: Some("sonnet".into()),
+                    effort: Some("high".into()),
+                    computer: Some("ROCKYPC".into()),
+                    worktree: true,
+                    focus: String::new(),
+                },
+                Some("Sonnet".into()),
+                Some("High".into()),
+            );
+
+            view().flex_1().p_3().justify_end().child(super::super::composer::team::team_draft_strip(desk))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<PhoneTeamStripHarness>());
+        config.environment.os = Os::Ios;
+        config.viewport = ViewportSize::new(Points(375.0), Points(812.0));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:team-draft-strip").unwrap();
+        // Phone chip displays agent + model + effort + computer (not just agent name).
+        app.wait_for("text:Claude Code · Sonnet · High · ROCKYPC").unwrap();
+        app.wait_for("id:team-member-worktree-1").unwrap();
+        app.wait_for("id:team-member-focus-toggle-1").unwrap();
+        app.wait_for("id:team-member-remove-1").unwrap();
+
+        let strip = app.screen().layout("id:team-draft-strip").unwrap().unwrap().bounds;
+        assert!(
+            strip.origin.x.0 >= 0.0 && strip.origin.x.0 + strip.size.width.0 <= 375.5,
+            "phone strip fits width: {strip:?}"
+        );
+
+        // Toggle focus input open on phone and edit focus.
+        app.press("id:team-member-focus-toggle-1").unwrap();
+        app.wait_for("id:team-member-focus-1").unwrap();
+        app.type_text("id:team-member-focus-1", "Check API types").unwrap();
+        assert_eq!(app.screen().input_text("id:team-member-focus-1").unwrap(), Some("Check API types"));
+
+        // Toggle worktree and remove teammate.
+        app.press("id:team-member-worktree-1").unwrap();
+        app.press("id:team-member-remove-1").unwrap();
+        app.wait_for("text:Auto — lead plans tasks and picks teammates").unwrap();
+        app.press("id:team-strip-close").unwrap();
+        assert!(app.screen().layout("id:team-draft-strip").unwrap().is_none());
     }
 }

@@ -925,3 +925,132 @@ async fn a_read_only_sidecar_changes_no_task_and_starts_no_team() {
     assert!(host.sessions.team_snapshot_for(&sidecar.id).unwrap().is_none_or(|team| team.tasks.is_empty()));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn apply_team_start_marks_planned_seeds_focus_tasks_and_rejects_child_member() {
+    let (home, host, lead, member) = parent_and_child("start");
+    let start = icebow_proto::TeamStart {
+        members: vec![
+            icebow_proto::TeamStartMember {
+                agent: "claude-agent-acp".into(),
+                agent_name: "Claude Code".into(),
+                model: Some("sonnet".into()),
+                effort: Some("high".into()),
+                computer: None,
+                worktree: false,
+                focus: "Review sign-in diff".into(),
+            },
+            icebow_proto::TeamStartMember {
+                agent: "opencode".into(),
+                agent_name: "OpenCode".into(),
+                model: None,
+                effort: None,
+                computer: Some("ROCKYPC".into()),
+                worktree: true,
+                focus: String::new(),
+            },
+        ],
+    };
+    let (prompt, moment) = host.sessions.apply_team_start(&lead, &start, false, true).unwrap();
+    assert_eq!(moment, "Started team \u{00b7} Claude Code, OpenCode");
+    assert!(prompt.contains("board task #1: Review sign-in diff"), "{prompt}");
+    assert!(prompt.contains("effort `high`"), "{prompt}");
+    assert!(prompt.contains("computer `ROCKYPC`"), "{prompt}");
+    assert!(prompt.contains("worktree `new`"), "{prompt}");
+
+    let snap = host.sessions.team_snapshot_for(&lead).unwrap().unwrap();
+    assert_eq!(snap.tasks.len(), 1);
+    assert_eq!(snap.tasks[0].title, "Review sign-in diff");
+    assert_eq!(snap.tasks[0].details, "Claude Code \u{00b7} sonnet \u{00b7} high");
+    assert!(!snap.tasks[0].details.contains("Agent:"), "details must not carry hard-coded English labels");
+    assert_eq!(snap.tasks[0].status, TeamTaskStatus::Todo);
+
+    // Child members cannot be promoted as a nested root.
+    assert!(host.sessions.apply_team_start(&member, &icebow_proto::TeamStart::default(), true, true).is_err());
+
+    // Auto mode generates clean planning instructions.
+    let auto_prompt = super::format_team_start_prompt(&[], true);
+    assert!(auto_prompt.contains("continue as the team lead"), "{auto_prompt}");
+    assert!(auto_prompt.contains("start_session"), "{auto_prompt}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn apply_team_start_splits_focus_over_200_chars_instead_of_failing() {
+    let (home, host, lead, _) = parent_and_child("long-focus");
+    let long_focus = format!("Audit every endpoint carefully: {}", "word ".repeat(60));
+    assert!(long_focus.chars().count() > icebow_proto::MAX_TASK_TITLE_CHARS);
+    let start = icebow_proto::TeamStart {
+        members: vec![icebow_proto::TeamStartMember {
+            agent: "codex".into(),
+            agent_name: "Codex".into(),
+            model: Some("o3".into()),
+            effort: None,
+            computer: None,
+            worktree: true,
+            focus: long_focus.clone(),
+        }],
+    };
+    let (prompt, _) = host.sessions.apply_team_start(&lead, &start, false, true).unwrap();
+    assert!(prompt.contains("board task #1:"), "{prompt}");
+    let snap = host.sessions.team_snapshot_for(&lead).unwrap().unwrap();
+    assert_eq!(snap.tasks.len(), 1);
+    assert!(snap.tasks[0].title.chars().count() <= icebow_proto::MAX_TASK_TITLE_CHARS);
+    assert!(snap.tasks[0].title.ends_with('\u{2026}'));
+    assert!(snap.tasks[0].details.contains(long_focus.trim()));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn start_team_preserves_waiting_approval_card_and_activates_team_immediately() {
+    let (home, host, lead, _) = parent_and_child("waiting-approval");
+    let request = icebow_proto::Request {
+        id: "req-1".into(),
+        title: "Run cargo test".into(),
+        what: None,
+        choices: vec![
+            icebow_proto::Choice {
+                id: "allow".into(),
+                name: "Allow".into(),
+                kind: icebow_proto::ChoiceKind::AllowOnce,
+            },
+            icebow_proto::Choice { id: "deny".into(), name: "Deny".into(), kind: icebow_proto::ChoiceKind::RejectOnce },
+        ],
+        plan: None,
+        questions: Vec::new(),
+        details: Vec::new(),
+        errand: None,
+        url: None,
+    };
+    assert!(host.sessions.asking.put(&lead, request, crate::host::asking::Answer::Agent).unwrap());
+    assert!(host.sessions.asking.dismiss_shown(&lead).is_some(), "approval card should be pending");
+
+    let start = icebow_proto::TeamStart {
+        members: vec![icebow_proto::TeamStartMember {
+            agent: "claude-agent-acp".into(),
+            agent_name: "Claude Code".into(),
+            model: Some("sonnet".into()),
+            effort: Some("high".into()),
+            computer: None,
+            worktree: true,
+            focus: "Check migrations".into(),
+        }],
+    };
+    let sent = host.sessions.start_team(&lead, &start, crate::host::shared::Screen::Own).unwrap();
+    assert!(sent.held.is_some(), "should queue the lead turn while waiting on approval");
+    assert!(sent.turn.is_none());
+    // Approval card must still be pending and untouched!
+    assert!(
+        host.sessions.asking.dismiss_shown(&lead).is_some(),
+        "start_team must never dismiss a pending approval card"
+    );
+    // Team and seeded task must already be live!
+    let snap = host.sessions.team_snapshot_for(&lead).unwrap().unwrap();
+    assert_eq!(snap.tasks.len(), 1);
+    assert_eq!(snap.tasks[0].title, "Check migrations");
+    let summary = host.shared.store().summary(&lead).unwrap().unwrap();
+    assert!(summary.team.as_ref().is_some_and(|t| t.planned), "lead must immediately be marked planned");
+    assert_eq!(summary.held.len(), 1);
+    assert_eq!(summary.held[0].text, "Started team \u{00b7} Claude Code");
+    let _ = std::fs::remove_dir_all(&home);
+}

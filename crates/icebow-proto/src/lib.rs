@@ -85,7 +85,7 @@ pub use session::team::task::{
 };
 pub use session::team::{
     BoardPost, MAX_BOARD_POST_BYTES, MAX_BOARD_SNAPSHOT_POSTS, SessionTeam, TeamMember, TeamMemberState, TeamSnapshot,
-    TurnReport, parse_board_mentions,
+    TeamStart, TeamStartMember, TurnReport, parse_board_mentions,
 };
 pub use session::{
     Asker, Changes, Choice, ChoiceKind, Ci, CiState, Claim, CompactMode, CompactionStatus, CompactionTrigger,

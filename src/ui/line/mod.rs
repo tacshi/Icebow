@@ -11,6 +11,7 @@ mod picker;
 mod session_picker;
 mod sidecar;
 mod spell;
+mod team;
 
 pub use agent::{AgentMenu, Choosable, Taker, agent_tag};
 pub use along::{Adding, Along, Shown, add_menu, along_row, file_size, this_device_label, went_along};
@@ -23,13 +24,17 @@ pub use context::{ContextMeter, ContextNudgeBar, ContextSnapshot, context_nudge_
 pub use file_browser::{PickedRemoteFile, RemoteFilePicker};
 pub(crate) use mention::ChipSurface;
 pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip, source_chip};
-pub use phone_menu::PhoneComposerMenu;
+pub use phone_menu::{PhoneComposerMenu, PhoneTeamState};
 pub use picker::{
     AUTO_MACHINE_KEY, CloudRepo, CloudReposPicker, CloudReposStatus, CloudReposView, Computer, MachinePicker, Place,
     WherePicker, just_chat_row,
 };
 pub use session_picker::{SessionContextPicker, SessionPlace};
 pub use sidecar::{SidecarAccessPicker, SidecarBlockedBar, SidecarOptionChoice, SidecarRouteBar};
+pub use team::{
+    TeamDraftBar, TeamMemberPick, TeamProviderChoice, TeamProviderHost, TeamRow, promote_team_button, team_member_rows,
+    team_pick_chip, team_toggle_chip, teammate_picker_button,
+};
 
 use crate::i18n::{Tr, tr, tr_args, tr_args_string};
 use crate::ui::room;

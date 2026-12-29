@@ -285,6 +285,7 @@ CREATE TABLE IF NOT EXISTS teams (
     root_session_id INTEGER PRIMARY KEY,
     root_seen_seq INTEGER NOT NULL DEFAULT 0,
     auto_wakes INTEGER NOT NULL DEFAULT 0,
+    planned INTEGER NOT NULL DEFAULT 0,
     created_ms INTEGER NOT NULL,
     updated_ms INTEGER NOT NULL
 );
