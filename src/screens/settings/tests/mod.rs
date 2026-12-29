@@ -2,7 +2,7 @@ mod remote_nav;
 mod shortcuts;
 
 use icebow_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentModelChoice, AgentOffer, AgentSource, EmbeddedTailscaleState,
+    AGENT_AUTO, AGENT_CUSTOM, AgentModelChoice, AgentOffer, AgentSource, AgentTeamAccess, EmbeddedTailscaleState,
     EmbeddedTailscaleStatus, HostSettings, Permissions, ProxyMode, ProxySettings, RexHostState, RexHostStatus,
     TailscalePeer, TailscaleStatus,
 };
@@ -21,8 +21,9 @@ use super::{
         proxy_status, reach_way_chosen, reach_ways, relay_setup_command, rex_host_compact_status, rex_peer_suggestions,
         rex_section_visible, tailscale_says,
     },
-    paired::{computer_state, model_choice},
+    paired::computer_state,
     permissions::allowances_of,
+    teams::{model_choice, provider_access_row},
 };
 use crate::ui::{grouped_here, row_button, setting, setting_with_status};
 
@@ -444,6 +445,16 @@ fn failover_order_helpers_resolve_reorder_and_toggle_agents() {
     assert_eq!(remove_from_order(&ids, "codex"), "claude,agy");
     assert_eq!(add_to_order(&["claude".to_owned()], "codex"), "claude,codex");
     assert_eq!(add_to_order(&["claude".to_owned()], "claude"), "claude");
+
+    // Providers set to Ask or ManualOnly stay in resolved_failover_order (marked as skipped in UI)
+    // so reordering preserves their saved positions when later switched back to Allowed.
+    let mut restricted = custom;
+    restricted.agents[1].team_access = AgentTeamAccess::ManualOnly;
+    restricted.agents[2].team_access = AgentTeamAccess::Ask;
+    let (inc, exc) = resolved_failover_order(&restricted);
+    assert_eq!(inc.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["codex", "claude"]);
+    assert_eq!(inc[0].team_access, AgentTeamAccess::ManualOnly);
+    assert_eq!(exc.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["agy"]);
 }
 
 #[test]
@@ -1148,11 +1159,42 @@ fn let_me_pick_is_chosen_by_its_name_and_says_what_it_means() {
     config.viewport = nsh_core::Size { width: px(900.0), height: px(320.0) };
     let mut app = Headless::start(config).unwrap();
 
-    app.wait_for("text:/when quota is low/").unwrap();
+    app.wait_for("text:/requires approval or quota is low/").unwrap();
     app.press("text:Let me pick").unwrap();
     app.wait_for("text:kept: pick").unwrap();
     app.wait_for("text:/Pause each time an agent starts a session/").unwrap();
     app.press("text:My defaults only").unwrap();
     app.wait_for("text:kept: true").unwrap();
     app.wait_for("text:/non-default model or effort/").unwrap();
+}
+
+#[test]
+fn provider_team_access_switches_between_allowed_ask_and_manual_only() {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn TeamAccessBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let kept = signal(AgentTeamAccess::Allowed);
+            view()
+                .p_4()
+                .child(text(move || SharedString::from(format!("kept: {}", kept.get().as_str()))))
+                .child(provider_access_row("Codex".into(), move || kept.get(), move |access| kept.set(access)))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<TeamAccessBench>());
+    config.environment.os = Os::MacOs;
+    config.viewport = nsh_core::Size { width: px(900.0), height: px(320.0) };
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for("text:Codex").unwrap();
+    app.wait_for("text:/start sessions, consult, and fail over/").unwrap();
+    app.press("text:Ask").unwrap();
+    app.wait_for("text:kept: ask").unwrap();
+    app.wait_for("text:/Asks you before starting or consulting/").unwrap();
+    app.press("text:Manual only").unwrap();
+    app.wait_for("text:kept: manual_only").unwrap();
+    app.wait_for("text:/Refuses agent start and consult calls/").unwrap();
 }

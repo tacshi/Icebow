@@ -271,6 +271,9 @@ pub struct SyncedAgentPrefs {
     pub guardian: SyncedBool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub options: BTreeMap<String, SyncedText>,
+    /// Per-provider team/auto access overrides keyed by agent ID (`"allowed"`, `"ask"`, `"manual_only"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub team_access: BTreeMap<String, SyncedText>,
 }
 
 impl SyncedAgentPrefs {
@@ -281,6 +284,7 @@ impl SyncedAgentPrefs {
             && is_default_synced_u64(&self.compact_at)
             && is_default_synced_bool(&self.guardian)
             && self.options.is_empty()
+            && self.team_access.is_empty()
     }
 
     pub fn merge(&mut self, incoming: &Self) -> bool {
@@ -288,6 +292,9 @@ impl SyncedAgentPrefs {
         let before = self.options.len();
         self.options.retain(|k, v| !k.trim().is_empty() && v.updated_ms > 0);
         changed |= self.options.len() != before;
+        let before_access = self.team_access.len();
+        self.team_access.retain(|k, v| !k.trim().is_empty() && v.updated_ms > 0);
+        changed |= self.team_access.len() != before_access;
         if lww_wins(
             self.default_agent.updated_ms,
             &self.default_agent,
@@ -325,6 +332,8 @@ impl SyncedAgentPrefs {
             changed = true;
         }
         changed |= merge_lww_map(&mut self.options, &incoming.options, |v| v.updated_ms, |_, v| v.updated_ms > 0);
+        changed |=
+            merge_lww_map(&mut self.team_access, &incoming.team_access, |v| v.updated_ms, |_, v| v.updated_ms > 0);
         changed
     }
 }
@@ -912,6 +921,8 @@ mod tests {
         a.agents.failover_order = SyncedStringList { updated_ms: 100, items: vec!["codex-acp".into()] };
         a.agents.options.insert("Claude Code:model".into(), SyncedText { updated_ms: 100, text: "sonnet".into() });
         a.agents.options.insert("inert:model".into(), SyncedText { updated_ms: 0, text: "x".into() });
+        a.agents.team_access.insert("codex-acp".into(), SyncedText { updated_ms: 100, text: "ask".into() });
+        a.agents.team_access.insert("grok".into(), SyncedText { updated_ms: 250, text: "manual_only".into() });
 
         let mut b = SharedConfig::default();
         b.agents.default_agent = SyncedText { updated_ms: 250, text: "claude-agent-acp".into() };
@@ -920,6 +931,7 @@ mod tests {
         b.agents.failover_order =
             SyncedStringList { updated_ms: 200, items: vec!["claude-agent-acp".into(), "codex-acp".into()] };
         b.agents.options.insert("Claude Code:model".into(), SyncedText { updated_ms: 400, text: "opus".into() });
+        b.agents.team_access.insert("codex-acp".into(), SyncedText { updated_ms: 300, text: "manual_only".into() });
 
         let mut ab = a.clone();
         ab.merge(&b);
@@ -934,6 +946,8 @@ mod tests {
         assert_eq!(ab.agents.failover_order.items, vec!["claude-agent-acp", "codex-acp"]);
         assert_eq!(ab.agents.options["Claude Code:model"].text, "opus");
         assert!(!ab.agents.options.contains_key("inert:model"));
+        assert_eq!(ab.agents.team_access["codex-acp"].text, "manual_only");
+        assert_eq!(ab.agents.team_access["grok"].text, "manual_only");
 
         let roundtrip: SharedConfig = serde_json::from_str(&serde_json::to_string(&ab).unwrap()).unwrap();
         assert_eq!(roundtrip, ab);

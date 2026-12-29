@@ -3286,6 +3286,9 @@
         "move_down": "下移",
         "move_up": "上移",
         "order_title": "容錯移轉順序",
+        "restricted_note": "在「團隊」中設為「詢問」或「僅手動」的提供者不會參與自動容錯移轉。",
+        "skipped_ask": "已略過 — 在團隊中設為詢問",
+        "skipped_manual_only": "已略過 — 在團隊中設為僅手動",
         "title": "額度容錯移轉"
       },
       "guardian": {
@@ -3817,7 +3820,8 @@
       "projects": "專案",
       "schedules": "排程",
       "sessions": "工作階段",
-      "shortcuts": "快速鍵"
+      "shortcuts": "快速鍵",
+      "teams": "團隊"
     },
     "network": {
       "allow_previews": {
@@ -4048,7 +4052,7 @@
       "host_running": "Icebow 主機正在執行",
       "let_me_pick": "由我選擇",
       "model_choice": {
-        "about_any": "代理可使用任何已啟用的供應商和模型，僅在額度不足時詢問你。",
+        "about_any": "代理可使用任意已允許的提供者與模型，僅在提供者需要核准或額度偏低時詢問你。",
         "about_defaults": "當代理請求非預設模型或思考強度時，暫停並請求核准。",
         "about_pick": "代理每次啟動工作階段時都會暫停，由你選擇供應商、模型和思考強度。",
         "title": "代理模型選擇"
@@ -4466,6 +4470,28 @@
       "reset_all": "全部重設",
       "reset_title": "重設快速鍵",
       "tip": "提示：在 Icebow 任意位置對卡片按鈕或工具列按鈕按右鍵，即可直接綁定或修改快速鍵。"
+    },
+    "teams": {
+      "approvals": {
+        "title": "核准",
+        "unasked_off_note": "目前在此電腦上代理啟動新工作階段前會先詢問你。在核准卡片中選擇「一律允許」後，即可在此規則下自動啟動工作階段。"
+      },
+      "limits": {
+        "host_only_note": "模型選擇與工作階段上限需在 %{host} 的螢幕上修改。",
+        "title": "限制"
+      },
+      "providers": {
+        "about_allowed": "允許代理啟動工作階段、呼叫協同諮詢與容錯移轉。",
+        "about_ask": "不參與自動路由與容錯移轉；代理啟動或諮詢前會先詢問你。",
+        "about_manual_only": "不參與自動路由與容錯移轉；直接拒絕代理的啟動與諮詢請求。",
+        "access_a11y": "%{name} 的團隊權限",
+        "allowed": "允許",
+        "ask": "詢問",
+        "empty": "尚未安裝已啟用的提供者。",
+        "footnote": "控制代理在新團隊工作階段、側邊協同諮詢、自動路由與額度容錯移轉中可以使用哪些提供者。你自己啟動的工作階段與 @ 提及不受限制。",
+        "manual_only": "僅手動",
+        "title": "提供者"
+      }
     },
     "title": "設定",
     "welcome": {

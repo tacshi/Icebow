@@ -288,6 +288,9 @@ pub(super) struct Sessions {
     quota_doubted: Mutex<HashSet<SessionId>>,
     /// Per-session `preview_act(eval)` approvals already granted through ACP `request_permission`.
     approved_preview_evals: Mutex<HashMap<SessionId, usize>>,
+    /// One-turn provider consult grants recorded when the person explicitly writes `@provider`
+    /// mid-sentence in Main (cleared on the next prompt or turn end so agents cannot reuse them).
+    user_consult_grants: Mutex<HashMap<SessionId, HashSet<String>>>,
     /// The results that sessions which asked for them already have.
     returns: Returns,
     /// Members of teams being given what they have not read. It is one delivery at a time for each:
@@ -351,6 +354,7 @@ impl Sessions {
             failover_tried: Mutex::new(HashMap::new()),
             quota_doubted: Mutex::new(HashSet::new()),
             approved_preview_evals: Mutex::new(HashMap::new()),
+            user_consult_grants: Mutex::new(HashMap::new()),
             returns: Returns::default(),
             board_deliveries: OneEach::default(),
             on_done_hook: std::sync::OnceLock::new(),
@@ -893,8 +897,11 @@ impl Sessions {
         for other in &pointed {
             asked = format!("{asked}\n\n{}", other.told());
         }
+        self.clear_user_consult_grants(&session);
         if !said.providers.is_empty() {
-            for provider_output in self.provider_context_for_main(&session, &said.providers).map_err(fail_back)? {
+            for provider_output in
+                self.provider_context_for_main(&session, &said.providers, said.from.is_none()).map_err(fail_back)?
+            {
                 asked = format!("{asked}\n\n{provider_output}");
             }
         }

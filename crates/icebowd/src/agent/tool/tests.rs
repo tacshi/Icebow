@@ -460,6 +460,7 @@ fn list_agents_tool_and_compact_agent_details_are_exposed() {
                 ..icebow_proto::AgentQuota::default()
             }),
             options: Vec::new(),
+            team_access: icebow_proto::AgentTeamAccess::Allowed,
         }],
         ..Described::default()
     };
@@ -961,6 +962,7 @@ fn resource_aware_routing_schemas_and_fleet_summaries_surface_load_and_capabilit
             ..icebow_proto::AgentQuota::default()
         }),
         options: Vec::new(),
+        team_access: icebow_proto::AgentTeamAccess::Allowed,
     };
     let busy_mac = Described {
         name: "MacBook".into(),

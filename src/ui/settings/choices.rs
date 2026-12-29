@@ -44,6 +44,17 @@ pub fn segmented<S: IntoReactive<SharedString> + 'static>(
     chosen: impl Fn() -> &'static str + Copy + 'static,
     on_choose: impl Fn(&'static str) + Copy + 'static,
 ) -> AnyElement {
+    segmented_named(move || crate::i18n::tr_or_literal(name), style, ways, chosen, on_choose)
+}
+
+pub fn segmented_named<S: IntoReactive<SharedString> + 'static>(
+    name: impl IntoReactive<SharedString>,
+    style: SegmentedStyle,
+    ways: Vec<(&'static str, Option<Icon>, S)>,
+    chosen: impl Fn() -> &'static str + Copy + 'static,
+    on_choose: impl Fn(&'static str) + Copy + 'static,
+) -> AnyElement {
+    let name = name.into_reactive();
     let ways: Vec<(&'static str, Option<Icon>, Reactive<SharedString>)> =
         ways.into_iter().map(|(key, glyph, says)| (key, glyph, says.into_reactive())).collect();
     let chosen: StaticChoiceFn = stored(Rc::new(chosen));
@@ -57,7 +68,7 @@ pub fn segmented<S: IntoReactive<SharedString> + 'static>(
 }
 
 fn segmented_icon_bar(
-    name: &'static str,
+    name: Reactive<SharedString>,
     ways: Vec<(&'static str, Option<Icon>, Reactive<SharedString>)>,
     chosen: StaticChoiceFn,
     on_choose: OnStaticChoiceFn,
@@ -95,7 +106,7 @@ fn segmented_icon_bar(
     };
     tabs()
         .orientation(Some(Axis::Horizontal))
-        .accessibility_label(move || Some(crate::i18n::tr_or_literal(name)))
+        .accessibility_label(move || Some(name.get()))
         .flex_row()
         .self_start()
         .flex_shrink_0()
@@ -108,7 +119,7 @@ fn segmented_icon_bar(
 }
 
 fn segmented_text_bar(
-    name: &'static str,
+    name: Reactive<SharedString>,
     ways: Vec<(&'static str, Option<Icon>, Reactive<SharedString>)>,
     chosen: StaticChoiceFn,
     on_choose: OnStaticChoiceFn,
@@ -180,7 +191,7 @@ fn segmented_text_bar(
     };
     tabs()
         .orientation(Some(Axis::Horizontal))
-        .accessibility_label(move || Some(crate::i18n::tr_or_literal(name)))
+        .accessibility_label(move || Some(name.get()))
         .flex_row()
         .max_w(relative(1.0))
         .when(tab_hit_slop.is_none(), |t| t.overflow_hidden())

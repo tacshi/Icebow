@@ -3286,6 +3286,9 @@
         "move_down": "下移",
         "move_up": "上移",
         "order_title": "故障转移顺序",
+        "restricted_note": "在“团队”中设为“询问”或“仅手动”的提供方不会参与自动故障转移。",
+        "skipped_ask": "已跳过 — 在团队中设为询问",
+        "skipped_manual_only": "已跳过 — 在团队中设为仅手动",
         "title": "额度故障转移"
       },
       "guardian": {
@@ -3817,7 +3820,8 @@
       "projects": "项目",
       "schedules": "定时任务",
       "sessions": "会话",
-      "shortcuts": "快捷键"
+      "shortcuts": "快捷键",
+      "teams": "团队"
     },
     "network": {
       "allow_previews": {
@@ -4048,7 +4052,7 @@
       "host_running": "Icebow 主机正在运行",
       "let_me_pick": "由我选择",
       "model_choice": {
-        "about_any": "智能体可使用任意已启用的提供商和模型，仅在额度不足时询问你。",
+        "about_any": "智能体可使用任意已允许的提供方和模型，仅在提供方需要审批或额度偏低时询问你。",
         "about_defaults": "当智能体请求非默认模型或思考强度时，暂停并请求批准。",
         "about_pick": "智能体每次启动会话时都会暂停，由你选择提供商、模型和思考强度。",
         "title": "智能体模型选择"
@@ -4466,6 +4470,28 @@
       "reset_all": "全部重置",
       "reset_title": "重置快捷键",
       "tip": "提示：在 Icebow 任意位置右键点击卡片按钮或工具栏按钮，可直接绑定或修改其快捷键。"
+    },
+    "teams": {
+      "approvals": {
+        "title": "审批",
+        "unasked_off_note": "当前在此电脑上智能体发起新会话前会先询问你。在审批卡片中选择“始终允许”后，即可在此规则下自动发起会话。"
+      },
+      "limits": {
+        "host_only_note": "模型选择和会话上限需在 %{host} 的屏幕上修改。",
+        "title": "限制"
+      },
+      "providers": {
+        "about_allowed": "允许智能体发起会话、调用协同咨询和故障转移。",
+        "about_ask": "不参与自动路由和故障转移；智能体发起或咨询前会先询问你。",
+        "about_manual_only": "不参与自动路由和故障转移；直接拒绝智能体的发起和咨询请求。",
+        "access_a11y": "%{name} 的团队权限",
+        "allowed": "允许",
+        "ask": "询问",
+        "empty": "尚未安装已启用的提供方。",
+        "footnote": "控制智能体在新团队会话、侧边协同咨询、自动路由和额度故障转移中可以使用哪些提供方。你自己发起的会话和 @ 提及不受限制。",
+        "manual_only": "仅手动",
+        "title": "提供方"
+      }
     },
     "title": "设置",
     "welcome": {

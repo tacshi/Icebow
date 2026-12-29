@@ -258,6 +258,14 @@ pub struct ConsultSidecar {
     /// host tells the person, when it is asked a command and so is not told.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_missed: Vec<MissedMirror>,
+    /// True when initiated autonomously by an agent (`consult` MCP tool or automated peer) rather
+    /// than directly by the person typing `@provider`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_agent: bool,
+    /// True when the person already approved this specific `Ask`-gated autonomous consult on the
+    /// asking computer before forwarding it to a paired peer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approved_by_person: bool,
 }
 
 /// A repository of the parent's a cross-host sidecar has no current copy of, and why.

@@ -84,7 +84,10 @@ pub(crate) use session::{
 };
 pub(crate) use settings::{
     HostStatus, Part,
-    choices::{Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segmented, share_slider, swatches, ways},
+    choices::{
+        Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segmented, segmented_named, share_slider, swatches,
+        ways,
+    },
     confirm_destructive,
     fields::{
         SecretDrawerCopy, TextDrawerCopy, draft_differs, kept_field, kept_words_with, quiet_kept_field,

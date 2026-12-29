@@ -3286,6 +3286,9 @@
         "move_down": "Descendre",
         "move_up": "Monter",
         "order_title": "Ordre de bascule",
+        "restricted_note": "Les fournisseurs réglés sur Demander ou Manuel uniquement dans Équipes sont exclus de la bascule automatique.",
+        "skipped_ask": "Ignoré — réglé sur Demander dans Équipes",
+        "skipped_manual_only": "Ignoré — réglé sur Manuel uniquement dans Équipes",
         "title": "Bascule de quota"
       },
       "guardian": {
@@ -3817,7 +3820,8 @@
       "projects": "Projets",
       "schedules": "Planification",
       "sessions": "Sessions",
-      "shortcuts": "Raccourcis"
+      "shortcuts": "Raccourcis",
+      "teams": "Équipes"
     },
     "network": {
       "allow_previews": {
@@ -4048,7 +4052,7 @@
       "host_running": "L’hôte Icebow est actif",
       "let_me_pick": "Je choisis",
       "model_choice": {
-        "about_any": "Les agents utilisent tout fournisseur et modèle activé. Votre accord n’est demandé que lorsque le quota est bas.",
+        "about_any": "Les agents utilisent tout fournisseur et modèle autorisé. Vous êtes sollicité lorsqu’un fournisseur demande approbation ou que le quota est bas.",
         "about_defaults": "Demande votre accord lorsqu’un agent sollicite un modèle ou un niveau d’effort non par défaut.",
         "about_pick": "Attend, chaque fois qu’un agent démarre une session, que vous choisissiez le fournisseur, le modèle et le niveau d’effort.",
         "title": "Choix du modèle par l’agent"
@@ -4466,6 +4470,28 @@
       "reset_all": "Tout réinitialiser",
       "reset_title": "Réinitialiser les raccourcis",
       "tip": "Astuce : faites un clic droit sur n’importe quel bouton de carte ou de barre d’outils dans Icebow pour modifier sa touche directement."
+    },
+    "teams": {
+      "approvals": {
+        "title": "Approbations",
+        "unasked_off_note": "Les agents demandent actuellement avant de démarrer des sessions sur cet ordinateur. Choisissez Toujours sur une carte d’approbation pour exécuter des sessions sans demander sous ce garde-fou."
+      },
+      "limits": {
+        "host_only_note": "Le choix de modèle et les limites de session se modifient sur l’écran de %{host}.",
+        "title": "Limites"
+      },
+      "providers": {
+        "about_allowed": "Les agents peuvent démarrer des sessions, consulter et basculer vers ce fournisseur.",
+        "about_ask": "Exclu du routage automatique et de la bascule. Demande avant de démarrer ou consulter.",
+        "about_manual_only": "Exclu du routage automatique et de la bascule. Refuse les démarrages et consultations par les agents.",
+        "access_a11y": "Accès d’équipe pour %{name}",
+        "allowed": "Autorisé",
+        "ask": "Demander",
+        "empty": "Aucun fournisseur activé n’est encore installé.",
+        "footnote": "Définit les fournisseurs que les agents peuvent utiliser pour les nouvelles sessions d’équipe, les consultations en volet latéral, le routage automatique et la bascule de quota. Vos propres sessions et mentions @ ne sont jamais restreintes.",
+        "manual_only": "Manuel uniquement",
+        "title": "Fournisseurs"
+      }
     },
     "title": "Réglages",
     "welcome": {

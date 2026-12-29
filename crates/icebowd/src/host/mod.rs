@@ -178,10 +178,19 @@ impl Host {
         )?;
         plugin_bridge.attach_sessions(&sessions);
         let weak_sessions = Arc::downgrade(&sessions);
+        let weak_setup_rex = Arc::downgrade(&setup);
         rex.attach_session_sender(Arc::new(move |said, origin| {
             let sessions =
                 weak_sessions.upgrade().ok_or_else(|| anyhow::anyhow!("Icebow host sessions are not ready."))?;
-            let sent = sessions.send_from_plugin(said, origin)?;
+            let mut said = said.clone();
+            if said.session.is_none()
+                && let Some(setup) = weak_setup_rex.upgrade()
+            {
+                let settings = setup.settings();
+                let load = setup.active_agent_load();
+                said.agent = crate::agent::routing::resolve_rex_start_agent(&settings, &load, said.agent.as_deref())?;
+            }
+            let sent = sessions.send_from_plugin(&said, origin)?;
             Ok(RexSessionDelivery { session: sent.session, turn: sent.turn, held: sent.held })
         }));
         let weak_sessions_consult = Arc::downgrade(&sessions);

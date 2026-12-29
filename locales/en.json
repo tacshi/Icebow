@@ -3286,6 +3286,9 @@
         "move_down": "Move down",
         "move_up": "Move up",
         "order_title": "Failover order",
+        "restricted_note": "Providers set to Ask or Manual only in Teams are excluded from automatic failover.",
+        "skipped_ask": "Skipped — set to Ask in Teams",
+        "skipped_manual_only": "Skipped — set to Manual only in Teams",
         "title": "Quota failover"
       },
       "guardian": {
@@ -3817,7 +3820,8 @@
       "projects": "Projects",
       "schedules": "Schedules",
       "sessions": "Sessions",
-      "shortcuts": "Shortcuts"
+      "shortcuts": "Shortcuts",
+      "teams": "Teams"
     },
     "network": {
       "allow_previews": {
@@ -4048,7 +4052,7 @@
       "host_running": "Icebow’s host is running",
       "let_me_pick": "Let me pick",
       "model_choice": {
-        "about_any": "Agents use any provider and model that is turned on. You are asked only when quota is low.",
+        "about_any": "Agents use any allowed provider and model. You are asked when a provider requires approval or quota is low.",
         "about_defaults": "Pause for approval when an agent requests a non-default model or effort.",
         "about_pick": "Pause each time an agent starts a session, so you can pick its provider, model and effort.",
         "title": "Agent model choice"
@@ -4466,6 +4470,28 @@
       "reset_all": "Reset all",
       "reset_title": "Reset shortcuts",
       "tip": "Tip: Right-click any card button or toolbar button anywhere in Icebow to bind or change its key directly."
+    },
+    "teams": {
+      "approvals": {
+        "title": "Approvals",
+        "unasked_off_note": "Agents currently ask before starting sessions on this computer. Choose Always on an approval card to run unattended sessions under this guardrail."
+      },
+      "limits": {
+        "host_only_note": "Model choice and session limits are changed on %{host}’s screen.",
+        "title": "Limits"
+      },
+      "providers": {
+        "about_allowed": "Agents can start sessions, consult, and fail over to it.",
+        "about_ask": "Excluded from auto routing and failover. Asks you before starting or consulting.",
+        "about_manual_only": "Excluded from auto routing and failover. Refuses agent start and consult calls.",
+        "access_a11y": "Team access for %{name}",
+        "allowed": "Allowed",
+        "ask": "Ask",
+        "empty": "No enabled providers are installed yet.",
+        "footnote": "Controls which providers agents can use for new team sessions, sidecar consults, automatic routing, and quota failover. Your own sessions and @ mentions are never restricted.",
+        "manual_only": "Manual only",
+        "title": "Providers"
+      }
     },
     "title": "Settings",
     "welcome": {

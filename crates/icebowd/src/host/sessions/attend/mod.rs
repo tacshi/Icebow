@@ -364,6 +364,7 @@ impl Sessions {
                     self.go_on_with_after(&name, session);
                 }
                 self.clear_failover_tried(session);
+                self.clear_user_consult_grants(session);
                 self.trust_quota(session);
                 let choice = self.setup.choice_for(session);
                 self.setup.refresh_agent_quota(&choice);
