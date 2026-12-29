@@ -1,5 +1,5 @@
 //! Project GitHub browser and in-app Pull Request / Issue detail view with built-in Action Intents
-//! (*Work on issue*, *Brainstorm*, *Review with agent*, *Carry on*, *Resolve conflicts*, *Approve*,
+//! (*Work on issue*, *Brainstorm*, *Agent review*, *Work on PR*, *Resolve conflicts*, *Approve*,
 //! `expectedHeadSha`-verified *Merge PR*, and, once merged, *Delete branch* and *Revert*).
 
 use std::rc::Rc;
