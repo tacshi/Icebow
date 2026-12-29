@@ -3,7 +3,7 @@
 
 use std::{
     rc::Rc,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use nsh_core::{platform::Os, prelude::*};
@@ -24,7 +24,7 @@ use crate::{
             ui::{remote_connected_banner, remote_hud_overlay, remote_mode_hint_strip, remote_mode_pill},
         },
     },
-    ui::{BAR, Size as ButtonSize, Variant, action_button, bindable, quick_bind_overlay},
+    ui::{BAR, Icon, Size as ButtonSize, Variant, action_button, bindable, icon_action_button, quick_bind_overlay},
 };
 
 fn enable_tv_remote(kb: Keybindings) -> (DesktopPlugins, TvRemotePlugin) {
@@ -1283,4 +1283,69 @@ fn tv_remote_pr_chip_shows_tv_badge_and_toggles_on_tap_tv() {
     assert_eq!(app.screen().count("text:/^TV$/").unwrap(), 0);
     app.press("id:exit-nav").unwrap();
     app.wait_for("text:/^TV$/").unwrap();
+}
+
+#[test]
+fn a_spelled_out_chord_goes_under_the_words_it_has_no_room_beside() {
+    static ROOM: AtomicUsize = AtomicUsize::new(0);
+    static WITH_ICON: AtomicBool = AtomicBool::new(false);
+    const SAYS: &str = "Yes, manually approve edits";
+    const CHORD: &str = "text:/^Alt\\+/";
+
+    #[component]
+    fn AskHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            provide_context(Keybindings::in_memory(KeybindingsConfig {
+                badge_mode: BadgeMode::Always,
+                ..KeybindingsConfig::default()
+            }));
+            let (look, size, slot) = (Variant::Default, ButtonSize::Sm, ActionId::CardSecondary);
+            let answer = if WITH_ICON.load(Ordering::SeqCst) {
+                icon_action_button(look, size, Icon::Check, SAYS, slot, || true)
+            } else {
+                action_button(look, size, SAYS, slot, || true)
+            };
+            view().w(px(ROOM.load(Ordering::SeqCst) as f32)).child(answer.test_id("answer"))
+        })
+    }
+
+    // The words' width and how far they are from the button's top, whether the chord is under them,
+    // and whether the button holds both, with as much room over them as under. The chord is
+    // measured by its text, in a keycap 18pt high. The window is wide: what counts is the room the
+    // button has.
+    let shown = |room: usize, with_icon: bool| {
+        ROOM.store(room, Ordering::SeqCst);
+        WITH_ICON.store(with_icon, Ordering::SeqCst);
+        let mut config = EngineConfig::new(Root::of::<AskHarness>());
+        config.environment.os = Os::Linux;
+        config.viewport = Size::new(Points(900.0), Points(400.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for(CHORD).unwrap();
+        let at = |what: &str| app.screen().layout(what).unwrap().unwrap().bounds;
+        let (answer, words, chord) = (at("id:answer"), at(&format!("text:{SAYS}")), at(CHORD));
+        let foot = |b: &nsh_core::Bounds<Points>| b.origin.y.0 + b.size.height.0;
+        let end = |b: &nsh_core::Bounds<Points>| b.origin.x.0 + b.size.width.0;
+        let holds = [&words, &chord].iter().all(|b| {
+            b.origin.x.0 >= answer.origin.x.0
+                && end(b) <= end(&answer)
+                && b.origin.y.0 >= answer.origin.y.0
+                && foot(b) <= foot(&answer)
+        });
+        let edge = (18.0 - chord.size.height.0) / 2.0;
+        let over = words.origin.y.0.min(chord.origin.y.0 - edge) - answer.origin.y.0;
+        let under = foot(&answer) - foot(&words).max(foot(&chord) + edge);
+        let from_top = words.origin.y.0 - answer.origin.y.0;
+        (words.size.width.0, from_top, chord.origin.y.0 >= foot(&words), holds && (over - under).abs() <= 1.0)
+    };
+    let (whole, _, under, holds) = shown(420, false);
+    assert!(!under && holds, "with room for both, the button keeps to one line");
+    let (narrow, first_line, under, holds) = shown(260, false);
+    assert!(under && holds, "short of it, the chord is under the words, inside the button");
+    assert!((narrow - whole).abs() < 0.5, "which are whole there: {narrow} of {whole}");
+    let (_, beside_icon, under, holds) = shown(260, true);
+    assert!(under && holds, "as it is under those with an icon");
+    assert!((beside_icon - first_line).abs() < 0.5, "and they stay beside it: {beside_icon}, not {first_line}");
+    let (cut, tight, under, holds) = shown(150, true);
+    assert!(under && holds && cut < whole, "with too little for the words alone, they are cut");
+    assert!((tight - first_line).abs() < 0.5, "still beside their icon: {tight}, not {first_line}");
 }

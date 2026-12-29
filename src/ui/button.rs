@@ -59,6 +59,14 @@ impl Size {
         }
     }
 
+    /// What is between its icon, its words and what goes beside them.
+    fn gap(self) -> f32 {
+        match self {
+            Size::Xs => 4.0,
+            Size::Sm | Size::Md => 6.0,
+        }
+    }
+
     pub(super) fn corner(self) -> Corner {
         match self {
             Size::Xs => Corner::Small,
@@ -378,6 +386,7 @@ pub(super) fn sized_button(size: Size) -> ButtonElement {
     let height = size.height();
     let element = nsh_base::button()
         .min_h(px(height))
+        .max_w(relative(1.0))
         .flex_row()
         .flex_shrink_0()
         .items_center()
@@ -394,10 +403,11 @@ pub(super) fn sized_button(size: Size) -> ButtonElement {
         let target = room::touch_target();
         element.min_w(px(target)).hit_slop(mobile_hit_slop(height, target))
     };
+    let element = element.gap(px(size.gap()));
     match size {
-        Size::Xs => element.px_2p5().gap_1(),
-        Size::Sm => element.px_3().gap_1p5(),
-        Size::Md => element.px_3p5().gap_1p5(),
+        Size::Xs => element.px_2p5(),
+        Size::Sm => element.px_3(),
+        Size::Md => element.px_3p5(),
     }
 }
 
@@ -579,6 +589,12 @@ pub fn bindable(action: ActionId, trigger: impl IntoElement + 'static) -> AnyEle
         .into_element()
 }
 
+/// `button` saying `says`, with `badge` beside it or, where the button has no room for both, under
+/// it: a chord spelled out ("Alt+Shift+Enter") would cut short what the button says it does.
+fn badged(button: ButtonElement, says: impl IntoElement, badge: impl IntoElement) -> ButtonElement {
+    button.flex_wrap().content_center().py_1().child(says).child(badge)
+}
+
 /// A styled card/action button that shows an inline keycap/controller badge when `active` holds
 /// and supports right-click "Bind key…".
 pub fn action_button(
@@ -588,7 +604,8 @@ pub fn action_button(
     action: ActionId,
     active: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
-    button(variant, size, content).child(action_badge(action, variant == Variant::Primary, active))
+    let badge = action_badge(action, variant == Variant::Primary, active);
+    badged(dressed(variant, size), label_text(content, variant, size), badge)
 }
 
 /// A styled card/action button with a leading icon and inline keycap/controller badge when
@@ -601,7 +618,17 @@ pub fn icon_action_button(
     action: ActionId,
     active: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
-    icon_text_button(variant, size, glyph, content).child(action_badge(action, variant == Variant::Primary, active))
+    let badge = action_badge(action, variant == Variant::Primary, active);
+    // One thing to the button, so its words never go under their own icon.
+    let says = view()
+        .flex_row()
+        .items_center()
+        .gap(px(size.gap()))
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .child(icon(glyph, size.icon()))
+        .child(label_text(content, variant, size));
+    badged(dressed(variant, size), says, badge)
 }
 
 /// Formats a toolbar tooltip name with the live bound shortcut for `action` (when on desktop).

@@ -20,10 +20,10 @@ use crate::{
     keybindings::NavZone,
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        BarAction, BarButton, INSTANT, Icon, Ink, NavFocusable, SINK, STRONG, Size, TreeStep, TreeStepStatus, TreeTone,
-        Type, Variant, blur_tint, button, crisp_ring, fingers, focus_ring, icon, icon_text_button, ink,
-        is_own_worktree_branch, label, panes, small_icon_button, step_rail_list, tool_button, touch_hit_slop,
-        touch_target, tree_meta_text,
+        BarAction, BarButton, GIVES_WAY, INSTANT, Icon, Ink, NavFocusable, SINK, STRONG, Size, TreeStep,
+        TreeStepStatus, TreeTone, Type, Variant, blur_tint, button, crisp_ring, fingers, focus_ring, icon,
+        icon_text_button, ink, is_own_worktree_branch, label, panes, small_icon_button, step_rail_list, tool_button,
+        touch_hit_slop, touch_target, tree_meta_text,
     },
 };
 
@@ -532,6 +532,7 @@ fn tinted_chip(text_val: SharedString, live: bool) -> View {
     };
     view()
         .flex_shrink_0()
+        .max_w(relative(1.0))
         .px_1p5()
         .py(px(1.5))
         .rounded(crate::ui::paint::CORNER_SM)
@@ -776,9 +777,12 @@ fn render_unpaired_remote_member(
                         .items_center()
                         .gap_1p5()
                         .child(member_status_mark_for(member, team, false))
-                        .child(label(name, Type::Step).font_weight(STRONG))
+                        .child(label(name, Type::Step).font_weight(STRONG).flex_shrink(1.0).min_w(px(0.0)))
                         .child(
-                            label(format!("@{}", member.session.0), Type::Micro).text_color(crate::ui::paint::MUTED_FG),
+                            label(format!("@{}", member.session.0), Type::Micro)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
+                                .text_color(crate::ui::paint::MUTED_FG),
                         )
                         .children(chips),
                 )
@@ -822,7 +826,13 @@ fn team_title(desk: Desk) -> AnyElement {
         .gap_2()
         .pl_1p5()
         .child(label(title, Type::Meta).font_weight(STRONG).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
-        .child(label(summary, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG))
+        .child(
+            label(summary, Type::Micro)
+                .number_of_lines(1)
+                .flex_shrink(GIVES_WAY)
+                .min_w(px(0.0))
+                .text_color(crate::ui::paint::MUTED_FG),
+        )
         .into_element()
 }
 
@@ -923,11 +933,17 @@ impl Surface for TeamSurface {
                                 .test_id("team-member-back")
                                 .on_press(move || focused.set(None)),
                         )
-                        .child(label(member_title, Type::Meta).font_weight(STRONG).number_of_lines(1))
+                        .child(
+                            label(member_title, Type::Meta)
+                                .font_weight(STRONG)
+                                .number_of_lines(1)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0)),
+                        )
                         .child(
                             label(move || subtitle.get(), Type::Micro)
                                 .number_of_lines(1)
-                                .flex_shrink(1.0)
+                                .flex_shrink(GIVES_WAY)
                                 .min_w(px(0.0))
                                 .text_color(crate::ui::paint::MUTED_FG),
                         )

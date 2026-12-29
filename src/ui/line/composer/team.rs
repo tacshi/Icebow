@@ -611,14 +611,22 @@ pub fn team_toggle_chip(
                 .number_of_lines(1)
                 .style_when(enabled, |s| s.font_weight(STRONG)),
         )
-        .child(when(enabled, move || {
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(label("\u{00b7}", Type::Meta).text_color(|| theme().muted_foreground.opacity(0.65)))
-                .child(label(suffix, Type::Micro).tabular_nums().number_of_lines(1).text_color(crate::ui::paint::LIVE))
-        }));
+        // The strip above the field says who is on the team; in a narrow window, saying it here too
+        // would put the chip under the send button.
+        .child(when(
+            move || enabled() && !room::compact(),
+            move || {
+                view()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .child(label("\u{00b7}", Type::Meta).text_color(|| theme().muted_foreground.opacity(0.65)))
+                    .child(
+                        label(suffix, Type::Micro).tabular_nums().number_of_lines(1).text_color(crate::ui::paint::LIVE),
+                    )
+            },
+        ));
     if is_desktop() {
         chip = chip.child(hint_with_detail(
             || tr("app.sessions_team.team"),

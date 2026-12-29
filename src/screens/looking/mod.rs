@@ -946,10 +946,16 @@ fn tabletop_trackpad_surface(
             view()
                 .absolute()
                 .inset_0()
+                .px_3()
                 .items_center()
                 .justify_center()
                 .pointer_events(PointerEvents::None)
-                .child(label(move || remote_controls.hint(), Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
+                .child(
+                    label(move || remote_controls.hint(), Type::Micro)
+                        .text_center()
+                        .text_pretty()
+                        .text_color(crate::ui::paint::MUTED_FG),
+                ),
         )
 }
 

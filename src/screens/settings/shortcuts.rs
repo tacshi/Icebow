@@ -265,7 +265,9 @@ fn action_row(
                 .flex_wrap()
                 .items_center()
                 .gap_1p5()
-                .child(label(action.label(), Type::Body).font_weight(FontWeight::MEDIUM))
+                .child(
+                    label(action.label(), Type::Body).font_weight(FontWeight::MEDIUM).flex_shrink(1.0).min_w(px(0.0)),
+                )
                 .child(when(
                     move || kb.is_customized(action),
                     || {

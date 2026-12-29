@@ -159,8 +159,19 @@ pub(super) fn plugin_details(
                                     .min_w_0()
                                     .flex_1()
                                     .child(view().size(px(6.0)).rounded_full().bg(entry_dot).flex_shrink_0())
-                                    .child(label(host_name, Type::Meta).font_weight(STRONG))
-                                    .child(label(status_line, Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
+                                    .child(
+                                        label(host_name, Type::Meta)
+                                            .font_weight(STRONG)
+                                            .number_of_lines(1)
+                                            .flex_shrink(1.0)
+                                            .min_w(px(0.0)),
+                                    )
+                                    .child(
+                                        label(status_line, Type::Micro)
+                                            .flex_shrink(1.0)
+                                            .min_w(px(0.0))
+                                            .text_color(crate::ui::paint::MUTED_FG),
+                                    ),
                             )
                             .child(
                                 view()

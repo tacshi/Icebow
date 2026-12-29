@@ -100,13 +100,14 @@
       position: relative;
       display: inline-flex;
       align-items: center;
-      flex-shrink: 0;
+      min-width: 0;
       max-width: 100%;
     }
     .select-wrap select {
       padding-right: 26px;
       cursor: pointer;
       max-width: 100%;
+      text-overflow: ellipsis;
     }
     .select-wrap.compact select {
       height: 26px;
@@ -176,6 +177,20 @@
       padding: 0 7px;
       font-size: 11.5px;
       font-weight: 500;
+    }
+    /* Named whole, like the rest of an open issue. Its words, inside 7px of room and a 1px border,
+       start where the issue's do. */
+    button.parent {
+      display: block;
+      max-width: calc(100% + 8px);
+      height: auto;
+      min-height: 26px;
+      margin-left: -8px;
+      padding-block: 4px;
+      line-height: 1.35;
+      text-align: left;
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
     button.subtle:hover:not(:disabled) {
       background: var(--icebow-muted);
@@ -249,8 +264,8 @@
       display: flex;
       align-items: center;
       gap: 5px;
-      flex-wrap: wrap;
-      flex-shrink: 0;
+      min-width: 0;
+      max-width: 100%;
     }
     .issue-title-btn {
       background: transparent;
@@ -285,6 +300,20 @@
       border: 1px solid var(--icebow-border);
       white-space: nowrap;
       flex-shrink: 0;
+      max-width: 100%;
+    }
+    .badge > .words {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    /* An open issue says its names whole. */
+    #detailMeta .badge {
+      white-space: normal;
+      border-radius: 11px;
+    }
+    #detailMeta .words {
+      overflow-wrap: anywhere;
     }
     .badge.mono {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -383,6 +412,20 @@
       border: 1px solid var(--icebow-border);
       cursor: pointer;
     }
+    .sub-issue > .row {
+      flex: 1 1 0;
+    }
+    .sub-issue .title {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .sub-issue > .meta {
+      flex-shrink: 0;
+      max-width: 40%;
+      text-align: right;
+      overflow-wrap: break-word;
+      word-break: normal;
+    }
     .sub-issue:hover {
       border-color: var(--icebow-accent);
     }
@@ -399,7 +442,7 @@
     <div class="card">
       <div class="row row-between row-wrap">
         <span id="modeLabel" class="meta">Linear · Loading…</span>
-        <div class="row" style="gap: 6px;">
+        <div class="row" style="gap: 6px; max-width: 100%;">
           <div id="teamWrap" class="select-wrap compact" hidden>
             <select id="teamSelect" aria-label="Filter by team"></select>
             <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
@@ -580,6 +623,14 @@
       el.className = isError ? 'notice error' : 'notice';
     }
 
+    // A badge's name, which shortens inside it where the card is narrower.
+    function words(text) {
+      const span = document.createElement('span');
+      span.className = 'words';
+      span.textContent = text;
+      return span;
+    }
+
     function stateDotColor(issue) {
       if (issue.state_color && /^#[0-9a-f]{3,8}$/i.test(issue.state_color)) return issue.state_color;
       switch (String(issue.state_type || '').toLowerCase()) {
@@ -721,13 +772,13 @@
       if (issue.project) {
         const pBadge = document.createElement('span');
         pBadge.className = 'badge project';
-        pBadge.textContent = issue.project;
+        pBadge.appendChild(words(issue.project));
         detailMetaEl.appendChild(pBadge);
       }
       if (issue.assignee) {
         const aBadge = document.createElement('span');
         aBadge.className = 'badge project';
-        aBadge.textContent = issue.assignee;
+        aBadge.appendChild(words(issue.assignee));
         detailMetaEl.appendChild(aBadge);
       }
       if (Array.isArray(issue.labels)) {
@@ -740,7 +791,7 @@
             ld.style.background = l.color;
             lb.appendChild(ld);
           }
-          lb.appendChild(document.createTextNode(l.name));
+          lb.appendChild(words(l.name));
           detailMetaEl.appendChild(lb);
         }
       }
@@ -758,7 +809,7 @@
         detailParentEl.hidden = false;
         detailParentEl.innerHTML = '';
         const pBtn = document.createElement('button');
-        pBtn.className = 'subtle';
+        pBtn.className = 'subtle parent';
         pBtn.type = 'button';
         pBtn.textContent = `↑ Parent: ${issue.parent.id} · ${issue.parent.title}`;
         pBtn.onclick = () => openIssueDetail(issue.parent.id);
@@ -787,6 +838,7 @@
           cId.className = 'badge mono';
           cId.textContent = ch.id;
           const cTitle = document.createElement('span');
+          cTitle.className = 'title';
           cTitle.textContent = ch.title;
           left.append(cDot, cId, cTitle);
           const cState = document.createElement('span');
@@ -1013,7 +1065,7 @@
           if (issue.project) {
             const projBadge = document.createElement('span');
             projBadge.className = 'badge project';
-            projBadge.textContent = issue.project;
+            projBadge.appendChild(words(issue.project));
             left.appendChild(projBadge);
           }
 

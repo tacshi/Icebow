@@ -280,6 +280,7 @@ where
                     .flex_row()
                     .items_center()
                     .gap_1p5()
+                    .max_w(relative(1.0))
                     .px_3()
                     .py_1p5()
                     .rounded(crate::ui::paint::CORNER_MD)
@@ -295,6 +296,9 @@ where
                     .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(glyph, 13.0)))
                     .child(
                         label(move || text.clone(), Type::Meta)
+                            .number_of_lines(1)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
                             .font_weight(STRONG)
                             .text_color(crate::ui::paint::FOREGROUND),
                     )
@@ -402,6 +406,7 @@ where
                     .flex_row()
                     .items_center()
                     .gap_1p5()
+                    .max_w(relative(1.0))
                     .px_2p5()
                     .py_1()
                     .rounded(crate::ui::paint::CORNER_MD)
@@ -423,6 +428,9 @@ where
                     .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Folder, 13.0)))
                     .child(
                         label(move || chip_name.clone(), Type::Meta)
+                            .number_of_lines(1)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
                             .font_weight(STRONG)
                             .text_color(crate::ui::paint::FOREGROUND),
                     )

@@ -44,6 +44,11 @@ fn one_line(says: impl Fn() -> SharedString + Copy + 'static) -> Text {
 }
 
 const BRANCH_MOST: f32 = 168.0;
+/// The least a branch gives way to: its glyph and the first letters of its name, never the glyph
+/// alone.
+const BRANCH_LEAST: f32 = 40.0;
+/// [`BRANCH_LEAST`] within a chip, with its padding and chevron.
+pub(in crate::ui) const BRANCH_CHIP_LEAST: f32 = 76.0;
 
 fn place_named(
     computer: impl Fn() -> Option<SharedString> + Copy + 'static,
@@ -69,8 +74,8 @@ fn branch_inline(branch: impl Fn() -> Option<SharedString> + Copy + 'static) -> 
         move || {
             view()
                 .flex_row()
-                .flex_shrink(2.0)
-                .min_w(px(0.0))
+                .flex_shrink(room::GIVES_WAY)
+                .min_w(px(BRANCH_LEAST))
                 .items_center()
                 .gap_1()
                 .child(icon(Icon::Branch, 12.0).flex_shrink_0())
@@ -710,8 +715,8 @@ pub fn place_subtitle(
         move || {
             view()
                 .flex_row()
-                .flex_shrink(2.0)
-                .min_w(px(0.0))
+                .flex_shrink(room::GIVES_WAY)
+                .min_w(px(BRANCH_LEAST))
                 .items_center()
                 .gap_0p5()
                 .child(icon(Icon::Branch, 10.0).flex_shrink_0())
@@ -822,8 +827,8 @@ pub fn branch_mark(branch: impl Fn() -> Option<SharedString> + Copy + 'static) -
                 .test_id("session-branch-mark")
                 .h(px(height))
                 .flex_row()
-                .flex_shrink(2.0)
-                .min_w(px(0.0))
+                .flex_shrink(room::GIVES_WAY)
+                .min_w(px(BRANCH_LEAST))
                 .items_center()
                 .gap_1()
                 .text_color(crate::ui::paint::MUTED_FG)
@@ -1035,5 +1040,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_long_branch_gives_way_to_the_projects_name_and_never_to_its_glyph_alone() -> Result<(), String> {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn Subtitle() -> impl IntoElement {
+            view().w(px(84.0)).flex_row().child(place_subtitle(
+                || vec!["tide-tables".into()],
+                || Some("feature/every-harbour-on-the-coast".into()),
+            ))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<Subtitle>());
+        config.environment.os = Os::Ios;
+        config.viewport = nsh_core::Size::new(Points(390.0), Points(200.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:session-bar-subtitle")?;
+        let of = |app: &Headless, what: &str| {
+            let laid = app.screen().layout(what)?.ok_or_else(|| format!("{what} is not laid out"))?;
+            Ok::<_, String>(laid.bounds)
+        };
+        let all = of(&app, "id:session-bar-subtitle")?;
+        let branch = of(&app, "text:/^feature/")?;
+        assert!(all.size.width.0 <= 84.0, "it fits its room: {all:?}");
+        assert!(branch.size.width.0 >= 20.0, "some of the branch's name shows: {branch:?}");
+        assert!(branch.origin.x.0 + branch.size.width.0 <= all.origin.x.0 + all.size.width.0 + 0.5, "{branch:?}");
+        Ok(())
     }
 }

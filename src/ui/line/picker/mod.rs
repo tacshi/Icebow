@@ -257,12 +257,14 @@ fn switcher(
 
 fn device_badge(name: SharedString) -> View {
     view()
+        .flex_row()
         .flex_shrink_0()
+        .max_w(relative(0.4))
         .px_1p5()
         .py_0p5()
         .rounded(crate::ui::paint::CORNER_SM)
         .bg(crate::ui::paint::MUTED)
-        .child(muted(name, Type::Micro).number_of_lines(1))
+        .child(muted(name, Type::Micro).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
 }
 
 fn computer_row(computer: ReadSignal<Computer>, on_pick: impl Fn(&SharedString) + Copy + 'static) -> ButtonElement {

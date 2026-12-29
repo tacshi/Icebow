@@ -11,7 +11,7 @@ use crate::{
     i18n::{Tr, tr, tr_args},
     ui::{
         Icon, SegmentedStyle, Type, glyph_tile, group_footnote, group_of, group_of_with_footnote, grouped, label, note,
-        rule, segmented, segmented_named, setting, spaced,
+        off_card, rule, segmented, segmented_named, setting, spaced,
     },
 };
 
@@ -230,7 +230,8 @@ fn host_sections(desk: Desk) -> impl IntoElement {
         }
         None => {
             let host_name = move || called(desk.current());
-            note(move || tr_args("settings.teams.limits.host_only_note", &[("host", &host_name())])).into_element()
+            off_card(note(move || tr_args("settings.teams.limits.host_only_note", &[("host", &host_name())])))
+                .into_element()
         }
     }
 }

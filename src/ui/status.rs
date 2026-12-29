@@ -622,6 +622,8 @@ fn tile(name: Option<&SharedString>, side: f32) -> View {
                 .text_center()
                 .text_size(px(side * 0.5))
                 .line_height(px(side))
+                // Drawn to the tile, which keeps its size: larger text would lose a letter.
+                .allow_font_scaling(false)
                 .font_weight(FontWeight::BOLD)
                 .text_color(ink);
             let pictured = move || logo.with(Option::is_some);

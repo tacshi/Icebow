@@ -552,6 +552,8 @@ pub(super) fn render_team_roster(
                 .child(
                     label(move || summary_text.get(), Type::Micro)
                         .number_of_lines(1)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
                         .text_color(move || summary_tone.get().summary_color()),
                 ),
         )

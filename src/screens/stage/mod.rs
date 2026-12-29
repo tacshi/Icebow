@@ -27,7 +27,8 @@ use crate::{
     ui::{
         BASE, FoldPosture, INSTANT, Icon, Ink, LineField, MARGIN, NavFocusable, STRONG, SwipeRule, Type, across,
         arriving, compact, docks_beside, fold_posture, icon_of, ink, label, panes, room_above, room_below,
-        sized_icon_button, small, stage_moves, swipe_committed, swipe_exit, swipe_spring, touch_target, wide_stage,
+        sized_icon_button, small, stage_moves, swipe_committed, swipe_exit, swipe_spring, tab_strip, touch_target,
+        wide_stage,
     },
 };
 
@@ -777,6 +778,7 @@ fn switcher_bar(
     let desktop = is_desktop();
     let pill_h = if desktop { HEAD - 8.0 } else { 36.0 };
     let pill_max_w = 180.0;
+    let strip = tab_strip();
     let tab_icon_size = if desktop { 12.0 } else { 15.0 };
     let tab_text_type = if desktop { Type::Meta } else { Type::Step };
     let close_size = if desktop { 20.0 } else { 32.0 };
@@ -916,25 +918,8 @@ fn switcher_bar(
                 untracked(&standard_tab)
             });
 
-            let pill_ref = element_ref();
-            let pill_laid_out = signal(false);
-            effect(move || {
-                if pill_laid_out.get() && selected.get() {
-                    pill_ref.reveal(
-                        RevealOptions::default().horizontal(ScrollAlignment::Nearest).animated(!reduce_motion()),
-                    );
-                }
-            });
-
-            view()
-                .element_ref(&pill_ref)
-                .on_layout(move |_: &Bounds<Points>| {
-                    if !pill_laid_out.get_untracked() {
-                        pill_laid_out.set(true);
-                    }
-                })
-                .flex_row()
-                .flex_shrink_0()
+            strip
+                .tab(move || selected.get())
                 .items_center()
                 .h(px(pill_h))
                 .rounded(crate::ui::paint::CORNER_SM)
@@ -1067,6 +1052,7 @@ fn switcher_bar(
             // horizontal bounce so a short 2-3 tab strip never steals slightly sloppy touch taps.
             scroll()
                 .horizontal()
+                .on_layout(strip.on_layout())
                 .bounces(false)
                 .scrollbar(false)
                 .fading_edge_length(|| nsh_core::FadingEdge::both(px(12.0)))

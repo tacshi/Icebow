@@ -46,11 +46,11 @@ use crate::{
     stage::SurfaceId,
     ui::{
         BarRoom, BarTitle, COLUMN, HostGlowInput, Icon, Ink, LineField, NavFocusable, OpenLink, PaneSwipes, QuoteCover,
-        STRONG, Top, Type, across, action_tooltip, away_mark, bar, bar_room, bar_row, bindable, border_glow, for_form,
+        STRONG, Top, Type, across, action_tooltip, activity_row, away_mark, bar, bar_room, bar_row, bindable, for_form,
         frame, frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, panes, pressable,
-        provide_keyboard_accessory, quick_bind_overlay, resolve_glow, side_list, side_list_with_pull, side_search_with,
-        sidebar_icon_button, small_icon_button, stack, stacked_over_picture, steps_aside, toast, toast_over,
-        way_button,
+        provide_keyboard_accessory, provide_window_status, quick_bind_overlay, resolve_glow, side_list,
+        side_list_with_pull, side_search_with, sidebar_icon_button, small_icon_button, stack, stacked_over_picture,
+        steps_aside, toast, toast_over, way_button,
     },
 };
 
@@ -1213,7 +1213,29 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         });
     }
     let stage_full = move || right_stage.is_full() && !desk.glancing();
-    let framed = if panes() && !is_desktop() {
+    provide_window_status(move || {
+        activity_row(
+            move || {
+                let hosts: Vec<HostGlowInput> = desk
+                    .hosts()
+                    .into_iter()
+                    .map(|host| HostGlowInput {
+                        home: host.place().home().to_path_buf(),
+                        computer_name: host.computer_name(),
+                        elsewhere: host.elsewhere(),
+                        activity: host.activity(),
+                    })
+                    .collect();
+                resolve_glow(&hosts, desk.several())
+            },
+            move |home, id| {
+                ways.rex.close();
+                desk.stage().reveal_main_composer();
+                desk.open(&home, &id);
+            },
+        )
+    });
+    if panes() && !is_desktop() {
         let (groups, folds) = inbox(desk, ways.rex);
         let list = side_list_with_pull(
             quiet_head(desk, open),
@@ -1346,24 +1368,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             line,
             cover,
         )
-    };
-    let glow = border_glow(
-        move || {
-            let hosts: Vec<HostGlowInput> = desk
-                .hosts()
-                .into_iter()
-                .map(|host| HostGlowInput {
-                    home: host.place().home().to_path_buf(),
-                    computer_name: host.computer_name(),
-                    elsewhere: host.elsewhere(),
-                    activity: host.activity(),
-                })
-                .collect();
-            resolve_glow(&hosts, desk.several())
-        },
-        move |home, id| desk.open(&home, &id),
-    );
-    view().relative().flex_1().min_h(px(0.0)).child(framed).child(glow)
+    }
 }
 
 pub(crate) fn sessions(desk: Desk) -> impl IntoElement {

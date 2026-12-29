@@ -33,48 +33,63 @@ pub(crate) fn remote_connected_banner(plugin: TvRemotePlugin) -> impl IntoElemen
                     None => SharedString::from("TV remote connected"),
                 }
             };
-            view().absolute().left_0().right_0().bottom_4().items_center().pointer_events(PointerEvents::BoxNone).child(
-                view()
-                    .bind_motion(&arrives)
-                    .flex_row()
-                    .items_center()
-                    .gap_2p5()
-                    .pl_3()
-                    .pr_2()
-                    .py_1p5()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(crate::ui::paint::BORDER)
-                    .bg(crate::ui::paint::CARD)
-                    .shadow_lg()
-                    .test_id("remote-connected-banner")
-                    .child(
-                        view().flex_shrink_0().text_color(|| crate::ui::ink(Ink::Live)).child(icon(Icon::Remote, 14.0)),
-                    )
-                    .child(
-                        label(title, Type::Step)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(crate::ui::paint::FOREGROUND),
-                    )
-                    .child(
-                        button(Variant::Primary, Size::Xs, "Use TV Remote")
-                            .test_id("remote-prompt-accept")
-                            .on_press(move || plugin.accept_prompt())
-                            .nav_focus_scoped(NavZone::Session, 90, 20, false, move || {
-                                plugin.accept_prompt();
-                                true
-                            }),
-                    )
-                    .child(
-                        small_icon_button(Icon::Close, || SharedString::from("Dismiss"))
-                            .test_id("remote-prompt-dismiss")
-                            .on_press(move || plugin.dismiss_prompt())
-                            .nav_focus_scoped(NavZone::Session, 90, 21, false, move || {
-                                plugin.dismiss_prompt();
-                                true
-                            }),
-                    ),
-            )
+            view()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_4()
+                .px_3()
+                .items_center()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(
+                    view()
+                        .bind_motion(&arrives)
+                        .max_w(relative(1.0))
+                        .flex_row()
+                        .items_center()
+                        .gap_2p5()
+                        .pl_3()
+                        .pr_2()
+                        .py_1p5()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(crate::ui::paint::BORDER)
+                        .bg(crate::ui::paint::CARD)
+                        .shadow_lg()
+                        .test_id("remote-connected-banner")
+                        .child(
+                            view()
+                                .flex_shrink_0()
+                                .text_color(|| crate::ui::ink(Ink::Live))
+                                .child(icon(Icon::Remote, 14.0)),
+                        )
+                        .child(
+                            label(title, Type::Step)
+                                .font_weight(FontWeight::MEDIUM)
+                                .number_of_lines(1)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
+                                .text_color(crate::ui::paint::FOREGROUND),
+                        )
+                        .child(
+                            button(Variant::Primary, Size::Xs, "Use TV Remote")
+                                .test_id("remote-prompt-accept")
+                                .on_press(move || plugin.accept_prompt())
+                                .nav_focus_scoped(NavZone::Session, 90, 20, false, move || {
+                                    plugin.accept_prompt();
+                                    true
+                                }),
+                        )
+                        .child(
+                            small_icon_button(Icon::Close, || SharedString::from("Dismiss"))
+                                .test_id("remote-prompt-dismiss")
+                                .on_press(move || plugin.dismiss_prompt())
+                                .nav_focus_scoped(NavZone::Session, 90, 21, false, move || {
+                                    plugin.dismiss_prompt();
+                                    true
+                                }),
+                        ),
+                )
         },
     )
 }

@@ -17,7 +17,7 @@ use crate::{
     stage::SurfaceId,
     ui::{
         Emblem, Ink, NavFocusable, STRONG, Size, Type, Variant, button, emblem_of, group_of, ink, label, note,
-        pressable, rule, spaced, toggle,
+        off_card, pressable, rule, spaced, toggle,
     },
 };
 
@@ -57,7 +57,7 @@ pub(super) fn page(desk: Desk, open: Open, connect: Signal<Option<String>>) -> i
     };
     view()
         .child(offline_sync_note(desk))
-        .child(when(move || !any_supported(), move || note(status_note)))
+        .child(when(move || !any_supported(), move || off_card(note(status_note))))
         .child(when(any_supported, move || plugins_body(desk, open, connect)))
 }
 
@@ -213,8 +213,13 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                     .flex_wrap()
                     .items_baseline()
                     .gap_1p5()
-                    .child(label(title, Type::Step).font_weight(STRONG))
-                    .child(label(summary, Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
+                    .child(label(title, Type::Step).font_weight(STRONG).flex_shrink(1.0).min_w(px(0.0)))
+                    .child(
+                        label(summary, Type::Micro)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .text_color(crate::ui::paint::MUTED_FG),
+                    ),
             );
 
         let pid_stage = stored(id.clone());
@@ -507,8 +512,13 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                                     .flex_wrap()
                                     .items_baseline()
                                     .gap_2()
-                                    .child(label(title, Type::Step).font_weight(STRONG))
-                                    .child(label(tier_label, Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
+                                    .child(label(title, Type::Step).font_weight(STRONG).flex_shrink(1.0).min_w(px(0.0)))
+                                    .child(
+                                        label(tier_label, Type::Micro)
+                                            .flex_shrink(1.0)
+                                            .min_w(px(0.0))
+                                            .text_color(crate::ui::paint::MUTED_FG),
+                                    ),
                             )
                             .child(when(has_desc, move || note(desc)))
                             .child(badges),

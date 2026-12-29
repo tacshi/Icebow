@@ -444,7 +444,13 @@ impl FolderTab {
             .border_t_1()
             .border_color(|| theme().border.opacity(0.6))
             .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Computer, 12.0)))
-            .child(label(place, Type::Micro).number_of_lines(1).min_w(px(0.0)).text_color(crate::ui::paint::MUTED_FG));
+            .child(
+                label(place, Type::Micro)
+                    .number_of_lines(1)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .text_color(crate::ui::paint::MUTED_FG),
+            );
         view()
             .flex_1()
             .min_h(px(0.0))

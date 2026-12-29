@@ -12,7 +12,7 @@ use super::{
 use crate::ui::{
     button::{focus_ring, hint_on},
     icons::{Icon, icon, icon_of},
-    motion,
+    motion, room,
     status::{crisp_ring, session_badge_on},
     text::{STRONG, Type, label},
     tokens::{self, Ink},
@@ -77,6 +77,15 @@ fn copy_id_button(key: &str, face: Memo<Face>, height: f32) -> impl IntoElement 
     })
 }
 
+/// The least a project's name gives way to: a short name whole, or the first letters of a long one.
+const PROJECT_LEAST: f32 = 28.0;
+/// The least a branch gives way to after its computer: its dot and glyph, and the first letters of
+/// its name.
+const BRANCH_LEAST: f32 = 48.0;
+/// The `flex_shrink` of the session a row's own came from: it gives way once the project is at its
+/// least, and before the time does. The marks between them never do.
+const ORIGIN_GIVES: f32 = 30.0;
+
 /// The top line of a session's row or tile: its mark, its project and id, and its trailing flags
 /// and time, which a row that settles fades together for its Settle button when pointed at.
 pub(in crate::ui::session) fn top_line(
@@ -94,8 +103,8 @@ pub(in crate::ui::session) fn top_line(
     let glyph = session_badge_on(folders, state, surface);
     let project = label(move || face.with(|face| project_line(&face.folders)), small)
         .number_of_lines(1_u32)
-        .flex_shrink(1.0)
-        .min_w(px(0.0));
+        .flex_shrink(room::GIVES_WAY)
+        .min_w(px(PROJECT_LEAST));
     let id = label(move || face.with(|face| face.id.clone()), small)
         .flex_shrink_0()
         .tabular_nums()
@@ -106,7 +115,8 @@ pub(in crate::ui::session) fn top_line(
         move || from_id().is_some(),
         move || {
             label(move || format!("\u{2190} {}", from_id().unwrap_or_default()), small)
-                .flex_shrink_0()
+                .flex_shrink(ORIGIN_GIVES)
+                .min_w(px(0.0))
                 .tabular_nums()
                 .number_of_lines(1_u32)
                 .text_color(crate::ui::paint::MUTED_FG)
@@ -179,8 +189,11 @@ pub(in crate::ui::session) fn top_line(
         move || {
             let promoted_label = promoted_label.clone();
             let promoted_tone = promoted_tone.clone();
-            label(move || time_text(&promoted_label), small).flex_shrink_0().number_of_lines(1_u32).style_with(
-                move |s| {
+            label(move || time_text(&promoted_label), small)
+                .number_of_lines(1_u32)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .style_with(move |s| {
                     if let Some((_, tone)) = promoted_tone.as_ref().and_then(|f| f()) {
                         return match tone {
                             SessionFoldTone::Attention => {
@@ -198,20 +211,9 @@ pub(in crate::ui::session) fn top_line(
                         SessionState::Waiting => s.font_weight(STRONG).text_color(crate::ui::paint::ATTENTION_TEXT),
                         SessionState::Done | SessionState::Stopped => s.text_color(crate::ui::paint::MUTED_FG),
                     }
-                },
-            )
+                })
         },
     );
-    let named = view()
-        .flex_row()
-        .flex_1()
-        .min_w(px(0.0))
-        .items_center()
-        .gap_1p5()
-        .child(project)
-        .child(id)
-        .child(origin)
-        .child(copy_btn);
     let pinned = move || !hide_pin && face.with(|face| face.pinned);
     let pinned_icon = when(pinned, || {
         view().flex_shrink_0().text_color(|| theme().muted_foreground.opacity(0.75)).child(icon(Icon::Pin, 11.0))
@@ -222,8 +224,11 @@ pub(in crate::ui::session) fn top_line(
     });
     let trail = view()
         .flex_row()
-        .flex_shrink_0()
+        .flex_grow(1.0)
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
         .items_center()
+        .justify_end()
         .gap_1p5()
         .style_with(move |s| if settles() { s.group_hover(|s| s.opacity(0.0)) } else { s })
         .child(pinned_icon)
@@ -235,10 +240,13 @@ pub(in crate::ui::session) fn top_line(
         .flex_row()
         .h(px(height))
         .items_center()
-        .gap_2()
+        .gap_1p5()
         .text_color(crate::ui::paint::MUTED_FG)
-        .child(glyph)
-        .child(named)
+        .child(view().flex_shrink_0().mr_0p5().child(glyph))
+        .child(project)
+        .child(id)
+        .child(origin)
+        .child(copy_btn)
         .child(trail)
 }
 
@@ -369,8 +377,8 @@ pub(in crate::ui::session) fn row_meta(key: &str, face: Memo<Face>, size: Type, 
             let sep = when(has_computer, move || label("\u{00b7}", size).flex_shrink_0());
             view()
                 .flex_row()
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
+                .flex_shrink(room::GIVES_WAY)
+                .min_w(px(BRANCH_LEAST))
                 .items_center()
                 .gap_1()
                 .child(sep)
@@ -425,8 +433,8 @@ pub(in crate::ui::session) fn place(
         move || {
             view()
                 .flex_row()
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
+                .flex_shrink(room::GIVES_WAY)
+                .min_w(px(BRANCH_LEAST))
                 .items_center()
                 .gap_1()
                 .child(label("\u{00b7}", size).flex_shrink_0())

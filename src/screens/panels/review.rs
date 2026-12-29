@@ -17,8 +17,8 @@ use crate::{
     keybindings::{ActionId, CardPriority, NavZone, current_keybindings},
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_button, bindable, compact, icon_of, ink, label,
-        plan_name, quotes_going, reading, small_icon_button_of, stage_scroll,
+        GIVES_WAY, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_button, bindable, compact, icon_of,
+        ink, label, plan_name, quotes_going, reading, small_icon_button_of, stage_scroll,
     },
 };
 
@@ -197,7 +197,7 @@ impl Surface for PlanSurface {
                     move || {
                         label(subtitle, Type::Micro)
                             .number_of_lines(1_u32)
-                            .flex_shrink(2.0)
+                            .flex_shrink(GIVES_WAY)
                             .min_w(px(0.0))
                             .text_color(crate::ui::paint::MUTED_FG)
                     },

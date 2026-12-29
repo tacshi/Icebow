@@ -273,7 +273,13 @@ pub(super) fn executor_error_card(
         .items_center()
         .gap_1p5()
         .child(view().flex_shrink_0().text_color(move || tone().icon_fg()).child(icon_of(icon_kind, 14.0)))
-        .child(label(title, Type::Step).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND))
+        .child(
+            label(title, Type::Step)
+                .font_weight(STRONG)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .text_color(crate::ui::paint::FOREGROUND),
+        )
         .child(status_badge(badge, tone));
 
     let card = view()
@@ -357,7 +363,13 @@ pub fn stopped_strip<A>(
             .items_center()
             .gap_1p5()
             .child(view().flex_shrink_0().text_color(move || tone().icon_fg()).child(icon_of(icon_kind, 14.0)))
-            .child(label(title, Type::Step).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND))
+            .child(
+                label(title, Type::Step)
+                    .font_weight(STRONG)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .text_color(crate::ui::paint::FOREGROUND),
+            )
             .child(status_badge(badge, tone))
     });
 
@@ -427,7 +439,13 @@ pub fn stall_warning_strip<A>(
         .items_center()
         .gap_1p5()
         .child(view().flex_shrink_0().text_color(move || tone().icon_fg()).child(icon_of(|| Icon::Conflict, 14.0)))
-        .child(label(move || title.get(), Type::Step).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND))
+        .child(
+            label(move || title.get(), Type::Step)
+                .font_weight(STRONG)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .text_color(crate::ui::paint::FOREGROUND),
+        )
         .child(status_badge(badge_opt, tone));
 
     let copy_col = view()

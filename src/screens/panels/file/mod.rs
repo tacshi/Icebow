@@ -23,7 +23,7 @@ use crate::{
     prefs::{Prefs, RemoteEditor},
     stage::{Presentation, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, file_size, icon_of, icon_text_button, ink,
+        GIVES_WAY, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, file_size, icon_of, icon_text_button, ink,
         is_shell_language, label, mono, note, on_a_computer, reading_document, reply_card, small_icon_button,
         small_icon_button_of, stage_scroll, waiting,
     },
@@ -844,7 +844,7 @@ impl Surface for FileSurface {
                     move || {
                         label(subtitle, Type::Micro)
                             .number_of_lines(1_u32)
-                            .flex_shrink(2.0)
+                            .flex_shrink(GIVES_WAY)
                             .min_w(px(0.0))
                             .tabular_nums()
                             .text_color(crate::ui::paint::MUTED_FG)

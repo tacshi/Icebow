@@ -1954,4 +1954,41 @@ fn a_remote_scrolls_a_stage_page_that_was_never_scrolled_before() -> Result<(), 
     Ok(())
 }
 
+#[test]
+fn a_long_title_ends_before_the_bars_buttons() -> Result<(), String> {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn Bar() -> impl IntoElement {
+        let title = || BarTitle {
+            project: Some("tide-tables".into()),
+            ..BarTitle::plain("Work out why the times for every harbour on the coast are an hour late since Sunday")
+        };
+        let tool = |id: &'static str| view().size(px(28.0)).test_id(id);
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view().h(px(BAR)).flex_row().child(bar_row(
+                None::<View>,
+                title,
+                || false,
+                None::<View>,
+                view().flex_row().gap_1().child(tool("first-tool")).child(tool("last-tool")),
+            ))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<Bar>());
+    config.environment.os = Os::MacOs;
+    config.viewport = nsh_core::Size::new(Points(600.0), Points(300.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:bar-title")?;
+    let words = app.screen().layout("text:/an hour late/")?.ok_or("no title")?.bounds;
+    let first = app.screen().layout("id:first-tool")?.ok_or("no first tool")?.bounds;
+    let last = app.screen().layout("id:last-tool")?.ok_or("no last tool")?.bounds;
+    assert!(words.origin.x.0 + words.size.width.0 <= first.origin.x.0, "{words:?} runs under {first:?}");
+    assert!(last.origin.x.0 + last.size.width.0 <= 600.0, "the tools stay in the window: {last:?}");
+    Ok(())
+}
+
 mod duo;

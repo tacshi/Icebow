@@ -649,11 +649,20 @@ fn render_card(
                             })
                             .child(icon_of(move || if is_system() { Icon::Conflict } else { Icon::Comment }, 13.0)),
                     )
-                    .child(label(title_text, Type::Meta).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND))
+                    .child(
+                        label(title_text, Type::Meta)
+                            .font_weight(STRONG)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .text_color(crate::ui::paint::FOREGROUND),
+                    )
                     .child(when(
                         move || member_tag().is_some(),
                         move || {
                             label(move || member_tag().unwrap_or_default(), Type::Micro)
+                                .number_of_lines(1)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
                                 .text_color(crate::ui::paint::MUTED_FG)
                         },
                     ))
@@ -743,9 +752,20 @@ fn render_card(
                             .items_center()
                             .gap_1p5()
                             .child(
-                                label(author, Type::Micro).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND),
+                                label(author, Type::Micro)
+                                    .font_weight(STRONG)
+                                    .number_of_lines(1)
+                                    .flex_shrink(1.0)
+                                    .min_w(px(0.0))
+                                    .text_color(crate::ui::paint::FOREGROUND),
                             )
-                            .child(handle.map(|h| label(h, Type::Micro).text_color(crate::ui::paint::MUTED_FG)))
+                            .child(handle.map(|h| {
+                                label(h, Type::Micro)
+                                    .number_of_lines(1)
+                                    .flex_shrink(1.0)
+                                    .min_w(px(0.0))
+                                    .text_color(crate::ui::paint::MUTED_FG)
+                            }))
                             .child(view().flex_1().min_w(px(0.0)))
                             .child(
                                 seq.map(|s| {

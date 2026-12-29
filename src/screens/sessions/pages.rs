@@ -351,7 +351,7 @@ pub(super) fn column(
                         when(move || desk.searching().is_none(), move || offline_peers_banner(desk, settings_open));
                     let quota = when(
                         move || desk.searching().is_none() && desk.prefs().quota_strip(),
-                        move || view().pb_1().child(agents_quota(desk, false)),
+                        move || view().pt_2().pb_1().child(agents_quota(desk, false)),
                     );
                     let head = view().gap_1p5().child(tabs).child(search).child(peers).child(quota);
                     column_list(head, groups, folds).into_element()

@@ -14,7 +14,7 @@ use crate::{
     terminal::{Across, Start},
     ui::{
         Corner, Emblem, Heard, Icon, Ink, LineField, NavFocusable, STRONG, SegmentedStyle, Type, action_tooltip,
-        bindable, corner, forge_tile, held_mic, icon, ink, label, mono, overlay_presence, palette_closes,
+        bindable, compact, corner, forge_tile, held_mic, icon, ink, label, mono, overlay_presence, palette_closes,
         palette_opens, path_line, project_mark, segmented, small_icon_button,
     },
 };
@@ -1020,6 +1020,7 @@ fn render_row(
     active: impl Fn() -> bool + Copy + 'static,
     reserve_repo_shortcut: bool,
     mobile: bool,
+    narrow: bool,
     on_press: impl Fn() + 'static,
 ) -> AnyElement {
     let base = crate::ui::pressable()
@@ -1071,7 +1072,14 @@ fn render_row(
         } else {
             tr_args("app.screens_palette.new_session_in_name_computer", &[("name", &name), ("computer", &computer)])
         };
-        if mobile {
+        let trailing = if !shortcut.is_empty() && !mobile {
+            Some(shortcut_cap(shortcut))
+        } else if reserve_repo_shortcut {
+            Some(view().flex_shrink_0().min_w(px(26.0)))
+        } else {
+            None
+        };
+        if narrow {
             return base
                 .accessibility_label(spoken)
                 .child(mark)
@@ -1085,6 +1093,7 @@ fn render_row(
                             label(entry.subtitle, Type::Meta).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG),
                         ),
                 )
+                .child(trailing)
                 .into_element();
         }
         let repo_name = label(name, Type::Step)
@@ -1111,13 +1120,6 @@ fn render_row(
             .min_w(px(0.0))
             .max_w(px(120.0))
             .text_color(crate::ui::paint::MUTED_FG);
-        let trailing = if !shortcut.is_empty() {
-            Some(shortcut_cap(shortcut))
-        } else if reserve_repo_shortcut {
-            Some(view().flex_shrink_0().min_w(px(26.0)))
-        } else {
-            None
-        };
         return base
             .accessibility_label(spoken)
             .child(mark)
@@ -1613,38 +1615,40 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             }
         };
 
-        let scope_bar = view().flex_shrink_0().test_id("palette-mode").child(segmented(
-            "app.screens_palette.palette_scope",
-            SegmentedStyle::Compact,
-            vec![
-                ("all", None, crate::i18n::Tr("palette.scope.all")),
-                ("repos", None, crate::i18n::Tr("palette.scope.repos")),
-                ("commands", None, crate::i18n::Tr("palette.scope.commands")),
-            ],
-            move || mode().key(),
-            move |key| {
-                if let Some(next) = Mode::from_key(key) {
-                    switch_mode(next);
-                }
-            },
-        ));
-        let (inline_scope, stacked_scope) = if mobile {
-            (
-                None,
-                Some(
-                    view()
-                        .flex_shrink_0()
-                        .px_3()
-                        .py_2()
-                        .border_b(px(1.0))
-                        .border_color(crate::ui::paint::BORDER)
-                        .items_center()
-                        .child(scope_bar),
-                ),
-            )
-        } else {
-            (Some(scope_bar), None)
+        let scope_bar = move || {
+            view().flex_shrink_0().test_id("palette-mode").child(segmented(
+                "app.screens_palette.palette_scope",
+                SegmentedStyle::Compact,
+                vec![
+                    ("all", None, crate::i18n::Tr("palette.scope.all")),
+                    ("repos", None, crate::i18n::Tr("palette.scope.repos")),
+                    ("commands", None, crate::i18n::Tr("palette.scope.commands")),
+                ],
+                move || mode().key(),
+                move |key| {
+                    if let Some(next) = Mode::from_key(key) {
+                        switch_mode(next);
+                    }
+                },
+            ))
         };
+        // In a narrow window the scopes would leave the field no room to say what it searches, and a
+        // project's name would leave none for where it is.
+        let narrow = computed(move || mobile || compact());
+        let inline_scope = when(move || !narrow.get(), scope_bar);
+        let stacked_scope = when(
+            move || narrow.get(),
+            move || {
+                view()
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_2()
+                    .border_b(px(1.0))
+                    .border_color(crate::ui::paint::BORDER)
+                    .items_center()
+                    .child(scope_bar())
+            },
+        );
         let mobile_close = mobile.then(|| {
             small_icon_button(Icon::Close, || tr("app.screens_palette.close_command_palette"))
                 .test_id("palette-close")
@@ -1841,6 +1845,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         active,
                         !mobile && reserve_repo_shortcut,
                         mobile,
+                        narrow.get(),
                         move || execute(index),
                     ));
                 }
@@ -1881,6 +1886,8 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         },
                         Type::Micro,
                     )
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
                     .text_color(crate::ui::paint::MUTED_FG),
                 )
         });

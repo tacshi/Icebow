@@ -15,7 +15,7 @@ use crate::{
     i18n::{Tr, l, tr, tr_string},
     ui::{
         Ink, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, fingers, ink, label,
-        note, pick, plugin_install_bar, plugin_source_card, segmented,
+        note, off_card, pick, plugin_install_bar, plugin_source_card, segmented,
     },
 };
 
@@ -312,8 +312,8 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
             return view()
                 .mb_6()
                 .gap_2()
-                .child(label(Tr("settings.plugins.add.title"), Type::Step).font_weight(STRONG))
-                .child(note(Tr("settings.plugins.add.remote_note")))
+                .child(off_card(label(Tr("settings.plugins.add.title"), Type::Step).font_weight(STRONG)))
+                .child(off_card(note(Tr("settings.plugins.add.remote_note"))))
                 .into_element();
         };
 
@@ -581,16 +581,21 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
         view()
             .mb_6()
             .gap_2p5()
-            .child(
+            .child(off_card(
                 view()
                     .flex_row()
                     .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(label(Tr("settings.plugins.add.title"), Type::Step).font_weight(STRONG))
+                    .child(
+                        label(Tr("settings.plugins.add.title"), Type::Step)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .font_weight(STRONG),
+                    )
                     .child(switcher),
-            )
+            ))
             .child(mcp_box)
             .child(folder_box)
             .into_element()

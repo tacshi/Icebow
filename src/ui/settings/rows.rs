@@ -124,14 +124,19 @@ pub fn group_of_with_footnote<M, F>(
     group_of(name, rows).child(footnote)
 }
 
+/// What stands on the page itself rather than in a card, in line with the groups' headings.
+pub fn off_card<M>(content: impl IntoChild<M>) -> View {
+    let inset = if grouped() { view().px_4() } else { view().px_1() };
+    inset.child(content)
+}
+
 /// Quiet explanatory footnote aligned with a settings group's heading.
 pub fn group_footnote(says: impl IntoReactive<SharedString>) -> View {
     group_footnote_inner(says.into_reactive())
 }
 
 fn group_footnote_inner(says: Reactive<SharedString>) -> View {
-    let text = label(says, Type::Micro).text_pretty().text_color(crate::ui::paint::MUTED_FG);
-    if grouped() { view().px_4().child(text) } else { view().px_1().child(text) }
+    off_card(label(says, Type::Micro).text_pretty().text_color(crate::ui::paint::MUTED_FG))
 }
 
 fn setting_words(name: Reactive<SharedString>, about: Reactive<SharedString>) -> View {
@@ -340,6 +345,7 @@ pub(in crate::ui) fn pill(says: impl IntoReactive<SharedString>, quiet: bool) ->
 fn pill_inner(says: Reactive<SharedString>, quiet: bool) -> View {
     view()
         .flex_shrink_0()
+        .max_w(relative(1.0))
         .px_1p5()
         .py(px(1.0))
         .rounded_full()

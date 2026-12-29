@@ -18,7 +18,7 @@ use crate::{
     i18n::{Tr, tr, tr_args, tr_args_string},
     ui::{
         FolderBrowser, Icon, Kept, Listing, NavFocusable, Pick, Projects, Size, Type, Variant, button, file_size,
-        forge_tile, group_of, label, note, row_button, scope_pick, setting, spaced, toggle,
+        forge_tile, group_of, label, note, off_card, row_button, scope_pick, setting, spaced, toggle,
     },
 };
 
@@ -71,6 +71,8 @@ pub(super) fn per_computer(
     }))
 }
 
+/// Which computers hear of a change only when they are back, in line with the headings: nothing at
+/// all, not even its inset, while every computer is there.
 pub(super) fn offline_sync_note(desk: Desk) -> impl IntoElement {
     when(
         move || !desk.offline_computers().is_empty(),
@@ -97,7 +99,7 @@ pub(super) fn offline_sync_note(desk: Desk) -> impl IntoElement {
                 };
                 SharedString::from(joined)
             };
-            label(text, Type::Micro).text_color(crate::ui::paint::MUTED_FG)
+            off_card(label(text, Type::Micro).text_color(crate::ui::paint::MUTED_FG))
         },
     )
 }

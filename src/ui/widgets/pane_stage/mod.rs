@@ -16,7 +16,7 @@ use crate::{
         button::{NavFocusable, action_tooltip, sized_icon_button, small_icon_button},
         icons::{Icon, icon, icon_of},
         motion::INSTANT,
-        room::touch_target,
+        room::{self, touch_target},
         text::{STRONG, Type, label},
         tokens::{Ink, ink},
         widgets::terminal::pager_page_stride,
@@ -975,7 +975,7 @@ pub fn pane_drag_pill_shell(
                 label(secondary_path, title_type)
                     .text_color(crate::ui::paint::MUTED_FG)
                     .number_of_lines(1_u32)
-                    .flex_shrink(2.0)
+                    .flex_shrink(room::GIVES_WAY)
                     .min_w(px(0.0))
             },
         ))

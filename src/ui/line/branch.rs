@@ -10,7 +10,7 @@ use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
         button::NavFocusable,
-        chip::branch_chip,
+        chip::{BRANCH_CHIP_LEAST, branch_chip},
         icons::{Icon, icon},
         layout::system_menu,
         motion,
@@ -61,7 +61,10 @@ where
         if !is_desktop() {
             let items = move || way_items(&ways(), &others());
             let take = move |id: &str| on_take(&SharedString::from(id.to_owned()));
-            return system_menu(spoken, items, take, chip).flex_shrink(2.0).min_w(px(0.0)).into_element();
+            return system_menu(spoken, items, take, chip)
+                .flex_shrink(room::GIVES_WAY)
+                .min_w(px(BRANCH_CHIP_LEAST))
+                .into_element();
         }
         let listed = signal(false);
         let carrying = signal(false);
@@ -211,8 +214,8 @@ where
             .child(popup_body());
         motion::animate_popover(pop, Placement::Top, Align::Start)
             .flex_row()
-            .flex_shrink(2.0)
-            .min_w(px(0.0))
+            .flex_shrink(room::GIVES_WAY)
+            .min_w(px(BRANCH_CHIP_LEAST))
             .into_element()
     }
 }

@@ -24,7 +24,7 @@ use crate::{
     i18n::{Tr, l, tr, tr_args, tr_count},
     ui::{
         Devices, Icon, NavFocusable, Paired, Pick, PickStyle, Size, Type, Variant, agent_list, button, compact,
-        group_of, icon, label, note, pick, row_button, rule, setting, spaced, toggle,
+        group_of, icon, label, note, off_card, pick, row_button, rule, setting, spaced, toggle,
     },
 };
 
@@ -239,7 +239,7 @@ fn import_body(host: Host) -> impl IntoElement {
         );
     let action_row = setting(Tr("settings.sessions.import"), status, controls, true);
     view()
-        .child(view().mb_6().child(note(about)))
+        .child(view().mb_6().child(off_card(note(about))))
         .child(group_of(Tr("settings.sessions.import_automatic_group"), keep))
         .child(group_of(
             Tr("settings.sessions.import_earlier_group"),
