@@ -1116,20 +1116,24 @@
       "window": "窗口 "
     },
     "rex_prompt": {
+      "answer_it_on_its_screen": "查看它的屏幕来回应",
       "authentication_d": "身份验证 · %{d}",
-      "authentication_needed": "需要身份验证",
       "confirm_action": "确认操作",
+      "label_by_key": "%{label}（%{key}）",
+      "name_asks_for_its_password": "%{name} 正在请求密码",
+      "name_wants_touch_id_or_password": "%{name} 正在等待触控 ID 或密码",
       "needs_reply_d": "需要回复 · %{d}",
+      "no": "否",
       "option_n_label": "选项 %{n}：%{label}",
-      "send_n": "发送 n",
+      "password_needed": "需要密码",
       "send_n_and_press_enter": "发送 n 并按 Enter",
-      "send_no": "发送 no",
       "send_no_and_press_enter": "发送 no 并按 Enter",
-      "send_y": "发送 y",
       "send_y_and_press_enter": "发送 y 并按 Enter",
-      "send_yes": "发送 yes",
       "send_yes_and_press_enter": "发送 yes 并按 Enter",
-      "waiting_for_reply": "等待回复"
+      "type_it_in_the_terminal": "在终端中输入，输入时不会显示任何内容。",
+      "waiting_for_a_key": "等待按键",
+      "waiting_for_reply": "等待回复",
+      "yes": "是"
     },
     "rex_query": {
       "blocked_k": "受阻 · %{k}"
@@ -1240,7 +1244,6 @@
       "asking_for_a_picture_of_name": "正在获取 %{name} 的画面…",
       "click_drag_right_click_scroll_pinch_to_z": "可直接点击、拖动、右键、滚动、开合缩放或按快捷键",
       "computer_password": "电脑密码",
-      "forget_password": "忘记已存密码",
       "full_screen": "全屏",
       "its_password": "它的密码",
       "name_is_locked": "%{name} 已锁定",
@@ -2034,8 +2037,6 @@
       "write": "写入"
     },
     "view_chrome": {
-      "cancel_c": "取消 (^C)",
-      "cancel_with_control_c": "用 Control C 取消",
       "choices": "选项",
       "close_this_pane": "关闭此窗格",
       "close_this_tab": "关闭此标签页",
@@ -2045,17 +2046,18 @@
       "live": "实时",
       "panes": "窗格",
       "reply": "回复…",
-      "reply_to_pane": "回复窗格…",
-      "reply_to_pane_2": "回复窗格",
       "restore_split": "恢复分屏",
-      "send": "发送 ",
       "send_2": "发送",
-      "send_control_c": "发送 Control C",
       "send_escape": "发送 Escape",
       "session_tabs": "会话标签页",
       "split_down": "向下分屏",
       "split_right": "向右分屏",
+      "stop": "停止",
+      "stop_with_control_c": "用 Control C 停止",
+      "type_a_reply": "输入回复…",
       "type_in_terminal": "在终端中输入",
+      "view_screen": "查看屏幕",
+      "your_reply": "你的回复",
       "zoom_pane": "放大窗格"
     },
     "widgets_agents": {
@@ -2167,6 +2169,14 @@
       "stop_tunnel": "停止隧道",
       "stop_tunnel_on_port_port_to_host": "停止端口 %{port} 到 %{host} 的隧道",
       "tunnels": "隧道"
+    },
+    "face_id": {
+      "back": "返回",
+      "checking": "正在验证…",
+      "enter_password": "输入密码",
+      "give_name_its_password": "向 %{name} 提供密码",
+      "give_password": "允许",
+      "use_face_id": "使用 Face ID"
     }
   },
   "common": {

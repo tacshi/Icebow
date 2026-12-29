@@ -989,12 +989,9 @@ fn the_sidebar_lists_remote_screens_without_a_toolbar_button_or_current_label() 
                 .child(super::sessions(desk))
                 .child(pressable().test_id("to-pc").size(px(10.0)).on_press(open(pc, "w-ROCKYPC")))
                 .child(pressable().test_id("to-mac").size(px(10.0)).on_press(open(mac, "w-RockyMac")))
-                .child(
-                    pressable()
-                        .test_id("studio-asks")
-                        .size(px(10.0))
-                        .on_press(move || studio.hear_for_test(Update::Asking { asking: true, at_computer: true })),
-                )
+                .child(pressable().test_id("studio-asks").size(px(10.0)).on_press(move || {
+                    studio.hear_for_test(Update::Asking { asking: true, at_computer: true, password: None })
+                }))
         })
     }
 

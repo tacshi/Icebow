@@ -1,11 +1,10 @@
 //! Top-bar window/pane tabs, context strip, mobile pane menu, and blocked-attention banner.
 
-use crate::i18n::tr_string;
 use crate::i18n::{Tr, tr};
 use std::rc::Rc;
 
-use icebow_proto::{RexAddMode, RexLayoutNode, RexPaneSnapshot, RexSplitDirection, clean_rex_pwd};
-use nsh_base::{MenuButtonItem, input, tab as base_tab, tabs as base_tabs, theme};
+use icebow_proto::{PasswordAsk, RexAddMode, RexLayoutNode, RexPaneSnapshot, RexSplitDirection, clean_rex_pwd};
+use nsh_base::{MenuButtonItem, tab as base_tab, tabs as base_tabs, theme};
 use nsh_core::{geometry::Axis, prelude::*};
 
 use super::{add_pane_for_target, close_window_for_session};
@@ -13,18 +12,19 @@ use crate::{
     desk::Desk,
     host::{Host, RexSizeMismatch},
     keybindings::{ActionId, NavZone},
+    screens::looking::{PasswordAnswer, password_answer},
     screens::panels::rex::{
         DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexTarget, RexWindowView, continue_in_icebow, layout,
-        prompt::{BlockedMode, PromptAction},
+        prompt::{BlockedBannerState, BlockedMode, DialogAnswer, PromptAction, PromptOption},
         split::rex_fit_chip,
         tab_drag::{self, TabDragScene},
         titles::{pane_tab_titles, window_tab_titles},
     },
     ui::{
         INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_tooltip, button, compact, hint_on,
-        hint_with_detail, icon, icon_of, icon_text_button, ink, label,
+        hint_with_detail, icon, icon_of, icon_text_button, ink, label, line_arrives,
         pane_stage::tab_drag::{TabAction, TabDrag, TabPress, draggable_tab, new_tab_mark, tab_menu},
-        panes, path_line, small, small_icon_button, small_icon_button_of, system_menu,
+        panes, path_line, settings_input, small, small_icon_button, small_icon_button_of, system_menu,
     },
 };
 
@@ -905,278 +905,113 @@ pub(in crate::screens::panels::rex) struct AttentionCallbacks {
     pub on_select_choice: Rc<dyn Fn(&PromptAction)>,
     pub on_focus_terminal: Rc<dyn Fn()>,
     pub on_dismiss: Rc<dyn Fn()>,
+    pub dialog: DialogCallbacks,
 }
 
-/// Mode-driven attention banner shown under the context strip when OSC 7501 reports `blocked`.
+/// How to answer the dialog of [`BlockedMode::Dialog`].
+#[derive(Clone)]
+pub(in crate::screens::panels::rex) struct DialogCallbacks {
+    pub on_view_screen: Rc<dyn Fn()>,
+    pub password_for: Rc<dyn Fn(&PasswordAsk) -> PasswordAnswer>,
+    pub on_cancel: Rc<dyn Fn(&PasswordAsk)>,
+}
+
+/// A quiet button of the banner that does `act`, in the `order` the keyboard and controllers go.
+fn quiet_button(
+    words: impl IntoReactive<SharedString>,
+    spoken: Option<&'static str>,
+    test_id: &str,
+    order: u16,
+    act: impl Fn() + 'static,
+) -> impl IntoElement {
+    let act = Rc::new(act);
+    let act_nav = act.clone();
+    let quiet = button(Variant::Ghost, banner_button(), words).test_id(test_id).on_press(move || act());
+    let quiet = match spoken {
+        Some(spoken) => quiet.accessibility_label(move || Some(tr(spoken))),
+        None => quiet,
+    };
+    quiet.nav_focus_scoped(NavZone::Session, 3, order, false, move || {
+        act_nav();
+        true
+    })
+}
+
+fn banner_button() -> Size {
+    if is_desktop() { Size::Sm } else { Size::Md }
+}
+
+/// Mode-driven attention banner shown under the context strip when OSC 7501 reports `blocked`: what
+/// the program asks, in its own words, and beside it only what answers that. Where there is no room
+/// for two panes, as on a phone, the answers go under the question.
 ///
 /// Never synthesizes blind `Yes` (`y\r`) / `No` (`n\r`) buttons:
 /// - [`BlockedMode::Auth`] focuses the live PTY directly (keeps secrets out of plaintext inputs).
+/// - [`BlockedMode::Dialog`] answers the dialog on the computer's screen, which the terminal cannot.
 /// - [`BlockedMode::VerifiedChoices`] shows exact-key confirmation pills parsed from the active
 ///   bottom prompt, plus a toggle to compose a free-text reply.
+/// - [`BlockedMode::PressKey`] shows the keys the program names.
 /// - [`BlockedMode::OpenReply`] provides a native Reply composer (`Call::RexSend`) + `Esc` / `^C`.
 pub(in crate::screens::panels::rex) fn blocked_attention_banner(
-    caption: String,
-    mode: BlockedMode,
+    BlockedBannerState { caption, about, mode, .. }: BlockedBannerState,
     callbacks: AttentionCallbacks,
 ) -> View {
     let desktop = is_desktop();
-    let btn_size = if desktop { Size::Sm } else { Size::Md };
-    let input_height = if desktop { 32.0 } else { 40.0 };
-    let force_reply = signal(false);
-    let reply_draft = signal(String::new());
+    let secret = matches!(mode, BlockedMode::Auth | BlockedMode::Dialog(_));
+    // Its answer is the reply line, which leaves two small buttons to go beside the question.
+    let replies = matches!(mode, BlockedMode::OpenReply);
+    let composing = signal(replies);
 
-    let dismiss_cb = callbacks.on_dismiss.clone();
-    let header = view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
+    let words = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .gap_0p5()
         .child(
             label(caption, if desktop { Type::Step } else { Type::Body })
                 .test_id("rex-attention-prompt")
                 .font_weight(STRONG)
-                .number_of_lines(if desktop { 2_u32 } else { 3 })
-                .flex_1()
-                .min_w(px(0.0))
+                .number_of_lines(3)
                 .text_color(crate::ui::paint::ATTENTION_TEXT),
         )
-        .child({
-            let dismiss_remote = dismiss_cb.clone();
-            small_icon_button(Icon::Close, || tr("app.view_chrome.dismiss_attention_banner"))
-                .test_id("rex-attention-dismiss")
-                .on_press(move || dismiss_cb())
-                .nav_focus_scoped(NavZone::Session, 2, 900, false, move || {
-                    dismiss_remote();
-                    true
-                })
-        });
-
-    let mode_for_body = mode;
-    let body = dynamic(move || {
-        let show_composer = match &mode_for_body {
-            BlockedMode::Auth => false,
-            BlockedMode::OpenReply => true,
-            BlockedMode::VerifiedChoices { .. } => force_reply.get(),
-        };
-
-        if matches!(mode_for_body, BlockedMode::Auth) {
-            let focus_cb = callbacks.on_focus_terminal.clone();
-            let focus_remote = focus_cb.clone();
-            let cancel_cb = callbacks.on_write_raw.clone();
-            let cancel_remote = cancel_cb.clone();
-            return view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(
-                    button(Variant::Primary, btn_size, Tr("app.view_chrome.type_in_terminal"))
-                        .test_id("rex-auth-focus")
-                        .on_press(move || focus_cb())
-                        .nav_focus_ring_scoped_when(
-                            NavZone::Session,
-                            3,
-                            10,
-                            true,
-                            || true,
-                            move || {
-                                focus_remote();
-                                true
-                            },
-                        ),
-                )
-                .child(
-                    button(Variant::Danger, btn_size, Tr("app.view_chrome.cancel_c"))
-                        .test_id("rex-quick-ctrl-c")
-                        .accessibility_label(|| Some(tr("app.view_chrome.cancel_with_control_c")))
-                        .on_press(move || cancel_cb("\u{0003}"))
-                        .nav_focus_scoped(NavZone::Session, 3, 20, false, move || {
-                            cancel_remote("\u{0003}");
-                            true
-                        }),
-                );
-        }
-
-        if let BlockedMode::VerifiedChoices { ref options } = mode_for_body
-            && !show_composer
-        {
-            let mut row = view().flex_row().flex_wrap().items_center().gap_2();
-            for (idx, opt) in options.iter().enumerate() {
-                let select_cb = callbacks.on_select_choice.clone();
-                let select_remote = select_cb.clone();
-                let action = opt.action.clone();
-                let action_remote = action.clone();
-                let title = if opt.label.starts_with("Send ") {
-                    opt.label.clone()
-                } else {
-                    format!("{} \u{00b7} {}", opt.key_label, opt.label)
-                };
-                let spoken = SharedString::from(opt.spoken.clone());
-                let variant = if opt.is_primary { Variant::Primary } else { Variant::Default };
-                let order = (10 + idx * 10).min(u16::MAX as usize) as u16;
-                row = row.child(
-                    button(variant, btn_size, title)
-                        .test_id(&format!("rex-choice-{idx}"))
-                        .accessibility_label(move || Some(spoken.clone()))
-                        .on_press(move || select_cb(&action))
-                        .nav_focus_ring_scoped_when(
-                            NavZone::Session,
-                            3,
-                            order,
-                            opt.is_primary,
-                            || true,
-                            move || {
-                                select_remote(&action_remote);
-                                true
-                            },
-                        ),
-                );
-            }
-            let esc_cb = callbacks.on_write_raw.clone();
-            let esc_remote = esc_cb.clone();
-            let ctrl_c_cb = callbacks.on_write_raw.clone();
-            let ctrl_c_remote = ctrl_c_cb.clone();
-            return row
-                .child(
-                    button(Variant::Ghost, btn_size, Tr("app.view_chrome.reply"))
-                        .test_id("rex-reply-toggle")
-                        .on_press(move || force_reply.set(true))
-                        .nav_focus_scoped(NavZone::Session, 3, 200, false, move || {
-                            force_reply.set(true);
-                            true
-                        }),
-                )
-                .child(
-                    button(Variant::Ghost, btn_size, "Esc")
-                        .test_id("rex-quick-esc")
-                        .accessibility_label(|| Some(tr("app.view_chrome.send_escape")))
-                        .on_press(move || esc_cb("\x1b"))
-                        .nav_focus_scoped(NavZone::Session, 3, 210, false, move || {
-                            esc_remote("\x1b");
-                            true
-                        }),
-                )
-                .child(
-                    view().ml_1p5().child(
-                        button(Variant::Danger, btn_size, "Ctrl+C")
-                            .test_id("rex-quick-ctrl-c")
-                            .accessibility_label(|| Some(tr("app.view_chrome.send_control_c")))
-                            .on_press(move || ctrl_c_cb("\u{0003}"))
-                            .nav_focus_scoped(NavZone::Session, 3, 220, false, move || {
-                                ctrl_c_remote("\u{0003}");
-                                true
-                            }),
-                    ),
-                );
-        }
-
-        let send_submit = callbacks.on_send_reply.clone();
-        let submit_reply = Rc::new(move || {
-            let text = reply_draft.get_untracked();
-            if text.trim().is_empty() {
-                return;
-            }
-            if send_submit(text) {
-                reply_draft.set(String::new());
-            }
-        });
-        let submit_enter = submit_reply.clone();
-        let submit_btn = submit_reply.clone();
-        let submit_nav = submit_reply;
-
-        let composer = view()
+        .child(about.map(|about| {
+            label(about, Type::Meta)
+                .test_id("rex-attention-about")
+                .number_of_lines(2)
+                .text_color(crate::ui::paint::MUTED_FG)
+        }));
+    let question =
+        view()
             .flex_row()
             .items_center()
             .gap_2()
-            .w_full()
-            .child(
-                view()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .min_h(px(input_height))
-                    .justify_center()
-                    .px_3()
-                    .rounded(crate::ui::paint::CORNER_MD)
-                    .border_1()
-                    .border_color(crate::ui::paint::BORDER)
-                    .bg(crate::ui::paint::CARD)
-                    .child(
-                        input()
-                            .w_full()
-                            .test_id("rex-reply-input")
-                            .value(move || reply_draft.get())
-                            .placeholder(tr_string("app.view_chrome.reply_to_pane"))
-                            .placeholder_color(|| color(theme().muted_foreground))
-                            .caret_color(|| color(theme().ring))
-                            .label(Tr("app.view_chrome.reply_to_pane_2"))
-                            .on_change(move |text: &str| reply_draft.set(text.to_owned()))
-                            .on_submit(move |_: &str| submit_enter())
-                            .text_size(px(14.0))
-                            .text_color(crate::ui::paint::FOREGROUND),
-                    ),
-            )
-            .child(
-                button(Variant::Primary, btn_size, Tr("app.view_chrome.send_2"))
-                    .test_id("rex-reply-send")
-                    .disabled(move || reply_draft.with(|s| s.trim().is_empty()))
-                    .on_press(move || submit_btn())
-                    .nav_focus_in_scope_when(
-                        2,
-                        10,
-                        false,
-                        move || reply_draft.with(|s| !s.trim().is_empty()),
-                        move || {
-                            submit_nav();
-                            true
-                        },
-                    ),
-            );
+            .flex_grow(1.0)
+            .flex_shrink(1.0)
+            .basis(px(if replies { 140.0 } else { 260.0 }))
+            .min_h(px(banner_button().height()))
+            .min_w(px(0.0))
+            .child(secret.then(|| {
+                view().flex_shrink_0().text_color(crate::ui::paint::ATTENTION_TEXT).child(icon(Icon::Lock, 16.0))
+            }))
+            .child(words);
 
-        let back_to_choices = matches!(mode_for_body, BlockedMode::VerifiedChoices { .. }).then(|| {
-            button(Variant::Ghost, Size::Xs, Tr("app.view_chrome.choices"))
-                .test_id("rex-choices-toggle")
-                .on_press(move || force_reply.set(false))
-                .nav_focus_in_scope(2, 20, false, move || {
-                    force_reply.set(false);
-                    true
-                })
+    let send = callbacks.on_send_reply.clone();
+    let dismiss = callbacks.on_dismiss.clone();
+    let dismiss_nav = dismiss.clone();
+    let close = small_icon_button(Icon::Close, || tr("app.view_chrome.dismiss_attention_banner"))
+        .test_id("rex-attention-dismiss")
+        .on_press(move || dismiss())
+        .nav_focus_scoped(NavZone::Session, 2, 900, false, move || {
+            dismiss_nav();
+            true
         });
-        let esc_cb = callbacks.on_write_raw.clone();
-        let esc_nav = callbacks.on_write_raw.clone();
-        let ctrl_c_cb = callbacks.on_write_raw.clone();
-        let ctrl_c_nav = callbacks.on_write_raw.clone();
-        let keys_row = view()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap_1p5()
-            .child(back_to_choices)
-            .child(
-                button(Variant::Ghost, Size::Xs, "Esc")
-                    .test_id("rex-quick-esc")
-                    .accessibility_label(|| Some(tr("app.view_chrome.send_escape")))
-                    .on_press(move || esc_cb("\x1b"))
-                    .nav_focus_in_scope(2, 30, false, move || {
-                        esc_nav("\x1b");
-                        true
-                    }),
-            )
-            .child(
-                button(Variant::Danger, Size::Xs, "Ctrl+C")
-                    .test_id("rex-quick-ctrl-c")
-                    .accessibility_label(|| Some(tr("app.view_chrome.send_control_c")))
-                    .on_press(move || ctrl_c_cb("\u{0003}"))
-                    .nav_focus_in_scope(2, 40, false, move || {
-                        ctrl_c_nav("\u{0003}");
-                        true
-                    }),
-            );
-
-        view().gap_2().w_full().child(composer).child(keys_row)
-    });
+    let beside = move || replies || desktop || panes();
+    let answers = Rc::new(move || attention_answers(mode.clone(), composing, &callbacks));
+    let answers_beside = answers.clone();
+    let arrives = motion().entering(line_arrives());
 
     view()
         .flex_shrink_0()
+        .bind_motion(&arrives)
         .py_2()
         .px(px(if desktop { 18.0 } else { 12.0 }))
         .gap_2()
@@ -1184,6 +1019,172 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
         .border_color(|| ink(Ink::Attention).opacity(0.35))
         .bg(crate::ui::paint::ATTENTION_WASH)
         .test_id("rex-attention-banner")
-        .child(header)
-        .child(body)
+        .child(
+            view()
+                .flex_row()
+                .items_start()
+                .gap_2()
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(question)
+                        .child(when(beside, move || answers_beside())),
+                )
+                .child(view().flex_shrink_0().h(px(banner_button().height())).justify_center().child(close)),
+        )
+        .child(when(move || !beside(), move || answers().w_full()))
+        .child(when(move || composing.get(), move || reply_composer(send.clone())))
+}
+
+/// The buttons that answer `mode`, the likeliest first and what stops the program last.
+fn attention_answers(mode: BlockedMode, composing: Signal<bool>, callbacks: &AttentionCallbacks) -> View {
+    let row = view().flex_row().flex_wrap().items_center().gap_1p5().min_w(px(0.0)).max_w(relative(1.0));
+    let write = |bytes: &'static str| {
+        let write = callbacks.on_write_raw.clone();
+        move || write(bytes)
+    };
+    let stop = |words: &'static str| {
+        quiet_button(Tr(words), Some("app.view_chrome.stop_with_control_c"), "rex-quick-ctrl-c", 220, write("\u{0003}"))
+    };
+    let esc = || quiet_button("Esc", Some("app.view_chrome.send_escape"), "rex-quick-esc", 210, write("\x1b"));
+    match mode {
+        BlockedMode::Auth => {
+            let focus = callbacks.on_focus_terminal.clone();
+            let focus_nav = focus.clone();
+            let type_it = button(Variant::Primary, banner_button(), Tr("app.view_chrome.type_in_terminal"))
+                .test_id("rex-auth-focus")
+                .on_press(move || focus())
+                .nav_focus_ring_scoped_when(
+                    NavZone::Session,
+                    3,
+                    10,
+                    true,
+                    || true,
+                    move || {
+                        focus_nav();
+                        true
+                    },
+                );
+            row.child(type_it).child(stop("common.cancel"))
+        }
+        BlockedMode::Dialog(DialogAnswer::OnItsScreen) => {
+            let look = callbacks.dialog.on_view_screen.clone();
+            let look_nav = look.clone();
+            let words = Tr("app.view_chrome.view_screen");
+            row.child(
+                icon_text_button(Variant::Primary, banner_button(), Icon::Screen, words)
+                    .test_id("rex-dialog-screen")
+                    .on_press(move || look())
+                    .nav_focus_ring_scoped_when(
+                        NavZone::Session,
+                        3,
+                        10,
+                        true,
+                        || true,
+                        move || {
+                            look_nav();
+                            true
+                        },
+                    ),
+            )
+        }
+        BlockedMode::Dialog(DialogAnswer::Here(ask)) => {
+            let DialogCallbacks { on_view_screen, password_for, on_cancel } = callbacks.dialog.clone();
+            let password = password_for(&ask);
+            let waits = password.waits();
+            let look = when(waits, move || {
+                let look = on_view_screen.clone();
+                quiet_button(Tr("app.view_chrome.view_screen"), None, "rex-dialog-screen", 20, move || look())
+            });
+            let cancel = when(waits, move || {
+                let (cancel, ask) = (on_cancel.clone(), ask.clone());
+                quiet_button(Tr("common.cancel"), None, "rex-dialog-cancel", 30, move || cancel(&ask))
+            });
+            row.child(password_answer(password, banner_button())).child(look).child(cancel)
+        }
+        BlockedMode::PressKey { options, .. } => row
+            .children(options.into_iter().enumerate().map(|(at, option)| choice_button(at, option, callbacks)))
+            .child(stop("app.view_chrome.stop")),
+        BlockedMode::VerifiedChoices { options, .. } => {
+            let choices: Vec<_> =
+                options.into_iter().enumerate().map(|(at, option)| (at, option, callbacks.clone())).collect();
+            let choices = when(
+                move || !composing.get(),
+                move || {
+                    view().flex_row().flex_wrap().items_center().gap_1p5().max_w(relative(1.0)).children(
+                        choices.iter().map(|(at, option, callbacks)| choice_button(*at, option.clone(), callbacks)),
+                    )
+                },
+            );
+            let words = move || {
+                if composing.get() { tr("app.view_chrome.choices") } else { tr("app.view_chrome.reply") }
+            };
+            let swap = quiet_button(words, None, "rex-reply-toggle", 200, move || composing.update(|now| *now = !*now));
+            row.child(choices).child(swap).child(esc()).child(stop("app.view_chrome.stop"))
+        }
+        BlockedMode::OpenReply => row.child(esc()).child(stop("app.view_chrome.stop")),
+    }
+}
+
+fn choice_button(at: usize, option: PromptOption, callbacks: &AttentionCallbacks) -> impl IntoElement {
+    let select = callbacks.on_select_choice.clone();
+    let select_nav = select.clone();
+    let action = option.action.clone();
+    let action_nav = action.clone();
+    let title = option.title();
+    let spoken = SharedString::from(option.spoken);
+    let preferred = option.is_primary;
+    button(if preferred { Variant::Primary } else { Variant::Default }, banner_button(), title)
+        .test_id(&format!("rex-choice-{at}"))
+        .accessibility_label(move || Some(spoken.clone()))
+        .on_press(move || select(&action))
+        .nav_focus_ring_scoped_when(
+            NavZone::Session,
+            3,
+            10 + 10 * at as u16,
+            preferred,
+            || true,
+            move || {
+                select_nav(&action_nav);
+                true
+            },
+        )
+}
+
+/// A line to write a reply on, sent to the program with Return; `send` says whether it went.
+fn reply_composer(send: Rc<dyn Fn(String) -> bool>) -> View {
+    let draft = signal(String::new());
+    let empty = move || draft.with(|text| text.trim().is_empty());
+    let submit = Rc::new(move || {
+        if !untracked(empty) && send(draft.get_untracked()) {
+            draft.set(String::new());
+        }
+    });
+    let (by_return, by_button, by_nav) = (submit.clone(), submit.clone(), submit);
+    let field = settings_input(Tr("app.view_chrome.type_a_reply"), tr("app.view_chrome.your_reply"), false)
+        .test_id("rex-reply-input")
+        .value(move || draft.get())
+        .on_change(move |text: &str| draft.set(text.to_owned()))
+        .on_submit(move |_: &str| by_return());
+    let go = button(Variant::Primary, Size::Md, Tr("app.view_chrome.send_2"))
+        .test_id("rex-reply-send")
+        .disabled(empty)
+        .on_press(move || by_button())
+        .nav_focus_ring_in_scope_when(
+            2,
+            10,
+            false,
+            move || !empty(),
+            move || {
+                by_nav();
+                true
+            },
+        );
+    let arrives = motion().entering(line_arrives());
+    view().flex_row().items_center().gap_2().w_full().bind_motion(&arrives).child(field).child(go)
 }

@@ -1129,7 +1129,7 @@ Requesting permission for:\n\
         .expect("initial blocked state");
     assert_eq!(initial.caption, format!("Permission \u{00b7} {detail_text}"));
     match &initial.mode {
-        BlockedMode::VerifiedChoices { options } => {
+        BlockedMode::VerifiedChoices { options, .. } => {
             assert_eq!(options.len(), 4);
             assert!(options[0].is_primary);
         }
@@ -1166,7 +1166,7 @@ Requesting permission for:\n\
         .resolve(&key, Some("permission"), detail, Some(&moved_agy), Some(full_agy))
         .expect("moved selection");
     match &moved.mode {
-        BlockedMode::VerifiedChoices { options } => {
+        BlockedMode::VerifiedChoices { options, .. } => {
             assert!(!options[0].is_primary);
             assert!(options[1].is_primary);
         }

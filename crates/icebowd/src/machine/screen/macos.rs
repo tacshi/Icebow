@@ -17,6 +17,8 @@ use icebow_proto::{
 
 use super::{Asking, LookOutcome, MAX_CLIPBOARD_BYTES, PROMPT_CACHE_TTL, hash_frame, holds, inside};
 
+pub(super) mod password;
+
 const NOT_SEEN: &str = "Icebow\u{2019}s host on that computer may not see its screen yet. Allow that in \
     Icebow\u{2019}s Settings, under Permissions, at the computer.";
 const NOT_MOVED: &str = "Icebow\u{2019}s host on that computer may not use its mouse and keyboard yet. Allow that \
@@ -25,7 +27,9 @@ const NOT_MOVED: &str = "Icebow\u{2019}s host on that computer may not use its m
 /// Asks whether a downloaded program may open. It also shows how far macOS is in checking a program
 /// that is new here, one just built among them, which asks nothing and closes by itself.
 const PROGRAM_CHECKER: &str = "CoreServicesUIAgent";
-const ASKERS: [&str; 4] = ["UserNotificationCenter", "universalAccessAuthWarn", "SecurityAgent", PROGRAM_CHECKER];
+/// Asks for Touch ID or a password, as `sudo` does.
+const PASSWORD_ASKER: &str = "SecurityAgent";
+const ASKERS: [&str; 4] = ["UserNotificationCenter", "universalAccessAuthWarn", PASSWORD_ASKER, PROGRAM_CHECKER];
 
 const DOCK_CACHE_TTL: Duration = Duration::from_secs(5);
 /// What Accessibility calls a progress bar: one that tells how far along it is, and one that only
@@ -147,6 +151,8 @@ unsafe extern "C" {
     fn CFStringGetTypeID() -> usize;
     fn CFStringCreateWithCString(allocator: Ref, text: *const c_char, encoding: u32) -> Ref;
     fn CFStringGetCString(string: Ref, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
+    fn CFStringGetLength(string: Ref) -> isize;
+    fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
     fn CFNumberGetTypeID() -> usize;
     fn CFNumberGetValue(number: Ref, kind: isize, value: *mut c_void) -> u8;
     fn CFPreferencesAppSynchronize(app: Ref) -> u8;
@@ -228,11 +234,14 @@ fn text(of: &CStr) -> Option<Owned> {
     Owned::new(unsafe { CFStringCreateWithCString(std::ptr::null(), of.as_ptr(), UTF8) })
 }
 
+/// The words of `of`, however long, when it is words at all: programs tell Accessibility what they
+/// like, and reading anything else as words would end the host.
 fn string(of: Ref) -> Option<String> {
-    if of.is_null() {
+    if of.is_null() || unsafe { CFGetTypeID(of) != CFStringGetTypeID() } {
         return None;
     }
-    let mut buffer = [0 as c_char; 256];
+    let room = unsafe { CFStringGetMaximumSizeForEncoding(CFStringGetLength(of), UTF8) } + 1;
+    let mut buffer = vec![0 as c_char; usize::try_from(room).ok()?];
     let read = unsafe { CFStringGetCString(of, buffer.as_mut_ptr(), buffer.len() as isize, UTF8) };
     (read != 0).then(|| unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned())
 }
@@ -466,7 +475,7 @@ fn dock_edge() -> Edge {
     let orientation = text(c"com.apple.dock").zip(text(c"orientation")).and_then(|(app, key)| unsafe {
         CFPreferencesAppSynchronize(app.0);
         let value = Owned::new(CFPreferencesCopyAppValue(key.0, app.0))?;
-        (CFGetTypeID(value.0) == CFStringGetTypeID()).then(|| string(value.0)).flatten()
+        string(value.0)
     });
     let edge = edge_named(orientation.as_deref());
     *known = Some((now, edge));
@@ -500,15 +509,20 @@ fn told_point(element: Ref, attribute: &CStr, kind: u32) -> Option<CGPoint> {
     (unsafe { AXValueGetValue(value.0, kind, (&raw mut point).cast()) } != 0).then_some(point)
 }
 
+/// Whether `window`, as Accessibility knows it, is the one at `bounds`.
+fn stands_at(window: Ref, bounds: &CGRect) -> bool {
+    let near = |a: CGPoint, b: CGPoint| (a.x - b.x).abs() < 1.0 && (a.y - b.y).abs() < 1.0;
+    told_point(window, c"AXPosition", AX_POINT).is_some_and(|at| near(at, bounds.origin))
+        && told_point(window, c"AXSize", AX_SIZE).is_some_and(|size| near(size, bounds.size))
+}
+
 /// Whether the window `process` has at `bounds` holds a progress bar. One that cannot be read, as
 /// while the host may not use Accessibility, is taken to hold none: a notice too many is better than
 /// a prompt nobody hears of.
 fn shows_progress(process: i32, bounds: &CGRect) -> bool {
     let Some(program) = Owned::new(unsafe { AXUIElementCreateApplication(process) }) else { return false };
-    let near = |a: CGPoint, b: CGPoint| (a.x - b.x).abs() < 1.0 && (a.y - b.y).abs() < 1.0;
     any_told(program.0, c"AXWindows", |window| {
-        told_point(window, c"AXPosition", AX_POINT).is_some_and(|at| near(at, bounds.origin))
-            && told_point(window, c"AXSize", AX_SIZE).is_some_and(|size| near(size, bounds.size))
+        stands_at(window, bounds)
             && any_told(window, c"AXChildren", |child| {
                 told(child, c"AXRole")
                     .and_then(|role| string(role.0))
@@ -521,52 +535,62 @@ pub(super) fn asking() -> Asking {
     if prompt().is_some() { Asking::Remote } else { Asking::No }
 }
 
+/// A window on the screen of one of the `ASKERS`.
+struct Asker {
+    owner: String,
+    process: Option<i32>,
+    window: Option<u64>,
+    bounds: CGRect,
+}
+
+/// The windows of the `ASKERS` big enough to be a dialog, the frontmost first.
+fn askers() -> Vec<Asker> {
+    let listed = Owned::new(unsafe { CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | NOT_THE_DESKTOP, 0) });
+    let Some(windows) = listed else { return Vec::new() };
+    let asker = |at| unsafe {
+        let window = CFArrayGetValueAtIndex(windows.0, at);
+        let owner = CFDictionaryGetValue(window, kCGWindowOwnerName);
+        let owner = string(owner)?;
+        if !ASKERS.contains(&owner.as_str()) {
+            return None;
+        }
+        let mut bounds = CGRect::default();
+        let bounds_of = CFDictionaryGetValue(window, kCGWindowBounds);
+        if bounds_of.is_null() || !CGRectMakeWithDictionaryRepresentation(bounds_of, &mut bounds) {
+            return None;
+        }
+        let process = whole_number(CFDictionaryGetValue(window, kCGWindowOwnerPID));
+        (bounds.size.x >= 120.0 && bounds.size.y >= 60.0).then(|| Asker {
+            owner,
+            process: process.and_then(|process| i32::try_from(process).ok()),
+            window: whole_number(CFDictionaryGetValue(window, kCGWindowNumber)),
+            bounds,
+        })
+    };
+    (0..unsafe { CFArrayGetCount(windows.0) }).filter_map(asker).collect()
+}
+
 pub(super) fn prompt() -> Option<Prompt> {
     let all = displays();
-    unsafe {
-        let windows = Owned::new(CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | NOT_THE_DESKTOP, 0))?;
-        for at in 0..CFArrayGetCount(windows.0) {
-            let window = CFArrayGetValueAtIndex(windows.0, at);
-            let owner_raw = CFDictionaryGetValue(window, kCGWindowOwnerName);
-            let owner = (!owner_raw.is_null() && CFGetTypeID(owner_raw) == CFStringGetTypeID())
-                .then(|| string(owner_raw))
-                .flatten();
-            let Some(owner) = owner.filter(|owner| ASKERS.contains(&owner.as_str())) else { continue };
-            let mut bounds = CGRect::default();
-            let bounds_of = CFDictionaryGetValue(window, kCGWindowBounds);
-            if bounds_of.is_null() || !CGRectMakeWithDictionaryRepresentation(bounds_of, &mut bounds) {
-                continue;
-            }
-            if bounds.size.x < 120.0 || bounds.size.y < 60.0 {
-                continue;
-            }
-            if owner == PROGRAM_CHECKER
-                && whole_number(CFDictionaryGetValue(window, kCGWindowOwnerPID))
-                    .and_then(|process| i32::try_from(process).ok())
-                    .is_some_and(|process| shows_progress(process, &bounds))
-            {
-                continue;
-            }
-            let middle = (bounds.origin.x + bounds.size.x / 2.0, bounds.origin.y + bounds.size.y / 2.0);
-            let Some(on) = all.iter().position(|(_, display)| {
-                let display =
-                    Area { x: display.origin.x, y: display.origin.y, width: display.size.x, height: display.size.y };
-                holds(&display, middle.0, middle.1)
-            }) else {
-                continue;
-            };
-            let display = all[on].1;
-            let area = Area {
-                x: bounds.origin.x - display.origin.x,
-                y: bounds.origin.y - display.origin.y,
-                width: bounds.size.x,
-                height: bounds.size.y,
-            };
-            let window = whole_number(CFDictionaryGetValue(window, kCGWindowNumber));
-            return Some(Prompt { display: on, area, window });
+    askers().into_iter().find_map(|Asker { owner, process, window, bounds }| {
+        if owner == PROGRAM_CHECKER && process.is_some_and(|process| shows_progress(process, &bounds)) {
+            return None;
         }
-    }
-    None
+        let middle = (bounds.origin.x + bounds.size.x / 2.0, bounds.origin.y + bounds.size.y / 2.0);
+        let on = all.iter().position(|(_, display)| {
+            let display =
+                Area { x: display.origin.x, y: display.origin.y, width: display.size.x, height: display.size.y };
+            holds(&display, middle.0, middle.1)
+        })?;
+        let display = all[on].1;
+        let area = Area {
+            x: bounds.origin.x - display.origin.x,
+            y: bounds.origin.y - display.origin.y,
+            width: bounds.size.x,
+            height: bounds.size.y,
+        };
+        Some(Prompt { display: on, area, window })
+    })
 }
 
 fn may_move() -> Result<()> {
@@ -928,5 +952,16 @@ mod tests {
     #[test]
     fn nothing_is_not_owned() {
         assert!(Owned::new(std::ptr::null()).is_none());
+    }
+
+    #[test]
+    fn words_are_read_whole_and_nothing_else_is_read_as_words() {
+        let long = "密".repeat(400);
+        let kept = text(&std::ffi::CString::new(long.as_str()).unwrap()).unwrap();
+        assert_eq!(string(kept.0), Some(long));
+        assert_eq!(string(text(c"").unwrap().0).as_deref(), Some(""));
+        assert_eq!(string(std::ptr::null()), None);
+        let not_words = Owned::new(unsafe { CGWindowListCopyWindowInfo(ON_SCREEN_ONLY, 0) }).unwrap();
+        assert_eq!(string(not_words.0), None, "a list is not words");
     }
 }

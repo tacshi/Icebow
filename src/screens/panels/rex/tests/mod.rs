@@ -1,3 +1,4 @@
+mod blocked;
 mod layout_and_state;
 mod split_stage;
 mod swipe_and_sidebar;
@@ -14,10 +15,7 @@ use super::{
     prompt::{BlockedMode, PromptAction, attention_caption, classify_blocked_prompt, encode_prompt_action},
     sidebar::{sidebar_pane_title, sidebar_session_title},
     status_badge,
-    view::{
-        AttentionCallbacks, FolderChoice, blocked_attention_banner, context_strip_view, mobile_pane_menu_items,
-        new_pane_form, top_bar_panes_strip,
-    },
+    view::{FolderChoice, context_strip_view, mobile_pane_menu_items, new_pane_form, top_bar_panes_strip},
 };
 use crate::ui::{GitHubTone, Listing};
 
@@ -179,7 +177,7 @@ Do you want to proceed?\n\
 Esc to cancel · ↑/↓ to choose\n";
     let tui_mode = classify_blocked_prompt(Some("permission"), Some("Run cargo test?"), Some(tui_screen));
     match &tui_mode {
-        BlockedMode::VerifiedChoices { options } => {
+        BlockedMode::VerifiedChoices { options, .. } => {
             assert_eq!(options.len(), 3);
             assert_eq!(options[0].key_label, "1");
             assert_eq!(options[0].action, PromptAction::TuiSelect { delta: -1 });
@@ -208,22 +206,22 @@ Esc to cancel · ↑/↓ to choose\n";
         "line1\nProceed? [y/N]"
     );
 
-    // 3. Classic [y/N] (N default -> neither primary) vs [Y/n] (Y default -> Send y primary).
+    // 3. Classic [y/N] (N default -> neither primary) vs [Y/n] (Y default -> Yes primary).
     let yn_safe = classify_blocked_prompt(Some("permission"), None, Some("Remove 4 worktrees? [y/N] "));
     match yn_safe {
-        BlockedMode::VerifiedChoices { options } => {
+        BlockedMode::VerifiedChoices { options, .. } => {
             assert_eq!(options.len(), 2);
-            assert_eq!(options[0].label, "Send y");
+            assert_eq!(options[0].label, "Yes");
             assert_eq!(options[0].action, PromptAction::Raw("y\r".into()));
             assert!(!options[0].is_primary);
-            assert_eq!(options[1].label, "Send n");
+            assert_eq!(options[1].label, "No");
             assert_eq!(options[1].action, PromptAction::Raw("n\r".into()));
         }
         other => panic!("expected [y/N] VerifiedChoices, got {other:?}"),
     }
     let yn_yes_default = classify_blocked_prompt(Some("permission"), None, Some("Continue upgrade? [Y/n]"));
     match yn_yes_default {
-        BlockedMode::VerifiedChoices { options } => assert!(options[0].is_primary),
+        BlockedMode::VerifiedChoices { options, .. } => assert!(options[0].is_primary),
         other => panic!("expected [Y/n] VerifiedChoices, got {other:?}"),
     }
 
@@ -231,7 +229,7 @@ Esc to cancel · ↑/↓ to choose\n";
     let tf_screen =
         "Do you want to perform these actions?\n  Only 'yes' will be accepted to approve.\n  Enter a value: ";
     match classify_blocked_prompt(Some("permission"), None, Some(tf_screen)) {
-        BlockedMode::VerifiedChoices { options } => {
+        BlockedMode::VerifiedChoices { options, .. } => {
             assert_eq!(options[0].action, PromptAction::Raw("yes\r".into()));
             assert_eq!(options[1].action, PromptAction::Raw("no\r".into()));
         }
@@ -239,7 +237,7 @@ Esc to cancel · ↑/↓ to choose\n";
     }
     let ssh_screen = "Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
     match classify_blocked_prompt(Some("permission"), None, Some(ssh_screen)) {
-        BlockedMode::VerifiedChoices { options } => {
+        BlockedMode::VerifiedChoices { options, .. } => {
             assert_eq!(options[0].action, PromptAction::Raw("yes\r".into()));
             assert_eq!(options[1].action, PromptAction::Raw("no\r".into()));
         }
@@ -258,156 +256,6 @@ Esc to cancel · ↑/↓ to choose\n";
         classify_blocked_prompt(Some("permission"), None, Some("Proceed? [y/N]\n~/Code/Icebow % ")),
         BlockedMode::OpenReply
     );
-}
-
-#[test]
-fn blocked_attention_banner_renders_mode_driven_controls_without_blind_yes_no() -> Result<(), Box<dyn std::error::Error>>
-{
-    use std::sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    };
-
-    use nsh_core::geometry::Points;
-    use nsh_engine::{EngineConfig, Root};
-    use nsh_testing::Headless;
-
-    static RAW_WRITES: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
-    static REPLIES: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
-    static CHOICES: OnceLock<Arc<Mutex<Vec<PromptAction>>>> = OnceLock::new();
-    static FOCUSES: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
-    static DISMISSES: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
-
-    let raw_writes = RAW_WRITES.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
-    let replies = REPLIES.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
-    let choices = CHOICES.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
-    let focuses = FOCUSES.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
-    let dismisses = DISMISSES.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
-
-    let reset_logs = || {
-        raw_writes.lock().unwrap().clear();
-        replies.lock().unwrap().clear();
-        choices.lock().unwrap().clear();
-        focuses.store(0, Ordering::Relaxed);
-        dismisses.store(0, Ordering::Relaxed);
-    };
-
-    fn bench_callbacks() -> AttentionCallbacks {
-        AttentionCallbacks {
-            on_write_raw: std::rc::Rc::new(|bytes: &str| {
-                RAW_WRITES.get().unwrap().lock().unwrap().push(bytes.to_owned());
-            }),
-            on_send_reply: std::rc::Rc::new(|text: String| {
-                REPLIES.get().unwrap().lock().unwrap().push(text);
-                true
-            }),
-            on_select_choice: std::rc::Rc::new(|act: &PromptAction| {
-                CHOICES.get().unwrap().lock().unwrap().push(act.clone());
-            }),
-            on_focus_terminal: std::rc::Rc::new(|| {
-                FOCUSES.get().unwrap().fetch_add(1, Ordering::Relaxed);
-            }),
-            on_dismiss: std::rc::Rc::new(|| {
-                DISMISSES.get().unwrap().fetch_add(1, Ordering::Relaxed);
-            }),
-        }
-    }
-
-    // 1. OpenReply mode on narrow 320px phone: composer + Send + Esc + Ctrl+C + Dismiss; NO Yes/No.
-    reset_logs();
-    #[component]
-    fn OpenReplyBench() -> impl IntoElement {
-        view().w(px(320.0)).child(blocked_attention_banner(
-            "Waiting for reply".to_owned(),
-            BlockedMode::OpenReply,
-            bench_callbacks(),
-        ))
-    }
-
-    let mut cfg1 = EngineConfig::new(Root::of::<OpenReplyBench>());
-    cfg1.environment.os = nsh_core::platform::Os::Ios;
-    cfg1.viewport = nsh_core::Size::new(Points(320.0), Points(220.0));
-    let mut app1 = Headless::start(cfg1).map_err(|e| e.to_string())?;
-    app1.wait_for("id:rex-reply-input")?;
-
-    assert!(app1.screen().layout("id:rex-quick-yes")?.is_none(), "blind Yes button must not exist");
-    assert!(app1.screen().layout("id:rex-quick-no")?.is_none(), "blind No button must not exist");
-
-    let inp = app1.screen().layout("id:rex-reply-input")?.ok_or("missing reply input")?.bounds;
-    let send = app1.screen().layout("id:rex-reply-send")?.ok_or("missing reply send")?.bounds;
-    assert!(
-        inp.origin.x.0 + inp.size.width.0 <= send.origin.x.0 + 0.5,
-        "reply input and Send overlap: {inp:?}, {send:?}"
-    );
-    assert!(send.origin.x.0 + send.size.width.0 <= 320.5, "Send overflows 320px phone width: {send:?}");
-
-    app1.type_text("id:rex-reply-input", "Start with 1 and 2")?;
-    app1.press("id:rex-reply-send")?;
-    app1.press("id:rex-quick-esc")?;
-    app1.press("id:rex-quick-ctrl-c")?;
-    app1.press("id:rex-attention-dismiss")?;
-
-    assert_eq!(replies.lock().unwrap().clone(), vec!["Start with 1 and 2".to_owned()]);
-    assert_eq!(raw_writes.lock().unwrap().clone(), vec!["\x1b".to_owned(), "\u{0003}".to_owned()]);
-    assert_eq!(dismisses.load(Ordering::Relaxed), 1);
-    drop(app1);
-
-    // 2. VerifiedChoices mode: shows exact parsed choices + Reply… toggle to switch into composer.
-    reset_logs();
-    #[component]
-    fn VerifiedChoicesBench() -> impl IntoElement {
-        let mode = classify_blocked_prompt(
-            Some("permission"),
-            Some("Run cargo test?"),
-            Some("Do you want to proceed?\n❯ 1. Allow once\n  2. Allow for session\n  3. Deny\n"),
-        );
-        view().w(px(360.0)).child(blocked_attention_banner(
-            "Permission \u{00b7} Run cargo test?".to_owned(),
-            mode,
-            bench_callbacks(),
-        ))
-    }
-
-    let mut cfg2 = EngineConfig::new(Root::of::<VerifiedChoicesBench>());
-    cfg2.environment.os = nsh_core::platform::Os::Ios;
-    cfg2.viewport = nsh_core::Size::new(Points(360.0), Points(240.0));
-    let mut app2 = Headless::start(cfg2).map_err(|e| e.to_string())?;
-    app2.wait_for("id:rex-choice-0")?;
-
-    app2.press("id:rex-choice-1")?;
-    assert_eq!(choices.lock().unwrap().clone(), vec![PromptAction::TuiSelect { delta: 1 }]);
-
-    // Toggling Reply… reveals the free-text composer; Choices flips back.
-    app2.press("id:rex-reply-toggle")?;
-    app2.wait_for("id:rex-reply-input")?;
-    app2.press("id:rex-choices-toggle")?;
-    app2.wait_for("id:rex-choice-0")?;
-    drop(app2);
-
-    // 3. Auth mode: direct PTY focus + Cancel (^C), never plaintext input or Yes/No.
-    reset_logs();
-    #[component]
-    fn AuthBench() -> impl IntoElement {
-        view().w(px(320.0)).child(blocked_attention_banner(
-            "Authentication \u{00b7} sudo password".to_owned(),
-            BlockedMode::Auth,
-            bench_callbacks(),
-        ))
-    }
-
-    let mut cfg3 = EngineConfig::new(Root::of::<AuthBench>());
-    cfg3.environment.os = nsh_core::platform::Os::Ios;
-    cfg3.viewport = nsh_core::Size::new(Points(320.0), Points(180.0));
-    let mut app3 = Headless::start(cfg3).map_err(|e| e.to_string())?;
-    app3.wait_for("id:rex-auth-focus")?;
-    assert!(app3.screen().layout("id:rex-reply-input")?.is_none(), "auth must never show plaintext input");
-    assert!(app3.screen().layout("id:rex-quick-yes")?.is_none(), "auth must never show Yes");
-    app3.press("id:rex-auth-focus")?;
-    assert_eq!(focuses.load(Ordering::Relaxed), 1);
-    assert!(raw_writes.lock().unwrap().is_empty(), "focusing auth terminal must not send bytes");
-    app3.press("id:rex-quick-ctrl-c")?;
-    assert_eq!(raw_writes.lock().unwrap().clone(), vec!["\u{0003}".to_owned()]);
-    Ok(())
 }
 
 #[test]

@@ -433,6 +433,9 @@ impl RexBridge {
         }
 
         let is_auth_like = is_blocked && kind.as_deref().is_some_and(|k| k.trim().eq_ignore_ascii_case("auth"));
+        if is_auth_like && let Some(soon) = self.prompt_soon.get() {
+            soon.notify_one();
+        }
         let has_live_client = self.client_for_host(host_id).is_some();
         let defer_badge = is_blocked
             && (icebow_proto::notice::is_rex_transient_auth_progress(kind.as_deref(), detail.as_deref(), None)

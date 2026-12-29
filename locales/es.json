@@ -1116,20 +1116,24 @@
       "window": "Ventana "
     },
     "rex_prompt": {
+      "answer_it_on_its_screen": "Mira su pantalla para responder",
       "authentication_d": "Autenticación · %{d}",
-      "authentication_needed": "Se requiere autenticación",
       "confirm_action": "Confirmar acción",
+      "label_by_key": "%{label} (%{key})",
+      "name_asks_for_its_password": "%{name} pide su contraseña",
+      "name_wants_touch_id_or_password": "%{name} espera Touch ID o su contraseña",
       "needs_reply_d": "Requiere respuesta · %{d}",
+      "no": "No",
       "option_n_label": "Opción %{n}: %{label}",
-      "send_n": "Enviar n",
+      "password_needed": "Se necesita la contraseña",
       "send_n_and_press_enter": "Enviar n y pulsar Intro",
-      "send_no": "Enviar no",
       "send_no_and_press_enter": "Enviar no y pulsar Intro",
-      "send_y": "Enviar y",
       "send_y_and_press_enter": "Enviar y y pulsar Intro",
-      "send_yes": "Enviar yes",
       "send_yes_and_press_enter": "Enviar yes y pulsar Intro",
-      "waiting_for_reply": "Esperando respuesta"
+      "type_it_in_the_terminal": "Escríbela en el terminal. No se verá nada mientras escribes.",
+      "waiting_for_a_key": "Esperando una tecla",
+      "waiting_for_reply": "Esperando respuesta",
+      "yes": "Sí"
     },
     "rex_query": {
       "blocked_k": "Bloqueado · %{k}"
@@ -1240,7 +1244,6 @@
       "asking_for_a_picture_of_name": "Pidiendo una imagen de %{name}…",
       "click_drag_right_click_scroll_pinch_to_z": "Haz clic, arrastra, clic derecho, desplaza, pellizca para ampliar o usa atajos directamente",
       "computer_password": "Contraseña del equipo",
-      "forget_password": "Olvidar contraseña",
       "full_screen": "Pantalla completa",
       "its_password": "Su contraseña",
       "name_is_locked": "%{name} está bloqueado",
@@ -2034,8 +2037,6 @@
       "write": "Escribir"
     },
     "view_chrome": {
-      "cancel_c": "Cancelar (^C)",
-      "cancel_with_control_c": "Cancelar con Control C",
       "choices": "Opciones",
       "close_this_pane": "Cerrar este panel",
       "close_this_tab": "Cerrar esta pestaña",
@@ -2045,17 +2046,18 @@
       "live": "En vivo",
       "panes": "Paneles",
       "reply": "Responder…",
-      "reply_to_pane": "Responder al panel…",
-      "reply_to_pane_2": "Responder al panel",
       "restore_split": "Restaurar división",
-      "send": "Enviar ",
       "send_2": "Enviar",
-      "send_control_c": "Enviar Control C",
       "send_escape": "Enviar Escape",
       "session_tabs": "Pestañas de la sesión",
       "split_down": "Dividir abajo",
       "split_right": "Dividir a la derecha",
+      "stop": "Detener",
+      "stop_with_control_c": "Detener con Control C",
+      "type_a_reply": "Escribe una respuesta…",
       "type_in_terminal": "Escribir en el terminal",
+      "view_screen": "Ver pantalla",
+      "your_reply": "Tu respuesta",
       "zoom_pane": "Ampliar panel"
     },
     "widgets_agents": {
@@ -2167,6 +2169,14 @@
       "stop_tunnel": "Detener túnel",
       "stop_tunnel_on_port_port_to_host": "Detener el túnel del puerto %{port} hacia %{host}",
       "tunnels": "Túneles"
+    },
+    "face_id": {
+      "back": "Atrás",
+      "checking": "Comprobando…",
+      "enter_password": "Introducir contraseña",
+      "give_name_its_password": "Dar a %{name} su contraseña",
+      "give_password": "Permitir",
+      "use_face_id": "Usar Face ID"
     }
   },
   "common": {

@@ -296,6 +296,12 @@ impl Host {
         self.asking_at_computer.get()
     }
 
+    /// The dialog of the computer's system that waits for its password, answered from here with
+    /// `Call::GivePassword` or `Call::CancelPrompt`.
+    pub(crate) fn password_ask(&self) -> Option<PasswordAsk> {
+        self.password_ask.get()
+    }
+
     pub(crate) fn activity(&self) -> HostActivity {
         self.activity.get()
     }

@@ -17,9 +17,9 @@ use icebow_proto::{
     AgentCommand, AgentOffer, AgentOption, ArtifactFile, Base, BoardPost, Branches, Branching, Brought, BrowseSort,
     Call, Canvas, CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FileListing,
     FolderListing, ForgeCliStatus, ForgeRemote, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity,
-    HostId, HostSettings, KeptFolder, ManagedProjectStatus, Opener, Patched, Permissions, PluginSourceItem,
-    PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SharedConfig,
-    ShownFile, SidecarAccess, SidecarContextMode, TeamSnapshot, TeamTaskEdit,
+    HostId, HostSettings, KeptFolder, ManagedProjectStatus, Opener, PasswordAsk, Patched, Permissions,
+    PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState,
+    SessionSummary, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode, TeamSnapshot, TeamTaskEdit,
 };
 use nsh_core::{element::create_root, platform::Lifecycle, prelude::*, time::unix_ms};
 
@@ -482,6 +482,7 @@ pub(crate) struct Host {
     looking: Signal<Option<Looking>>,
     asking: Signal<bool>,
     asking_at_computer: Signal<bool>,
+    password_ask: Signal<Option<PasswordAsk>>,
     activity: Signal<HostActivity>,
     /// Whether the host pushes its news to this device itself, from the push token it was given.
     pushes: Signal<bool>,
@@ -713,6 +714,7 @@ impl Host {
                 looking: signal(None),
                 asking: signal(false),
                 asking_at_computer: signal(false),
+                password_ask: signal(None),
                 activity: signal(HostActivity::default()),
                 pushes: signal(false),
                 host_name: signal(initial_host_name),
@@ -983,6 +985,7 @@ impl Host {
         self.looking.set(None);
         self.asking.set(false);
         self.asking_at_computer.set(false);
+        self.password_ask.set(None);
         self.activity.set(HostActivity::default());
         self.pushes.set(false);
         self.host_name.set(None);

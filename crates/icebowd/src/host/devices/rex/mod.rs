@@ -243,6 +243,7 @@ pub(in crate::host) struct RexBridge {
     computers_provider: std::sync::OnceLock<ComputersProvider>,
     job_runner: std::sync::OnceLock<RexJobRunner>,
     pushes: std::sync::OnceLock<Weak<Pushes>>,
+    prompt_soon: std::sync::OnceLock<Arc<Notify>>,
     configs: Mutex<Vec<RexHostConfig>>,
     sync_meta: Mutex<RexSyncMeta>,
     discovered: Mutex<Vec<HostEntry>>,
@@ -288,6 +289,7 @@ impl RexBridge {
             computers_provider: std::sync::OnceLock::new(),
             job_runner: std::sync::OnceLock::new(),
             pushes: std::sync::OnceLock::new(),
+            prompt_soon: std::sync::OnceLock::new(),
             configs: Mutex::new(configs),
             sync_meta: Mutex::new(sync_meta),
             discovered: Mutex::new(Vec::new()),
@@ -380,6 +382,12 @@ impl RexBridge {
 
     pub(in crate::host) fn attach_job_runner(&self, runner: RexJobRunner) {
         let _ = self.job_runner.set(runner);
+    }
+
+    /// `soon` hears when a program in a pane starts to wait for a password, for which this computer
+    /// may show a dialog.
+    pub(in crate::host) fn attach_prompt_soon(&self, soon: Arc<Notify>) {
+        let _ = self.prompt_soon.set(soon);
     }
 
     pub(in crate::host) fn attach_pushes(&self, pushes: &Arc<Pushes>) {

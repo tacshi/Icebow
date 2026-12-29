@@ -25,9 +25,9 @@ pub use control::{
     parse_card_blocks, submitting_action,
 };
 pub use device::{
-    Area, ClipboardContent, Display, Edge, HostActivity, Key, KeyModifiers, MouseButton, Permission, PermissionStep,
-    Permissions, Picture, PointerPhase, Prompt, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot,
-    System, Touch, WebDoor,
+    Area, ClipboardContent, Display, Edge, HostActivity, Key, KeyModifiers, MouseButton, PasswordAsk, Permission,
+    PermissionStep, Permissions, Picture, PointerPhase, Prompt, Simulator, SimulatorButton, SimulatorId,
+    SimulatorPicture, Spot, System, Touch, WebDoor,
 };
 pub use errand::{
     Computer, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, GpuUtilization, JobId, JobShell,

@@ -5,6 +5,8 @@
 //! so Icebow never blindly injects `y\r` / `n\r` into free-text prompts, password fields, or
 //! non-binary TUI selectors.
 
+use icebow_proto::PasswordAsk;
+
 use super::title_case_token;
 use crate::i18n::{tr_args_string, tr_string};
 
@@ -23,7 +25,7 @@ pub(super) enum PromptAction {
 pub(super) struct PromptOption {
     /// Short key badge or identifier shown to the user (e.g. `"1"`, `"y"`, `"yes"`).
     pub key_label: String,
-    /// Concise button label shown in the banner (e.g. `"Allow once"`, `"Send y"`).
+    /// Concise button label shown in the banner (e.g. `"Allow once"`, `"Yes"`).
     pub label: String,
     /// Full accessible name describing the option and keystroke.
     pub spoken: String,
@@ -33,15 +35,51 @@ pub(super) struct PromptOption {
     pub action: PromptAction,
 }
 
+impl PromptOption {
+    /// The words on its button: a row of a menu goes by its number too, as it does on the screen.
+    pub(super) fn title(&self) -> String {
+        match self.action {
+            PromptAction::TuiSelect { .. } => format!("{} \u{00b7} {}", self.key_label, self.label),
+            PromptAction::Raw(_) => self.label.clone(),
+        }
+    }
+}
+
+/// Where a dialog of the computer's system that wants the password is answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DialogAnswer {
+    /// From this device, with the password.
+    Here(PasswordAsk),
+    /// Only on the computer's screen, which this device can view: the computer is locked, or its
+    /// host is too old to say what the dialog wants.
+    OnItsScreen,
+}
+
 /// Interaction mode rendered in the Rex blocked-pane attention banner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum BlockedMode {
     /// OSC 7501 `kind=auth`: direct PTY focus only (never plaintext input or `Yes`/`No`).
     Auth,
+    /// The computer's system asks for the password in a dialog of its own, and the pane waits for
+    /// that: nothing typed in the terminal is heard, Control C among it.
+    Dialog(DialogAnswer),
     /// Strictly verified bottom-anchored confirmation (`[y/N]`, `(yes/no)`, or active TUI menu).
-    VerifiedChoices { options: Vec<PromptOption> },
+    VerifiedChoices { asks: Option<String>, options: Vec<PromptOption> },
+    /// The program names the single keys it waits for (`Enter continue, Space skip:`), and reads
+    /// no words.
+    PressKey { asks: Option<String>, options: Vec<PromptOption> },
     /// Safe default: native Reply composer (`Call::RexSend`) + `Esc` / `Ctrl+C`.
     OpenReply,
+}
+
+impl BlockedMode {
+    /// What the program asks, in its own words, where its last line says so beside the answers.
+    fn asks(&self) -> Option<&str> {
+        match self {
+            Self::VerifiedChoices { asks, .. } | Self::PressKey { asks, .. } => asks.as_deref(),
+            Self::Auth | Self::Dialog(_) | Self::OpenReply => None,
+        }
+    }
 }
 
 /// Stable identity of one OSC 7501 `blocked` prompt on a specific Rex pane.
@@ -57,12 +95,32 @@ pub(super) struct BlockedPromptIdentity {
 pub(super) struct BlockedBannerState {
     pub sig: String,
     pub caption: String,
+    /// What the caption leaves to say, in quieter words.
+    pub about: Option<String>,
     pub mode: BlockedMode,
 }
 
-/// Retains verified choice controls across transient `SIGWINCH` screen clears and partial TUI
-/// repaints for the same OSC 7501 `(pane_key, kind, detail)` prompt, preventing resize ↔ redraw
-/// height oscillation between [`BlockedMode::VerifiedChoices`] and [`BlockedMode::OpenReply`].
+impl BlockedBannerState {
+    /// This state of a pane that waits for a password, once `computer`, which it runs on, shows a
+    /// dialog for it: `ask`, when that can be answered from here.
+    pub(super) fn with_dialog(self, computer: &str, ask: Option<PasswordAsk>) -> Self {
+        let asks = || tr_args_string("app.rex_prompt.name_asks_for_its_password", &[("name", &computer)]);
+        let (sig, caption, about, answer) = match ask {
+            Some(ask) => (
+                format!("{}|dialog {}", self.sig, ask.window),
+                if ask.says.is_empty() { asks() } else { ask.says.clone() },
+                tr_args_string("app.rex_prompt.name_wants_touch_id_or_password", &[("name", &computer)]),
+                DialogAnswer::Here(ask),
+            ),
+            None => (self.sig, asks(), tr_string("app.rex_prompt.answer_it_on_its_screen"), DialogAnswer::OnItsScreen),
+        };
+        Self { sig, caption, about: Some(about), mode: BlockedMode::Dialog(answer) }
+    }
+}
+
+/// Retains the controls read from the screen across transient `SIGWINCH` screen clears and partial
+/// TUI repaints for the same OSC 7501 `(pane_key, kind, detail)` prompt, preventing resize ↔ redraw
+/// height oscillation between them and [`BlockedMode::OpenReply`].
 #[derive(Debug, Default)]
 pub(super) struct BlockedPromptStabilizer {
     last: Option<(BlockedPromptIdentity, BlockedBannerState)>,
@@ -97,17 +155,23 @@ impl BlockedPromptStabilizer {
         }
 
         let mode = classify_blocked_prompt(program_kind, program_detail, screen);
+        let still_drawing = |shown: &BlockedMode| match shown {
+            BlockedMode::VerifiedChoices { .. } => !is_open_freetext_screen(screen),
+            // A program that names its keys prints them once, so other words are the next prompt.
+            BlockedMode::PressKey { .. } => !has_meaningful_screen_content(screen),
+            _ => false,
+        };
         if let Some((_, prev)) = &self.last
-            && matches!(prev.mode, BlockedMode::VerifiedChoices { .. })
             && matches!(mode, BlockedMode::OpenReply)
-            && !is_open_freetext_screen(screen)
+            && still_drawing(&prev.mode)
         {
             return Some(prev.clone());
         }
 
-        let caption = attention_caption(program_kind, program_detail, &mode);
+        let caption = attention_caption(program_kind, identity.detail.as_deref().or(mode.asks()), &mode);
+        let about = matches!(mode, BlockedMode::Auth).then(|| tr_string("app.rex_prompt.type_it_in_the_terminal"));
         let sig = blocked_signature(program_kind, program_detail, screen);
-        let next = BlockedBannerState { sig, caption, mode };
+        let next = BlockedBannerState { sig, caption, about, mode };
         self.last = Some((identity, next.clone()));
         Some(next)
     }
@@ -151,7 +215,8 @@ pub(super) fn is_open_freetext_screen(screen_text: Option<&str>) -> bool {
 ///
 /// Safety invariants:
 /// - `kind=auth` always resolves to [`BlockedMode::Auth`].
-/// - `kind=question` always resolves to [`BlockedMode::OpenReply`].
+/// - `kind=question` resolves to [`BlockedMode::OpenReply`], unless the program names the keys it
+///   waits for: then words cannot answer it.
 /// - An active free-text prompt at the bottom of the screen (e.g. `> `, `❯ `, `$ `, `% `)
 ///   always gates off screen-parsed confirmation buttons and resolves to [`BlockedMode::OpenReply`],
 ///   preventing prose numbered lists above a chat box from being mistaken for a TUI menu.
@@ -161,10 +226,8 @@ pub(super) fn classify_blocked_prompt(
     screen_text: Option<&str>,
 ) -> BlockedMode {
     let kind = program_kind.map(|k| k.trim().to_ascii_lowercase());
-    match kind.as_deref() {
-        Some("auth") => return BlockedMode::Auth,
-        Some("question") => return BlockedMode::OpenReply,
-        _ => {}
+    if kind.as_deref() == Some("auth") {
+        return BlockedMode::Auth;
     }
 
     let Some(raw) = screen_text else {
@@ -189,23 +252,37 @@ pub(super) fn classify_blocked_prompt(
         return BlockedMode::OpenReply;
     }
 
+    // The program itself says which keys it waits for (`Enter continue, Space skip:`).
+    if let Some((asks, options)) = parse_named_keys(bottom) {
+        return BlockedMode::PressKey { asks: question(&asks), options };
+    }
+    if kind.as_deref() == Some("question") {
+        return BlockedMode::OpenReply;
+    }
+
     // Gate 2: Bottom-anchored TUI numbered selector with an active highlight cursor
     // (e.g. `❯ 1. Yes, allow once` / `  2. Yes, allow for this session` / `  3. No`).
     if let Some(options) = parse_bottom_tui_selector(&meaningful) {
-        return BlockedMode::VerifiedChoices { options };
+        return BlockedMode::VerifiedChoices { asks: None, options };
     }
 
     // Gate 3: Literal `yes`/`no` confirmation (OpenSSH host key, Terraform `Only 'yes' will be accepted`).
     if let Some(options) = parse_literal_yes_no(&meaningful, program_detail) {
-        return BlockedMode::VerifiedChoices { options };
+        return BlockedMode::VerifiedChoices { asks: None, options };
     }
 
     // Gate 4: Classic single-key `[y/N]`, `[Y/n]`, `(y/n)` on the active final prompt line.
-    if let Some(options) = parse_classic_yn(bottom) {
-        return BlockedMode::VerifiedChoices { options };
+    if let Some((asks, options)) = parse_classic_yn(bottom) {
+        return BlockedMode::VerifiedChoices { asks: question(asks), options };
     }
 
     BlockedMode::OpenReply
+}
+
+/// `words` as the question of a banner, when there are any.
+fn question(words: &str) -> Option<String> {
+    let words = words.trim();
+    (!words.is_empty()).then(|| truncate_chars(words, 120))
 }
 
 /// Builds an honest, non-misleading caption for the blocked attention banner.
@@ -221,11 +298,12 @@ pub(super) fn attention_caption(
     let detail = program_detail.map(str::trim).filter(|d| !d.is_empty());
     match (mode, kind, detail) {
         (BlockedMode::Auth, _, Some(d)) => tr_args_string("app.rex_prompt.authentication_d", &[("d", &d)]),
-        (BlockedMode::Auth, _, None) => tr_string("app.rex_prompt.authentication_needed"),
+        (BlockedMode::Auth | BlockedMode::Dialog(_), _, None) => tr_string("app.rex_prompt.password_needed"),
+        (BlockedMode::PressKey { .. } | BlockedMode::Dialog(_), _, Some(d)) => d.to_owned(),
+        (BlockedMode::PressKey { .. }, _, None) => tr_string("app.rex_prompt.waiting_for_a_key"),
         (BlockedMode::VerifiedChoices { .. }, Some(k), Some(d)) => format!("{} \u{00b7} {d}", title_case_token(k)),
-        (BlockedMode::VerifiedChoices { .. }, Some(k), None) => format!("{} \u{00b7} Confirm", title_case_token(k)),
         (BlockedMode::VerifiedChoices { .. }, None, Some(d)) => d.to_owned(),
-        (BlockedMode::VerifiedChoices { .. }, None, None) => tr_string("app.rex_prompt.confirm_action"),
+        (BlockedMode::VerifiedChoices { .. }, _, None) => tr_string("app.rex_prompt.confirm_action"),
         (BlockedMode::OpenReply, Some(k), Some(d)) if k.eq_ignore_ascii_case("permission") => {
             tr_args_string("app.rex_prompt.needs_reply_d", &[("d", &d)])
         }
@@ -588,14 +666,14 @@ fn parse_literal_yes_no(lines: &[String], detail: Option<&str>) -> Option<Vec<Pr
     Some(vec![
         PromptOption {
             key_label: "yes".to_owned(),
-            label: tr_string("app.rex_prompt.send_yes"),
+            label: tr_string("app.rex_prompt.yes"),
             spoken: tr_string("app.rex_prompt.send_yes_and_press_enter"),
             is_primary: false,
             action: PromptAction::Raw("yes\r".to_owned()),
         },
         PromptOption {
             key_label: "no".to_owned(),
-            label: tr_string("app.rex_prompt.send_no"),
+            label: tr_string("app.rex_prompt.no"),
             spoken: tr_string("app.rex_prompt.send_no_and_press_enter"),
             is_primary: false,
             action: PromptAction::Raw("no\r".to_owned()),
@@ -603,7 +681,8 @@ fn parse_literal_yes_no(lines: &[String], detail: Option<&str>) -> Option<Vec<Pr
     ])
 }
 
-fn parse_classic_yn(line: &str) -> Option<Vec<PromptOption>> {
+/// The question before a `[y/N]` that ends the line, and its two answers.
+fn parse_classic_yn(line: &str) -> Option<(&str, Vec<PromptOption>)> {
     let trimmed = unwrap_box_and_cursor(line).trim_end_matches(['?', ':', ' ']);
     let (yes_default, matched) = if trimmed.ends_with("[Y/n]") || trimmed.ends_with("(Y/n)") {
         (true, true)
@@ -622,22 +701,130 @@ fn parse_classic_yn(line: &str) -> Option<Vec<PromptOption>> {
         return None;
     }
 
-    Some(vec![
+    let options = vec![
         PromptOption {
             key_label: "y".to_owned(),
-            label: tr_string("app.rex_prompt.send_y"),
+            label: tr_string("app.rex_prompt.yes"),
             spoken: tr_string("app.rex_prompt.send_y_and_press_enter"),
             is_primary: yes_default,
             action: PromptAction::Raw("y\r".to_owned()),
         },
         PromptOption {
             key_label: "n".to_owned(),
-            label: tr_string("app.rex_prompt.send_n"),
+            label: tr_string("app.rex_prompt.no"),
             spoken: tr_string("app.rex_prompt.send_n_and_press_enter"),
             is_primary: false,
             action: PromptAction::Raw("n\r".to_owned()),
         },
-    ])
+    ];
+    Some((&trimmed[..trimmed.rfind(['[', '('])?], options))
+}
+
+/// The question and the keys that answer it on a last line that names them, as
+/// `System caches need sudo. Enter continue, Space skip:` or `Press Enter to continue or q to quit`.
+/// Every part after the question must name a key and what it does, all in one way, so that no prose is
+/// read as keys.
+fn parse_named_keys(line: &str) -> Option<(String, Vec<PromptOption>)> {
+    let line = unwrap_box_and_cursor(line)
+        .trim_start_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '[' | '(' | '<'))
+        .trim_end_matches([':', '.', '>', '\u{2026}', ' ']);
+    let after_question = [". ", "? ", "! ", ": ", " - ", " \u{2014} ", " ("]
+        .iter()
+        .flat_map(|mark| line.match_indices(mark).map(|(at, mark)| (at + mark.trim_end().len(), at + mark.len())));
+    let mut splits: Vec<(usize, usize)> = std::iter::once((0, 0)).chain(after_question).collect();
+    splits.sort_unstable();
+    splits.into_iter().find_map(|(question_ends, keys_start)| {
+        let options = keys_named_in(line[keys_start..].trim_end_matches(')'))?;
+        let question = line[..question_ends].trim_end_matches(['(', '-', '\u{2014}', ':', '.', ' ']);
+        Some((if question.is_empty() { line } else { question }.to_owned(), options))
+    })
+}
+
+fn keys_named_in(text: &str) -> Option<Vec<PromptOption>> {
+    const CTRL_C: [&str; 4] = ["ctrl+c", "ctrl-c", "control-c", "^c"];
+    // What a person enters, rather than what the Enter key does.
+    const ENTERED: [&str; 14] = [
+        "the",
+        "a",
+        "an",
+        "your",
+        "its",
+        "password",
+        "passphrase",
+        "pin",
+        "code",
+        "name",
+        "value",
+        "number",
+        "text",
+        "path",
+    ];
+    let spaced = text.replace(" or ", ", ").replace(" and ", ", ");
+    let parts: Vec<&str> = spaced.split([',', '|', ';', '\u{00b7}']).map(str::trim).filter(|p| !p.is_empty()).collect();
+    let mut named = false;
+    let mut led = None;
+    let mut options: Vec<PromptOption> = Vec::new();
+    for part in &parts {
+        let mut words: Vec<&str> = part.split_whitespace().collect();
+        let pressed = words.first().is_some_and(|w| w.eq_ignore_ascii_case("press") || w.eq_ignore_ascii_case("hit"));
+        if pressed {
+            words.remove(0);
+        }
+        let bare = |word: &str| word.trim_matches(['[', ']', '(', ')', '<', '>', '\'', '"', ':', '=']).to_owned();
+        let lower: Vec<String> = words.iter().take(3).map(|word| bare(word).to_ascii_lowercase()).collect();
+        let lower: Vec<&str> = lower.iter().map(String::as_str).collect();
+        let (taken, bytes) = match lower.as_slice() {
+            ["any", "other", "key"] => (3, "\x1b".to_owned()),
+            ["any", "key", ..] => (2, " ".to_owned()),
+            ["enter" | "return" | "return/enter" | "enter/return" | "\u{23ce}" | "\u{21b5}", ..] => {
+                (1, "\r".to_owned())
+            }
+            ["space" | "spacebar", ..] => (1, " ".to_owned()),
+            ["esc" | "escape", ..] => (1, "\x1b".to_owned()),
+            // The banner stops the program with this one by itself.
+            [first, ..] if CTRL_C.contains(first) => continue,
+            [letter, ..] if letter.len() == 1 && letter.chars().all(|c| c.is_ascii_alphabetic()) => (1, bare(words[0])),
+            _ => return None,
+        };
+        named |= bytes.chars().all(|c| !c.is_ascii_alphabetic());
+        let does = &words[taken..];
+        let leads = does.first().is_some_and(|w| matches!(w.to_ascii_lowercase().as_str(), "to" | "=" | "-" | "for"));
+        let does = &does[usize::from(leads)..];
+        // `a tag` is no key called A.
+        let article = !leads && !pressed && matches!(words[0], "a" | "A" | "I");
+        let entered = does.first().is_some_and(|w| ENTERED.contains(&w.to_ascii_lowercase().as_str()));
+        if article || entered || *led.get_or_insert(leads) != leads {
+            return None;
+        }
+        let is_word = |word: &&str| word.chars().all(|c| c.is_alphabetic() || matches!(c, '-' | '\''));
+        // One key alone is only one when the line says to press it: `Enter password` names none.
+        let told = leads || pressed || parts.len() > 1;
+        if !told || !(1..=4).contains(&does.len()) || !does.iter().all(is_word) {
+            return None;
+        }
+        let label = capitalized(&does.join(" "));
+        let key_label = words[..taken].iter().map(|word| bare(word)).collect::<Vec<_>>().join(" ");
+        options.push(PromptOption {
+            spoken: tr_args_string("app.rex_prompt.label_by_key", &[("label", &label), ("key", &key_label)]),
+            label,
+            key_label,
+            is_primary: bytes == "\r",
+            action: PromptAction::Raw(bytes),
+        });
+    }
+    let twice = |at: usize| options[..at].iter().any(|before| before.action == options[at].action);
+    if !named || !(1..=4).contains(&options.len()) || (0..options.len()).any(twice) {
+        return None;
+    }
+    if options.len() == 1 {
+        options[0].is_primary = true;
+    }
+    Some(options)
+}
+
+fn capitalized(words: &str) -> String {
+    let mut chars = words.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {

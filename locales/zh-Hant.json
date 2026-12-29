@@ -1116,20 +1116,24 @@
       "window": "視窗 "
     },
     "rex_prompt": {
+      "answer_it_on_its_screen": "檢視它的螢幕來回應",
       "authentication_d": "身分驗證 · %{d}",
-      "authentication_needed": "需要身分驗證",
       "confirm_action": "確認操作",
+      "label_by_key": "%{label}（%{key}）",
+      "name_asks_for_its_password": "%{name} 正在要求密碼",
+      "name_wants_touch_id_or_password": "%{name} 正在等待 Touch ID 或密碼",
       "needs_reply_d": "需要回覆 · %{d}",
+      "no": "否",
       "option_n_label": "選項 %{n}：%{label}",
-      "send_n": "傳送 n",
+      "password_needed": "需要密碼",
       "send_n_and_press_enter": "傳送 n 並按 Enter",
-      "send_no": "傳送 no",
       "send_no_and_press_enter": "傳送 no 並按 Enter",
-      "send_y": "傳送 y",
       "send_y_and_press_enter": "傳送 y 並按 Enter",
-      "send_yes": "傳送 yes",
       "send_yes_and_press_enter": "傳送 yes 並按 Enter",
-      "waiting_for_reply": "等待回覆"
+      "type_it_in_the_terminal": "在終端機中輸入，輸入時不會顯示任何內容。",
+      "waiting_for_a_key": "等待按鍵",
+      "waiting_for_reply": "等待回覆",
+      "yes": "是"
     },
     "rex_query": {
       "blocked_k": "受阻 · %{k}"
@@ -1240,7 +1244,6 @@
       "asking_for_a_picture_of_name": "正在取得 %{name} 的畫面…",
       "click_drag_right_click_scroll_pinch_to_z": "可直接點按、拖移、按右鍵、捲動、開合縮放或按快速鍵",
       "computer_password": "電腦密碼",
-      "forget_password": "忘記已存密碼",
       "full_screen": "全螢幕",
       "its_password": "它的密碼",
       "name_is_locked": "%{name} 已鎖定",
@@ -2034,8 +2037,6 @@
       "write": "寫入"
     },
     "view_chrome": {
-      "cancel_c": "取消 (^C)",
-      "cancel_with_control_c": "用 Control C 取消",
       "choices": "選項",
       "close_this_pane": "關閉此窗格",
       "close_this_tab": "關閉此分頁",
@@ -2045,17 +2046,18 @@
       "live": "即時",
       "panes": "窗格",
       "reply": "回覆…",
-      "reply_to_pane": "回覆窗格…",
-      "reply_to_pane_2": "回覆窗格",
       "restore_split": "還原分割",
-      "send": "傳送 ",
       "send_2": "傳送",
-      "send_control_c": "傳送 Control C",
       "send_escape": "傳送 Escape",
       "session_tabs": "工作階段分頁",
       "split_down": "向下分割",
       "split_right": "向右分割",
+      "stop": "停止",
+      "stop_with_control_c": "用 Control C 停止",
+      "type_a_reply": "輸入回覆…",
       "type_in_terminal": "在終端機中輸入",
+      "view_screen": "檢視螢幕",
+      "your_reply": "你的回覆",
       "zoom_pane": "放大窗格"
     },
     "widgets_agents": {
@@ -2167,6 +2169,14 @@
       "stop_tunnel": "停止通道",
       "stop_tunnel_on_port_port_to_host": "停止連接埠 %{port} 到 %{host} 的通道",
       "tunnels": "通道"
+    },
+    "face_id": {
+      "back": "返回",
+      "checking": "正在驗證…",
+      "enter_password": "輸入密碼",
+      "give_name_its_password": "向 %{name} 提供密碼",
+      "give_password": "允許",
+      "use_face_id": "使用 Face ID"
     }
   },
   "common": {
