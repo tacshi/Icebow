@@ -880,12 +880,7 @@ impl Host {
     }
 
     fn hear_github_list(&self, list: GitHubList) {
-        self.github.update(|g| {
-            g.list = Some(list);
-            g.list_loading = false;
-            g.list_interrupted = false;
-            g.list_error = None;
-        });
+        self.github.update(|g| g.listed(list));
     }
 
     fn hear_github_detail(&self, detail: GitHubDetail) {

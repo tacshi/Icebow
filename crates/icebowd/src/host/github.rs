@@ -176,8 +176,18 @@ impl GitHub {
             let missing = format!("Could not list items for {}.", failed.join(", "));
             note = if note.is_empty() { missing } else { format!("{note} {missing}") };
         }
-        list.pulls.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then(b.number.cmp(&a.number)));
-        list.issues.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then(b.number.cmp(&a.number)));
+        list.pulls.sort_by(|a, b| {
+            cmp_listed(
+                (a.updated_ms, a.number, &a.repo, a.project.as_ref()),
+                (b.updated_ms, b.number, &b.repo, b.project.as_ref()),
+            )
+        });
+        list.issues.sort_by(|a, b| {
+            cmp_listed(
+                (a.updated_ms, a.number, &a.repo, a.project.as_ref()),
+                (b.updated_ms, b.number, &b.repo, b.project.as_ref()),
+            )
+        });
         list.note = note;
         Ok(list)
     }
@@ -669,6 +679,15 @@ async fn open_first<'a, T>(
     let known: HashSet<u64> = open.iter().map(&number).collect();
     let others = any.into_iter().filter(|item| !known.contains(&number(item)));
     Ok((open.into_iter().chain(others).collect(), capped))
+}
+
+fn cmp_listed(a: (u64, u64, &str, Option<&ProjectId>), b: (u64, u64, &str, Option<&ProjectId>)) -> std::cmp::Ordering {
+    let cmp_ci =
+        |x: &str, y: &str| x.bytes().map(|c| c.to_ascii_lowercase()).cmp(y.bytes().map(|c| c.to_ascii_lowercase()));
+    b.0.cmp(&a.0)
+        .then(b.1.cmp(&a.1))
+        .then_with(|| cmp_ci(a.2, b.2))
+        .then_with(|| a.3.map(|p| p.0.as_str()).cmp(&b.3.map(|p| p.0.as_str())))
 }
 
 fn now_ms() -> i64 {

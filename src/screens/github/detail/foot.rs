@@ -165,7 +165,7 @@ pub(super) fn pull_foot(host: Host, shown: Shown, pull: Memo<Option<PullDetail>>
                             summary.with_untracked(|of| of.as_ref().and_then(|of| of.linked_sessions.first().cloned()))
                         };
                         let waiting = Waiting { asked: waits, by: waiter };
-                        merge_panel(shown, pull, waiting, linked, close, move || go_on(shown)).into_element()
+                        merge_panel(shown, pull, waiting, linked, close).into_element()
                     }
                     Some(Panel::Changes) => changes_panel(shown, pull, words, close).into_element(),
                     Some(Panel::Review) => {
@@ -193,13 +193,6 @@ fn open_worker(shown: Shown, worker: Memo<Option<SessionId>>) -> bool {
     let Some(session) = worker.get_untracked() else { return false };
     shown.open(&session);
     true
-}
-
-/// On to the next one to merge while this one is merged, in the list it was picked from.
-fn go_on(shown: Shown) {
-    if let Some(open) = shown.list() {
-        open.go_on();
-    }
 }
 
 /// The foot, once there is something to do: `asks`, or what is under way meanwhile.

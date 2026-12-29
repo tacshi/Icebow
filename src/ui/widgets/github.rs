@@ -562,7 +562,6 @@ pub fn gh_group_toggle(
     let min_h = if room::fingers() { room::touch_target() } else { 32.0 };
     nsh_base::button()
         .w_full()
-        .mt_2()
         .min_h(px(min_h))
         .flex_row()
         .items_center()

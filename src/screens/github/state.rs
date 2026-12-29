@@ -9,7 +9,7 @@ use icebow_proto::{
 use nsh_core::prelude::*;
 
 use super::{
-    queue::{Entry, Queue, after, beside},
+    queue::{Entry, Queue, beside},
     repos::{Picked, Source, hosts_to_ask},
 };
 use crate::{
@@ -179,15 +179,6 @@ impl Open {
             self.pick(next);
         }
         found
-    }
-
-    /// Goes on to the next one to merge while the one picked is merged: beside the list when there is
-    /// room, else back to it. The last one stays.
-    pub(super) fn go_on(self) {
-        let next = untracked(|| after(&self.seen(), &self.picked()?));
-        if !panes() || next.is_some() {
-            self.pick(next.filter(|_| panes()));
-        }
     }
 
     pub(super) fn is_deciding(self) -> bool {
@@ -619,7 +610,7 @@ fn ask_list(host: Host, of: &Browse, fresh: bool) {
     };
     host.github().update(|g| {
         if fresh || g.list_request.is_none() {
-            g.list = None;
+            g.clear_list();
         }
         g.list_loading = true;
         g.list_request = Some(call.clone());

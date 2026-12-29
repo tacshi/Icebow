@@ -45,15 +45,13 @@ const METHODS: [(&str, MergeMethod, &str); 3] = [
 
 /// Asks how to merge `pull`, as it is now: it is merged only while its last commit is still the one
 /// shown as this was asked. While someone is `waiting`, it is that session's computer that merges it,
-/// once its checks pass. `linked` is the session it belongs to by the time it is merged, and `merged`
-/// goes on from it as soon as it is asked to be merged.
+/// once its checks pass. `linked` is the session it belongs to by the time it is merged.
 pub(super) fn merge_panel(
     shown: Shown,
     pull: PullDetail,
     waiting: Waiting,
     linked: impl Fn() -> Option<SessionId> + Copy + 'static,
     close: impl Fn() + Copy + 'static,
-    merged: impl Fn() + Copy + 'static,
 ) -> View {
     let waiter = signal(waiting.by.get_untracked().filter(|_| waiting.asked));
     let waits = computed(move || waiter.with(Option::is_some));
@@ -114,7 +112,6 @@ pub(super) fn merge_panel(
             let asked = shown.act(ForgeAct::Merge, call);
             if asked {
                 close();
-                merged();
             }
             asked
         })

@@ -10,68 +10,27 @@ use crate::{
     ui::{GitHubTone, Icon, Ink, ink},
 };
 
-/// What a pull request or an issue waits for, in the order they are listed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum Group {
-    Ready,
-    Review,
-    Fix,
-    Waiting,
-    InProgress,
-    NotStarted,
-    Closed,
+pub(super) use crate::host::ForgeGroup as Group;
+
+pub(super) fn group_name(group: Group) -> SharedString {
+    tr(match group {
+        Group::Ready => "app.github_list.ready",
+        Group::Review => "app.github_list.needs_review",
+        Group::Fix => "app.github_list.needs_fixing",
+        Group::Waiting => "app.github_list.waiting",
+        Group::InProgress => "app.github_list.in_progress",
+        Group::NotStarted => "app.github_list.not_started",
+        Group::Closed => "app.github_list.merged_and_closed",
+    })
 }
 
-impl Group {
-    pub(super) fn of_pull(pull: &PullSummary) -> Self {
-        let blocked = pull.mergeable == Mergeability::Conflicting
-            || pull.checks == CheckRollup::Failed
-            || pull.review_decision == ReviewDecision::ChangesRequested;
-        if !is_open(&pull.state) {
-            Self::Closed
-        } else if pull.draft {
-            Self::Waiting
-        } else if blocked {
-            Self::Fix
-        } else if pull.review_decision == ReviewDecision::ReviewRequired {
-            Self::Review
-        } else if matches!(pull.checks, CheckRollup::Pending | CheckRollup::AwaitingApproval) {
-            Self::Waiting
-        } else {
-            Self::Ready
-        }
-    }
-
-    pub(super) fn of_issue(issue: &IssueSummary) -> Self {
-        if !is_open(&issue.state) {
-            Self::Closed
-        } else if issue.linked_sessions.is_empty() {
-            Self::NotStarted
-        } else {
-            Self::InProgress
-        }
-    }
-
-    pub(super) fn name(self) -> SharedString {
-        tr(match self {
-            Self::Ready => "app.github_list.ready",
-            Self::Review => "app.github_list.needs_review",
-            Self::Fix => "app.github_list.needs_fixing",
-            Self::Waiting => "app.github_list.waiting",
-            Self::InProgress => "app.github_list.in_progress",
-            Self::NotStarted => "app.github_list.not_started",
-            Self::Closed => "app.github_list.merged_and_closed",
-        })
-    }
-
-    pub(super) fn paint(self) -> AdaptiveColor {
-        match self {
-            Self::Ready => GitHubTone::Success.fg(),
-            Self::Review => ink(Ink::AttentionText),
-            Self::Fix => GitHubTone::Danger.fg(),
-            Self::InProgress => ink(Ink::Live),
-            Self::Waiting | Self::NotStarted | Self::Closed => GitHubTone::Neutral.fg(),
-        }
+pub(super) fn group_paint(group: Group) -> AdaptiveColor {
+    match group {
+        Group::Ready => GitHubTone::Success.fg(),
+        Group::Review => ink(Ink::AttentionText),
+        Group::Fix => GitHubTone::Danger.fg(),
+        Group::InProgress => ink(Ink::Live),
+        Group::Waiting | Group::NotStarted | Group::Closed => GitHubTone::Neutral.fg(),
     }
 }
 

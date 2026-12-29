@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     desk::Desk,
-    host::{ForgeAct, Host},
+    host::Host,
     ui::{GitHubTone, Icon},
 };
 
@@ -48,10 +48,6 @@ impl Entry {
     pub(super) fn doing(&self) -> bool {
         matches!(self.flag, Some(Flag::Doing(_)))
     }
-
-    fn place(&self) -> Place {
-        Place { group: self.group, leaves: self.flag == Some(Flag::Doing(ForgeAct::Merge)) || self.at.is_none() }
-    }
 }
 
 /// How far the list asked for has come.
@@ -81,7 +77,7 @@ impl Queue {
                 rows.into_iter().filter(|row| finds(narrow, row, several)).map(|row| issue(row, several)).collect()
             }
         };
-        // Stable: each group keeps the newest first.
+        // Stable: each group preserves the newest-first order from `repos::listing`.
         entries.sort_by_key(|entry| entry.group);
         Self::Listed(entries, rest)
     }
@@ -161,7 +157,7 @@ fn at_it_now(host: Option<Host>, linked: &[SessionId]) -> Option<AtIt> {
 
 fn pull(row: Row<PullSummary>, several: bool) -> Entry {
     let of = of(&row, several).into();
-    let Row { source, item } = row;
+    let Row { source, item, .. } = row;
     let host = source.as_ref().map(|source| source.host);
     let at = source.map(|source| Picked { source, kind: GitHubKind::PullRequest, number: item.number });
     let merges_itself = host.is_some_and(|host| host.with_sessions(|all| auto_merging(all, &item).agreed.is_some()));
@@ -181,7 +177,7 @@ fn pull(row: Row<PullSummary>, several: bool) -> Entry {
 
 fn issue(row: Row<IssueSummary>, several: bool) -> Entry {
     let of = of(&row, several).into();
-    let Row { source, item } = row;
+    let Row { source, item, .. } = row;
     let host = source.as_ref().map(|source| source.host);
     let at = source.map(|source| Picked { source, kind: GitHubKind::Issue, number: item.number });
     let flag = || Flag::of_issue(&item, at_it_now(host, &item.linked_sessions));
@@ -198,14 +194,6 @@ fn issue(row: Row<IssueSummary>, several: bool) -> Entry {
     }
 }
 
-/// Where an entry is among those listed.
-#[derive(Clone, Copy)]
-struct Place {
-    group: Group,
-    /// It is on its way out, being merged, or cannot be picked at all.
-    leaves: bool,
-}
-
 /// The one `by` steps from the one `picked`, or the first when that one is not listed.
 pub(super) fn beside(entries: &[Entry], picked: Option<&Picked>, by: isize) -> Option<Picked> {
     let at = picked.and_then(|picked| position(entries, picked));
@@ -216,46 +204,6 @@ pub(super) fn beside(entries: &[Entry], picked: Option<&Picked>, by: isize) -> O
     entries.get(next)?.at.clone()
 }
 
-/// Where to go on once the one `picked` is being merged: the next of its group, so that ready ones
-/// are merged one after another.
-pub(super) fn after(entries: &[Entry], picked: &Picked) -> Option<Picked> {
-    let places: Vec<Place> = entries.iter().map(Entry::place).collect();
-    let next = next_of(&places, position(entries, picked)?)?;
-    entries[next].at.clone()
-}
-
 fn position(entries: &[Entry], picked: &Picked) -> Option<usize> {
     entries.iter().position(|entry| entry.at.as_ref().is_some_and(|at| at.is(picked)))
-}
-
-fn next_of(places: &[Place], at: usize) -> Option<usize> {
-    let free = |&i: &usize| i != at && !places[i].leaves && places[i].group != Group::Closed;
-    let alike = |i: &usize| free(i) && places[*i].group == places[at].group;
-    let below = at + 1..places.len();
-    below
-        .clone()
-        .find(alike)
-        .or_else(|| (0..at).find(alike))
-        .or_else(|| below.clone().find(free))
-        .or_else(|| (0..at).rev().find(free))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_merge_goes_on_to_the_next_of_its_group_then_to_the_nearest_left() {
-        let is = |group| Place { group, leaves: false };
-        let merging = Place { group: Group::Ready, leaves: true };
-        let (ready, review, closed) = (is(Group::Ready), is(Group::Review), is(Group::Closed));
-
-        assert_eq!(next_of(&[ready, ready, ready, review], 0), Some(1));
-        assert_eq!(next_of(&[ready, ready, ready, review], 2), Some(0), "one passed over comes before other groups");
-        assert_eq!(next_of(&[ready, merging, ready, review], 0), Some(2), "one being merged is on its way out");
-        assert_eq!(next_of(&[merging, ready, review, closed], 1), Some(2));
-        assert_eq!(next_of(&[review, merging, closed], 1), Some(0), "nothing is left to do on a closed one");
-        assert_eq!(next_of(&[ready, closed], 0), None);
-        assert_eq!(next_of(&[ready], 0), None);
-    }
 }

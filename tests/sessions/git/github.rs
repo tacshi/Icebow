@@ -118,39 +118,53 @@ fn without_room_beside_the_list_an_item_opens_instead_of_it_and_back_returns_to_
 
 #[test]
 fn a_pull_request_merged_in_the_github_view_stays_there_to_delete_its_branch_or_revert_it() -> Result<(), String> {
-    let mut bench = Bench::new("github-merged");
-    bench.use_fake_gh();
-    let _host = bench.host(5);
-    let mut app = bench.mac(PANES);
-    app.wait_for("Nothing here yet")?;
-    on_github(&bench, "tide-tables", true);
-    let folder = bench.home.join("code").join("tide-tables");
-    git(&folder, &["branch", "tide-fix"]);
-    app.wait_for("id:open-github")?;
-    let faded = fades(&mut app);
-    app.press("id:open-github")?;
-    app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
-    app.press(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
-    app.wait_for(&format!("{VIEW} >> text:No conflicts with main"))?;
-    faded.lock().unwrap().clear();
-    let opened = Opened { view: app.screen().id(VIEW)?, faded };
-    app.wait_for(&format!("{VIEW} >> text:Merge PR\u{2026}"))?;
-    app.press(&format!("{VIEW} >> text:Merge PR\u{2026}"))?;
-    app.press(&format!("{VIEW} >> text:Confirm merge"))?;
-    opened.shows(&mut app, "text:Merged into main")?;
-    opened.shows(&mut app, "text:Delete branch")?;
-    assert!(folder.join(".git/fake-merged").exists(), "it merged on GitHub");
+    for (name, size, check_revert) in [("wide", PANES, true), ("narrow", COLUMN, false)] {
+        let mut bench = Bench::new(&format!("github-merged-{name}"));
+        bench.use_fake_gh();
+        let _host = bench.host(5);
+        let mut app = bench.mac(size);
+        app.wait_for("Nothing here yet")?;
+        on_github(&bench, "tide-tables", true);
+        on_github(&bench, "harbour-lights", true);
+        let folder = bench.home.join("code").join("tide-tables");
+        git(&folder, &["branch", "tide-fix"]);
+        app.wait_for("id:open-github")?;
+        let faded = fades(&mut app);
+        app.press("id:open-github")?;
+        app.wait_for(&format!("{VIEW} >> text:/^tide-tables #12 /"))?;
+        app.press(&format!("{VIEW} >> text:/^tide-tables #12 /"))?;
+        app.wait_for(&format!("{VIEW} >> text:No conflicts with main"))?;
+        faded.lock().unwrap().clear();
+        let opened = Opened { view: app.screen().id(VIEW)?, faded };
+        app.wait_for(&format!("{VIEW} >> text:Merge PR\u{2026}"))?;
+        app.press(&format!("{VIEW} >> text:Merge PR\u{2026}"))?;
+        app.press(&format!("{VIEW} >> text:Confirm merge"))?;
 
-    app.press(&format!("{VIEW} >> text:Delete branch"))?;
-    opened.shows(&mut app, "text:Its branch, tide-fix, is deleted.")?;
-    assert!(folder.join(".git/fake-branch-deleted").exists(), "the branch is deleted on GitHub");
-    assert_eq!(git(&folder, &["branch", "--list", "tide-fix"]), "", "and here, holding nothing more");
-    app.wait_for_gone(&format!("{VIEW} >> text:Delete branch"), GONE)?;
+        // Even with harbour-lights #12 still open (and on narrow windows), merging stays on
+        // tide-tables #12 so the user can delete its branch or revert it right away.
+        opened.shows(&mut app, "text:Merged into main")?;
+        opened.shows(&mut app, "text:Delete branch")?;
+        opened.shows(&mut app, "text:/^tide-tables #12 /")?;
+        assert!(folder.join(".git/fake-merged").exists(), "{name}: it merged on GitHub");
 
-    app.press(&format!("{VIEW} >> text:Revert"))?;
-    opened.shows(&mut app, "text:/^tide-tables #13 /")?;
-    opened.shows(&mut app, "text:Merge PR\u{2026}")?;
-    assert!(folder.join(".git/fake-reverted").exists(), "a pull request reverting it is opened on GitHub");
+        app.press(&format!("{VIEW} >> text:Delete branch"))?;
+        opened.shows(&mut app, "text:Its branch, tide-fix, is deleted.")?;
+        assert!(folder.join(".git/fake-branch-deleted").exists(), "{name}: the branch is deleted on GitHub");
+        assert_eq!(git(&folder, &["branch", "--list", "tide-fix"]), "", "{name}: and here, holding nothing more");
+        app.wait_for_gone(&format!("{VIEW} >> text:Delete branch"), GONE)?;
+
+        if check_revert {
+            app.press(&format!("{VIEW} >> text:Revert"))?;
+            opened.shows(&mut app, "text:/^tide-tables #13 /")?;
+            opened.shows(&mut app, "text:Merge PR\u{2026}")?;
+            assert!(folder.join(".git/fake-reverted").exists(), "a pull request reverting it is opened on GitHub");
+        } else {
+            // Returning to the list on a narrow window finds "Merged and closed" already unfolded
+            // with the merged PR visible.
+            app.press(&format!("{VIEW} >> id:github-detail-back"))?;
+            opened.shows(&mut app, "label:Pull request #12: Fix the Tuesday times, Merged")?;
+        }
+    }
     Ok(())
 }
 

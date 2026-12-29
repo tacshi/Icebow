@@ -48,7 +48,7 @@ pub(super) use team::{pull_chips as team_pull_chips, pulls_of as team_pulls_of, 
 
 use detail::item_detail_view;
 use empty::{empty_state, quiet};
-use list::{heads, list_pane, needs_github_sign_in};
+use list::{heads, list_pane, needs_github_sign_in, unfold_as_one_closes};
 use repos::Picked;
 
 pub(super) fn browser_title() -> SharedString {
@@ -68,6 +68,7 @@ pub(super) fn screen(open: Open) -> impl IntoElement {
         move || {
             OverlayKeys::provide();
             step_by_keys(open);
+            unfold_as_one_closes(open);
             let empty = computed(move || open.is_empty());
             if !is_desktop() {
                 return touch_sheet(open, empty).into_element();
