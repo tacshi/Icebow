@@ -2027,6 +2027,9 @@
       "what_open_computers_settings": "%{what}, open Computers settings"
     },
     "unlock": {
+      "biometry_face_id": "Face ID",
+      "biometry_optic_id": "Optic ID",
+      "biometry_touch_id": "Touch ID",
       "that_computer_has_no_name_it_was_kept_un": "That computer has no name it was kept under.",
       "that_computer_has_no_name_to_keep_it_und": "That computer has no name to keep it under.",
       "the_password_could_not_be_kept": "The password could not be kept.",

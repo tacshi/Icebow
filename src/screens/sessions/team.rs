@@ -1344,14 +1344,7 @@ impl Surface for TeamSurface {
         // Filling the window only adds the list and heading around what is shown, which stays as it is.
         let book_hinge = when(
             move || wide.get(),
-            || {
-                view()
-                    .flex_shrink_0()
-                    .style_with(|s| s.w(px(crate::ui::fold_posture().hinge_width())))
-                    .pointer_events(PointerEvents::None)
-                    .accessibility_elements_hidden(true)
-                    .test_id("team-book-hinge")
-            },
+            || crate::ui::fold_gutter("team-book-hinge", || crate::ui::fold_posture().hinge_width()),
         );
         view()
             .flex_1()
@@ -1407,9 +1400,11 @@ fn latest(team: Memo<Option<(Host, TeamSnapshot)>>, root: SessionId) -> impl Fn(
 pub(super) fn sync_team(desk: Desk) {
     let stage = desk.stage();
     let last_auto_team = stored(None::<(std::path::PathBuf, SessionId)>);
+    let was_wide = std::cell::Cell::new(false);
     effect(move || {
         let target = active_team_target(desk);
         let wide = crate::ui::panes();
+        let just_unfolded = wide && !was_wide.replace(wide);
         untracked(|| match target {
             Some((root_host, root_id)) => {
                 if root_host.team_for(&root_id).is_none() {
@@ -1422,7 +1417,10 @@ pub(super) fn sync_team(desk: Desk) {
                 let is_new = last_auto_team.with(|slot| slot.as_ref() != Some(&key));
                 if is_new {
                     last_auto_team.replace(Some(key));
-                    if !stage.is_surface_open(&SurfaceId::team()) {
+                    // On unfold, do not replace a surface the user already opened (such as Terminal
+                    // or Files); only auto-open Team when the Stage is closed.
+                    let blocked_by_existing = just_unfolded && stage.is_open();
+                    if !blocked_by_existing && !stage.is_surface_open(&SurfaceId::team()) {
                         stage.open(SurfaceId::team());
                     }
                 }

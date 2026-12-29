@@ -92,7 +92,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 computer_state(&host.link(), host.elsewhere(), both, host.transport(), desk.start_failed().is_some());
             if can_unlock && unlock_kept.get() {
                 summary.push_str(" \u{00b7} ");
-                summary.push_str(unlock::biometry_kind().badge_label());
+                summary.push_str(unlock::biometry_kind().badge_label().as_str());
             }
             if can_ssh {
                 let ssh = ssh_value();

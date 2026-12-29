@@ -21,14 +21,20 @@ impl BiometryKind {
         }
     }
 
-    /// Short hardware name shown in paired-computer summaries (`" · Touch ID"`, `" · Face ID"`).
-    /// Non-iOS and test builds report [`BiometryKind::None`], which falls back to `"Face ID"`.
-    pub(crate) fn badge_label(self) -> &'static str {
+    /// Locale key for the short hardware name shown in paired-computer summaries (`" · Touch ID"`,
+    /// `" · Face ID"`). Non-iOS and test builds report [`BiometryKind::None`], which falls back to
+    /// Face ID.
+    pub(crate) fn badge_label_key(self) -> &'static str {
         match self {
-            Self::TouchId => "Touch ID",
-            Self::OpticId => "Optic ID",
-            Self::FaceId | Self::None => "Face ID",
+            Self::TouchId => "app.unlock.biometry_touch_id",
+            Self::OpticId => "app.unlock.biometry_optic_id",
+            Self::FaceId | Self::None => "app.unlock.biometry_face_id",
         }
+    }
+
+    /// Localized short hardware name shown in paired-computer summaries.
+    pub(crate) fn badge_label(self) -> nsh_core::prelude::SharedString {
+        crate::i18n::tr(self.badge_label_key())
     }
 
     /// Locale key for `"Password for <Biometry>"`.
@@ -163,10 +169,10 @@ mod tests {
     fn biometry_copy_keys_distinguish_touch_id_face_id_and_optic_id() {
         use crate::i18n::{tr_args_string, tr_string};
 
-        assert_eq!(BiometryKind::TouchId.badge_label(), "Touch ID");
-        assert_eq!(BiometryKind::FaceId.badge_label(), "Face ID");
-        assert_eq!(BiometryKind::OpticId.badge_label(), "Optic ID");
-        assert_eq!(BiometryKind::None.badge_label(), "Face ID");
+        assert_eq!(BiometryKind::TouchId.badge_label().as_str(), "Touch ID");
+        assert_eq!(BiometryKind::FaceId.badge_label().as_str(), "Face ID");
+        assert_eq!(BiometryKind::OpticId.badge_label().as_str(), "Optic ID");
+        assert_eq!(BiometryKind::None.badge_label().as_str(), "Face ID");
 
         for (kind, expected) in [
             (BiometryKind::TouchId, "Touch ID"),

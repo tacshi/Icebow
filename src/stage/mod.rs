@@ -311,51 +311,45 @@ pub(crate) struct StageSplitLayout {
     pub resizable: bool,
 }
 
-/// Clips a [`FoldPosture::Tabletop`] hinge into the local vertical coordinates of a Stage host
-/// (`[0, total_height]`). Returns `Some((local_top, local_bottom))` only when the host has been
-/// measured (`total_height > 0.0`) and both halves around the fold meet [`MIN_SPLIT_PANE_HEIGHT`].
+/// Clips a [`FoldPosture::Tabletop`] hinge into local Stage host coordinates `[0, total_height]`
+/// when the host is measured and both halves meet [`MIN_SPLIT_PANE_HEIGHT`].
 fn tabletop_hinge_in_host(total_height: f32, host_top_y: f32, posture: FoldPosture) -> Option<(f32, f32)> {
+    let FoldPosture::Tabletop { hinge_top, hinge_bottom, .. } = posture else { return None };
     if total_height <= 0.0 {
         return None;
     }
-    let FoldPosture::Tabletop { hinge_top, hinge_bottom, .. } = posture else {
-        return None;
-    };
     let local_top = (hinge_top - host_top_y).clamp(0.0, total_height);
     let local_bottom = (hinge_bottom - host_top_y).clamp(local_top, total_height);
     let below = total_height - local_bottom;
     (local_top >= MIN_SPLIT_PANE_HEIGHT && below >= MIN_SPLIT_PANE_HEIGHT).then_some((local_top, local_bottom))
 }
 
-/// Bottom padding for an unsplit docked Stage surface in [`FoldPosture::Tabletop`] so content stays
-/// above the horizontal fold instead of crossing the crease.
+/// Bottom inset for an unsplit Stage surface in [`FoldPosture::Tabletop`] so it stays above the fold.
 pub(crate) fn tabletop_unsplit_bottom(total_height: f32, host_top_y: f32, posture: FoldPosture) -> f32 {
+    let FoldPosture::Tabletop { hinge_top, .. } = posture else { return 0.0 };
     if total_height <= 0.0 {
         return 0.0;
     }
-    let FoldPosture::Tabletop { hinge_top, .. } = posture else {
-        return 0.0;
-    };
     let local_top = (hinge_top - host_top_y).clamp(0.0, total_height);
-    if local_top < MIN_SPLIT_PANE_HEIGHT {
-        return 0.0;
-    }
-    (total_height - local_top).max(0.0)
+    if local_top < MIN_SPLIT_PANE_HEIGHT { 0.0 } else { (total_height - local_top).max(0.0) }
 }
 
-/// Whether the Stage host can split vertically in `posture`.
-///
-/// In [`FoldPosture::Tabletop`], vertical split is allowed even in single-column mode (such as
-/// iPhone Duo inner portrait `669×951`) whenever both halves around the horizontal fold meet
-/// [`MIN_SPLIT_PANE_HEIGHT`].
+/// Minimum host height to keep a Tabletop split mounted above an open software keyboard.
+const MIN_TABLETOP_KEYBOARD_SPLIT_HEIGHT: f32 = 240.0;
+
+/// Whether the Stage host can split vertically in `posture` (keeping Tabletop splits alive above an
+/// open software keyboard so focusing the lower pane never hides it).
 pub(crate) fn can_split_stage_in_posture(
     panes_active: bool,
     total_height: f32,
     host_top_y: f32,
     posture: FoldPosture,
+    keyboard_open: bool,
 ) -> bool {
     if matches!(posture, FoldPosture::Tabletop { .. }) {
-        return tabletop_hinge_in_host(total_height, host_top_y, posture).is_some();
+        return tabletop_hinge_in_host(total_height, host_top_y, posture).is_some()
+            || total_height >= MIN_SPLIT_TOTAL_HEIGHT
+            || (keyboard_open && total_height >= MIN_TABLETOP_KEYBOARD_SPLIT_HEIGHT);
     }
     panes_active && total_height >= MIN_SPLIT_TOTAL_HEIGHT
 }

@@ -180,10 +180,33 @@ where
     });
     let middle = below.map(|middle| view().flex_shrink_0().child(middle));
     let shown = || keyboard_height().0 > 0.0;
+    let content_ref = element_ref();
+    let content_width = signal(0.0_f32);
+    nsh_core::element::watch_measure(
+        move || content_ref.node(),
+        move |m: &nsh_core::Measurement, _root: nsh_core::Size<Points>| {
+            let w = m.frame.size.width.0;
+            if (content_width.get_untracked() - w).abs() > 0.5 {
+                content_width.set(w);
+            }
+        },
+    );
+    let book_lead = move || match room::fold_posture() {
+        room::FoldPosture::Book { hinge_right, .. } => {
+            let measured = content_width.get();
+            let win_w = window().width.0;
+            if measured <= 0.0 || measured >= win_w - 1.0 { hinge_right } else { 0.0 }
+        }
+        _ => 0.0,
+    };
     let inner = view()
         .flex_1()
         .min_h(px(0.0))
         .px_safe_area()
+        .style_with(move |s| {
+            let lead = book_lead();
+            if lead > 0.0 { s.pl(px(lead)) } else { s }
+        })
         .pb_safe_area()
         .style_when(shown, |s| s.pb(px(0.0)))
         .test_id("result")
@@ -191,6 +214,7 @@ where
         .child(middle)
         .child(view().flex_1().min_h(px(0.0)).child(body));
     let content = view()
+        .element_ref(&content_ref)
         .flex_1()
         .min_h(px(0.0))
         .pb_keyboard()

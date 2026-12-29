@@ -371,25 +371,45 @@ fn sheet(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoEl
                 stack(stacked(part, Some(bar), || {}, grouped_page(body(desk, open, part, connect))), None::<View>)
             })
         });
-        let book_hinge = move || fold_posture().hinge_width();
-        let side_w = move || match fold_posture() {
-            FoldPosture::Book { left_width, .. } => left_width,
-            _ => SIDE,
+        let columns_ref = element_ref();
+        let columns_frame = signal((0.0_f32, 0.0_f32));
+        nsh_core::element::watch_measure(
+            move || columns_ref.node(),
+            move |m: &nsh_core::Measurement, _root: nsh_core::Size<Points>| {
+                let next = (m.page.x.0, m.frame.size.width.0);
+                let prev = columns_frame.get_untracked();
+                if (prev.0 - next.0).abs() > 0.5 || (prev.1 - next.1).abs() > 0.5 {
+                    columns_frame.set(next);
+                }
+            },
+        );
+        let book_split = move || {
+            let (x, w) = columns_frame.get();
+            crate::ui::book_split_in(x, w, window().width.0, fold_posture())
         };
+        let book_hinge = move || book_split().map_or(0.0, |(_, h)| h);
+        let side_w = move || book_split().map_or(SIDE, |(left, _)| left);
         let side = view()
             .style_with(move |s| s.w(px(side_w())))
             .flex_shrink_0()
             .style_when(move || book_hinge() == 0.0, |s| s.border_r(px(0.5)).border_color(crate::ui::paint::BORDER))
             .child(list);
-        let spacer = view()
-            .flex_shrink_0()
-            .style_with(move |s| s.w(px(book_hinge())))
-            .pointer_events(PointerEvents::None)
-            .accessibility_elements_hidden(true)
-            .test_id("settings-book-hinge");
-        let columns =
-            view().flex_1().flex_row().child(side).child(spacer).child(view().flex_1().min_w(px(0.0)).child(part));
-        dialog().presentation(ModalPresentation::PageSheet).on_cancel(close).child(columns)
+        let spacer = crate::ui::fold_gutter("settings-book-hinge", book_hinge);
+        let columns = view()
+            .element_ref(&columns_ref)
+            .flex_1()
+            .flex_row()
+            .child(side)
+            .child(spacer)
+            .child(view().flex_1().min_w(px(0.0)).child(part));
+        let presentation = move || {
+            if matches!(fold_posture(), FoldPosture::Flat) {
+                ModalPresentation::PageSheet
+            } else {
+                ModalPresentation::FullScreen
+            }
+        };
+        dialog().presentation(presentation).on_cancel(close).child(columns)
     };
     let pages = move || {
         if panes() {
@@ -409,8 +429,17 @@ fn sheet(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoEl
                 })
             })
         });
-        // A phone's sheet is the whole screen's; a narrow window's on a tablet stands in its middle.
-        let presentation = if compact() { ModalPresentation::PageSheet } else { ModalPresentation::FormSheet };
+        // A phone's sheet is the whole screen's; a narrow window's on a tablet stands in its middle,
+        // unless the display is folded, where full-screen aligns cleanly with the window hinge.
+        let presentation = move || {
+            if !matches!(fold_posture(), FoldPosture::Flat) {
+                ModalPresentation::FullScreen
+            } else if compact() {
+                ModalPresentation::PageSheet
+            } else {
+                ModalPresentation::FormSheet
+            }
+        };
         dialog().presentation(presentation).on_cancel(close).child(stack(first, part)).into_element()
     };
     let shape = computed(|| (panes(), compact()));

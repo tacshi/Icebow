@@ -418,9 +418,9 @@ fn middle_with(content: View, spans: bool) -> View {
         .items_center()
         .justify_center()
         .px(px(room::INSET))
-        .pt_8()
-        .style_with(move |s| s.pb(px(32.0 + room())))
-        .style_when(move || spans && deck().is_some(), move |s| s.pt(px(0.0)).pb(px(room())))
+        .style_with(move |s| {
+            if spans && deck().is_some() { s.pt(px(0.0)).pb(px(room())) } else { s.pt_8().pb(px(32.0 + room())) }
+        })
         .child(content.bind_motion(&arrives));
     view().flex_1().child(scrolling().element_ref(&scrolled).fading_edge_length(touch_bottom_fade).child(middle))
 }

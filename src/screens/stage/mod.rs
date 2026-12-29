@@ -995,6 +995,7 @@ fn surface_pane(
     split_active: impl Fn() -> bool + Copy + 'static,
     show_switcher: impl Fn() -> bool + Copy + 'static,
     split_layout: impl Fn() -> StageSplitLayout + Copy + 'static,
+    unsplit_bottom: impl Fn() -> f32 + Copy + 'static,
     field: LineField,
 ) -> impl IntoElement {
     let id = spec.id.clone();
@@ -1047,7 +1048,15 @@ fn surface_pane(
             },
         )
         .h(move || if is_split_top.get() { Length::from(px(split_layout().top_height)) } else { auto() })
-        .bottom(move || if is_split_top.get() { auto() } else { Length::from(px(0.0)) })
+        .bottom(move || {
+            if is_split_top.get() {
+                auto()
+            } else if is_split_bottom.get() {
+                Length::from(px(0.0))
+            } else {
+                Length::from(px(unsplit_bottom()))
+            }
+        })
         .overflow_hidden()
         .style_when(move || owns_chrome.get(), |s| s.pointer_events(PointerEvents::BoxNone))
         .style_when(move || !active.get(), |s| s.hidden())
@@ -1235,7 +1244,15 @@ fn stage_inner(
             }
         },
     );
-    let can_split = move || can_split_stage_in_posture(panes_active, room.get(), host_top_y.get(), fold_posture());
+    let can_split = move || {
+        can_split_stage_in_posture(
+            panes_active,
+            room.get(),
+            host_top_y.get(),
+            fold_posture(),
+            keyboard_height().0 > 0.0,
+        )
+    };
     let split_active = move || shown.split_bottom().is_some() && can_split();
     let split_layout = move || stage_split_layout(stage.split_ratio(), room.get(), host_top_y.get(), fold_posture());
 
@@ -1289,8 +1306,8 @@ fn stage_inner(
         },
     );
 
-    let unsplit_tabletop_pb = move || {
-        if !panes_active || split_active() {
+    let unsplit_tabletop_bottom = move || {
+        if split_active() {
             return 0.0;
         }
         // Simulator arranges its own upper/lower Tabletop split.
@@ -1305,7 +1322,6 @@ fn stage_inner(
         .flex_1()
         .min_h(px(0.0))
         .relative()
-        .style_with(move |s| s.pb(px(unsplit_tabletop_pb())))
         .style_when(primary_owns_chrome, |s| s.pointer_events(PointerEvents::BoxNone))
         .on_layout(move |bounds: &Bounds<Points>| {
             if (room.get_untracked() - bounds.size.height.0).abs() > 0.5 {
@@ -1328,6 +1344,7 @@ fn stage_inner(
                         split_active,
                         show_switcher,
                         split_layout,
+                        unsplit_tabletop_bottom,
                         field,
                     )
                 })

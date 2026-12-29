@@ -615,12 +615,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                         .child(all_row),
                 )
                 .child(scroll().flex_1().min_h(px(0.0)).child(view().px_2p5().pb_2p5().child(list)));
-            let spacer = view()
-                .flex_shrink_0()
-                .style_with(move |s| s.w(px(book_hinge())))
-                .pointer_events(PointerEvents::None)
-                .accessibility_elements_hidden(true)
-                .test_id("changes-book-hinge");
+            let spacer = crate::ui::fold_gutter("changes-book-hinge", book_hinge);
             view().flex_row().flex_shrink_0().min_h(px(0.0)).child(pane).child(spacer)
         },
     );

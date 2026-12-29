@@ -173,12 +173,7 @@ impl FilesSurface {
             FoldPosture::Book { left_width, .. } => left_width,
             _ => TREE_W,
         };
-        let hinge_spacer = view()
-            .flex_shrink_0()
-            .style_with(move |s| s.w(px(book_hinge())))
-            .pointer_events(PointerEvents::None)
-            .accessibility_elements_hidden(true)
-            .test_id("files-book-hinge");
+        let hinge_spacer = crate::ui::fold_gutter("files-book-hinge", book_hinge);
         view()
             .flex_row()
             .flex_1()

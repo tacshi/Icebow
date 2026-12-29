@@ -1229,6 +1229,57 @@ fn book_pose_docked_stage_fills_right_page_and_tabletop_splits_around_hinge() ->
         "Tabletop vertical split must disable the split resize grip"
     );
 
+    // Raising the software keyboard while split in Tabletop keeps both panes mounted above it.
+    app.set_environment("tabletop-keyboard", |env| {
+        env.keyboard_height = Points(300.0);
+    })?;
+    app.settle();
+    assert!(
+        app.screen().layout("id:subbar-surface-body")?.is_some(),
+        "lower split surface must stay mounted when software keyboard opens in Tabletop"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
+fn tabletop_unsplit_stage_sheet_ends_above_the_horizontal_fold() -> Result<(), String> {
+    use nsh_core::platform::{Idiom, ReservedRegion, ReservedRegionKind, ReservedRegions};
+
+    let dir = std::env::temp_dir().join(format!("icebow-stage-tabletop-sheet-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    #[component]
+    fn TabletopSheetBench() -> impl IntoElement {
+        let dir = std::env::temp_dir().join(format!("icebow-stage-tabletop-sheet-{}", std::process::id()));
+        let prefs = Prefs::start(dir);
+        let stage = Stage::new(prefs, signal(false));
+        stage.register(SubBarSurface);
+        stage.open(SurfaceId::terminal());
+        let shown = Shown::new(stage, computed(|| true));
+        view().flex_1().min_h(px(0.0)).child(stage_inner(|| false, stage, shown, false, LineField::default()))
+    }
+
+    let mut config = EngineConfig::new(Root::of::<TabletopSheetBench>());
+    config.environment.os = Os::Ios;
+    config.environment.idiom = Idiom::Phone;
+    config.environment.horizontal_size_class = Some(SizeClass::Regular);
+    config.environment.vertical_size_class = Some(SizeClass::Regular);
+    config.viewport = Size::new(Points(669.0), Points(951.0));
+    config.environment.reserved_regions = ReservedRegions::new([ReservedRegion::new(
+        ReservedRegionKind::Division,
+        Bounds::new(Point::new(Points(0.0), Points(465.0)), Size::new(Points(669.0), Points(21.0))),
+    )]);
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:subbar-surface-body")?;
+
+    let body = app.screen().layout("id:subbar-surface-body")?.ok_or("missing subbar-surface-body")?.bounds;
+    assert!(
+        body.origin.y.0 + body.size.height.0 <= 466.0,
+        "unsplit Stage sheet surface in Tabletop must end at hinge_top (465pt), got {body:?}"
+    );
+
     let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }

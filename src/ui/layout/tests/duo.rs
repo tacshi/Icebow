@@ -431,6 +431,21 @@ fn a_bar_leaves_its_title_room_on_the_outer_display() {
 }
 
 #[test]
+fn book_split_aligns_both_full_screen_and_centered_sheets_to_the_crease() {
+    let book = room::FoldPosture::Book { hinge_left: 465.0, hinge_right: 486.0, left_width: 465.0, right_width: 465.0 };
+    // Full-screen Book container (`951pt`, `page_x = 0`): seam matches window `left_width`.
+    assert_eq!(book_split_in(0.0, 951.0, 951.0, book), Some((465.0, 21.0)));
+    // Already-open centered PageSheet (`712pt` inside `951pt`, modal-local `page_x = 0` or window
+    // `page_x = 119.5`): seam aligns to `465 - 119.5 = 345.5pt` so it still hits the crease.
+    assert_eq!(book_split_in(0.0, 712.0, 951.0, book), Some((345.5, 21.0)));
+    assert_eq!(book_split_in(119.5, 712.0, 951.0, book), Some((345.5, 21.0)));
+    // Too narrow to fit two columns around the crease -> None (fall back to default width).
+    assert_eq!(book_split_in(0.0, 400.0, 951.0, book), None);
+    // Flat posture never reports a Book split.
+    assert_eq!(book_split_in(0.0, 951.0, 951.0, room::FoldPosture::Flat), None);
+}
+
+#[test]
 fn a_sheet_opens_whole_on_a_short_screen() {
     use nsh_core::SheetDetent;
 

@@ -14,8 +14,8 @@ use crate::{
     i18n::{Tr, tr},
     keybindings::{ActionId, NavZone, OverlayKeys, current_keybindings, focus_scope},
     ui::{
-        BarButton, FoldPosture, Icon, NavFocusable, PageBar, SwipeRule, Type, focus_ring, fold_posture, for_form,
-        glides, icon, label, panes, pressable, refresh_spin, result_frame_with, result_sheet_stack, sheet_page_body,
+        BarButton, Icon, NavFocusable, PageBar, SwipeRule, Type, focus_ring, fold_posture, for_form, glides, icon,
+        label, panes, pressable, refresh_spin, result_frame_with, result_sheet_stack, sheet_page_body,
         small_refresh_button, stacked, swipe_committed, swipe_spring,
     },
 };
@@ -243,11 +243,24 @@ fn side_by_side_touch(open: Open, list_hidden: LinkedSignal<bool>, has_picked: M
     const WIDEST_LIST: f32 = 600.0;
     let drag_x = animated_value(0.0);
     let slide_left = drag_x.node().interpolate(&[-WIDEST_LIST, 0.0], &[-WIDEST_LIST, 0.0]);
-    let book_hinge = move || fold_posture().hinge_width();
-    let list_w = move || match fold_posture() {
-        FoldPosture::Book { left_width, .. } => left_width,
-        _ => LIST,
+    let row_ref = element_ref();
+    let row_frame = signal((0.0_f32, 0.0_f32));
+    nsh_core::element::watch_measure(
+        move || row_ref.node(),
+        move |m: &nsh_core::Measurement, _root: nsh_core::Size<Points>| {
+            let next = (m.page.x.0, m.frame.size.width.0);
+            let prev = row_frame.get_untracked();
+            if (prev.0 - next.0).abs() > 0.5 || (prev.1 - next.1).abs() > 0.5 {
+                row_frame.set(next);
+            }
+        },
+    );
+    let book_split = move || {
+        let (x, w) = row_frame.get();
+        crate::ui::book_split_in(x, w, window().width.0, fold_posture())
     };
+    let book_hinge = move || book_split().map_or(0.0, |(_, h)| h);
+    let list_w = move || book_split().map_or(LIST, |(left, _)| left);
     let list = view()
         .style_with(move |s| s.w(px(list_w())))
         .flex_shrink_0()
@@ -277,22 +290,11 @@ fn side_by_side_touch(open: Open, list_hidden: LinkedSignal<bool>, has_picked: M
         })
         .child(list_pane(open, false));
 
-    let hinge_spacer = view()
-        .flex_shrink_0()
-        .style_with(move |s| {
-            let width = if list_hidden.get() {
-                match fold_posture() {
-                    FoldPosture::Book { left_width, .. } => left_width + book_hinge(),
-                    _ => 0.0,
-                }
-            } else {
-                book_hinge()
-            };
-            s.w(px(width))
-        })
-        .pointer_events(PointerEvents::None)
-        .accessibility_elements_hidden(true)
-        .test_id("github-book-hinge");
+    let hinge_spacer = crate::ui::fold_gutter("github-book-hinge", move || match book_split() {
+        Some((left, hinge)) if list_hidden.get() => left + hinge,
+        Some((_, hinge)) => hinge,
+        None => 0.0,
+    });
 
     let reveal_edge = when(
         move || list_hidden.get(),
@@ -335,7 +337,7 @@ fn side_by_side_touch(open: Open, list_hidden: LinkedSignal<bool>, has_picked: M
         .child(detail_pane(open))
         .child(reveal_edge);
 
-    view().flex_1().min_h(px(0.0)).flex_row().child(list).child(hinge_spacer).child(detail)
+    view().element_ref(&row_ref).flex_1().min_h(px(0.0)).flex_row().child(list).child(hinge_spacer).child(detail)
 }
 
 /// The list, and beside it the one picked from it.

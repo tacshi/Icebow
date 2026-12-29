@@ -544,20 +544,27 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                 )
             });
             let body_ref = element_ref();
-            let body_top_y = signal(0.0_f32);
+            let body_metrics = signal((0.0_f32, 0.0_f32));
             watch_measure(
                 move || body_ref.node(),
                 move |m: &Measurement, _root: nsh_core::Size<Points>| {
-                    let y = m.page.y.0;
-                    if (body_top_y.get_untracked() - y).abs() > 0.5 {
-                        body_top_y.set(y);
+                    let next = (m.page.y.0, m.frame.size.height.0);
+                    let prev = body_metrics.get_untracked();
+                    if (prev.0 - next.0).abs() > 0.5 || (prev.1 - next.1).abs() > 0.5 {
+                        body_metrics.set(next);
                     }
                 },
             );
             let tabletop_split = move || match fold_posture() {
                 FoldPosture::Tabletop { hinge_top, hinge_bottom, .. } if keyboard_height().0 == 0.0 => {
-                    let top_h = (hinge_top - body_top_y.get() - 8.0).max(160.0);
-                    Some((top_h, (hinge_bottom - hinge_top).max(0.0)))
+                    let (top_y, body_h) = body_metrics.get();
+                    let hinge = (hinge_bottom - hinge_top).max(0.0);
+                    let mut top_h = (hinge_top - top_y - 8.0).max(160.0);
+                    if body_h > 0.0 {
+                        let max_top = (body_h - hinge - 160.0).max(160.0);
+                        top_h = top_h.min(max_top);
+                    }
+                    Some((top_h, hinge))
                 }
                 _ => None,
             };
@@ -904,7 +911,7 @@ fn tabletop_trackpad_surface(
     password_field: ElementRef,
 ) -> impl IntoElement {
     let pad = screen_picture_with_scroll(
-        || SharedString::from("Trackpad"),
+        || tr("app.looking_controls.trackpad"),
         move || looking().frame_geometry(),
         remote_controls.zoom(),
         || ScreenInputMode::Trackpad,
@@ -1024,42 +1031,50 @@ fn full_screen(
             let is_tabletop_deck =
                 move || matches!(fold_posture(), FoldPosture::Tabletop { .. }) && keyboard_height().0 == 0.0;
             // Keep a single persistent instance of `dialog_answer`, `typed_in`, and
-            // `mobile_keyboard_bar` across Tabletop / keyboard transitions so `password_field` and
-            // `live_field` `ElementRef`s never collide or drop focus/text when the keyboard rises.
+            // `mobile_keyboard_bar` stacked inside one bottom flex column with one keyboard inset
+            // so they never cover the picture, overlap each other, drop behind the keyboard, or
+            // swap `ElementRef`s on Tabletop / keyboard transitions.
             let answering = computed(move || dialog_to_answer(host, looking()).is_some());
-            let answer = when(
-                move || answering.get(),
-                move || {
-                    view()
-                        .items_center()
-                        .px_3()
-                        .pt_2()
-                        .pb(move || if is_tabletop_deck() { px(0.0) } else { px(16.0 + keyboard_height().0) })
-                        .child(
-                            floating_card()
-                                .max_w(relative(1.0))
-                                .px_3()
-                                .py_2()
-                                .test_id("full-screen-answer")
-                                .child(dialog_answer(host, face, looking)),
-                        )
-                },
-            );
-            let under =
-                view()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(move || {
-                        if is_tabletop_deck() || answering.get() { px(16.0) } else { px(16.0 + keyboard_height().0) }
-                    })
-                    .items_center()
-                    .px_3()
-                    .pointer_events(PointerEvents::BoxNone)
-                    .child(when(
-                        move || looking().locked() || (is_desktop() && full_controls.get()),
-                        move || {
-                            floating_card().max_w(px(560.0)).w_full().px_3().pt_2p5().pb_1p5().child(typed_in(
+            let show_typed_in = computed(move || looking().locked() || (is_desktop() && full_controls.get()));
+            let show_typing_bar = computed(move || {
+                !is_desktop() && !looking().locked() && (remote_controls.is_mobile_typing() || input_focused.get())
+            });
+            let any_bottom = move || answering.get() || show_typed_in.get() || show_typing_bar.get();
+            let bottom_bar = view()
+                .flex_shrink_0()
+                .items_center()
+                .px_3()
+                .gap_2()
+                .style_with(move |s| {
+                    if !any_bottom() {
+                        s.hidden()
+                    } else {
+                        s.pt_2().pb(if is_tabletop_deck() { px(12.0) } else { px(16.0 + keyboard_height().0) })
+                    }
+                })
+                .test_id("full-screen-bottom-bar")
+                .child(when(
+                    move || answering.get(),
+                    move || {
+                        floating_card()
+                            .max_w(relative(1.0))
+                            .px_3()
+                            .py_2()
+                            .test_id("full-screen-answer")
+                            .child(dialog_answer(host, face, looking))
+                    },
+                ))
+                .child(when(
+                    move || show_typed_in.get(),
+                    move || {
+                        floating_card()
+                            .max_w(px(560.0))
+                            .w_full()
+                            .px_3()
+                            .pt_2p5()
+                            .pb_1p5()
+                            .test_id("full-screen-typed-in")
+                            .child(typed_in(
                                 host,
                                 face,
                                 looking,
@@ -1068,24 +1083,19 @@ fn full_screen(
                                 input_focused,
                                 password_field,
                             ))
-                        },
-                    ))
-                    .child(when(
-                        move || {
-                            !is_desktop()
-                                && !looking().locked()
-                                && (remote_controls.is_mobile_typing() || input_focused.get())
-                        },
-                        move || {
-                            floating_card().w_full().px_2p5().py_1p5().child(mobile_keyboard_bar(
-                                host,
-                                looking,
-                                remote_controls,
-                                input_focused,
-                                live_field,
-                            ))
-                        },
-                    ));
+                    },
+                ))
+                .child(when(
+                    move || show_typing_bar.get(),
+                    move || {
+                        floating_card()
+                            .w_full()
+                            .px_2p5()
+                            .py_1p5()
+                            .test_id("full-screen-typing-bar")
+                            .child(mobile_keyboard_bar(host, looking, remote_controls, input_focused, live_field))
+                    },
+                ));
             let stage = view()
                 .flex_1()
                 .min_h(px(0.0))
@@ -1103,7 +1113,6 @@ fn full_screen(
                     Some(std::rc::Rc::new(leave)),
                 ))
                 .child(mobile_guide_overlay(looking, remote_controls));
-            let body = view().flex_1().relative().child(stage).child(answer);
             let deck = view()
                 .flex_1()
                 .min_h(px(0.0))
@@ -1132,7 +1141,7 @@ fn full_screen(
                     live_field,
                     Some(std::rc::Rc::new(leave)),
                 ));
-            let body = view().flex_1().relative().child(body).child(under);
+            let body = view().flex_1().relative().child(stage).child(bottom_bar);
             let show_corner_shrink = move || {
                 is_desktop() || looking().locked() || looking().refused().is_some() || looking().size().is_none()
             };
@@ -1406,6 +1415,89 @@ mod tests {
         );
         assert!(deck.origin.y.0 >= 485.0, "tabletop deck must sit below hinge_bottom (486): {deck:?}");
         assert!(pad.origin.y.0 >= 485.0, "tabletop trackpad must sit below hinge_bottom (486): {pad:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn full_screen_answer_and_typing_bar_stack_above_keyboard_without_overlap() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use icebow_client::Update;
+        use icebow_proto::{Area, Bytes, Display, Picture};
+        use nsh_core::platform::{Idiom, Os};
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn FullScreenAnswerTypingBench() -> impl IntoElement {
+            let root = std::env::temp_dir().join(format!("icebow-looking-answer-kb-{}", std::process::id()));
+            let homes = ["here", "studio"].map(|name| root.join(name));
+            for home in &homes {
+                let _ = std::fs::create_dir_all(home);
+            }
+            let desk = Desk::test_with_homes(&homes);
+            let host = untracked(|| desk.hosts())[1];
+            host.look_at_screen();
+            host.hear_for_test(Update::Picture(Box::new(Picture {
+                displays: vec![Display { width: 1512.0, height: 982.0, main: true }],
+                view: Area { x: 0.0, y: 0.0, width: 1512.0, height: 982.0 },
+                jpeg: Bytes(vec![0xff, 0xd8]),
+                width: 1512,
+                height: 982,
+                ..Picture::default()
+            })));
+            host.hear_for_test(Update::Asking {
+                asking: true,
+                at_computer: false,
+                password: Some(PasswordAsk { window: 7, says: "System Settings asks".into() }),
+            });
+            cleanup(move || {
+                for host in untracked(|| desk.hosts()) {
+                    host.end();
+                }
+                let _ = std::fs::remove_dir_all(&root);
+            });
+            crate::app_window()
+                .id("answer-typing-looking")
+                .open(true)
+                .content(move || view().flex_1().child(screen(desk)))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<FullScreenAnswerTypingBench>());
+        config.environment.os = Os::Ios;
+        config.environment.idiom = Idiom::Phone;
+        config.viewport = nsh_core::Size::new(Points(466.0), Points(678.0));
+        let mut app = Headless::start(config)?;
+
+        app.wait_for("id:screen-full")?;
+        app.press("id:screen-full")?;
+        app.wait_for("id:full-screen-answer")?;
+        // Open mobile keyboard bar while password dialog is also showing.
+        app.wait_for("id:full-screen-picture >> id:screen-mobile-keyboard")?;
+        app.press("id:full-screen-picture >> id:screen-mobile-keyboard")?;
+        app.wait_for("id:full-screen-typing-bar")?;
+
+        let ans = app.screen().layout("id:full-screen-answer")?.ok_or("no full-screen-answer")?.bounds;
+        let kb_bar = app.screen().layout("id:full-screen-typing-bar")?.ok_or("no full-screen-typing-bar")?.bounds;
+        assert!(
+            ans.origin.y.0 + ans.size.height.0 <= kb_bar.origin.y.0 + 0.5,
+            "answer card must stack above typing bar without overlapping: ans={ans:?}, kb_bar={kb_bar:?}"
+        );
+
+        // Raise software keyboard (280pt): both must stay strictly above y = 678 - 280 = 398pt.
+        app.set_environment("keyboard-up", |env| {
+            env.keyboard_height = Points(280.0);
+        })?;
+        app.settle();
+        let ans_up = app.screen().layout("id:full-screen-answer")?.ok_or("no full-screen-answer up")?.bounds;
+        let bar_up = app.screen().layout("id:full-screen-typing-bar")?.ok_or("no full-screen-typing-bar up")?.bounds;
+        assert!(
+            ans_up.origin.y.0 + ans_up.size.height.0 <= bar_up.origin.y.0 + 0.5,
+            "with keyboard up, answer card must remain above typing bar: ans={ans_up:?}, bar={bar_up:?}"
+        );
+        assert!(
+            bar_up.origin.y.0 + bar_up.size.height.0 <= 398.5,
+            "typing bar must stay strictly above the 280pt keyboard (y <= 398): {bar_up:?}"
+        );
         Ok(())
     }
 }

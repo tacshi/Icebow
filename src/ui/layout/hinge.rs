@@ -252,6 +252,33 @@ pub fn docks_beside(open: impl Fn() -> bool + 'static) {
     }
 }
 
+/// Local two-column Book-pose split `(left_width, hinge_width)` inside a container whose measured
+/// origin is `page_x` and width is `container_width`, inside a window of `window_width`.
+///
+/// Works both when the container fills the window (FullScreen / main frame) and when it sits inside
+/// a centered UIKit `PageSheet` that was already presented before the device folded into Book pose
+/// (where UIKit does not allow mutating `modalPresentationStyle` in place).
+pub fn book_split_in(page_x: f32, container_width: f32, window_width: f32, posture: FoldPosture) -> Option<(f32, f32)> {
+    let FoldPosture::Book { hinge_left, hinge_right, .. } = posture else {
+        return None;
+    };
+    let hinge = (hinge_right - hinge_left).max(0.0);
+    if container_width <= 0.0 {
+        return Some((hinge_left, hinge));
+    }
+    let centered_x = ((window_width - container_width) * 0.5).max(0.0);
+    let origin_x = if container_width < window_width - 1.0 && page_x < 1.0 { centered_x } else { page_x };
+    let local_left = hinge_left - origin_x;
+    let local_right = hinge_right - origin_x;
+    let right_room = container_width - local_right;
+    if local_left >= 220.0 && right_room >= 260.0 { Some((local_left, hinge)) } else { None }
+}
+
+/// The fold between two columns: empty, and `width` wide.
+pub fn fold_gutter(id: &'static str, width: impl Fn() -> f32 + 'static) -> View {
+    gutter(id, width)
+}
+
 /// The fold between two columns: empty, and `width` wide.
 pub(super) fn gutter(id: &'static str, width: impl Fn() -> f32 + 'static) -> View {
     view()

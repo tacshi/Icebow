@@ -2027,6 +2027,9 @@
       "what_open_computers_settings": "%{what}，打开电脑设置"
     },
     "unlock": {
+      "biometry_face_id": "Face ID",
+      "biometry_optic_id": "Optic ID",
+      "biometry_touch_id": "触控 ID",
       "that_computer_has_no_name_it_was_kept_un": "该电脑没有保存密码时使用的名称。",
       "that_computer_has_no_name_to_keep_it_und": "该电脑没有名称，无法保存密码。",
       "the_password_could_not_be_kept": "无法保存密码。",

@@ -1806,7 +1806,7 @@ mod sheets;
 mod stage_scroll;
 pub use bar::{BarAction, BarButton, capsule, capsule_button, foot_menu_button};
 use hinge::{INBOX, Shelf};
-pub use hinge::{docks_beside, room_below, spans_fold, spans_fold_when};
+pub use hinge::{book_split_in, docks_beside, fold_gutter, room_below, spans_fold_when};
 pub use lists::*;
 pub use menu::{anchored_menu, system_menu};
 pub use pages::*;

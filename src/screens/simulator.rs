@@ -827,6 +827,11 @@ impl SimulatorSurface {
     }
 }
 
+fn is_tabletop_unsplit(presentation: Presentation) -> bool {
+    matches!(crate::ui::fold_posture(), crate::ui::FoldPosture::Tabletop { .. })
+        && !matches!(presentation, Presentation::SplitTop | Presentation::SplitBottom)
+}
+
 impl Surface for SimulatorSurface {
     fn spec(&self) -> SurfaceSpec {
         let desk = self.desk;
@@ -884,7 +889,11 @@ impl Surface for SimulatorSurface {
         Some(leading.into_element())
     }
 
-    fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+    fn header_tools_visible(&self, ctx: SurfaceContext) -> bool {
+        !is_tabletop_unsplit(ctx.presentation.get())
+    }
+
+    fn header_tools(&self, ctx: SurfaceContext) -> Option<AnyElement> {
         let desk = self.desk;
         let simulators = move || desk.current().simulators();
         let android = move || simulators().current().is_some_and(|s| s.system == System::Android);
@@ -897,21 +906,22 @@ impl Surface for SimulatorSurface {
                     true
                 })
         };
+        let pres = ctx.presentation;
         Some(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(when(android, back))
-                .child(
-                    tool(Icon::Home, "app.screens_simulator.home")
-                        .on_press(move || simulators().press(SimulatorButton::Home))
-                        .nav_focus_scoped(NavZone::Stage, 0, 420, true, move || {
-                            simulators().press(SimulatorButton::Home);
-                            true
-                        }),
-                )
-                .into_element(),
+            when(
+                move || !is_tabletop_unsplit(pres.get()),
+                move || {
+                    view().flex_row().items_center().gap_1().child(when(android, back)).child(
+                        tool(Icon::Home, "app.screens_simulator.home")
+                            .on_press(move || simulators().press(SimulatorButton::Home))
+                            .nav_focus_scoped(NavZone::Stage, 0, 420, true, move || {
+                                simulators().press(SimulatorButton::Home);
+                                true
+                            }),
+                    )
+                },
+            )
+            .into_element(),
         )
     }
 
@@ -939,8 +949,7 @@ impl Surface for SimulatorSurface {
             let host = desk.current();
             let phone = pres == Presentation::Sheet && compact() && !is_desktop();
             let owns_chrome = pres == Presentation::Full || phone;
-            let tabletop = matches!(crate::ui::fold_posture(), crate::ui::FoldPosture::Tabletop { .. })
-                && !matches!(pres, Presentation::SplitTop | Presentation::SplitBottom);
+            let tabletop = is_tabletop_unsplit(pres);
             (host, pres == Presentation::Full, phone, owns_chrome, tabletop)
         });
 

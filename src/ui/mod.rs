@@ -63,7 +63,7 @@ pub(crate) use motion::{
     swipe_committed, swipe_exit, swipe_spring, words_rise,
 };
 // What the screens lay themselves around a folding display (iPhone Duo) with.
-pub(crate) use layout::{docks_beside, filling_with_deck, page_notice, spans_fold_when};
+pub(crate) use layout::{book_split_in, docks_beside, filling_with_deck, fold_gutter, page_notice, spans_fold_when};
 pub(crate) use room::{
     BarRoom, COLUMN, MARGIN, WIDE_STAGE_BREAKPOINT, across, bar_room, compact, fingers, floating, on_a_computer, small,
     touch_target, wide_stage,
