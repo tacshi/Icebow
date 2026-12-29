@@ -6,10 +6,10 @@ use icebow_proto::{CompactMode, CompactionStatus, CompactionTrigger};
 use nsh_base::{text_view, theme};
 use nsh_core::prelude::*;
 
-use super::step::compacting_glyph;
+use super::{clock, step::compacting_glyph};
 use crate::{
-    i18n::{Tr, tr, tr_args},
-    timeline::{CompactionCard, Going},
+    i18n::{Tr, said, tr, tr_args},
+    timeline::{CompactionCard, Going, lasted},
     ui::{
         button::{NavFocusable, Size as ButtonSize, Variant, button, focus_ring},
         icons::{Icon, icon, icon_of},
@@ -28,15 +28,16 @@ fn trigger_tag(trigger: CompactionTrigger) -> SharedString {
 }
 
 fn spoken_divider(card: &CompactionCard, expanded: bool) -> SharedString {
+    let label = said(&card.label);
     if !card.summary.is_empty() {
         let key = if expanded {
             "sessions.turn.compaction.hide_summary_a11y"
         } else {
             "sessions.turn.compaction.show_summary_a11y"
         };
-        tr_args(key, &[("label", &card.label)])
+        tr_args(key, &[("label", &label)])
     } else {
-        card.label.clone()
+        label
     }
 }
 
@@ -48,7 +49,8 @@ pub(super) fn compaction_divider(
     let has_summary = move || !shown().summary.is_empty();
     let is_failed = move || shown().status == CompactionStatus::Failed;
     let is_running = move || shown().status == CompactionStatus::InProgress;
-    let label_text = move || shown().label;
+    let is_timed = move || shown().going_since_ms.is_some();
+    let label_text = move || said(&shown().label);
     let summary_text = move || shown().summary;
     let trigger_text = move || trigger_tag(shown().trigger);
 
@@ -85,6 +87,16 @@ pub(super) fn compaction_divider(
                     }
                 }),
         )
+        .child(when(is_timed, move || {
+            let now = clock();
+            let took = move || {
+                shown()
+                    .going_since_ms
+                    .map(|since| SharedString::from(lasted((now.get() as u64).saturating_sub(since))))
+                    .unwrap_or_default()
+            };
+            label(took, Type::Micro).flex_shrink_0().tabular_nums().text_color(crate::ui::paint::MUTED_FG)
+        }))
         .child(when(has_summary, move || {
             view()
                 .flex_shrink_0()
@@ -202,6 +214,7 @@ mod tests {
                     after_tokens: None,
                     summary: SharedString::default(),
                     error: Some("Not enough messages.".into()),
+                    going_since_ms: None,
                 }
             } else {
                 CompactionCard {
@@ -213,6 +226,7 @@ mod tests {
                     after_tokens: Some(31_000),
                     summary: "Kept tide parser fix and failing test context.".into(),
                     error: None,
+                    going_since_ms: None,
                 }
             }
         };
@@ -261,5 +275,55 @@ mod tests {
         app.wait_for("text:/Compact via fresh handoff/").unwrap();
         app.press("text:/Compact via fresh handoff/").unwrap();
         app.wait_for("text:Recovered via handoff").unwrap();
+    }
+
+    #[component]
+    fn RunningBench() -> impl IntoElement {
+        use crate::prefs::i18n::AppLanguage;
+
+        let done = signal(false);
+        let since = nsh_core::time::unix_ms() as u64 - 65_000;
+        let card = move || {
+            let (label, status, going_since_ms) = if done.get() {
+                ("Compacted \u{00b7} 168k \u{2192} 31k", CompactionStatus::Completed, None)
+            } else {
+                ("Compacting context\u{2026}", CompactionStatus::InProgress, Some(since))
+            };
+            CompactionCard { label: label.into(), status, going_since_ms, ..CompactionCard::default() }
+        };
+        let press =
+            |id: &'static str| button(Variant::Ghost, ButtonSize::Sm, move || SharedString::from(id)).test_id(id);
+        let content = move || {
+            view()
+                .size_full()
+                .p_4()
+                .gap_2()
+                .child(compaction_divider(card, |_| {}))
+                .child(press("finish").on_press(move || done.set(true)))
+                .child(press("lang-ja").on_press(|| set_locale(AppLanguage::Ja.locale())))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn a_running_compaction_is_timed_in_its_divider_and_said_in_the_persons_language() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut config = EngineConfig::new(Root::of::<RunningBench>().translations(crate::prefs::i18n::translations()));
+        config.environment.os = Os::Windows;
+        config.viewport = nsh_core::Size { width: px(640.0), height: px(420.0) };
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("text:Compacting context\u{2026}").unwrap();
+        app.wait_for("text:/^1m \\d+s$/").unwrap();
+
+        app.press("id:lang-ja").unwrap();
+        app.wait_for("text:コンテキストを圧縮中\u{2026}").unwrap();
+
+        app.press("id:finish").unwrap();
+        app.wait_for("text:圧縮済み \u{00b7} 168k \u{2192} 31k").unwrap();
+        assert_eq!(app.screen().count("text:/^1m \\d+s$/").unwrap(), 0);
     }
 }

@@ -135,7 +135,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
         let listed = host.rex_list().with(|list| {
             list.as_ref()
                 .map(|list| {
-                    super::session_panes_for_host(host, list, &tabs_host_id, &tabs_host_label, &tabs_session_id)
+                    super::session_panes_for_host(desk, host, list, &tabs_host_id, &tabs_host_label, &tabs_session_id)
                 })
                 .unwrap_or_default()
         });
@@ -163,7 +163,14 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
         let listed = host.rex_list().with(|list| {
             list.as_ref()
                 .map(|list| {
-                    super::layout::session_windows_for_host(host, list, &win_host_id, &win_host_label, &win_session_id)
+                    super::layout::session_windows_for_host(
+                        desk,
+                        host,
+                        list,
+                        &win_host_id,
+                        &win_host_label,
+                        &win_session_id,
+                    )
                 })
                 .unwrap_or_default()
         });

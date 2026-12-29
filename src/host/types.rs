@@ -6,8 +6,7 @@ use std::{
 
 use icebow_client::Printed;
 use icebow_proto::{
-    AgentOffer, ArtifactFile, Call, Canvas, CanvasScope, GitHubDetail, GitHubList, HandedFile, Opener, Request,
-    SessionId, ShownFile,
+    AgentOffer, ArtifactFile, Call, Canvas, CanvasScope, HandedFile, Opener, Request, SessionId, ShownFile,
 };
 use nsh_core::{platform::Idiom, prelude::*};
 
@@ -332,47 +331,6 @@ pub(crate) struct Background {
     pub printed: Option<Printed>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct GitHubCache {
-    pub list: Option<GitHubList>,
-    pub detail: Option<GitHubDetail>,
-    /// Cached PR/issue details keyed by `(repo_slug_lowercase, kind, number)` for instant switching.
-    pub details: HashMap<(String, icebow_proto::GitHubKind, u64), GitHubDetail>,
-    /// The item currently targeted by the detail pane, used to ignore stale responses.
-    pub detail_target: Option<(String, icebow_proto::GitHubKind, u64)>,
-    /// The list is on its way; what was listed before stays until it comes.
-    pub list_loading: bool,
-    /// Last `Call::GitHubList` requested while the GitHub browser is open, so a dropped link can re-ask on reconnect.
-    pub list_request: Option<Call>,
-    /// Set when `list_loading` was interrupted by a link disconnect.
-    pub list_interrupted: bool,
-    /// Last error returned for `Call::GitHubList`, shown when `list` is `None`.
-    pub list_error: Option<String>,
-    /// The pull request or issue opened is on its way.
-    pub detail_loading: bool,
-    /// Last `Call::GitHubDetail` requested for the open detail view, re-issued automatically if the link drops mid-load.
-    pub detail_request: Option<Call>,
-    /// Set when `detail_loading` was interrupted by a link disconnect.
-    pub detail_interrupted: bool,
-    /// Last error returned for `Call::GitHubDetail`, shown when `detail` is `None`.
-    pub detail_error: Option<String>,
-    /// What was asked of GitHub for the pull request shown, until GitHub has done it or refused;
-    /// none once the GitHub view turns to another page, which then takes no answer to it.
-    pub asked: Option<GitHubAct>,
-    /// Cached failing CI logs keyed by `(commit_sha, check_name, url)`.
-    pub check_logs: HashMap<(String, String, String), String>,
-    /// Inline error messages for checks whose logs could not be fetched, keyed by `(commit_sha, check_name, url)`.
-    pub check_log_errors: HashMap<(String, String, String), String>,
-    /// The check whose failure log is currently being fetched.
-    pub check_log_loading: Option<(String, String, String)>,
-    /// Cached changed files and diffs for a PR, keyed by `(repo_slug, pr_number, head_sha)`.
-    pub pull_files: HashMap<(String, u64, String), Vec<icebow_proto::PullFile>>,
-    /// Inline error messages when changed files could not be fetched, keyed by `(repo_slug, pr_number, head_sha)`.
-    pub pull_files_errors: HashMap<(String, u64, String), String>,
-    /// The PR whose changed files are currently being fetched.
-    pub pull_files_loading: Option<(String, u64, String)>,
-}
-
 /// Cached state for the in-app Rex attention panel & quick-reply inspector.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RexCache {
@@ -416,88 +374,6 @@ impl RexCache {
     }
 }
 
-impl GitHubCache {
-    pub(super) fn detail_key(detail: &GitHubDetail) -> (String, icebow_proto::GitHubKind, u64) {
-        match detail {
-            GitHubDetail::Pull(p) => {
-                (p.summary.repo.to_lowercase(), icebow_proto::GitHubKind::PullRequest, p.summary.number)
-            }
-            GitHubDetail::Issue(i) => {
-                (i.summary.repo.to_lowercase(), icebow_proto::GitHubKind::Issue, i.summary.number)
-            }
-        }
-    }
-
-    pub(super) fn target_matches(&self, key: &(String, icebow_proto::GitHubKind, u64)) -> bool {
-        match &self.detail_target {
-            None => true,
-            Some((repo, kind, number)) => {
-                *kind == key.1 && *number == key.2 && (repo.is_empty() || key.0.is_empty() || *repo == key.0)
-            }
-        }
-    }
-
-    pub(super) fn remember_detail(&mut self, detail: &GitHubDetail) -> (String, icebow_proto::GitHubKind, u64) {
-        let key = Self::detail_key(detail);
-        if self.details.len() >= 32 && !self.details.contains_key(&key) {
-            self.details.clear();
-        }
-        self.details.insert(key.clone(), detail.clone());
-        key
-    }
-
-    pub(super) fn reset_on_disconnect(&mut self) {
-        if self.list_loading {
-            self.list_interrupted = true;
-        }
-        if self.detail_loading {
-            self.detail_interrupted = true;
-        }
-        self.list_loading = false;
-        self.detail_loading = false;
-        self.asked = None;
-        self.check_log_loading = None;
-        self.pull_files_loading = None;
-    }
-
-    pub(super) fn take_reconnect_calls(&mut self) -> (Option<Call>, Option<Call>) {
-        let list = if std::mem::take(&mut self.list_interrupted) {
-            if let Some(call) = self.list_request.clone() {
-                self.list_loading = true;
-                self.list_error = None;
-                Some(call)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let detail = if std::mem::take(&mut self.detail_interrupted) {
-            if let Some(call) = self.detail_request.clone() {
-                self.detail_loading = true;
-                self.detail_error = None;
-                Some(call)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        (list, detail)
-    }
-}
-
-/// What the GitHub view asks GitHub to do with the pull request or issue it shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GitHubAct {
-    Merge,
-    /// To merge by itself once checks pass, or no longer to.
-    AutoMerge,
-    DeleteBranch,
-    Revert,
-    Comment,
-}
-
 const MAX_PENDING_CANVASES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -528,33 +404,45 @@ impl CanvasKey {
     }
 }
 
-pub(super) fn queue_pending_canvas(pending: &mut Vec<CanvasKey>, key: CanvasKey) {
-    pending.retain(|existing| existing != &key);
-    pending.push(key);
+/// A Canvas waiting to open in the Stage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingCanvas {
+    pub key: CanvasKey,
+    /// Whether the person asked for it, rather than it opening by itself.
+    pub asked: bool,
+}
+
+pub(super) fn queue_pending_canvas(pending: &mut Vec<PendingCanvas>, key: CanvasKey, asked: bool) {
+    let asked = asked || pending.iter().any(|existing| existing.key == key && existing.asked);
+    pending.retain(|existing| existing.key != key);
+    pending.push(PendingCanvas { key, asked });
     if pending.len() > MAX_PENDING_CANVASES {
         let excess = pending.len() - MAX_PENDING_CANVASES;
         pending.drain(..excess);
     }
 }
 
-pub(super) fn remove_pending_canvas_key(pending: &mut Vec<CanvasKey>, key: &CanvasKey) -> bool {
+pub(super) fn remove_pending_canvas_key(pending: &mut Vec<PendingCanvas>, key: &CanvasKey) -> bool {
     let before = pending.len();
-    pending.retain(|existing| existing != key);
+    pending.retain(|existing| existing.key != *key);
     pending.len() != before
 }
 
+/// Takes the Canvases to open now from `pending`. While the person is `quoting`, those that would
+/// open by themselves are dropped, and only what they asked for opens.
 pub(super) fn take_ready_canvases(
-    pending: &mut Vec<CanvasKey>,
+    pending: &mut Vec<PendingCanvas>,
     open_session: Option<&SessionId>,
     canvases: &[Canvas],
+    quoting: bool,
 ) -> Vec<CanvasKey> {
     let mut ready = Vec::new();
     let mut keep = Vec::with_capacity(pending.len());
-    for key in pending.drain(..) {
-        if key.is_ready(open_session, canvases) {
-            ready.push(key);
-        } else {
-            keep.push(key);
+    for waiting in pending.drain(..) {
+        if !waiting.key.is_ready(open_session, canvases) {
+            keep.push(waiting);
+        } else if waiting.asked || !quoting {
+            ready.push(waiting.key);
         }
     }
     *pending = keep;

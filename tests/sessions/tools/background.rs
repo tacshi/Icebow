@@ -58,6 +58,47 @@ fn what_an_agent_leaves_running_keeps_its_session_working_and_can_be_looked_at_a
 }
 
 #[test]
+fn hovering_what_runs_in_the_background_shows_its_whole_command_inside_the_window() -> Result<(), String> {
+    const HINT: &str = "id:background-task-hint";
+    let bench = Bench::new("wholecommand");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Test everything in the background and keep it")?;
+    app.wait_for("id:in-background")?;
+    app.press("id:in-background")?;
+    let row = "id:dialog >> label:/^Show what Rebuild host and agent/";
+    app.wait_for(row)?;
+    assert_eq!(app.screen().count(HINT)?, 0);
+    app.hover(row)?;
+    app.wait_for(&format!("{HINT} >> text:/^Rebuild host and agent, run unit and project session tests$/"))?;
+
+    let bench = Bench::new("wholescript");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Run the script in the background and keep it")?;
+    app.wait_for("id:in-background")?;
+    app.press("id:in-background")?;
+    let row = "id:dialog >> label:/^Show what python3/";
+    app.wait_for(row)?;
+    app.hover(row)?;
+    app.wait_for(HINT)?;
+    let at = |app: &Headless, selector: &str| -> Result<Bounds<Points>, String> {
+        Ok(app.screen().layout(selector)?.ok_or_else(|| format!("{selector} is laid out nowhere"))?.bounds)
+    };
+    let (hint, row) = (at(&app, HINT)?, at(&app, row)?);
+    let bottom = |of: &Bounds<Points>| of.origin.y.0 + of.size.height.0;
+    assert!(hint.size.height.0 > 200.0, "the hint {hint:?} shows many of the script's lines");
+    assert!(hint.origin.y.0 >= 0.0 && bottom(&hint) <= 800.0, "the hint {hint:?} stays inside the window");
+    assert!(
+        bottom(&hint) <= row.origin.y.0 || hint.origin.y.0 >= bottom(&row),
+        "the hint {hint:?} leaves its row {row:?} in sight"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_watch_the_agent_left_says_only_the_agent_sees_it_and_stops_it() -> Result<(), String> {
     let bench = Bench::new("watching");
     let _host = bench.host_with_agent();

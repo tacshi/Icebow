@@ -189,46 +189,23 @@ pub(in crate::screens) use crate::screens::rex_host_icon as host_icon;
 pub(in crate::screens) use crate::screens::rex_host_presentation;
 pub(super) use crate::screens::rex_host_presentation_untracked;
 
-pub(super) fn rex_detail_display_label(host: Host, detail: &RexHostDetail, untracked_read: bool) -> String {
+pub(super) fn rex_detail_display_label(desk: Desk, host: Host, detail: &RexHostDetail, untracked_read: bool) -> String {
     if untracked_read {
-        rex_host_presentation_untracked(
-            host,
-            &detail.host,
-            &detail.label,
-            detail.icon.as_deref(),
-            detail.discovered_from.as_deref(),
-            detail.is_local,
-        )
-        .0
+        rex_host_presentation_untracked(desk, host, detail).0
     } else {
-        rex_host_presentation(
-            host,
-            &detail.host,
-            &detail.label,
-            detail.icon.as_deref(),
-            detail.discovered_from.as_deref(),
-            detail.is_local,
-        )
-        .0
+        rex_host_presentation(desk, host, detail).0
     }
 }
 
 /// Resolves the live display name and synced host icon for a Rex top-bar title from the latest
 /// `rex_list` snapshot (or falls back to the target's cached label and `Icon::Rex`).
-fn rex_target_bar_host(host: Host, target: &RexTarget) -> (String, Icon) {
+fn rex_target_bar_host(desk: Desk, host: Host, target: &RexTarget) -> (String, Icon) {
     let resolved = host.rex_list().with(|list| {
         let detail = list.as_ref()?.hosts.iter().find(|h| {
             h.id == target.host_id
                 || (!target.host_label.is_empty() && h.label.eq_ignore_ascii_case(&target.host_label))
         })?;
-        let (label, icon, _) = rex_host_presentation(
-            host,
-            &detail.host,
-            &detail.label,
-            detail.icon.as_deref(),
-            detail.discovered_from.as_deref(),
-            detail.is_local,
-        );
+        let (label, icon, _) = rex_host_presentation(desk, host, detail);
         Some((label, host_icon(icon.as_deref())))
     });
     resolved.unwrap_or_else(|| (target.host_display().to_owned(), Icon::Rex))
@@ -552,10 +529,10 @@ impl ActiveRex {
         }
     }
 
-    pub(in crate::screens) fn bar_title(&self) -> BarTitle {
+    pub(in crate::screens) fn bar_title(&self, desk: Desk) -> BarTitle {
         match self {
             Self::Pane { host, target } => {
-                let (label, glyph) = rex_target_bar_host(*host, target);
+                let (label, glyph) = rex_target_bar_host(desk, *host, target);
                 BarTitle::rex_with_icon(label, target.bar_pane_name(), glyph)
             }
             Self::Creating { .. } => BarTitle::rex("Rex", tr("app.panels_rex.new_pane")),
@@ -908,13 +885,13 @@ impl Open {
         }
     }
 
-    pub(in crate::screens) fn bar_title(self) -> Option<BarTitle> {
-        self.active.with(|cur| cur.as_ref().map(ActiveRex::bar_title))
+    pub(in crate::screens) fn bar_title(self, desk: Desk) -> Option<BarTitle> {
+        self.active.with(|cur| cur.as_ref().map(|active| active.bar_title(desk)))
     }
 
     /// Title for the desktop window bar: omits the `· pane` suffix when 2+ window tabs are open
     /// because the inline top-bar window tabs sit directly beside the session name.
-    pub(in crate::screens) fn desktop_bar_title(self) -> Option<BarTitle> {
+    pub(in crate::screens) fn desktop_bar_title(self, desk: Desk) -> Option<BarTitle> {
         let cur = self.active.get()?;
         match cur {
             ActiveRex::Pane { host, target } => {
@@ -923,7 +900,7 @@ impl Open {
                         session_windows(list, &target.host_id, &target.host_label, &target.session_id).len() > 1
                     })
                 });
-                let (label, glyph) = rex_target_bar_host(host, &target);
+                let (label, glyph) = rex_target_bar_host(desk, host, &target);
                 let text = if multi_windows { target.session_display().to_owned() } else { target.bar_pane_name() };
                 Some(BarTitle::rex_with_icon(label, text, glyph))
             }
@@ -1087,7 +1064,7 @@ impl Open {
                 || desk.glancing()
                 || desk.stage().is_full()
                 || desk.pending_rex_pair().is_some()
-                || desk.keybindings().overlay_blocks_cards()
+                || desk.keybindings().sessions_are_covered()
             {
                 return false;
             }
@@ -1106,7 +1083,7 @@ impl Open {
             && !desk.glancing()
             && !desk.stage().is_full()
             && desk.pending_rex_pair().is_none()
-            && !desk.keybindings().overlay_blocks_cards()
+            && !desk.keybindings().sessions_are_covered()
             && self.is_surface_focused()
     }
 
@@ -1161,7 +1138,7 @@ impl Open {
         let cached = untracked(|| {
             host.rex_list().with_untracked(|list| {
                 let list = list.as_ref()?;
-                let rows = flatten_panes_for_host(host, list, true);
+                let rows = flatten_panes_for_host(desk, host, list, true);
                 Some((choose_initial_target(&rows, jump_to_blocked, true), !list.hosts.is_empty()))
             })
         });
@@ -1315,7 +1292,7 @@ impl Open {
                                                 .find(|h| {
                                                     h.id == host_id || h.label.eq_ignore_ascii_case(&started.host)
                                                 })
-                                                .map(|h| rex_detail_display_label(host, h, true))
+                                                .map(|h| rex_detail_display_label(desk, host, h, true))
                                         })
                                     })
                                     .unwrap_or(started.host);
@@ -1373,7 +1350,7 @@ impl Open {
                                             let h = l.hosts.iter().find(|h| {
                                                 h.id == host_id || h.label.eq_ignore_ascii_case(&added.host)
                                             })?;
-                                            let host_label = rex_detail_display_label(host, h, true);
+                                            let host_label = rex_detail_display_label(desk, host, h, true);
                                             let sess_label = h
                                                 .sessions
                                                 .iter()
@@ -1420,7 +1397,7 @@ impl Open {
             let Some((host, jump_to_blocked)) = self.prefer_blocked.get() else { return };
             let target_choice = host.rex_list().with(|list| {
                 let list = list.as_ref()?;
-                let rows = flatten_panes_for_host(host, list, false);
+                let rows = flatten_panes_for_host(desk, host, list, false);
                 Some(choose_initial_target(&rows, jump_to_blocked, true))
             });
             let Some(choice) = target_choice else { return };
@@ -1484,7 +1461,7 @@ impl Open {
                     .hosts
                     .iter()
                     .find(|h| h.id == cur_target.host_id || h.label.eq_ignore_ascii_case(&cur_target.host_label))?;
-                let next_host_label = rex_detail_display_label(host, h, false);
+                let next_host_label = rex_detail_display_label(desk, host, h, false);
                 let s = h.sessions.iter().find(|s| s.session_id == cur_target.session_id)?;
                 let b = s.blocks.iter().find(|b| b.block_id == cur_target.block_id);
                 let next_sess = s.label.clone();

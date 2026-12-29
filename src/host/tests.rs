@@ -365,42 +365,6 @@ fn remote_host_refreshes_computers_even_when_devices_event_keeps_same_ids_after_
     assert!(Host::should_refresh_computers_on_devices(true, &prev, &next));
 }
 
-#[test]
-fn github_cache_clears_loading_on_disconnect_and_reissues_interrupted_requests_on_reconnect() {
-    let list_call = Call::GitHubList {
-        exclude_github: false,
-        project: Some(ProjectId("p1".into())),
-        kind: icebow_proto::GitHubKind::PullRequest,
-        state: "open".into(),
-        query: String::new(),
-    };
-    let detail_call = Call::GitHubDetail {
-        project: ProjectId("p1".into()),
-        kind: icebow_proto::GitHubKind::PullRequest,
-        number: 144,
-    };
-    let mut cache = GitHubCache {
-        list_loading: true,
-        list_request: Some(list_call.clone()),
-        detail_loading: true,
-        detail_request: Some(detail_call.clone()),
-        asked: Some(GitHubAct::Merge),
-        ..GitHubCache::default()
-    };
-
-    cache.reset_on_disconnect();
-    assert!(!cache.list_loading, "list_loading must not stay frozen across disconnect");
-    assert!(!cache.detail_loading, "detail_loading must not stay frozen across disconnect");
-    assert_eq!(cache.asked, None);
-    assert!(cache.list_interrupted && cache.detail_interrupted);
-
-    let (re_list, re_detail) = cache.take_reconnect_calls();
-    assert_eq!(re_list, Some(list_call));
-    assert_eq!(re_detail, Some(detail_call));
-    assert!(cache.list_loading && cache.detail_loading);
-    assert!(!cache.list_interrupted && !cache.detail_interrupted);
-}
-
 fn session_summary(id: &str, state: SessionState, turns: u64, next: Option<&str>) -> SessionSummary {
     SessionSummary {
         id: SessionId(id.to_owned()),
@@ -759,18 +723,18 @@ fn pending_canvas_opens_are_consumed_once_and_never_reopen_after_switching_sessi
     ];
 
     let mut pending = Vec::new();
-    queue_pending_canvas(&mut pending, key_209.clone());
-    queue_pending_canvas(&mut pending, key_208.clone());
+    queue_pending_canvas(&mut pending, key_209.clone(), false);
+    queue_pending_canvas(&mut pending, key_208.clone(), false);
 
     // Viewing w209 consumes only w209's pending canvas and keeps w208's queued.
-    assert_eq!(take_ready_canvases(&mut pending, Some(&w209), &canvases), vec![key_209.clone()]);
-    assert_eq!(pending, vec![key_208.clone()]);
+    assert_eq!(take_ready_canvases(&mut pending, Some(&w209), &canvases, false), vec![key_209.clone()]);
+    assert_eq!(pending, vec![PendingCanvas { key: key_208.clone(), asked: false }]);
 
     // User closes w209's canvas, switches to w208 (consuming w208's canvas), then switches back to w209:
     // w209 must NOT reopen.
-    assert_eq!(take_ready_canvases(&mut pending, Some(&w208), &canvases), vec![key_208]);
+    assert_eq!(take_ready_canvases(&mut pending, Some(&w208), &canvases, false), vec![key_208]);
     assert!(pending.is_empty());
-    assert!(take_ready_canvases(&mut pending, Some(&w209), &canvases).is_empty());
+    assert!(take_ready_canvases(&mut pending, Some(&w209), &canvases, false).is_empty());
 
     // Subsequent updates/replays of an already-known Auto canvas do not re-queue it.
     let mut stored_canvases = canvases;
@@ -782,20 +746,20 @@ fn pending_canvas_opens_are_consumed_once_and_never_reopen_after_switching_sessi
 fn pending_canvas_waits_for_canvas_presence_and_clears_on_removal_or_passive_downgrade() {
     let host_key = CanvasKey::new(CanvasScope::Host, "pulse".into(), "diff".into());
     let mut pending = Vec::new();
-    queue_pending_canvas(&mut pending, host_key.clone());
+    queue_pending_canvas(&mut pending, host_key.clone(), false);
 
     // Queued before Frame::Canvas arrives (e.g. plugin opener): stays pending until present.
-    assert!(take_ready_canvases(&mut pending, None, &[]).is_empty());
-    assert_eq!(pending, vec![host_key.clone()]);
+    assert!(take_ready_canvases(&mut pending, None, &[], false).is_empty());
+    assert_eq!(pending, vec![PendingCanvas { key: host_key.clone(), asked: false }]);
 
     // Once present in host canvases, it opens once and is removed from pending.
     let canvases = vec![test_canvas(CanvasScope::Host, "pulse", "diff", CanvasFocus::Auto, 1)];
-    assert_eq!(take_ready_canvases(&mut pending, None, &canvases), vec![host_key.clone()]);
+    assert_eq!(take_ready_canvases(&mut pending, None, &canvases, false), vec![host_key.clone()]);
     assert!(pending.is_empty());
-    assert!(take_ready_canvases(&mut pending, None, &canvases).is_empty());
+    assert!(take_ready_canvases(&mut pending, None, &canvases, false).is_empty());
 
     // Removing a still-pending key prevents it from opening later.
-    queue_pending_canvas(&mut pending, host_key.clone());
+    queue_pending_canvas(&mut pending, host_key.clone(), false);
     assert!(remove_pending_canvas_key(&mut pending, &host_key));
     assert!(pending.is_empty());
     assert!(!remove_pending_canvas_key(&mut pending, &host_key));
@@ -804,6 +768,26 @@ fn pending_canvas_waits_for_canvas_presence_and_clears_on_removal_or_passive_dow
     let mut stored_canvases = vec![test_canvas(CanvasScope::Host, "pulse", "diff", CanvasFocus::Passive, 1)];
     let promoted = test_canvas(CanvasScope::Host, "pulse", "diff", CanvasFocus::Auto, 2);
     assert_eq!(Host::upsert_canvas(&mut stored_canvases, &promoted), (false, true));
+}
+
+#[test]
+fn while_quoting_only_a_canvas_the_person_asked_for_opens() {
+    let main = SessionId("w-main".into());
+    let own = CanvasKey::new(CanvasScope::session(main.clone()), "agent".into(), "redesign".into());
+    let asked = CanvasKey::new(CanvasScope::Host, "pulse".into(), "diff".into());
+    let canvases = vec![
+        test_canvas(CanvasScope::session(main.clone()), "agent", "redesign", CanvasFocus::Auto, 1),
+        test_canvas(CanvasScope::Host, "pulse", "diff", CanvasFocus::Auto, 1),
+    ];
+
+    let mut pending = Vec::new();
+    queue_pending_canvas(&mut pending, own, false);
+    queue_pending_canvas(&mut pending, asked.clone(), true);
+    // The Canvas asked for comes from the host after, set to open by itself: it is still asked for.
+    queue_pending_canvas(&mut pending, asked.clone(), false);
+
+    assert_eq!(take_ready_canvases(&mut pending, Some(&main), &canvases, true), vec![asked]);
+    assert!(pending.is_empty(), "the other does not open later either, once the quote is sent");
 }
 
 #[test]
@@ -1325,6 +1309,74 @@ fn remote_host_hydrates_local_cache_on_cold_start_and_clears_on_unpair() -> Resu
     let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
     app.wait_for("text:hydrated-ok")?;
     Ok(())
+}
+
+#[test]
+fn a_session_that_stops_or_goes_is_heard_by_what_looks_it_up_again() -> Result<(), String> {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn StoppedSessionHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-stopped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::new(signal(home.clone()));
+        let host = Host::start_test_with_cache(Place::Elsewhere { home: home.clone(), code: None }, shared);
+
+        let id = SessionId("w1".to_owned());
+        let hear = move |state| host.hear_for_test(Update::Sessions(vec![session_summary("w1", state, 1, None)]));
+        let busy = {
+            let id = id.clone();
+            move |doing: &str| host.fleeting_signal(&id).set(Fleeting { busy: Some(doing.to_owned()), saying: None })
+        };
+        hear(SessionState::Running);
+        busy("Making its worktree");
+
+        // As a page of the session does, this finds its signals anew each time one of them changes. One
+        // that panics is caught here, while in a browser it ends the app, so those cut short are counted.
+        let seen = signal(None);
+        let cut_short = stored(0);
+        effect(move || {
+            cut_short.with(|n| *n += 1);
+            let state = host.session_signal(&id).get().map(|session| session.state);
+            let busy = host.fleeting_signal(&id).get().busy.is_some();
+            let steps = host.steps_signal(&id).get().is_some();
+            seen.set(Some((state, busy, steps)));
+            cut_short.with(|n| *n -= 1);
+        });
+
+        // Heard as from a host, once what is shown is up.
+        let heard = signal(false);
+        host.spawn_task(async move {
+            let last = move || seen.get_untracked();
+            assert_eq!(last(), Some((Some(SessionState::Running), true, false)));
+
+            hear(SessionState::Stopped);
+            assert_eq!(last(), Some((Some(SessionState::Stopped), false, false)));
+
+            hear(SessionState::Running);
+            busy("Working");
+            host.hear_for_test(Update::Sessions(Vec::new()));
+            assert_eq!(last(), Some((None, false, false)));
+
+            hear(SessionState::Running);
+            assert_eq!(last(), Some((Some(SessionState::Running), false, false)), "followed again once it is back");
+
+            host.forget_sessions_and_drafts();
+            assert_eq!(last(), Some((None, false, false)));
+            assert_eq!(cut_short.get(), 0);
+            host.end();
+            let _ = std::fs::remove_dir_all(&home);
+            heard.set(true);
+        });
+        view().child(when(move || heard.get(), || text("stopped-ok")))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<StoppedSessionHarness>());
+    cfg.environment.reduce_motion = true;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("text:stopped-ok")
 }
 
 #[test]

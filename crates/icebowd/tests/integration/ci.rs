@@ -8,7 +8,7 @@ use std::{
 };
 
 use common::*;
-use icebow_client::{Client, Update};
+use icebow_client::{Client, ForgeItem, Update};
 use icebow_proto::{
     AutoMergeStop, Base, Branching, Call, CiState, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink, MergeMethod,
     Project, Saying, SessionId, SessionState, SessionSummary,
@@ -382,6 +382,7 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
         number: 12,
         expected_head_sha: "0000000000".into(),
         method: MergeMethod::Squash,
+        title: String::new(),
         session: Some(session.clone()),
     }));
     let refused = until(&updates, |update| match update {
@@ -511,18 +512,40 @@ fn an_in_place_session_whose_pull_request_merges_returns_the_repo_to_main_and_de
     }));
     when(&updates, &session, |s| s.links.iter().any(|l| l.number == 12));
 
-    assert!(device.does(Call::GitHubMerge {
+    let pull = ForgeItem { project: project.id.clone(), kind: GitHubKind::PullRequest, number: 12 };
+    let approve = Call::GitHubReview {
+        project: project.id.clone(),
+        number: 12,
+        verdict: icebow_proto::ReviewVerdict::Approve,
+        body: String::new(),
+        expected_head_sha: Some(head.clone()),
+        session: None,
+    };
+    assert!(device.act_on(pull.clone(), approve));
+    let reviewed = until(&updates, |update| match update {
+        Update::GitHubActed { on, done } if *on == pull => Some(done.clone()),
+        _ => None,
+    });
+    let Ok(Some(reviewed)) = reviewed else { panic!("the review does not say how it is now: {reviewed:?}") };
+    let GitHubDetail::Pull(reviewed) = *reviewed else { panic!("expected pull detail") };
+    assert_eq!(reviewed.summary.reviewed_head_sha.as_ref(), Some(&head));
+    let sent = std::fs::read_to_string(folder.join(".git/fake-reviewed")).unwrap();
+    assert!(sent.contains("APPROVE") && sent.contains(&head), "{sent}");
+
+    let merge = Call::GitHubMerge {
         project: project.id.clone(),
         number: 12,
         expected_head_sha: head,
         method: MergeMethod::Squash,
+        title: "Fix Tuesday (#12)".into(),
         session: None,
-    }));
+    };
+    assert!(device.act_on(pull, merge));
     let mut acted = None;
     let mut settled = false;
     until(&updates, |update| {
         match update {
-            Update::GitHubActed(detail) => acted = Some(detail.clone()),
+            Update::GitHubActed { done, .. } => acted = done.clone().unwrap(),
             Update::Sessions(sessions) if of(sessions, &session).is_some_and(|s| s.settled) => settled = true,
             _ => {}
         }
@@ -531,6 +554,8 @@ fn an_in_place_session_whose_pull_request_merges_returns_the_repo_to_main_and_de
     let GitHubDetail::Pull(pull) = *acted.unwrap() else { panic!("expected pull detail") };
     assert_eq!(pull.branch, icebow_proto::BranchLeft::Deleted, "session-made branch is deleted on merge");
     assert!(folder.join(".git/fake-branch-deleted").exists(), "deleted on GitHub too");
+    let asked = std::fs::read_to_string(folder.join(".git/fake-merged")).unwrap();
+    assert!(asked.ends_with("--subject Fix Tuesday (#12)"), "{asked}");
     assert!(settled);
     let current = Command::new("git").arg("-C").arg(&folder).args(["branch", "--show-current"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&current.stdout).trim(), "main", "repository returns to main");
@@ -577,6 +602,7 @@ fn a_linked_pull_request_left_to_merge_merges_at_the_commit_agreed_to_and_settle
         number: 12,
         expected_head_sha: expected_head_sha.into(),
         method: MergeMethod::Rebase,
+        title: String::new(),
     };
     let refusal = || {
         until(&updates, |update| match update {

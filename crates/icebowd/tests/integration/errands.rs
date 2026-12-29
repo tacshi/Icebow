@@ -1115,6 +1115,58 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
 }
 
 #[test]
+fn let_me_pick_asks_before_each_new_session_and_starts_it_with_what_the_person_picked() {
+    let (_home, _host, own, updates) = on_its_own("errand-pick");
+    let kept = |value: &str, pick: bool| {
+        assert!(own.does(Call::Set { key: "errand-defaults-only".into(), value: value.into() }));
+        until(&updates, |update| matches!(update, Update::Settings(s) if s.errand_pick == pick).then_some(()));
+    };
+    let titled = |title: &str| {
+        let done = |known: &SessionSummary| known.title == title && known.state == SessionState::Done;
+        let all = sessions_when(&updates, |sessions| {
+            assert!(sessions.iter().all(|known| known.state != SessionState::Waiting), "the person was asked");
+            sessions.iter().any(done)
+        });
+        all.into_iter().find(done).unwrap()
+    };
+    assert!(own.does(Call::Unasked { host: icebow_proto::HostId("here".into()), unasked: true }));
+    kept("pick", true);
+
+    let start = |request: &str| {
+        let given = serde_json::json!({ "report": false, "request": request });
+        assert!(own.send(&format!("use icebow.start_session {given}"), &[], None, None));
+    };
+    start("Look around");
+    let (asking, request) = asked(&updates);
+    assert!(!request.choices.iter().any(|choice| choice.id == "always"), "{request:?}");
+    let offer = request.errand.expect("the card offers what to start it with");
+    assert_eq!(offer.pause_reason, "", "it waits for a choice, not over what the agent asked for");
+    let other = offer.agents.iter().find(|agent| agent.id != offer.agent_id).expect("another provider to pick");
+    assert!(own.does(Call::Choose {
+        session: asking.clone(),
+        request: request.id,
+        choice: "ask".into(),
+        override_agent: Some(other.id.clone()),
+        override_chosen: Vec::new(),
+    }));
+    let rested = sessions_when(&updates, |sessions| {
+        sessions.len() == 2 && sessions.iter().all(|known| known.state == SessionState::Done)
+    });
+    let started = rested.into_iter().find(|known| known.title == "Look around").unwrap();
+    assert_eq!(started.agent, other.name);
+
+    // A message to a session that is there starts nothing, so there is nothing to pick.
+    let given = serde_json::json!({ "session": started.id.0, "message": "What did you find?" });
+    let message = format!("use icebow.message_session {given}");
+    assert!(own.send(&message, &[], None, None));
+    assert_eq!(titled(&message).says, "Asked. It is done, on The Mac.");
+
+    kept("false", false);
+    start("Look again");
+    titled("Look again");
+}
+
+#[test]
 fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_bypass_guardrail_cards() {
     let home = home("errand-retry-failover-guardrail");
     let known = |id: &str, name: &str| KnownAgent {

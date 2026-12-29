@@ -46,6 +46,7 @@ fn a_session_brought_in_gets_what_its_app_says_later_until_icebow_takes_it_up() 
     assert_eq!(summary.says, "A race.");
     let grown = store.agent_sessions().unwrap()["abc"].clone().expect("its app may go on with it");
     assert_eq!((grown.said, grown.touched_ms), (2, 20));
+    assert_eq!((store.begun_at(10).unwrap(), store.begun_at(11).unwrap()), (vec![session.clone()], Vec::new()));
     let more = [said("Fix it"), reply("Fixed.")];
     let (put, _) = store.bring_more(&session, &more, (1, "Fixed."), 30).unwrap().expect("Icebow has not taken it up");
     assert_eq!(put.iter().map(|timed| timed.seq.0).collect::<Vec<_>>(), [3, 4]);
@@ -1418,6 +1419,43 @@ fn migrates_legacy_sessions_table_and_allocates_generated_public_ids() {
     assert!(created.id.is_generated(), "got {}", created.id.0);
     assert_eq!(store.summary(&created.id).unwrap().unwrap().title, "Fresh session");
     assert_eq!(store.summary(&SessionId("w-000000".into())).unwrap(), None);
+
+    drop(store);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_lead_says_its_team_has_tasks_that_were_planned_before_leads_said_so() {
+    let (folder, mut store) = fresh("planned-before");
+    let [planned, cleared] = ["Offline mail", "Tides"].map(|title| begun(&mut store, title).id);
+    for root in [&planned, &cleared] {
+        let edit = icebow_proto::TeamTaskEdit { title: Some("Store drafts".into()), ..Default::default() };
+        store.team_mutate(TeamOp::EditTask { root, by: None, edit: &edit }).unwrap();
+    }
+    let removed = icebow_proto::TeamTaskEdit {
+        task: Some(1),
+        status: Some(icebow_proto::TeamTaskStatus::Removed),
+        ..Default::default()
+    };
+    store.team_mutate(TeamOp::EditTask { root: &cleared, by: None, edit: &removed }).unwrap();
+    let has_tasks = |store: &Store, session: &SessionId| {
+        store.summary(session).unwrap().unwrap().team.is_some_and(|team| team.has_tasks)
+    };
+
+    // As the version before kept them.
+    store
+        .db
+        .execute_batch(
+            "UPDATE sessions SET team_meta = json_remove(team_meta, '$.has_tasks');
+             UPDATE meta SET value = 4 WHERE key = 'schema_version';",
+        )
+        .unwrap();
+    assert!(!has_tasks(&store, &planned));
+    drop(store);
+
+    let store = Store::open(&folder.join("state.sqlite")).unwrap();
+    assert!(has_tasks(&store, &planned));
+    assert!(!has_tasks(&store, &cleared));
 
     drop(store);
     std::fs::remove_dir_all(folder).unwrap();

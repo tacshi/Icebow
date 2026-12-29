@@ -404,7 +404,7 @@ fn group_session_threads_promotes_parent_flattens_chains_resolves_cross_host_and
     let child_remote_done = mk("w214", SessionState::Done, false, false, Some(("w1369", "RockyMac")));
     let child_working = mk("w1371", SessionState::Running, false, false, Some(("w1369", "")));
 
-    // 2. Settled parent + Waiting child -> promotes to NeedsYou.
+    // 2. Settled parent + one Waiting child, which is no team -> each a row of its own.
     let parent_settled = mk("w1320", SessionState::Done, true, false, None);
     let child_waiting = mk("w1321", SessionState::Waiting, false, false, Some(("w1320", "RockyMac")));
 
@@ -465,8 +465,9 @@ fn group_session_threads_promotes_parent_flattens_chains_resolves_cross_host_and
     );
 
     let t_1320 = by_root("w1320").expect("w1320 root thread");
-    assert_eq!(t_1320.bucket, InboxBucket::NeedsYou, "waiting child promotes Settled parent to NeedsYou");
-    assert_eq!(t_1320.children, vec![(("RockyMac", "w1321"), None)]);
+    assert_eq!((t_1320.bucket, t_1320.children.len()), (InboxBucket::Settled, 0));
+    let t_1321 = by_root("w1321").expect("one started session is a row of its own");
+    assert_eq!((t_1321.bucket, t_1321.children.len()), (InboxBucket::NeedsYou, 0));
 
     let t_1350 = by_root("w1350").expect("w1350 chain root");
     assert_eq!(t_1350.bucket, InboxBucket::Done);
@@ -482,13 +483,12 @@ fn group_session_threads_promotes_parent_flattens_chains_resolves_cross_host_and
     let t_offline = by_root("w1341").expect("offline-parent child stays top-level");
     assert!(t_offline.children.is_empty());
 
-    let t_cyc = by_root("w800").expect("cycle keeps earliest node as root");
-    assert_eq!(t_cyc.children, vec![(("RockyMac", "w801"), None)]);
+    assert!(by_root("w800").is_some() && by_root("w801").is_some(), "a cycle drops neither");
 }
 
 #[test]
 fn team_root_promotes_bucket_and_formats_single_row_summary() {
-    use crate::desk::order::{is_team_root, own_bucket, team_inbox_summary};
+    use crate::desk::order::{own_bucket, team_inbox_summary};
     let mut root = gone(&SessionId("w-root".into()));
     root.state = SessionState::Done;
     root.settled = false;
@@ -501,8 +501,8 @@ fn team_root_promotes_bucket_and_formats_single_row_summary() {
         waiting: 0,
         needs_you: 1,
         total_members: 3,
+        has_tasks: false,
     });
-    assert!(is_team_root(&root));
     assert_eq!(own_bucket(&root), Some(InboxBucket::NeedsYou));
     assert_eq!(
         team_inbox_summary(root.team.as_ref().unwrap()),
@@ -516,6 +516,14 @@ fn team_root_promotes_bucket_and_formats_single_row_summary() {
     root.team.as_mut().unwrap().working = 0;
     assert_eq!(own_bucket(&root), Some(InboxBucket::Done));
     assert_eq!(team_inbox_summary(root.team.as_ref().unwrap()), Some(("3 in team".into(), false, false)));
+
+    // One started session is no team: what it is doing is said in its own row alone.
+    let alone = root.team.as_mut().unwrap();
+    (alone.total_members, alone.working) = (1, 1);
+    assert_eq!(own_bucket(&root), Some(InboxBucket::Done));
+    // Tasks planned for it make one of it.
+    root.team.as_mut().unwrap().has_tasks = true;
+    assert_eq!(own_bucket(&root), Some(InboxBucket::Working));
 }
 
 #[test]
@@ -585,6 +593,8 @@ fn sidecar_working_and_needs_you_propagate_to_parent_bucket_state_and_summary() 
         team_computer: None,
         report: true,
     });
+    let mut other_child = mk("w-child-too", SessionState::Done, false, false, 76);
+    other_child.from = thread_child.from.clone();
     let sc_child_wait = mk_sidecar("w-sc-child", "w-child", "codex", SessionState::Waiting, false, 170);
 
     // 8. Cross-host sidecar (runs on ROCKYPC, parent lives on RockyMac).
@@ -610,6 +620,7 @@ fn sidecar_working_and_needs_you_propagate_to_parent_bucket_state_and_summary() 
         (("RockyMac", "w-sc-arch"), &sc_archived),
         (("RockyMac", "w-root"), &thread_root),
         (("RockyMac", "w-child"), &thread_child),
+        (("RockyMac", "w-child-too"), &other_child),
         (("RockyMac", "w-sc-child"), &sc_child_wait),
         (("RockyMac", "w-mac"), &mac_parent),
         (("ROCKYPC", "w-pc-sc"), &remote_sc),
@@ -661,4 +672,124 @@ fn sidecar_working_and_needs_you_propagate_to_parent_bucket_state_and_summary() 
     let long_handle =
         SidecarActivity { waiting: vec!["very-long-custom-provider".into()], working: Vec::new(), working_begun: 0 };
     assert_eq!(long_handle.summary(SessionState::Done).as_deref(), Some("Side chat needs you"));
+}
+
+#[test]
+fn a_team_row_unfolds_to_its_sessions_and_opens_one_in_main() {
+    use icebow_client::{Link, Update};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root};
+    use nsh_testing::Headless;
+
+    fn led(id: &str, members: u16, working: u16) -> SessionSummary {
+        SessionSummary {
+            state: SessionState::Done,
+            settled: false,
+            turns: 1,
+            team: Some(icebow_proto::SessionTeam {
+                root: SessionId(id.into()),
+                root_host: None,
+                root_computer: None,
+                is_root: true,
+                working,
+                waiting: members - working,
+                needs_you: 0,
+                total_members: members,
+                has_tasks: false,
+            }),
+            ..gone(&SessionId(id.into()))
+        }
+    }
+
+    fn member(id: &str, lead: SessionSummary, state: SessionState) -> SessionSummary {
+        SessionSummary {
+            state,
+            settled: false,
+            turns: 1,
+            from: Some(icebow_proto::Asker {
+                session: lead.id,
+                title: String::new(),
+                on: String::new(),
+                hops: 1,
+                team_root: None,
+                team_host: None,
+                team_computer: None,
+                report: true,
+            }),
+            team: lead.team.map(|team| icebow_proto::SessionTeam { is_root: false, ..team }),
+            ..gone(&SessionId(id.into()))
+        }
+    }
+
+    #[component]
+    fn TeamInboxHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-inbox-team-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        host.hear_for_test(Update::Link(Link::Connected));
+        host.hear_for_test(Update::SupportsBoard(true));
+        let hear = move |fe: SessionState, working: u16| {
+            host.hear_for_test(Update::Sessions(vec![
+                led("w-lead", 2, working),
+                member("w-fe", led("w-lead", 2, 0), fe),
+                member("w-docs", led("w-lead", 2, 0), SessionState::Done),
+                led("w-far", 3, 0),
+                led("w-asker", 1, 0),
+                member("w-alone", led("w-asker", 1, 0), SessionState::Done),
+            ]));
+        };
+        hear(SessionState::Running, 1);
+        let main = move || {
+            let open = desk.current().open_session().map_or_else(|| "none".to_owned(), |session| session.id.0);
+            SharedString::from(format!("Main: {open}"))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let (groups, _folds) = inbox(desk, rex::Open::new());
+            view()
+                .flex_1()
+                .child(
+                    nsh_base::button()
+                        .test_id("finish")
+                        .on_press(move || hear(SessionState::Done, 0))
+                        .child(text("Finish")),
+                )
+                .child(text(main))
+                .child(groups)
+        })
+    }
+
+    let gone_in = std::time::Duration::from_secs(5);
+    let mut config = EngineConfig::new(Root::of::<TeamInboxHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = nsh_core::Size::new(Points(320.0), Points(720.0));
+    let mut app = Headless::start(config).unwrap();
+
+    // It is unfolded while a member works, and folds once they are all done.
+    app.wait_for("id:session-w-fe").unwrap();
+    app.wait_for("id:session-w-docs").unwrap();
+    app.press("id:finish").unwrap();
+    app.wait_for_gone("id:session-w-fe", gone_in).unwrap();
+
+    // One started session is no team: it has a row like the one that started it, just below.
+    let row = |app: &Headless, id: &str| app.screen().layout(id).unwrap().unwrap().bounds;
+    let (asker, alone) = (row(&app, "id:session-w-asker"), row(&app, "id:session-w-alone"));
+    assert_eq!((asker.origin.x, asker.size.width), (alone.origin.x, alone.size.width));
+    assert!(alone.origin.y > asker.origin.y);
+    assert!(app.screen().layout("id:session-w-asker-toggle").unwrap().is_none(), "there is nothing to unfold");
+
+    // Unfolding only lists the sessions; pressing one opens it in Main, and folding hides them.
+    app.press("id:session-w-lead-toggle").unwrap();
+    app.wait_for("id:session-w-fe").unwrap();
+    app.wait_for("text:Main: none").unwrap();
+    app.press("id:session-w-docs").unwrap();
+    app.wait_for("text:Main: w-docs").unwrap();
+    app.press("id:session-w-lead-toggle").unwrap();
+    app.wait_for_gone("id:session-w-docs", gone_in).unwrap();
+
+    // A team with no session to list here opens its lead, where the Team panel names them.
+    app.press("id:session-w-far-toggle").unwrap();
+    app.wait_for("text:Main: w-far").unwrap();
+    app.press("id:session-w-alone").unwrap();
+    app.wait_for("text:Main: w-alone").unwrap();
 }

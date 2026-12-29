@@ -27,7 +27,7 @@ use crate::{
     files::{
         self, BranchPr, PrLinkMeta,
         checks::rollup_checks,
-        github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, file_patch},
+        github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, file_patch, opened_by},
     },
     http,
 };
@@ -487,12 +487,14 @@ impl ForgeProvider for GitLabProvider {
             let remote = self.remote_at(ctx)?;
             let mr = self.fetch_mr_raw(&remote, number).await?;
             let mut summary = parse_pull_summary(&mr, &remote).context("GitLab returned an invalid merge request.")?;
-            let (checks, review_decision, discussions, merged) = tokio::join!(
+            let (checks, review_decision, discussions, merged, viewer) = tokio::join!(
                 self.fetch_pipeline_checks(&remote, &mr),
                 self.fetch_review_decision(&remote, number),
                 self.fetch_discussions(&remote, number),
                 self.merged_branch_from_mr(&remote, &mr),
+                self.fetch_viewer_login(&remote.host),
             );
+            let own = opened_by(Some(&summary.author), Some(&viewer));
             let (checks, discussions) = (checks.unwrap_or_default(), discussions.unwrap_or_default());
             summary.review_decision = review_decision;
             if !checks.is_empty() {
@@ -517,6 +519,7 @@ impl ForgeProvider for GitLabProvider {
                 allowed_merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge],
                 branch: BranchLeft::Kept,
                 capabilities: ForgeCapabilities::gitlab(),
+                own,
                 ..PullDetail::default()
             };
             Ok((detail, merged))
@@ -790,6 +793,7 @@ impl ForgeProvider for GitLabProvider {
         number: u64,
         expected_head_sha: &'a str,
         method: MergeMethod,
+        title: &'a str,
     ) -> ForgeFuture<'a, Result<String>> {
         Box::pin(async move {
             let remote = self.remote_of(folder)?;
@@ -799,10 +803,12 @@ impl ForgeProvider for GitLabProvider {
             let live = self.pr_head_sha(folder, number).await?;
             ensure_head(&format!("MR !{number}"), &live, expected_head_sha)?;
             let pid = encode_path_segment(&remote.repo);
-            let payload = json!({
-                "sha": live,
-                "squash": method == MergeMethod::Squash,
-            });
+            let squash = method == MergeMethod::Squash;
+            let mut payload = json!({ "sha": live, "squash": squash });
+            let title = title.trim();
+            if !title.is_empty() {
+                payload[if squash { "squash_commit_message" } else { "merge_commit_message" }] = json!(title);
+            }
             let merged = self
                 .api_json(
                     &remote.host,
@@ -1463,6 +1469,7 @@ mod tests {
         // 2. Detail includes approvals, diff thread, checks, and GitLab capabilities.
         let (detail, merged) = gl.pull(ForgeCtx::of(&repo_dir), 19).await.unwrap();
         assert!(merged.is_none());
+        assert!(detail.own, "ada opened it, and is signed in");
         assert_eq!(detail.summary.review_decision, ReviewDecision::Approved);
         assert_eq!(detail.threads.len(), 1);
         assert_eq!(detail.threads[0].path, "src/lib.rs");
@@ -1484,21 +1491,22 @@ mod tests {
         assert_eq!(logs, "line2\nerror: test failed");
 
         // 5. Merge rejects stale SHA and succeeds with matching SHA returning head SHA.
-        assert!(gl.merge_pr(&repo_dir, 19, "stale0000", MergeMethod::Squash).await.is_err());
-        let sha = gl.merge_pr(&repo_dir, 19, "deadbeef1234", MergeMethod::Squash).await.unwrap();
+        assert!(gl.merge_pr(&repo_dir, 19, "stale0000", MergeMethod::Squash, "").await.is_err());
+        let sha = gl.merge_pr(&repo_dir, 19, "deadbeef1234", MergeMethod::Squash, "Tides (!19)").await.unwrap();
         assert_eq!(sha, "deadbeef1234");
         let merge_req =
             seen.lock().unwrap().iter().find(|(m, p, _)| m == "PUT" && p.ends_with("/merge")).unwrap().2.clone();
         assert!(merge_req.contains("\"sha\":\"deadbeef1234\""), "{merge_req}");
         assert!(merge_req.contains("\"squash\":true"), "{merge_req}");
+        assert!(merge_req.contains("\"squash_commit_message\":\"Tides (!19)\""), "{merge_req}");
 
         // 6. Approve submits native sha guard and returns head SHA.
         let rev_sha = gl.submit_review(&repo_dir, 19, ReviewVerdict::Approve, "", Some("deadbeef1234")).await.unwrap();
         assert_eq!(rev_sha, "deadbeef1234");
 
         // 7. What GitLab cannot do, or was not asked to check, is refused rather than done otherwise.
-        assert!(gl.merge_pr(&repo_dir, 19, "", MergeMethod::Squash).await.is_err());
-        assert!(gl.merge_pr(&repo_dir, 19, "deadbeef1234", MergeMethod::Rebase).await.is_err());
+        assert!(gl.merge_pr(&repo_dir, 19, "", MergeMethod::Squash, "").await.is_err());
+        assert!(gl.merge_pr(&repo_dir, 19, "deadbeef1234", MergeMethod::Rebase, "").await.is_err());
 
         // 8. A watch that cannot read the discussions says nothing, instead of that there are none.
         routes.lock().unwrap().retain(|(_, path, _, _)| !path.contains("/discussions"));

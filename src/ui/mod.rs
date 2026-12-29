@@ -15,7 +15,7 @@ mod widgets;
 
 pub(crate) use button::{
     NavFocusable, Size, TILE, Updates, Updating, Variant, action_badge, action_button, action_tooltip, away_glyph,
-    bindable, button, corner_icon_button_of, focus_ring, foot_dock_button, foot_icon_button, forge_tile,
+    bindable, button, command_hint, corner_icon_button_of, focus_ring, foot_dock_button, foot_icon_button, forge_tile,
     frosted_interactive, glyph_tile, hint_on, hint_with_detail, icon_action_button, icon_button, icon_text_button,
     picked_tile_row, picker_button, pressable, provider_tile, sidebar_icon_button, sized_icon_button,
     sized_refresh_button, small_icon_button, small_icon_button_of, small_icon_button_sized, small_refresh_button,
@@ -43,7 +43,7 @@ pub(crate) use layout::{
     nav_bar_tabs, nav_bar_title, notice, overlay_presence, panes, pictures, provide_keyboard_accessory, quiet_search,
     result_frame_with, result_sheet_stack, room_above, room_below, row, search_field, sheet_page_body, side_list,
     side_list_with_pull, side_search_with, sidebar_tabs, stack, stacked, stacked_over_picture, stage_scroll,
-    stage_scroll_when, system_menu, toast, waiting,
+    stage_scroll_when, system_menu, toast, toast_over, waiting,
 };
 pub(crate) use line::{
     AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, CloudRepo,
@@ -73,7 +73,7 @@ pub(crate) use session::turn::{
 pub(crate) use session::{
     Act, Answers, ErrandSelection, Face, Finding, Glanced, HandBack, InlineCanvasRenderer, Marks, NestedSessionRow,
     Origin, RoleCardStatus, RoleCards, RowSwipes, SessionFold, SessionFoldTone, SessionRow, SidecarRowBadge,
-    SidecarRowState, Spot, SwipeAct, SwipeTone, TreeStep, TreeStepStatus, TreeTone, Waiting, asking_card,
+    SidecarRowState, Spot, StartedCards, SwipeAct, SwipeTone, TreeStep, TreeStepStatus, TreeTone, Waiting, asking_card,
     auto_collapse_hold, branch_status_mark, concise_outcome, disclosure_chevron, errand_request_body,
     format_elapsed_ms, glance, glanced, is_own_worktree_branch, live_clock_ms, nested_tree, offer_card, offering,
     picture, plan_name, plan_tile_bound, questions_form, quiet_tree_card, request_card, stall_warning_strip,
@@ -109,10 +109,11 @@ pub(crate) use tokens::{
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::dictation::{Heard, held_mic};
 pub(crate) use widgets::github::{
-    GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, LiveText, ReviewThreadEntry, gh_badge, gh_check_log_row,
-    gh_check_row, gh_comment_card, gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs,
-    gh_detail_tabs_in_stage, gh_file_diff_card, gh_item_row, gh_merge_summary, gh_meta_pill, gh_review_thread_card,
-    gh_search_input, gh_section_toggle, gh_session_link, gh_state, gh_status, gh_status_when, is_safe_http_url,
+    GH_READING, GhCheckLogState, GhDetailTab, GhFact, GhRow, GitHubTone, LiveText, MoreItem, ReviewThreadEntry,
+    gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer, gh_detail_foot, gh_detail_head,
+    gh_detail_tabs, gh_detail_tabs_in_stage, gh_facts, gh_file_diff_card, gh_folding, gh_group_head, gh_group_toggle,
+    gh_item_row, gh_line_field, gh_meta_pill, gh_more_menu, gh_review_thread_card, gh_search_input, gh_section_toggle,
+    gh_session_row, gh_status, gh_status_when, gh_under_way, gh_warning, gh_words_field, is_safe_http_url,
 };
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use widgets::key_bar::{

@@ -524,6 +524,24 @@ pub fn toast(content: impl IntoReactive<SharedString>) -> View {
         )
 }
 
+/// What is `told`, while something is, as a [`toast`] near the lower edge of what lies over the pages.
+pub fn toast_over(told: impl Fn() -> Option<SharedString> + Copy + 'static) -> impl IntoElement {
+    let below = room_below();
+    when(
+        move || told().is_some(),
+        move || {
+            view()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(move || px(below().max(safe_area().bottom.0) + 16.0))
+                .pb_keyboard()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(toast(move || told().unwrap_or_default()))
+        },
+    )
+}
+
 pub fn row<M>(content: impl IntoChild<M>) -> View {
     view().flex_row().flex_wrap().items_center().gap_2().child(content)
 }

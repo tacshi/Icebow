@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::{files::Worktree, projects::Folder};
 
+mod brought;
 mod ci;
 mod claims;
 mod github;
@@ -30,6 +31,7 @@ mod team;
 mod tests;
 mod words;
 
+pub(crate) use brought::{Brought, Grown};
 pub(crate) use claims::{Claimed, Holding};
 pub(crate) use github::PrWatchRecord;
 pub(crate) use schedules::NewScheduleRun;
@@ -274,47 +276,6 @@ fn append_place(tx: &Transaction<'_>, id: i64, name: &str, path: &str) -> Result
 
 pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
-}
-
-/// A session an agent's own app kept, to bring into Icebow as it stands there.
-pub(crate) struct Brought<'a> {
-    pub title: &'a str,
-    /// The agent's name, and the id of the one that takes it up again.
-    pub agent: &'a str,
-    pub choice: &'a str,
-    pub agent_session: &'a str,
-    /// The project it worked in: its name and path.
-    pub project: (&'a str, &'a str),
-    pub said: &'a [(u64, Item)],
-    /// How many turns it had, and what to show under its title.
-    pub turns: i64,
-    pub says: &'a str,
-    pub begun_ms: u64,
-    pub touched_ms: u64,
-    /// Whether it is past work, which rests settled, or news, which rests done.
-    pub settled: bool,
-}
-
-/// A session brought in that its own app may have gone on with, while Icebow has not.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Grown {
-    pub session: SessionId,
-    pub said: usize,
-    pub touched_ms: u64,
-}
-
-/// Puts what was said at the places after `from`, each at the time it was said.
-pub(super) fn put_said(tx: &Transaction<'_>, id: i64, from: u64, said: &[(u64, Item)]) -> Result<Vec<Timed>> {
-    let mut put = Vec::with_capacity(said.len());
-    for (n, (at, item)) in said.iter().enumerate() {
-        let place = Seq(from + n as u64 + 1);
-        tx.execute(
-            "INSERT INTO items (session_id, seq, body, at_ms) VALUES (?1, ?2, ?3, ?4)",
-            params![id, place.0 as i64, serde_json::to_string(item)?, *at as i64],
-        )?;
-        put.push(Timed { seq: place, at: *at, item: item.clone() });
-    }
-    Ok(put)
 }
 
 pub(super) fn seq(row: &rusqlite::Row<'_>) -> rusqlite::Result<Seq> {
@@ -700,7 +661,7 @@ pub(super) fn changed(tx: &Transaction<'_>, id: i64) -> Result<Event> {
     Ok(Event::Session { seq: bump(tx)?, session: Box::new(session) })
 }
 
-const CURRENT_SCHEMA_VERSION: i64 = 4;
+const CURRENT_SCHEMA_VERSION: i64 = 5;
 
 fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
     let pragma = match table {
@@ -717,7 +678,7 @@ fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite
 }
 
 /// Runs versioned, idempotent schema migrations inside `Store::open`'s immediate transaction.
-fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+fn migrate(tx: &Transaction<'_>) -> Result<()> {
     let version: i64 = tx
         .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |row| row.get(0))
         .optional()?
@@ -818,6 +779,10 @@ fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
                 tx.execute(&format!("ALTER TABLE turns ADD COLUMN {column} {kind}"), [])?;
             }
         }
+    }
+
+    if version < 5 {
+        team::note_planned_tasks(tx)?;
     }
 
     if version < CURRENT_SCHEMA_VERSION {

@@ -14,6 +14,14 @@ fn git(folder: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&done.stdout).trim().to_owned()
 }
 
+/// Waits until the worktree `tree` of `repo` is removed. Git deletes its folder first, and marks
+/// `branch` as checked out in it until it has forgotten the worktree too.
+fn removed(repo: &std::path::Path, tree: &std::path::Path, branch: &str) {
+    let on_it = format!("branch refs/heads/{branch}");
+    let known = || git(repo, &["worktree", "list", "--porcelain"]).lines().any(|line| line == on_it);
+    common::eventually(|| (!tree.exists() && !known()).then_some(()));
+}
+
 #[test]
 fn a_session_in_a_worktree_leaves_the_folder_alone_and_its_worktree_goes_once_settled() {
     let home = home("worktree");
@@ -61,7 +69,7 @@ tue,05:03
     git(&tree, &["push", "--set-upstream", "origin", &branch]);
 
     assert!(device.settle(&session));
-    common::eventually(|| (!tree.exists()).then_some(()));
+    removed(&repo, &tree, &branch);
     assert_eq!(git(&repo, &["branch", "--list", &branch]), branch, "work not yet in main keeps its branch");
     let patched = common::eventually(|| {
         assert!(device.does(Call::Patch {
@@ -239,7 +247,7 @@ fn a_session_carries_on_a_branch_there_already_in_a_folder_of_its_own_and_leaves
     assert_eq!(git(&repo, &["branch", "--show-current"]), "main", "the folder itself stays on main");
 
     assert!(device.settle(&session));
-    common::eventually(|| (!tree.exists()).then_some(()));
+    removed(&repo, &tree, "tide-fix");
     let kept = git(&repo, &["branch", "--list", "tide-fix"]);
     assert_eq!(kept, "tide-fix", "all of it is in main, and it stays: the person chose it");
 }
@@ -531,7 +539,7 @@ fn archiving_an_unsettled_session_removes_its_worktree_and_a_settled_branch_goes
     let head2 = git(&tree2, &["rev-parse", "HEAD"]);
 
     assert!(device.settle(&s2));
-    common::eventually(|| (!tree2.exists()).then_some(()));
+    removed(&repo, &tree2, &branch2);
     assert_eq!(git(&repo, &["branch", "--list", &branch2]), branch2, "unmerged branch stays at first");
 
     // Push `branch2`'s commit to `origin/main` (as when merged upstream while local `main` lags).

@@ -1,6 +1,7 @@
 //! What the list of sessions shows, and in which order: those in their groups, or those a search
 //! finds.
 
+mod folds;
 pub(crate) mod order;
 mod search;
 

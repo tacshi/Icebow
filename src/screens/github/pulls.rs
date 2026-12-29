@@ -119,8 +119,12 @@ pub(in crate::screens) fn has_open_pull_request(session: &SessionSummary) -> boo
 
 /// Whether `session`'s pull request `pr` is merged or closed.
 pub(super) fn is_finished(session: &SessionSummary, pr: &GitHubLink) -> bool {
+    is_merged(session, pr) || pr.state.eq_ignore_ascii_case("closed")
+}
+
+/// Whether `session`'s pull request `pr` is merged.
+pub(super) fn is_merged(session: &SessionSummary, pr: &GitHubLink) -> bool {
     pr.state.eq_ignore_ascii_case("merged")
-        || pr.state.eq_ignore_ascii_case("closed")
         || session
             .ci
             .as_ref()
@@ -140,7 +144,7 @@ pub(in crate::screens) fn cached_pr_ci_state(host: crate::host::Host, pr: &GitHu
     } else {
         super::state::parse_github_repo_slug(&pr.url).unwrap_or_default()
     };
-    let detail = host.github().with(|g| super::state::lookup_detail(g, &repo, GitHubKind::PullRequest, pr.number))?;
+    let detail = host.github().with(|g| g.known(&repo, GitHubKind::PullRequest, pr.number).cloned())?;
     let icebow_proto::GitHubDetail::Pull(pull) = detail else {
         return None;
     };

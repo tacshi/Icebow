@@ -39,6 +39,8 @@ pub(super) struct Call {
     title: String,
     child_prefix: Option<String>,
     own: Option<String>,
+    own_tool: Option<String>,
+    own_args: tool::own::OwnArgs,
     kind: String,
     purpose: Option<String>,
     changes: Option<(usize, usize)>,
@@ -94,6 +96,9 @@ impl Call {
             return None;
         }
         self.own = Some(busy.to_owned());
+        if self.own_tool.is_none() {
+            self.own_tool = tool::own::name_from_busy(busy).map(str::to_owned);
+        }
         announced.then(|| self.title.clone())
     }
 
@@ -530,8 +535,14 @@ impl Call {
         let terminal_exited = update["_meta"]["terminal_exit"].is_object();
         let ended_now = matches!(status_str, Some("completed" | "failed")) || terminal_exited;
         self.ended |= ended_now;
-        if self.own.is_none() {
-            self.own = tool::own(update).map(str::to_owned);
+        if self.own.is_none()
+            && let Some(found) = tool::identify_own(update)
+        {
+            self.own = Some(found.busy.to_owned());
+            self.own_tool = Some(found.tool);
+        }
+        if self.own.is_some() {
+            tool::own::extract_args(update, &mut self.own_args);
         }
         if let Some(name) = super::subagent::tool_name(update) {
             name.clone_into(&mut self.name);
@@ -669,7 +680,7 @@ impl Call {
                 None => self.file = Some(file),
             }
         }
-        let is_read = verb == Some("Read");
+        let is_read = verb == Some("Read") && self.own.is_none();
         let (chunk, code) = extract_output(update, is_read);
         if let Some(code) = code {
             self.exit_code = Some(code);
@@ -772,6 +783,7 @@ impl Call {
             self.output = capped;
             self.output_cut = cut;
         }
+        let mcp_error = (self.own.is_some() || self.is_mcp) && mcp_output_is_error(update);
         match status_str {
             Some("in_progress" | "pending") => self.status = StepStatus::Running,
             // Grok Build announces a call without its status, which is then pending.
@@ -783,8 +795,11 @@ impl Call {
                     self.output.clear();
                     self.output_cut = false;
                 } else {
-                    self.status =
-                        if self.exit_code.is_some_and(|c| c != 0) { StepStatus::Failed } else { StepStatus::Done };
+                    self.status = if self.exit_code.is_some_and(|c| c != 0) || mcp_error {
+                        StepStatus::Failed
+                    } else {
+                        StepStatus::Done
+                    };
                 }
             }
             _ if terminal_exited => {
@@ -793,8 +808,11 @@ impl Call {
                     self.output.clear();
                     self.output_cut = false;
                 } else {
-                    self.status =
-                        if self.exit_code.is_some_and(|c| c != 0) { StepStatus::Failed } else { StepStatus::Done };
+                    self.status = if self.exit_code.is_some_and(|c| c != 0) || mcp_error {
+                        StepStatus::Failed
+                    } else {
+                        StepStatus::Done
+                    };
                 }
             }
             _ => {}
@@ -804,6 +822,23 @@ impl Call {
         {
             meta.settle_steps(self.status);
             meta.finished_ms.get_or_insert_with(Self::now_ms);
+        }
+        if self.own.is_some() {
+            if !self.ended || self.shown {
+                return None;
+            }
+            self.shown = true;
+            let tool = self.own_tool.as_deref()?;
+            let failed = self.status == StepStatus::Failed;
+            let (text, detail) = tool::own::format_own_step(
+                tool,
+                &self.own_args,
+                failed,
+                &self.output,
+                self.child_prefix.as_deref(),
+                STEP,
+            )?;
+            return Some(EmittedStep { text, detail, update: false });
         }
 
         let pending_shell_placeholder = status_str == Some("pending")
@@ -842,6 +877,18 @@ impl Call {
         self.last_emitted = Some((text.clone(), detail.clone()));
         Some(EmittedStep { text, detail, update: false })
     }
+}
+
+fn mcp_output_is_error(update: &Value) -> bool {
+    let raw = &update["rawOutput"];
+    raw["isError"] == true
+        || raw["is_error"] == true
+        || raw["Ok"]["isError"] == true
+        || raw["Ok"]["is_error"] == true
+        || raw["Err"].is_object()
+        || raw["Err"].is_string()
+        || update["error"].is_string()
+        || update["error"].is_object()
 }
 
 fn call_detail(call: &Call) -> Option<StepDetail> {

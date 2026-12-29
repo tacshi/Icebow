@@ -16,11 +16,11 @@ use crate::{
 };
 
 use super::{
-    detail::{format_state, issue_tone, item_detail_view, pr_glyph_tone, quiet},
-    state::{
-        DetailMode, Open, fetch_detail, is_on_github, lookup_detail, project_name, project_repo_slug,
-        refresh_detail_quietly,
-    },
+    detail::item_detail_view,
+    empty::quiet,
+    repos::project_name,
+    standing::{format_state, issue_tone, pr_glyph_tone},
+    state::{DetailMode, Open, fetch_detail, is_on_github, project_repo_slug, refresh_detail_quietly},
 };
 
 pub(super) fn stage_surface_title_with_term(kind: GitHubKind, number: u64, pr_term: &str) -> SharedString {
@@ -103,7 +103,7 @@ impl Surface for GitHubSurface {
         Some(std::rc::Rc::new(move || {
             let Some(item) = stage.opened_github_item() else { return Icon::PullRequest };
             let repo = project_repo_slug(item.host, &item.project);
-            let detail = item.host.github().with(|g| lookup_detail(g, &repo, item.kind, item.number));
+            let detail = item.host.github().with(|g| g.known(&repo, item.kind, item.number).cloned());
             match detail {
                 Some(GitHubDetail::Pull(p)) => pr_glyph_tone(&p.summary.state, p.summary.draft).0,
                 Some(GitHubDetail::Issue(_)) => Icon::Issue,
@@ -120,7 +120,7 @@ impl Surface for GitHubSurface {
             let repo = project_repo_slug(item.host, &item.project);
             let proj = project_name(item.host, &item.project);
             let (detail, loading) =
-                item.host.github().with(|g| (lookup_detail(g, &repo, item.kind, item.number), g.detail_loading));
+                item.host.github().with(|g| (g.known(&repo, item.kind, item.number).cloned(), g.detail_loading));
             Some((item, proj, detail, loading))
         });
         let glyph = move || -> Icon {
@@ -181,7 +181,7 @@ impl Surface for GitHubSurface {
         let url = computed(move || {
             let item = stage.opened_github_item()?;
             let repo = project_repo_slug(item.host, &item.project);
-            if let Some(detail) = item.host.github().with(|g| lookup_detail(g, &repo, item.kind, item.number)) {
+            if let Some(detail) = item.host.github().with(|g| g.known(&repo, item.kind, item.number).cloned()) {
                 let url = match detail {
                     GitHubDetail::Pull(p) => p.summary.url,
                     GitHubDetail::Issue(i) => i.summary.url,
@@ -325,7 +325,7 @@ impl Surface for GitHubSurface {
         let detail = computed(move || {
             let item = item.get()?;
             let repo = project_repo_slug(item.host, &item.project);
-            item.host.github().with(|g| lookup_detail(g, &repo, item.kind, item.number))
+            item.host.github().with(|g| g.known(&repo, item.kind, item.number).cloned())
         });
         let loading = computed(move || item.get().is_some_and(|item| item.host.github().with(|g| g.detail_loading)));
         let mode = DetailMode::Stage(self.desk, ctx);

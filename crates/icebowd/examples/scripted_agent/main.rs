@@ -327,15 +327,38 @@ impl Agent {
         for (at, (tool, given)) in std::mem::take(&mut self.errands).into_iter().enumerate() {
             let named = format!("mcp__icebow__{tool}");
             let id = if at == 0 { "t-errand".to_owned() } else { format!("t-errand-{at}") };
-            self.tool(&id, "other", &named, &named);
+            self.update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": id,
+                "title": named,
+                "kind": "other",
+                "rawInput": given,
+                "status": "in_progress"
+            }));
             let came = match &self.tools {
                 Some((program, arguments)) => use_tool(program, arguments, &tool, given, self.waits),
                 None => Err("I was given no tools of Icebow\u{2019}s.".to_owned()),
             };
             let between = if at == 0 { "" } else { "\n\n" };
             match came {
-                Ok(said) => self.says(&format!("{between}**Asked.** {said}")),
-                Err(why) => self.says(&format!("{between}**Could not ask.** {why}")),
+                Ok(said) => {
+                    self.update(json!({
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": id,
+                        "status": "completed",
+                        "rawOutput": said
+                    }));
+                    self.says(&format!("{between}**Asked.** {said}"));
+                }
+                Err(why) => {
+                    self.update(json!({
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": id,
+                        "status": "failed",
+                        "rawOutput": why
+                    }));
+                    self.says(&format!("{between}**Could not ask.** {why}"));
+                }
             }
         }
         if std::mem::take(&mut self.holds_on) {
@@ -730,8 +753,11 @@ impl Agent {
             return;
         }
         if asked.contains("background") && self.tasks {
+            let script = format!("python3 - <<'E'\n{}E", "print('tide')\n".repeat(80));
             let name = if asked.contains("everything") {
                 "Rebuild host and agent, run unit and project session tests"
+            } else if asked.contains("script") {
+                &script
             } else {
                 "Build the app"
             };
@@ -892,9 +918,14 @@ test tides ... ok
             self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t-shot", "status": "completed", "content": [image] }));
         }
         if asked.contains("view the image") {
-            let viewed = std::path::Path::new(&self.place).join("viewed.png");
-            let _ = std::fs::write(&viewed, base64_bytes(DOT));
-            let path = viewed.to_string_lossy().into_owned();
+            let path = match asked.split_once("view the image at ") {
+                Some((_, named)) => named.lines().next().unwrap_or_default().to_owned(),
+                None => {
+                    let viewed = std::path::Path::new(&self.place).join("viewed.png");
+                    let _ = std::fs::write(&viewed, base64_bytes(DOT));
+                    viewed.to_string_lossy().into_owned()
+                }
+            };
             let link = json!({ "type": "content", "content": { "type": "resource_link", "name": path, "uri": path } });
             self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t-view", "title": format!("View Image {path}"), "kind": "read", "status": "completed", "rawInput": { "path": path }, "content": [link] }));
         }

@@ -4,6 +4,7 @@
 use crate::i18n::tr_args_string;
 use crate::i18n::tr_string;
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     hash::Hash,
     path::PathBuf,
@@ -64,6 +65,17 @@ pub(crate) fn in_settled(session: &SessionSummary) -> bool {
     resting(session) && session.settled && !session.archived && !session.pinned
 }
 
+/// The team `session` leads. One session started by it is not one yet, but a session of its own beside
+/// it; from the second, or once tasks are planned, they are its team.
+pub(crate) fn led_team(session: &SessionSummary) -> Option<&SessionTeam> {
+    session.team.as_ref().filter(|team| team.is_root && (team.total_members > 1 || team.has_tasks))
+}
+
+/// Whether `root` on `host` leads a team, which has a panel of its own.
+pub(crate) fn leads_team(host: Host, root: &SessionId) -> bool {
+    host.session(root).is_some_and(|lead| led_team(&lead).is_some())
+}
+
 /// Formats a compact team activity summary for a single collapsed Inbox row, such as
 /// `"2 working · 1 needs you"`, `"1 needs you"`, or `"2 working"`.
 pub(crate) fn team_inbox_summary(team: &SessionTeam) -> Option<(String, bool, bool)> {
@@ -83,16 +95,11 @@ pub(crate) fn team_inbox_summary(team: &SessionTeam) -> Option<(String, bool, bo
     Some((parts.join(" \u{00b7} "), team.needs_you > 0, team.working > 0))
 }
 
-/// Whether a session is a root of an active team (has started at least one member).
-pub(crate) fn is_team_root(session: &SessionSummary) -> bool {
-    session.team.as_ref().is_some_and(|t| t.is_root && t.total_members > 0)
-}
-
 pub(crate) fn own_bucket(session: &SessionSummary) -> Option<InboxBucket> {
     if session.archived || session.role.is_some() {
         return None;
     }
-    let team_root = session.team.as_ref().filter(|t| t.is_root && t.total_members > 0);
+    let team_root = led_team(session);
     if needs_you(session) || team_root.is_some_and(|t| t.needs_you > 0) {
         Some(InboxBucket::NeedsYou)
     } else if in_pinned(session) {
@@ -261,9 +268,12 @@ pub(crate) struct ThreadSpec<K> {
 ///
 /// - Each visible child attaches to its highest visible root ancestor (flattening chains of depth
 ///   >= 2 to one visual level while preserving `via_parent` for grandchildren).
+/// - One child alone is no team: it is a thread of its own, right after its parent's.
 /// - Cycles are broken deterministically so no session is ever dropped.
 /// - Threads promote to the highest-priority bucket among parent and descendants
 ///   (`NeedsYou > Pinned > Working > Done > Settled`).
+/// - They come as they are listed: bucket by bucket, under Working by when their work began, the
+///   newest first, and elsewhere in the order given.
 /// - Children with archived or offline parents remain top-level roots.
 pub(crate) fn group_session_threads<K, F>(
     items: &[(K, &SessionSummary)],
@@ -328,24 +338,42 @@ where
         }
     }
 
-    let mut out = Vec::new();
-    for (i, (key, _, own)) in visible.iter().enumerate() {
+    let activity = |i: usize| sidecars.get(&visible[i].0);
+    let begun = |root: usize, kids: &[(usize, Option<String>)]| {
+        let sidecar_begun = std::iter::once(root)
+            .chain(kids.iter().map(|(kid, _)| *kid))
+            .filter_map(activity)
+            .fold(0, |latest, sidecars| latest.max(sidecars.working_begun));
+        thread_begun(visible[root].1, kids.iter().map(|(kid, _)| visible[*kid].1), sidecar_begun)
+    };
+    let mut out: Vec<(u64, ThreadSpec<K>)> = Vec::new();
+    for (i, (key, session, own)) in visible.iter().enumerate() {
         if root_of[i].is_some() {
             continue;
         }
         let mut kids = children_by_root.remove(&i).unwrap_or_default();
-        kids.sort_by_key(|(child_idx, _)| {
-            let (child_key, child_session, _) = &visible[*child_idx];
-            child_urgency_rank(child_session, sidecars.get(child_key))
-        });
-        let mut bucket = *own;
-        for (child_idx, _) in &kids {
-            bucket = bucket.min(visible[*child_idx].2);
+        if let [(only, _)] = kids[..]
+            && led_team(session).is_none()
+        {
+            let (child, _, childs) = &visible[only];
+            // Side by side they hold one place, the newer one's, as a team does.
+            let together = if own == childs { begun(i, &kids) } else { begun(i, &[]) };
+            let childs_place = if own == childs { together } else { begun(only, &[]) };
+            out.push((together, ThreadSpec { root: key.clone(), bucket: *own, children: Vec::new() }));
+            out.push((childs_place, ThreadSpec { root: child.clone(), bucket: *childs, children: Vec::new() }));
+            continue;
         }
+        kids.sort_by_key(|(child_idx, _)| child_urgency_rank(visible[*child_idx].1, activity(*child_idx)));
+        let bucket = kids.iter().map(|(child_idx, _)| visible[*child_idx].2).fold(*own, InboxBucket::min);
+        let placed = begun(i, &kids);
         let children = kids.into_iter().map(|(child_idx, via)| (visible[child_idx].0.clone(), via)).collect();
-        out.push(ThreadSpec { root: key.clone(), bucket, children });
+        out.push((placed, ThreadSpec { root: key.clone(), bucket, children }));
     }
-    out
+    // Stable, so the other buckets keep the order given, and a pair that shares a place stays a pair.
+    out.sort_by_key(|(begun, spec)| {
+        (spec.bucket, Reverse(if spec.bucket == InboxBucket::Working { *begun } else { 0 }))
+    });
+    out.into_iter().map(|(_, spec)| spec).collect()
 }
 
 pub(crate) fn resolve_asker_parent(child_key: &SessionKey, asker: &Asker, hosts: &[Host]) -> Option<SessionKey> {
@@ -357,7 +385,8 @@ pub(crate) fn resolve_asker_parent(child_key: &SessionKey, asker: &Asker, hosts:
     Some((host.place().home().clone(), asker.session.clone()))
 }
 
-pub(crate) fn thread_begun<'a>(
+/// When the work of a thread began: that of the newest of its sessions at work.
+fn thread_begun<'a>(
     root: &SessionSummary,
     children: impl IntoIterator<Item = &'a SessionSummary>,
     sidecar_working_begun: u64,
@@ -444,22 +473,10 @@ where
     let bucket_specs =
         |bucket: InboxBucket| -> Vec<&ThreadSpec<K>> { threads.iter().filter(|t| t.bucket == bucket).collect() };
 
-    let mut working = bucket_specs(InboxBucket::Working);
-    working.sort_by_key(|spec| {
-        let Some(&root_item) = by_key.get(&spec.root) else { return std::cmp::Reverse(0) };
-        let child_summaries = spec.children.iter().filter_map(|(ck, _)| by_key.get(ck).map(|item| summary(item)));
-        let sidecar_begun = spec
-            .children
-            .iter()
-            .filter_map(|(ck, _)| sidecars.get(ck).map(|sc| sc.working_begun))
-            .fold(sidecars.get(&spec.root).map_or(0, |sc| sc.working_begun), u64::max);
-        std::cmp::Reverse(thread_begun(summary(root_item), child_summaries, sidecar_begun))
-    });
-
     let mut active: Vec<&'a T> = Vec::new();
     push_threads(bucket_specs(InboxBucket::NeedsYou), &mut active);
     push_threads(bucket_specs(InboxBucket::Pinned), &mut active);
-    push_threads(working, &mut active);
+    push_threads(bucket_specs(InboxBucket::Working), &mut active);
     push_threads(bucket_specs(InboxBucket::Done), &mut active);
 
     let mut settled: Vec<&'a T> = Vec::new();

@@ -216,17 +216,19 @@ pub fn sheet_page_body<B>(body: impl IntoChild<B>) -> View {
 }
 
 /// A touch result sheet hosting a native [`nav_stack`] (`root` with optional pushed `over` page),
-/// so pushed detail screens get native iOS swipe-back while pull-down dismisses the sheet.
+/// so pushed detail screens get native iOS swipe-back while pull-down dismisses the sheet. What is
+/// `told` shows over either page: the sheet lies over where the app tells it.
 pub fn result_sheet_stack<O>(
     root: NavPage,
     over: impl IntoChild<O>,
+    told: impl Fn() -> Option<SharedString> + Copy + 'static,
     on_close: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     nsh_base::dialog()
         .presentation(ModalPresentation::PageSheet)
         .test_id("sheet")
         .on_cancel(on_close)
-        .child(view().flex_1().min_h(px(0.0)).test_id("result").child(stack(root, over)))
+        .child(view().flex_1().min_h(px(0.0)).test_id("result").child(stack(root, over)).child(toast_over(told)))
 }
 
 const DIALOG: f32 = 520.0;

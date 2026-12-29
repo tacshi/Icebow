@@ -9,13 +9,13 @@ use nsh_core::prelude::*;
 use crate::ui::{GitHubTone, Icon, Size, Variant, button};
 
 use super::{
-    detail::{check_presentation, check_sort_rank, checks_tab_badge, item_detail_view},
+    detail::{check_presentation, item_detail_view},
     markdown::{
         display_body, is_safe_markdown_link_url, issue_brainstorm_prompt, issue_work_prompt, pr_conflict_prompt,
         pr_review_prompt, sanitize_github_markdown,
     },
     state::{
-        DetailMode, Open, link_remotes, parse_github_repo_slug, pr_live_signal, pull_needs_auto_poll,
+        DetailMode, Open, check_sort_rank, link_remotes, parse_github_repo_slug, pr_live_signal, pull_needs_auto_poll,
         resolve_link_project, resolve_project,
     },
 };
@@ -237,7 +237,7 @@ fn a_link_names_its_repository_the_same_way_on_every_computer() {
 }
 
 #[test]
-fn display_body_preserves_long_markdown_and_checks_badge_prioritizes_failures() {
+fn display_body_preserves_long_markdown_and_failing_checks_come_first() {
     let long = "x".repeat(4000);
     assert_eq!(display_body(&long).len(), 4000);
     assert_eq!(display_body("   "), "(No description provided.)");
@@ -246,13 +246,6 @@ fn display_body_preserves_long_markdown_and_checks_badge_prioritizes_failures() 
     let run = CheckItem { name: "lint".into(), status: "in_progress".into(), ..CheckItem::default() };
     let fail = CheckItem { name: "test".into(), conclusion: "failure".into(), ..CheckItem::default() };
 
-    assert_eq!(checks_tab_badge(&[]), None);
-    assert_eq!(checks_tab_badge(std::slice::from_ref(&pass)), Some(("1".into(), GitHubTone::Success)));
-    assert_eq!(checks_tab_badge(&[pass.clone(), run.clone()]), Some(("1 running".into(), GitHubTone::Warning)));
-    assert_eq!(
-        checks_tab_badge(&[pass.clone(), run.clone(), fail.clone()]),
-        Some(("1 failed".into(), GitHubTone::Danger))
-    );
     assert!(check_sort_rank(&fail) < check_sort_rank(&run));
     assert!(check_sort_rank(&run) < check_sort_rank(&pass));
 }
@@ -512,21 +505,33 @@ fn pr_live_signal_and_auto_poll_track_running_checks_and_session_updates() {
         ..PullDetail::default()
     };
 
+    let now = 1_798_000_000_000;
     let empty_live = pr_live_signal(&[], "tacshi/hostknot", 5);
-    assert!(pull_needs_auto_poll(&open_pr, &empty_live), "open PR with running checks must auto-poll");
+    assert!(pull_needs_auto_poll(&open_pr, &empty_live, now), "open PR with running checks must auto-poll");
 
     let mut settled_pr = open_pr.clone();
     settled_pr.checks[1].status = "completed".into();
     settled_pr.checks[1].conclusion = "success".into();
-    assert!(!pull_needs_auto_poll(&settled_pr, &empty_live), "settled PR with known mergeable stops polling");
+    assert!(!pull_needs_auto_poll(&settled_pr, &empty_live, now), "settled PR with known mergeable stops polling");
 
     let mut unknown_mergeable = settled_pr.clone();
     unknown_mergeable.summary.mergeable = Mergeability::Unknown;
-    assert!(pull_needs_auto_poll(&unknown_mergeable, &empty_live), "unknown mergeable keeps polling");
+    assert!(pull_needs_auto_poll(&unknown_mergeable, &empty_live, now), "unknown mergeable keeps polling");
+
+    let mut no_checks = settled_pr.clone();
+    no_checks.checks.clear();
+    assert!(!pull_needs_auto_poll(&no_checks, &empty_live, now), "a repository without checks is not polled for them");
+    no_checks.checks_to_come = true;
+    assert!(pull_needs_auto_poll(&no_checks, &empty_live, now), "checks about to start are looked for");
+    no_checks.checks_to_come = false;
+    no_checks.summary.updated_ms = now - 20_000;
+    assert!(pull_needs_auto_poll(&no_checks, &empty_live, now), "also where the code host does not tell of them");
+    no_checks.summary.updated_ms = now - 10 * 60 * 1000;
+    assert!(!pull_needs_auto_poll(&no_checks, &empty_live, now), "but not without end");
 
     let mut merged_pr = open_pr.clone();
     merged_pr.summary.state = "merged".into();
-    assert!(!pull_needs_auto_poll(&merged_pr, &empty_live), "merged PR never auto-polls");
+    assert!(!pull_needs_auto_poll(&merged_pr, &empty_live, now), "merged PR never auto-polls");
 
     // Linked session CI transitioning Running -> Passed changes `pr_live_signal` (triggering immediate refresh)
     // and moving head SHA also requests polling until detail catches up.
@@ -541,7 +546,7 @@ fn pr_live_signal_and_auto_poll_track_running_checks_and_session_updates() {
         pr: Some(PullRequest { number: 5, url: "https://github.com/tacshi/hostknot/pull/5".into() }),
     });
     let live_running = pr_live_signal(std::slice::from_ref(&s_running), "tacshi/hostknot", 5);
-    assert!(pull_needs_auto_poll(&settled_pr, &live_running), "running session CI keeps polling");
+    assert!(pull_needs_auto_poll(&settled_pr, &live_running, now), "running session CI keeps polling");
 
     let mut s_passed = s_running.clone();
     s_passed.ci.as_mut().unwrap().state = CiState::Passed;
@@ -556,7 +561,7 @@ fn pr_live_signal_and_auto_poll_track_running_checks_and_session_updates() {
         ..PrWatchState::default()
     });
     let live_new_head = pr_live_signal(std::slice::from_ref(&s_new_head), "tacshi/hostknot", 5);
-    assert!(pull_needs_auto_poll(&settled_pr, &live_new_head), "newer PR Watch head_sha triggers poll");
+    assert!(pull_needs_auto_poll(&settled_pr, &live_new_head, now), "newer PR Watch head_sha triggers poll");
 
     // Different repo with the same PR number must be ignored.
     let other_repo = pr_live_signal(std::slice::from_ref(&s_running), "tacshi/other-repo", 5);
@@ -671,16 +676,17 @@ fn pull_detail_updates_checks_in_place_without_leaving_checks_tab() {
     // Switch to the Checks tab and verify initial failing/running state.
     app.wait_for("text:Checks").unwrap();
     app.press("text:Checks").unwrap();
-    app.wait_for("text:2 of 3 checks failed").unwrap();
-    app.wait_for("text:1 still running").unwrap();
+    app.wait_for("text:2 of 3 checks failed \u{b7} 1 still running").unwrap();
+    app.wait_for("text:Security audit").unwrap();
 
     // Simulate refreshed PR detail arriving with all checks passed.
     app.press("id:sim-ci-pass").unwrap();
     app.wait_for("text:All 3 checks passed").unwrap();
+    assert_eq!(app.screen().count("text:Security audit").unwrap(), 1, "the Checks tab stays open");
 }
 
 #[test]
-fn draft_pull_request_disables_merge_button_and_updates_in_place() {
+fn a_draft_offers_no_merge_until_it_is_ready_and_puts_the_question_away_as_one_again() {
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
     use nsh_testing::Headless;
@@ -749,26 +755,133 @@ fn draft_pull_request_disables_merge_button_and_updates_in_place() {
     config.viewport = ViewportSize::new(Points(720.0), Points(640.0));
     let mut app = Headless::start(config).unwrap();
 
-    // Draft PR renders Merge PR disabled with a clear prerequisite hint and cannot open Confirm merge.
     app.wait_for("text:Draft").unwrap();
     app.wait_for("text:No conflicts with main").unwrap();
-    app.wait_for("text:Mark it ready for review before it can be merged.").unwrap();
-    app.wait_for("text:Merge PR").unwrap();
-    assert!(app.press("text:Merge PR").is_err(), "Merge PR must be disabled for a draft pull request");
-    assert_eq!(app.screen().count("text:Confirm merge").unwrap(), 0);
+    app.wait_for("text:Carry on in a session").unwrap();
+    assert_eq!(app.screen().count("text:Merge PR\u{2026}").unwrap(), 0);
 
-    // Marking the PR ready for review updates the footer in place and enables Merge PR.
     app.press("id:mark-ready").unwrap();
-    app.wait_for_gone("text:Mark it ready for review before it can be merged.", std::time::Duration::from_secs(2))
-        .unwrap();
-    app.press("text:Merge PR").unwrap();
+    app.wait_for("text:Merge PR\u{2026}").unwrap();
+    app.press("text:Merge PR\u{2026}").unwrap();
+    app.wait_for("text:Squash into main").unwrap();
     app.wait_for("text:Confirm merge").unwrap();
 
-    // Converting back to draft while confirming exits confirmation and disables Merge PR again.
     app.press("id:mark-draft").unwrap();
     app.wait_for_gone("text:Confirm merge", std::time::Duration::from_secs(2)).unwrap();
-    app.wait_for("text:Mark it ready for review before it can be merged.").unwrap();
-    assert!(app.press("text:Merge PR").is_err(), "Merge PR must be disabled again after reverting to draft");
+    app.wait_for("text:Carry on in a session").unwrap();
+    assert_eq!(app.screen().count("text:Merge PR\u{2026}").unwrap(), 0);
+}
+
+#[test]
+fn a_merge_being_confirmed_offers_to_wait_for_checks_that_only_now_show_up() {
+    use icebow_client::Update;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn LateChecksHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-gh-late-checks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = crate::desk::Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        let open = Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+        host.hear_for_test(Update::SupportsAutoMerge(true));
+        host.hear_for_test(Update::Sessions(vec![SessionSummary {
+            id: SessionId("s1".into()),
+            ..super::pulls_tests::session()
+        }]));
+
+        let make_pr = |mergeable, linked: &[&str], checks_to_come, checks: &[&str]| {
+            let running =
+                |name: &&str| CheckItem { name: (*name).into(), status: "in_progress".into(), ..Default::default() };
+            GitHubDetail::Pull(Box::new(PullDetail {
+                summary: PullSummary {
+                    number: 760,
+                    title: "Late checks".into(),
+                    state: "open".into(),
+                    repo: "tacshi/Icebow".into(),
+                    head_branch: "late".into(),
+                    base_branch: "main".into(),
+                    head_sha: "d4eeb8c1234567".into(),
+                    mergeable,
+                    linked_sessions: linked.iter().map(|id| SessionId((*id).into())).collect(),
+                    ..PullSummary::default()
+                },
+                checks: checks.iter().map(running).collect(),
+                checks_to_come,
+                ..PullDetail::default()
+            }))
+        };
+        let detail_sig = signal(Some(make_pr(Mergeability::Unknown, &[], false, &[])));
+        let detail_memo = computed(move || detail_sig.get());
+        let loading = computed(|| false);
+        let turns = move |says: &'static str, id: &'static str, to: GitHubDetail| {
+            button(Variant::Default, Size::Sm, says).test_id(id).on_press(move || detail_sig.set(Some(to.clone())))
+        };
+
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .flex_1()
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(turns("None", "none", make_pr(Mergeability::Mergeable, &["s1"], false, &[])))
+                        .child(turns("To come", "to-come", make_pr(Mergeability::Mergeable, &["s1"], true, &[])))
+                        .child(turns(
+                            "Running",
+                            "running",
+                            make_pr(Mergeability::Mergeable, &["s1"], false, &["Windows"]),
+                        )),
+                )
+                .child(item_detail_view(
+                    host,
+                    DetailMode::Browser(open),
+                    ProjectId("p1".into()),
+                    GitHubKind::PullRequest,
+                    760,
+                    detail_memo,
+                    loading,
+                ))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<LateChecksHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = ViewportSize::new(Points(720.0), Points(640.0));
+    config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for("text:Checks").unwrap();
+    app.press("text:Checks").unwrap();
+    app.wait_for("text:No checks reported for this pull request.").unwrap();
+    app.press("text:Merge PR\u{2026}").unwrap();
+    app.wait_for("text:Confirm merge").unwrap();
+
+    // Learning that nothing conflicts, and which session it is linked to, leaves the question open.
+    app.press("id:none").unwrap();
+    app.wait_for("text:Confirm merge").unwrap();
+    assert_eq!(app.screen().count("text:Merge PR\u{2026}").unwrap(), 0);
+
+    // The checks show up under the open question, which now offers to wait for them.
+    app.pause_clock().unwrap();
+    app.press("id:running").unwrap();
+    app.wait_for("text:Merge when checks pass").unwrap();
+    app.wait_for("text:Merge now").unwrap();
+    assert_eq!(app.screen().count("text:Confirm merge").unwrap(), 0);
+    assert!(app.press("text:Merge now").is_err(), "it came to be where another button was pressed");
+    app.run_for(std::time::Duration::from_secs(1)).unwrap();
+    app.press("text:Merge now").unwrap();
+    app.resume_clock().unwrap();
+
+    // Checks that are only about to start can be waited for from the first.
+    app.press("text:Cancel").unwrap();
+    app.press("id:to-come").unwrap();
+    app.wait_for("text:Waiting for checks to start\u{2026}").unwrap();
+    app.press("text:Merge when checks pass\u{2026}").unwrap();
+    app.wait_for("text:Merge when checks pass").unwrap();
+    assert_eq!(app.screen().count("text:Merge now").unwrap(), 0, "it is asked for by itself, under More");
 }
 
 #[test]
@@ -901,4 +1014,233 @@ fn github_surface_stage_header_renders_animated_refresh_button() {
     app.wait_for("id:gh-stage-refresh").unwrap();
     app.press("id:gh-stage-refresh").unwrap();
     app.wait_for("id:gh-stage-refresh").unwrap();
+}
+
+/// Someone's pull request waits for a review: its steps answer to their numbers, and what a step
+/// asks to its own keys only.
+#[test]
+fn number_keys_do_the_steps_of_a_pull_request_until_one_of_them_asks_something() {
+    use crate::keybindings::{Keybindings, KeybindingsConfig};
+    use icebow_proto::{ForgeCapabilities, ReviewDecision};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn StepsHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-gh-steps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let kb = Keybindings::in_memory(KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() });
+        provide_context(kb);
+        let desk = crate::desk::Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        let open = Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+        let pull = PullDetail {
+            summary: PullSummary {
+                number: 12,
+                title: "Hold the tide".into(),
+                state: "open".into(),
+                author: "ada".into(),
+                base_branch: "main".into(),
+                head_sha: "b59ac7a1234567".into(),
+                mergeable: Mergeability::Mergeable,
+                review_decision: ReviewDecision::ReviewRequired,
+                ..PullSummary::default()
+            },
+            allowed_merge_methods: vec![icebow_proto::MergeMethod::Squash, icebow_proto::MergeMethod::Rebase],
+            capabilities: ForgeCapabilities::github(),
+            ..PullDetail::default()
+        };
+        let detail = computed(move || Some(GitHubDetail::Pull(Box::new(pull.clone()))));
+        let loading = computed(|| false);
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .flex_1()
+                .child(kb.keyboard_host())
+                .child(text(move || format!("deciding:{}", open.is_deciding())))
+                .child(item_detail_view(
+                    host,
+                    DetailMode::Browser(open),
+                    ProjectId("p1".into()),
+                    GitHubKind::PullRequest,
+                    12,
+                    detail,
+                    loading,
+                ))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<StepsHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = ViewportSize::new(Points(760.0), Points(680.0));
+    let mut app = Headless::start(config).unwrap();
+    let gone = std::time::Duration::from_secs(2);
+
+    app.wait_for("text:Waiting for a review").unwrap();
+    for step in ["Approve", "Request changes\u{2026}", "Review with agent\u{2026}"] {
+        app.wait_for(&format!("text:{step}")).unwrap();
+    }
+
+    // 2 asks what should change, and until it is told nothing is sent.
+    app.press_key("2").unwrap();
+    app.wait_for("text:deciding:true").unwrap();
+    app.wait_for("text:Start a session to make these changes").unwrap();
+    assert_eq!(app.screen().count("text:Approve").unwrap(), 0);
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("text:Start a session to make these changes", gone).unwrap();
+    app.wait_for("text:deciding:false").unwrap();
+    app.wait_for("text:Approve").unwrap();
+
+    // 3 asks who reads it.
+    app.press_key("3").unwrap();
+    app.wait_for("text:Review #12 with").unwrap();
+    app.press("text:Cancel").unwrap();
+    app.wait_for("text:Approve").unwrap();
+}
+
+/// Beside a session that asks something, the number keys answer the session. What a step asks was
+/// opened by the person, so it goes first; and a session the Stage lies over has no say.
+#[test]
+fn a_docked_pull_request_leaves_the_number_keys_to_a_session_that_asks_something() {
+    use std::rc::Rc;
+
+    use crate::keybindings::{
+        CardHandlers, CardPriority, Keybindings, KeybindingsConfig, KeysOf, NavZone, focus_scope,
+    };
+    use crate::stage::{Presentation, SurfaceContext};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn DockedStepsHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-gh-docked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let kb = Keybindings::in_memory(KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() });
+        provide_context(kb);
+        let desk = crate::desk::Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        let ctx = SurfaceContext {
+            stage: desk.stage(),
+            presentation: computed(|| Presentation::Docked),
+            active: computed(|| true),
+            in_switcher: computed(|| false),
+            field: crate::ui::LineField::named("stage-test", "Stage test"),
+        };
+        let pull = PullDetail {
+            summary: PullSummary {
+                number: 12,
+                title: "Hold the tide".into(),
+                state: "open".into(),
+                head_sha: "b59ac7a1234567".into(),
+                mergeable: Mergeability::Mergeable,
+                review_decision: icebow_proto::ReviewDecision::ReviewRequired,
+                ..PullSummary::default()
+            },
+            ..PullDetail::default()
+        };
+        let detail = computed(move || Some(GitHubDetail::Pull(Box::new(pull.clone()))));
+        let loading = computed(|| false);
+        let answered = signal(0);
+        let over = signal(false);
+        effect(move || kb.set_keys_of(if over.get() { KeysOf::Stage } else { KeysOf::Sessions }));
+        let docked = move || {
+            let at = ProjectId("p1".into());
+            item_detail_view(host, DetailMode::Stage(desk, ctx), at, GitHubKind::PullRequest, 12, detail, loading)
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let answer: Rc<dyn Fn() -> bool> = Rc::new(move || {
+                answered.update(|n| *n += 1);
+                true
+            });
+            let choices = vec![answer.clone(), answer];
+            kb.register_card(CardPriority::Request, CardHandlers { choices, ..CardHandlers::default() });
+            view()
+                .flex_1()
+                .child(kb.keyboard_host())
+                .child(text(move || format!("answered:{}", answered.get())))
+                .child(button(Variant::Default, Size::Sm, "Lie over").on_press(move || over.set(true)))
+                .child(focus_scope(NavZone::Stage, || true, false, None, docked))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<DockedStepsHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = ViewportSize::new(Points(760.0), Points(680.0));
+    let mut app = Headless::start(config).unwrap();
+    let asks = "text:Start a session to make these changes";
+
+    app.wait_for("text:Request changes\u{2026}").unwrap();
+    app.press_key("2").unwrap();
+    app.wait_for("text:answered:1").unwrap();
+    assert_eq!(app.screen().count(asks).unwrap(), 0);
+
+    app.press("text:Request changes\u{2026}").unwrap();
+    app.wait_for(asks).unwrap();
+    app.press("text:Cancel").unwrap();
+    app.wait_for("text:Request changes\u{2026}").unwrap();
+
+    app.press("text:Lie over").unwrap();
+    app.press_key("2").unwrap();
+    app.wait_for(asks).unwrap();
+    app.wait_for("text:answered:1").unwrap();
+}
+
+/// The GitHub view and the Stage each show one of the same computer: with the view gone, what is told
+/// of the docked one is told where it is shown.
+#[test]
+fn a_docked_pull_request_is_the_one_shown_again_once_the_github_view_closes() {
+    use crate::stage::{Presentation, SurfaceContext};
+    use icebow_client::ForgeItem;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn DockedAgainHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-gh-docked-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = crate::desk::Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        let open = Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+        let project = ProjectId("p1".into());
+        let pr = GitHubKind::PullRequest;
+        let shows = {
+            let project = project.clone();
+            move |number| {
+                let item = ForgeItem { project: project.clone(), kind: pr, number };
+                host.github().with_untracked(|g| g.shows(&item))
+            }
+        };
+        let session = Some((host, SessionId("w1".into())));
+        desk.stage().open_github_item_in_stage(host, project.clone(), pr, 5, session);
+        open.open_item(host, project.clone(), pr, 7);
+        assert!(shows(7) && !shows(5));
+        open.close();
+        assert!(shows(5));
+
+        // The one that reverts it is another matter than what its session was at.
+        let ctx = SurfaceContext {
+            stage: desk.stage(),
+            presentation: computed(|| Presentation::Docked),
+            active: computed(|| true),
+            in_switcher: computed(|| false),
+            field: crate::ui::LineField::named("stage-test", "Stage test"),
+        };
+        DetailMode::Stage(desk, ctx).go_to(host, project, 6);
+        assert!(shows(6));
+        let docked = untracked(|| desk.stage().opened_github_item()).expect("still docked");
+        assert!(docked.number == 6 && docked.session.is_none());
+
+        // Closing it leaves alone what the view shows of the same computer.
+        open.open_item(host, docked.project, pr, 7);
+        desk.stage().close_opened_github_item();
+        assert!(shows(7));
+        nsh_core::element::desktop::window().id("main").open(true).content(|| text("docked-ok"))
+    }
+
+    let mut config = EngineConfig::new(Root::of::<DockedAgainHarness>());
+    config.environment.os = Os::MacOs;
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:docked-ok").unwrap();
 }

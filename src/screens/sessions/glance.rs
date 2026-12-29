@@ -388,11 +388,6 @@ fn rex_glanced_from_parts(
     } else {
         SharedString::default()
     };
-    let computer = if several_hosts {
-        format!("{} \u{00b7} {}", row.host_display(), computer_name).into()
-    } else {
-        SharedString::from(row.host_display().to_owned())
-    };
     Glanced {
         face: Face {
             state: face_state,
@@ -401,7 +396,7 @@ fn rex_glanced_from_parts(
             worktree_branch: None,
             from: None,
             title: SharedString::from(rex::sidebar_session_title(row)),
-            computer,
+            computer: SharedString::from(row.host_display().to_owned()),
             remote: several_hosts,
             agents: Vec::new(),
             when: SharedString::default(),
@@ -617,7 +612,7 @@ mod tests {
         assert_eq!(error_tile.face.state, SessionState::Waiting);
         assert_eq!(error_tile.face.title.as_ref(), "Build");
         assert_eq!(error_tile.face.id.as_ref(), "");
-        assert_eq!(error_tile.face.computer.as_ref(), "rockymac-rex \u{00b7} ROCKYPC");
+        assert_eq!(error_tile.face.computer.as_ref(), "rockymac-rex");
         assert_eq!(error_tile.asks.as_deref(), Some("Exit code 1"));
         assert_eq!(error_tile.pull.as_deref(), Some("Error"));
 

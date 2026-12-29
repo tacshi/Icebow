@@ -1,7 +1,7 @@
 use std::sync::atomic::Ordering;
 
 use icebow_link::{Code, Given};
-use icebow_proto::{Answer, HostId, SessionId, Shell};
+use icebow_proto::{Answer, GitHubDetail, HostId, SessionId, Shell};
 
 use super::{Asking, Invitation, Keeper, Printed, Said, Update, emit};
 
@@ -212,6 +212,14 @@ impl Keeper {
                         emit(&self.hear, Update::GitActed { session, done: Ok(checkouts) });
                         return;
                     }
+                    Asking::ForgeAct(on) => {
+                        let mut acted: Option<Box<GitHubDetail>> = serde_json::from_value(value["acted"].clone()).ok();
+                        if let Some(detail) = &mut acted {
+                            self.reach_pictures(detail);
+                        }
+                        emit(&self.hear, Update::GitHubActed { on, done: Ok(acted) });
+                        return;
+                    }
                     Asking::OpenTerminal { .. } => {
                         if let Ok(shell) = serde_json::from_value::<Shell>(value["terminal"].clone()) {
                             self.shared.follow(&shell.id, true);
@@ -365,12 +373,6 @@ impl Keeper {
                     self.reach_pictures(&mut detail);
                     emit(&self.hear, Update::GitHubDetail(Box::new(detail)));
                 }
-                if let Some(acted) = value.get("acted")
-                    && let Ok(mut acted) = serde_json::from_value(acted.clone())
-                {
-                    self.reach_pictures(&mut acted);
-                    emit(&self.hear, Update::GitHubActed(Box::new(acted)));
-                }
                 let check_log = &value["check_log"];
                 if let (Some(commit), Some(check), Some(log)) =
                     (check_log["commit"].as_str(), check_log["check"].as_str(), check_log["log"].as_str())
@@ -512,6 +514,7 @@ impl Keeper {
                     emit(&self.hear, Update::ManagedProjectFailed { project, why });
                 }
                 Asking::GitAct(session) => emit(&self.hear, Update::GitActed { session, done: Err(why) }),
+                Asking::ForgeAct(on) => emit(&self.hear, Update::GitHubActed { on, done: Err(why) }),
                 Asking::GitStatus(_) => {}
                 _ => emit(&self.hear, Update::Refused(why)),
             },

@@ -723,8 +723,8 @@ async fn bitbucket_plugin_conformance_matches_builtin_provider_against_mock_serv
     assert!(!scorecard.breaker_open, "application errors must not trip circuit breaker");
 
     // 7. Merge SHA guard + merge + review + comment + delete_ref
-    assert!(registry.merge_pr(&plug_repo, 33, "stale-sha", MergeMethod::Squash).await.is_err());
-    let merged_sha = registry.merge_pr(&plug_repo, 33, "babe5678cafe", MergeMethod::Squash).await.unwrap();
+    assert!(registry.merge_pr(&plug_repo, 33, "stale-sha", MergeMethod::Squash, "").await.is_err());
+    let merged_sha = registry.merge_pr(&plug_repo, 33, "babe5678cafe", MergeMethod::Squash, "").await.unwrap();
     assert_eq!(merged_sha, "babe5678cafe");
     let rev_sha =
         registry.submit_review(&plug_repo, 33, ReviewVerdict::Approve, "", Some("babe5678cafe")).await.unwrap();
@@ -945,12 +945,13 @@ async fn bundled_azure_devops_plugin_handles_three_segment_repos_git_diff_and_mu
 
     // Review vote + merge with lastMergeSourceCommit guard.
     registry.submit_review(&repo_dir, 17, ReviewVerdict::Approve, "", Some(&head_sha)).await.unwrap();
-    let merged_sha = registry.merge_pr(&repo_dir, 17, &head_sha, MergeMethod::Squash).await.unwrap();
+    let merged_sha = registry.merge_pr(&repo_dir, 17, &head_sha, MergeMethod::Squash, "Tides (#17)").await.unwrap();
     assert_eq!(merged_sha, head_sha);
     let patch_body =
         seen.lock().unwrap().iter().find(|(m, p, _)| m == "PATCH" && p.contains("/pullrequests/17")).unwrap().2.clone();
     assert!(patch_body.contains(&head_sha), "{patch_body}");
     assert!(patch_body.contains("\"mergeStrategy\":\"squash\""), "{patch_body}");
+    assert!(patch_body.contains("\"mergeCommitMessage\":\"Tides (#17)\""), "{patch_body}");
 
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&home);

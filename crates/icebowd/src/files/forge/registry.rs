@@ -309,9 +309,10 @@ impl ForgeProvider for ForgeRegistry {
         number: u64,
         expected_head_sha: &'a str,
         method: MergeMethod,
+        title: &'a str,
     ) -> ForgeFuture<'a, Result<String>> {
         let provider = self.provider_for_folder(folder);
-        Box::pin(async move { provider.merge_pr(folder, number, expected_head_sha, method).await })
+        Box::pin(async move { provider.merge_pr(folder, number, expected_head_sha, method, title).await })
     }
 
     fn submit_review<'a>(

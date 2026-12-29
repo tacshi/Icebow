@@ -42,14 +42,14 @@ use super::{
 use crate::{
     desk::{Desk, DeskRequest},
     host::Host,
-    keybindings::{ActionId, LastInput, NavHandlers, NavMode, NavPriority, NavZone, focus_scope},
+    keybindings::{ActionId, KeysOf, LastInput, NavHandlers, NavMode, NavPriority, NavZone, focus_scope},
     stage::SurfaceId,
     ui::{
         BarRoom, BarTitle, COLUMN, HostGlowInput, Icon, Ink, LineField, NavFocusable, OpenLink, PaneSwipes, QuoteCover,
         STRONG, Top, Type, across, action_tooltip, away_mark, bar, bar_room, bar_row, bindable, border_glow, for_form,
         frame, frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, panes, pressable,
-        provide_keyboard_accessory, quick_bind_overlay, resolve_glow, room_below, side_list, side_list_with_pull,
-        side_search_with, sidebar_icon_button, small_icon_button, stack, stacked_over_picture, steps_aside, toast,
+        provide_keyboard_accessory, quick_bind_overlay, resolve_glow, side_list, side_list_with_pull, side_search_with,
+        sidebar_icon_button, small_icon_button, stack, stacked_over_picture, steps_aside, toast, toast_over,
         way_button,
     },
 };
@@ -77,6 +77,22 @@ impl Ways {
     /// Whether something lies over the pane: Glance, or what lies over the list too.
     fn covered(&self) -> bool {
         self.over() || self.desk.glancing()
+    }
+
+    /// Whose shortcuts answer: GitHub's own while it is what lies over the sessions, and no card of a
+    /// session under the Stage's sheet.
+    fn keys_of(&self) -> KeysOf {
+        if !self.covered() {
+            if self.stage_sheet() { KeysOf::Stage } else { KeysOf::Sessions }
+        } else if self.gh.is_open()
+            && !self.over_result()
+            && !self.desk.glancing()
+            && self.desk.current().tray().is_none()
+        {
+            KeysOf::Overlay
+        } else {
+            KeysOf::Nobody
+        }
     }
 
     /// Whether the Right Stage is open as a sheet over a single-column screen (`!panes()`).
@@ -330,7 +346,7 @@ fn top(
         if desk.glancing() {
             return BarTitle::plain(glance::title(desk));
         }
-        if let Some(rex_title) = ways.rex.desktop_bar_title() {
+        if let Some(rex_title) = ways.rex.desktop_bar_title(desk) {
             return rex_title;
         }
         match host().shown_session() {
@@ -758,7 +774,6 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 (across() - stage_w - COLUMN) * 0.5 >= 140.0
             }
     };
-    let below_room = room_below();
     let cover = view()
         .absolute()
         .inset(px(0.0))
@@ -800,19 +815,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         ))
         .child(quick_bind_overlay(desk.keybindings()))
         .child(plugins.cover_overlays(move || ways.over()))
-        .child(when(
-            move || toast_in_cover() && desk.trouble().is_some(),
-            move || {
-                view()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(move || px(below_room().max(safe_area().bottom.0) + 16.0))
-                    .pb_keyboard()
-                    .pointer_events(PointerEvents::BoxNone)
-                    .child(toast(move || desk.trouble().unwrap_or_default()))
-            },
-        ));
+        .child(toast_over(move || toast_in_cover().then(|| desk.trouble()).flatten()));
     let kb = desk.keybindings();
     kb.set_open_shortcuts_handler(move || {
         let _ = open.try_set(Some(settings::SHORTCUTS));
@@ -823,8 +826,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         }
     });
     effect(move || {
-        let blocked = ways.covered() || kb.quick_bind_target().is_some() || plugins.has_open_overlay();
-        kb.set_overlay_blocks_cards(blocked);
+        let covered = kb.quick_bind_target().is_some() || plugins.has_open_overlay();
+        kb.set_keys_of(if covered { KeysOf::Nobody } else { ways.keys_of() });
     });
     terminal::toggle_keys(
         right_stage,

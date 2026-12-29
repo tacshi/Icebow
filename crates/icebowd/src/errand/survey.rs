@@ -7,8 +7,8 @@ use std::{
 use anyhow::{Result, bail};
 use icebow_client::{Client, Link, SubscribeMode, Update};
 use icebow_proto::{
-    AGENT_AUTO, AgentOffer, Call, Computer, Described, DescribedAgent, DescribedConfig, Event, HostSettings,
-    JobSummary, MachineResources, OptionKind, Project, SessionState, SessionSummary, active_option_name,
+    AGENT_AUTO, AgentModelChoice, AgentOffer, Call, Computer, Described, DescribedAgent, DescribedConfig, Event,
+    HostSettings, JobSummary, MachineResources, OptionKind, Project, SessionState, SessionSummary, active_option_name,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -69,10 +69,11 @@ fn is_active_session(session: &SessionSummary) -> bool {
     matches!(session.state, SessionState::Running | SessionState::Waiting)
 }
 
-fn described_config(settings: &HostSettings, auto_allow: bool, local_defaults_only: bool) -> DescribedConfig {
+fn described_config(settings: &HostSettings, auto_allow: bool) -> DescribedConfig {
     DescribedConfig {
         auto_allow,
-        errand_defaults_only: settings.errand_defaults_only || local_defaults_only,
+        errand_defaults_only: settings.errand_defaults_only,
+        errand_pick: settings.errand_pick,
         keep_awake: settings.keep_awake,
         awake_now: settings.awake_now,
         allow_tunnels: settings.allow_tunnels,
@@ -88,13 +89,20 @@ fn described_config(settings: &HostSettings, auto_allow: bool, local_defaults_on
     }
 }
 
+/// Says of another computer how sessions are started there from here: by the leave it has from this
+/// one, and within the guardrails of both.
+fn asked_from(host: &Host, computer: &Computer, config: &mut DescribedConfig) {
+    config.auto_allow = computer.unasked;
+    let there = AgentModelChoice::of_flags(config.errand_defaults_only, config.errand_pick);
+    (config.errand_defaults_only, config.errand_pick) = host.agent_model_choice().max(there).flags();
+}
+
 #[allow(clippy::too_many_arguments)]
 fn described(
     name: String,
     here: bool,
     runs_jobs: bool,
     auto_allow: bool,
-    local_defaults_only: bool,
     settings: &HostSettings,
     resources: Option<MachineResources>,
     projects: Vec<Project>,
@@ -112,7 +120,7 @@ fn described(
         system: settings.system.clone(),
         machine: settings.machine.clone(),
         resources,
-        config: Some(described_config(settings, auto_allow, local_defaults_only)),
+        config: Some(described_config(settings, auto_allow)),
         agents,
         agent_details,
         runs_jobs,
@@ -140,18 +148,7 @@ pub(crate) fn here(host: &Host) -> Described {
     let name = if settings.name.is_empty() { "This computer".to_owned() } else { settings.name.clone() };
     let jobs = host.running_jobs();
     let resources = host.resources();
-    described(
-        name,
-        true,
-        true,
-        settings.unasked,
-        settings.errand_defaults_only,
-        &settings,
-        resources,
-        projects,
-        sessions,
-        jobs,
-    )
+    described(name, true, true, settings.unasked, &settings, resources, projects, sessions, jobs)
 }
 
 async fn fetch_remote_jobs(reached: &Client) -> Vec<JobSummary> {
@@ -193,11 +190,10 @@ async fn there(host: Arc<Host>, computer: Computer, reaching: Duration) -> Descr
     match fast {
         Ok(Ok(Ok(Some(mut peer)))) => {
             host.remember_peer_info(&computer.id, &peer.system, &peer.machine, now_ms());
-            peer.name = computer.name;
+            peer.name.clone_from(&computer.name);
             peer.here = false;
             if let Some(cfg) = &mut peer.config {
-                cfg.auto_allow = computer.unasked;
-                cfg.errand_defaults_only |= host.errand_defaults_only();
+                asked_from(&host, &computer, cfg);
             }
             return peer;
         }
@@ -214,19 +210,21 @@ async fn there(host: Arc<Host>, computer: Computer, reaching: Duration) -> Descr
         Some(peer) => {
             host.remember_peer_info(&computer.id, &peer.settings.system, &peer.settings.machine, now_ms());
             let jobs = if peer.runs_jobs { fetch_remote_jobs(&reached).await } else { Vec::new() };
-            let local_defaults_only = host.errand_defaults_only();
-            described(
-                computer.name,
+            let mut there = described(
+                computer.name.clone(),
                 false,
                 peer.runs_jobs,
                 computer.unasked,
-                local_defaults_only,
                 &peer.settings,
                 None,
                 peer.projects,
                 peer.sessions,
                 jobs,
-            )
+            );
+            if let Some(config) = &mut there.config {
+                asked_from(&host, &computer, config);
+            }
+            there
         }
         None => offline_described(&host, computer, unreached),
     }
@@ -282,18 +280,7 @@ async fn wait_for_description(
     answering: Duration,
 ) -> Option<Described> {
     let peer = wait_for_peer(updates, ask_settings, reaching, answering).await?;
-    Some(described(
-        name,
-        false,
-        peer.runs_jobs,
-        false,
-        false,
-        &peer.settings,
-        None,
-        peer.projects,
-        peer.sessions,
-        Vec::new(),
-    ))
+    Some(described(name, false, peer.runs_jobs, false, &peer.settings, None, peer.projects, peer.sessions, Vec::new()))
 }
 
 async fn remote_settings_and_load(
@@ -557,6 +544,7 @@ pub(crate) async fn list_agents(
         "default_agent": settings.taking,
         "recommended_agent": recommended,
         "errand_defaults_only": settings.errand_defaults_only,
+        "errand_pick": settings.errand_pick,
         "agents": agents,
     }))
 }
@@ -710,6 +698,7 @@ mod tests {
         settings.awake_now = true;
         settings.allow_tunnels = true;
         settings.guardian = true;
+        settings.errand_defaults_only = true;
         settings.auto_failover = true;
         settings.plugins = vec![
             serde_json::from_value(json!({
@@ -728,8 +717,7 @@ mod tests {
             .unwrap(),
         ];
 
-        let out =
-            described("Studio".into(), false, true, true, true, &settings, None, Vec::new(), sessions, Vec::new());
+        let out = described("Studio".into(), false, true, true, &settings, None, Vec::new(), sessions, Vec::new());
         let ids: Vec<&str> = out.sessions.iter().map(|s| s.id.0.as_str()).collect();
         assert!(ids.contains(&"w13"), "waiting session past MOST_SESSIONS should be kept: {ids:?}");
         assert!(ids.contains(&"w14"), "running session past MOST_SESSIONS should be kept: {ids:?}");

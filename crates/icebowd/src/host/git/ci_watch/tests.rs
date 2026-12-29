@@ -1301,7 +1301,11 @@ impl Merging {
     }
 
     fn agree(&self, head: &str) -> Result<()> {
-        let agreed = icebow_proto::AutoMerge { head_sha: head.into(), method: icebow_proto::MergeMethod::Rebase };
+        let agreed = icebow_proto::AutoMerge {
+            head_sha: head.into(),
+            method: icebow_proto::MergeMethod::Rebase,
+            title: String::new(),
+        };
         self.watch.set_auto_merge(&self.session, &self.home, 42, agreed)
     }
 
@@ -1384,6 +1388,15 @@ fn an_agreed_merge_is_given_up_at_what_the_person_did_not_agree_to() {
         let passed = checked(&now.head_sha, &green);
         assert!(it.poll(&passed, start, 40).is_none() && it.poll(&passed, start, 60).is_none(), "{name}: for good");
     }
+
+    // Checks that never start are not waited for without end.
+    let (it, start) = (Merging::new("unstarted"), Instant::now());
+    let given_up = auto_merge::FIRST_CHECK.as_secs();
+    assert!(it.poll(&snap("sha1"), start, 0).is_none() && it.poll(&snap("sha1"), start, given_up - 1).is_none());
+    assert!(it.state().auto_merge.is_some());
+    assert!(it.poll(&snap("sha1"), start, given_up).is_none());
+    let state = it.state();
+    assert!(state.auto_merge.is_none() && matches!(state.auto_merge_stopped, Some(Stop::Refused { .. })), "{state:?}");
 
     // What only takes longer is waited for.
     let (it, start) = (Merging::new("waits"), Instant::now());

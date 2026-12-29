@@ -34,6 +34,52 @@ impl KeepAwake {
     }
 }
 
+/// Which models agents may start sessions with unasked where they start them unasked, from the loosest
+/// to the strictest: of two computers' choices, the greater holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum AgentModelChoice {
+    #[default]
+    Any,
+    DefaultsOnly,
+    PersonPicks,
+}
+
+impl AgentModelChoice {
+    pub const ALL: [Self; 3] = [Self::Any, Self::DefaultsOnly, Self::PersonPicks];
+
+    /// As it is kept, and set by `errand-defaults-only`, which was once on or off alone.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Any => "false",
+            Self::DefaultsOnly => "true",
+            Self::PersonPicks => "pick",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "false" | "0" | "off" | "" => Some(Self::Any),
+            "true" | "1" | "on" => Some(Self::DefaultsOnly),
+            "pick" => Some(Self::PersonPicks),
+            _ => None,
+        }
+    }
+
+    /// As it is told, in `errand_defaults_only` and `errand_pick`. Versions that know the first alone
+    /// still keep to the defaults where the person is to pick.
+    pub const fn flags(self) -> (bool, bool) {
+        (!matches!(self, Self::Any), matches!(self, Self::PersonPicks))
+    }
+
+    pub const fn of_flags(defaults_only: bool, pick: bool) -> Self {
+        match (defaults_only, pick) {
+            (_, true) => Self::PersonPicks,
+            (true, false) => Self::DefaultsOnly,
+            (false, false) => Self::Any,
+        }
+    }
+}
+
 /// How Icebow routes outbound network traffic (relays, agent downloads, GitHub, pushes, and agents).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1189,6 +1235,10 @@ pub struct HostSettings {
     /// model or option still pause at the approval card for review or swap.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub errand_defaults_only: bool,
+    /// Stricter than `errand_defaults_only`, which is then on too: every session an agent starts
+    /// pauses at that card, for the person to pick its provider, model and effort.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub errand_pick: bool,
     /// Whether `Auto` agent source prefers Icebow's managed copy over globally installed agents on PATH.
     /// Defaults to `false` (global installs are preferred by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1245,6 +1295,10 @@ fn is_default_team_max_wakes(value: &u32) -> bool {
 }
 
 impl HostSettings {
+    pub fn agent_model_choice(&self) -> AgentModelChoice {
+        AgentModelChoice::of_flags(self.errand_defaults_only, self.errand_pick)
+    }
+
     /// Whether `Auto` agent source prioritizes globally installed agents on PATH over Icebow's managed copy.
     pub fn prefers_global_agents(&self) -> bool {
         !self.prefer_managed_agents

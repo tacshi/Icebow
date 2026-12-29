@@ -17,7 +17,7 @@ use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 
 use super::{
-    checks::{graphql_checks, graphql_checks_unread, parse_checks_array, rollup_checks},
+    checks::{graphql_checks, graphql_checks_to_come, graphql_checks_unread, parse_checks_array, rollup_checks},
     git, word,
 };
 
@@ -558,7 +558,8 @@ pub(crate) async fn pull(folder: &Path, repo: &str, number: u64) -> Result<(Pull
     }
     let num = number.to_string();
     let fields = "number,title,url,state,author,body,isDraft,isCrossRepository,headRefName,baseRefName,headRefOid,\
-                  mergeable,reviewDecision,statusCheckRollup,comments,updatedAt,labels,additions,deletions,changedFiles";
+                  mergeable,reviewDecision,statusCheckRollup,comments,reviews,updatedAt,labels,additions,deletions,\
+                  changedFiles";
     let told = ask_json(folder, &in_repo(repo, &["pr", "view", &num, "--json", fields])).await?;
     let detail = parse_view_pull_detail(&told, &slug).context("Could not read pull request details.")?;
     Ok((detail, None))
@@ -662,10 +663,11 @@ query($owner: String!, $name: String!, $number: Int!) {
     squashMergeAllowed
     rebaseMergeAllowed
     defaultBranchRef { name }
+    recent: pullRequests(last: 10) { nodes { commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } }
     pullRequest(number: $number) {
       id number title url state body isDraft isCrossRepository
       headRefName baseRefName headRefOid mergeable reviewDecision
-      additions deletions changedFiles updatedAt
+      additions deletions changedFiles createdAt updatedAt
       viewerCanDeleteHeadRef headRef { id }
       author { login }
       labels(first: 20) { nodes { name } }
@@ -678,6 +680,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       commits(last: 1) {
         nodes {
           commit {
+            committedDate
             statusCheckRollup {
               contexts(first: 100) {
                 pageInfo { hasNextPage }
@@ -701,6 +704,9 @@ query($owner: String!, $name: String!, $number: Int!) {
         }
       }
       comments(last: 30) {
+        nodes { id body updatedAt author { login } }
+      }
+      reviews(last: 30, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
         nodes { id body updatedAt author { login } }
       }
     }
@@ -967,6 +973,7 @@ pub(crate) async fn merge_pr(
     number: u64,
     expected_head_sha: &str,
     method: MergeMethod,
+    title: &str,
 ) -> Result<String> {
     let expected = expected_head_sha.trim();
     if expected.is_empty() {
@@ -987,13 +994,12 @@ pub(crate) async fn merge_pr(
         live
     };
     let num = number.to_string();
-    match run_gh(
-        folder,
-        &["pr", "merge", &num, merge_method_gh_flag(method), "--match-head-commit", &live],
-        MUTATES_FOR,
-    )
-    .await
-    {
+    let mut args = vec!["pr", "merge", &num, merge_method_gh_flag(method), "--match-head-commit", &live];
+    let title = title.trim();
+    if !title.is_empty() && method != MergeMethod::Rebase {
+        args.extend(["--subject", title]);
+    }
+    match run_gh(folder, &args, MUTATES_FOR).await {
         Ok(_) => Ok(live),
         Err(err) if is_full_sha => {
             if let Ok(actual) = pr_head_sha(folder, number).await
@@ -1423,7 +1429,10 @@ fn parse_comments(nodes: &[Value]) -> Vec<GitHubComment> {
             id: c["id"].as_str().map(str::to_owned).unwrap_or_else(|| format!("c{idx}")),
             author: c["author"]["login"].as_str().unwrap_or_default().to_owned(),
             body: c["body"].as_str().unwrap_or_default().to_owned(),
-            updated_ms: parse_iso_ms(c["updatedAt"].as_str().or_else(|| c["createdAt"].as_str())),
+            updated_ms: ["updatedAt", "createdAt", "submittedAt"]
+                .iter()
+                .find_map(|at| c[at].as_str())
+                .map_or(0, |at| parse_iso_ms(Some(at))),
         })
         .collect()
 }
@@ -1484,9 +1493,14 @@ fn parse_issue_summary(v: &Value, repo: &str) -> Option<IssueSummary> {
 }
 
 fn parse_view_pull_detail(v: &Value, repo: &str) -> Option<PullDetail> {
-    let summary = parse_pull_summary(v, repo)?;
+    let mut summary = parse_pull_summary(v, repo)?;
     let checks = parse_checks_array(v["statusCheckRollup"].as_array().map(Vec::as_slice).unwrap_or_default());
-    let comments = parse_comments(v["comments"].as_array().map(Vec::as_slice).unwrap_or_default());
+    let listed = |of: &str| v[of].as_array().cloned().unwrap_or_default();
+    let mut reviews = listed("reviews");
+    // One still being written is only for whoever writes it.
+    reviews.retain(|review| review["state"] != "PENDING");
+    let comments = with_reviews(parse_comments(&listed("comments")), parse_comments(&reviews));
+    summary.comment_count = comments.len() as u32;
     Some(PullDetail {
         summary,
         body: v["body"].as_str().unwrap_or_default().to_owned(),
@@ -1527,6 +1541,19 @@ fn graphql_threads(pr: &Value) -> Vec<ReviewThread> {
         .collect()
 }
 
+fn graphql_comments(pr: &Value) -> Vec<GitHubComment> {
+    let of = |said: &Value| parse_comments(said["nodes"].as_array().map(Vec::as_slice).unwrap_or_default());
+    with_reviews(of(&pr["comments"]), of(&pr["reviews"]))
+}
+
+/// What was said of a pull request as a whole, in comments and with reviews, oldest first.
+pub(super) fn with_reviews(mut comments: Vec<GitHubComment>, reviews: Vec<GitHubComment>) -> Vec<GitHubComment> {
+    // Most reviews say nothing but their verdict, or only something about a line.
+    comments.extend(reviews.into_iter().filter(|said| !said.body.trim().is_empty()));
+    comments.sort_by_key(|said| said.updated_ms);
+    comments
+}
+
 fn parse_graphql_pull_detail(told: &Value, repo: &str) -> Option<PullDetail> {
     let repo_node = &told["data"]["repository"];
     let pr = &repo_node["pullRequest"];
@@ -1535,7 +1562,7 @@ fn parse_graphql_pull_detail(told: &Value, repo: &str) -> Option<PullDetail> {
     }
     let checks = graphql_checks(pr);
     let threads = graphql_threads(pr);
-    let comments = parse_comments(pr["comments"]["nodes"].as_array().map(Vec::as_slice).unwrap_or_default());
+    let comments = graphql_comments(pr);
     let mut summary = parse_pull_summary(pr, repo)?;
     summary.checks = rollup_checks(&checks);
     summary.comment_count = comments.len() as u32 + threads.iter().filter(|t| !t.resolved).count() as u32;
@@ -1558,14 +1585,22 @@ fn parse_graphql_pull_detail(told: &Value, repo: &str) -> Option<PullDetail> {
         additions: pr["additions"].as_u64().unwrap_or(0) as u32,
         deletions: pr["deletions"].as_u64().unwrap_or(0) as u32,
         changed_files: pr["changedFiles"].as_u64().unwrap_or(0) as u32,
+        checks_to_come: checks.is_empty() && graphql_checks_to_come(repo_node, now_ms()),
         checks,
         threads,
         comments,
         allowed_merge_methods: allowed,
         branch: BranchLeft::Kept,
         capabilities: icebow_proto::ForgeCapabilities::github(),
+        own: opened_by(pr["author"]["login"].as_str(), told["data"]["viewer"]["login"].as_str()),
         ..PullDetail::default()
     })
+}
+
+/// Whether `viewer`, who is signed in, is the `author`. One who is not told is no one.
+pub(crate) fn opened_by(author: Option<&str>, viewer: Option<&str>) -> bool {
+    let told = |who: Option<&str>| who.map(str::trim).filter(|who| !who.is_empty()).map(str::to_lowercase);
+    told(author).is_some_and(|author| Some(author) == told(viewer))
 }
 
 pub(crate) fn parse_watch_snapshot(told: &Value) -> Option<PrSnapshot> {
@@ -1709,6 +1744,14 @@ mod tests {
     }
 
     #[test]
+    fn a_pull_request_is_ones_own_only_when_both_are_told_to_be_the_same() {
+        assert!(opened_by(Some("Ada"), Some("ada")));
+        assert!(!opened_by(Some("bob"), Some("ada")));
+        assert!(!opened_by(Some(""), Some("")));
+        assert!(!opened_by(None, None));
+    }
+
+    #[test]
     fn graphql_watch_snapshot_parses_checks_threads_and_comments() {
         let payload = json!({
             "data": {
@@ -1819,6 +1862,38 @@ mod tests {
         assert_eq!(threads[0].comments.len(), 2);
         assert_eq!(threads[0].comments[0].author, "ada");
         assert_eq!(threads[0].comments[1].body, "Updated with `fix`");
+    }
+
+    #[test]
+    fn what_a_review_says_is_among_the_comments_by_when_it_was_said() {
+        let said = |id: &str, body: &str, at: &str| json!({ "id": id, "body": body, "updatedAt": at, "author": { "login": "ada" } });
+        let pr = json!({
+            "comments": { "nodes": [
+                said("c1", "Ready for a look", "2026-12-01T10:00:00Z"),
+                said("c2", "Will do", "2026-12-01T12:00:00Z")
+            ] },
+            "reviews": { "nodes": [
+                said("r1", "Star only one harbour", "2026-12-01T11:00:00Z"),
+                said("r2", "", "2026-12-01T13:00:00Z")
+            ] }
+        });
+        let ids: Vec<String> = graphql_comments(&pr).into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["c1", "r1", "c2"]);
+        assert!(graphql_comments(&json!({})).is_empty());
+
+        // As `gh` itself tells it, when GitHub's API could not.
+        let review = |id: &str, state: &str, at: &str| json!({ "id": id, "body": "Star it", "state": state, "submittedAt": at, "author": { "login": "ada" } });
+        let viewed = json!({
+            "number": 7,
+            "comments": [{ "id": "c1", "body": "Ready", "createdAt": "2026-12-01T10:00:00Z", "author": { "login": "bob" } }],
+            "reviews": [
+                review("r1", "DISMISSED", "2026-12-01T09:00:00Z"),
+                review("r2", "PENDING", "2026-12-01T11:00:00Z")
+            ]
+        });
+        let detail = parse_view_pull_detail(&viewed, "ada/tides").unwrap();
+        let ids: Vec<&str> = detail.comments.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!((ids, detail.summary.comment_count), (vec!["r1", "c1"], 2));
     }
 
     #[test]

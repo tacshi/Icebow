@@ -1,4 +1,6 @@
-use icebow_client::Link;
+use std::rc::Rc;
+
+use icebow_client::{By, Link, Step};
 use icebow_proto::HostSettings;
 
 use super::{
@@ -387,6 +389,28 @@ fn warm_pane_pool_preserves_stable_order_and_evicts_least_recently_used() {
     assert_eq!(lru, vec!["c", "a", "d"]);
 }
 
+fn mk_step(by: By, text: &str, seq: u64) -> Step {
+    Step {
+        text: text.to_owned(),
+        by,
+        about: Vec::new(),
+        from: None,
+        drawn: None,
+        canvas: None,
+        plugin_card: None,
+        role: None,
+        spawned: None,
+        compacted: None,
+        detail: None,
+        files: Vec::new(),
+        mentions: Vec::new(),
+        todos: Vec::new(),
+        at: 1_700_000_000_000 + seq * 1_000,
+        seq,
+        point: None,
+    }
+}
+
 #[test]
 fn warm_session_tabs_isolate_cards_updates_and_cross_host_switching() -> Result<(), String> {
     use std::sync::{
@@ -394,7 +418,7 @@ fn warm_session_tabs_isolate_cards_updates_and_cross_host_switching() -> Result<
         atomic::{AtomicUsize, Ordering},
     };
 
-    use icebow_client::{By, Step, Update};
+    use icebow_client::Update;
     use icebow_proto::{Request, SessionId, SessionState, SessionSummary};
     use nsh_core::prelude::*;
     use nsh_engine::{EngineConfig, Points, Root, Size};
@@ -410,28 +434,6 @@ fn warm_session_tabs_isolate_cards_updates_and_cross_host_switching() -> Result<
 
     static CHECK_PHASE: AtomicUsize = AtomicUsize::new(0);
     CHECK_PHASE.store(0, Ordering::SeqCst);
-
-    fn mk_step(by: By, text: &str, seq: u64) -> Step {
-        Step {
-            text: text.to_owned(),
-            by,
-            about: Vec::new(),
-            from: None,
-            drawn: None,
-            canvas: None,
-            plugin_card: None,
-            role: None,
-            spawned: None,
-            compacted: None,
-            detail: None,
-            files: Vec::new(),
-            mentions: Vec::new(),
-            todos: Vec::new(),
-            at: 1_700_000_000_000 + seq * 1_000,
-            seq,
-            point: None,
-        }
-    }
 
     fn mk_session(id: &str, title: &str, state: SessionState, updated_ms: u64) -> SessionSummary {
         SessionSummary {
@@ -1142,4 +1144,308 @@ fn what_runs_under_the_line_never_covers_where_the_session_runs_on_a_tablet() ->
         }
     }
     Ok(())
+}
+
+/// What a window shows over or beside the main chat.
+#[derive(Debug, PartialEq, Eq)]
+struct Opened {
+    canvas: bool,
+    side_chat: bool,
+}
+
+const NOTHING: Opened = Opened { canvas: false, side_chat: false };
+
+/// Shows a side chat as a page of its own, its main chat not open and last left with the side chat
+/// beside it, presses `presses` one after another on a phone or in a wide window, and says what is
+/// open then.
+fn opened_from_a_side_chat(phone: bool, presses: &[&str]) -> Result<Opened, String> {
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    use icebow_client::Update;
+    use icebow_proto::{
+        Canvas, CanvasDisplay, CanvasFocus, CanvasScope, Quote, SessionId, SessionSidecar, SessionSummary,
+        SidecarAccess,
+    };
+    use nsh_core::{
+        geometry::{Points, Size},
+        platform::{Idiom, Os},
+        prelude::*,
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::inbox::gone;
+    use crate::{desk::Desk, stage::SurfaceId, ui::pressable};
+
+    #[component]
+    fn QuoteHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            static RUNS: AtomicUsize = AtomicUsize::new(0);
+            let run = RUNS.fetch_add(1, Ordering::Relaxed);
+            let home = std::env::temp_dir().join(format!("icebow-quote-canvas-{}-{run}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&home);
+            let _ = std::fs::create_dir_all(&home);
+            let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+            let mac = untracked(|| desk.hosts())[0];
+            let (main, side) = (SessionId("w-main".into()), SessionId("w-side".into()));
+            let role = SessionSidecar {
+                parent: main.clone(),
+                parent_host: None,
+                agent_id: "agy".into(),
+                handle: "antigravity".into(),
+                label: "Antigravity".into(),
+                access: SidecarAccess::ReadOnly,
+                model: None,
+                effort: None,
+            };
+            mac.hear_for_test(Update::Link(Link::Connected));
+            mac.hear_for_test(Update::Sessions(vec![
+                SessionSummary { title: "Main".into(), turns: 1, ..gone(&main) },
+                SessionSummary { title: "Side".into(), turns: 1, role: Some(role), ..gone(&side) },
+            ]));
+            for (session, reply) in [(&main, "Said in main"), (&side, "Said beside")] {
+                mac.hear_for_test(Update::Steps {
+                    session: session.clone(),
+                    steps: vec![mk_step(By::Person, "Go on", 1), mk_step(By::Answer, reply, 2)],
+                });
+            }
+            desk.open_sidecar(&mac, &side);
+            desk.go_home();
+            desk.open_on(&mac, &side);
+
+            let canvas = Canvas {
+                id: "redesign".into(),
+                producer: "agent".into(),
+                scope: CanvasScope::session(main.clone()),
+                title: "Redesign".into(),
+                rev: 1,
+                html: "<p>Redesign</p>".into(),
+                state: serde_json::json!({}),
+                updated_at: 1,
+                focus: CanvasFocus::Auto,
+                display: CanvasDisplay::Stage,
+                height: None,
+                mcp_app: None,
+            };
+            let canvas_id = SurfaceId::canvas_scoped(&canvas.scope, &canvas.producer, &canvas.id);
+            let says = move || {
+                let (canvas, side) =
+                    (desk.stage().is_surface_open(&canvas_id), desk.stage().is_surface_open(&SurfaceId::session()));
+                SharedString::from(format!("canvas: {canvas}, side chat: {side}"))
+            };
+            let press = |id: &'static str, run: Rc<dyn Fn()>| {
+                pressable().test_id(id).size(px(10.0)).on_press(move || run()).child(text(""))
+            };
+            let (visited, asked) = (main.clone(), main);
+            let buttons = view()
+                .absolute()
+                .top_0()
+                .right_0()
+                .child(press(
+                    "canvas-arrives",
+                    Rc::new(move || mac.hear_for_test(Update::Canvas(Box::new(canvas.clone())))),
+                ))
+                .child(press("visit-main", Rc::new(move || desk.open_on(&mac, &visited))))
+                // As a key, a remote or a web view quotes: in no press, whose writes land together.
+                .child(press(
+                    "quote-later",
+                    Rc::new(move || {
+                        let asked = asked.clone();
+                        spawn(async move {
+                            timer(Duration::from_millis(1)).await;
+                            desk.ask_about(&mac, &asked, Quote::sidecar("antigravity", "Said beside"));
+                        });
+                    }),
+                ))
+                .child(text(says).test_id("opened"));
+            cleanup(move || {
+                mac.end();
+                let _ = std::fs::remove_dir_all(&home);
+            });
+            view().flex_1().relative().child(super::sessions(desk)).child(buttons)
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<QuoteHarness>());
+    if phone {
+        cfg.viewport = Size::new(Points(390.0), Points(844.0));
+        cfg.environment.os = Os::Ios;
+        cfg.environment.idiom = Idiom::Phone;
+    } else {
+        cfg.viewport = Size::new(Points(1280.0), Points(860.0));
+        cfg.environment.os = Os::MacOs;
+    }
+    cfg.environment.reduce_motion = true;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:reply-send-to-main")?;
+    for press in presses {
+        app.press(&format!("id:{press}"))?;
+        app.wait(Duration::from_millis(20))?;
+        app.settle();
+    }
+    for canvas in [false, true] {
+        for side_chat in [false, true] {
+            if app.screen().count(&format!("text:canvas: {canvas}, side chat: {side_chat}"))? == 1 {
+                return Ok(Opened { canvas, side_chat });
+            }
+        }
+    }
+    Err("nothing says what is open".into())
+}
+
+#[test]
+fn quoting_in_main_leaves_nothing_over_the_message_box_on_a_phone() -> Result<(), String> {
+    let quote = "reply-send-to-main";
+    assert_eq!(opened_from_a_side_chat(true, &[quote])?, NOTHING);
+    assert_eq!(opened_from_a_side_chat(true, &[quote, "canvas-arrives"])?, NOTHING);
+    assert_eq!(opened_from_a_side_chat(true, &["canvas-arrives", quote])?, NOTHING);
+    Ok(())
+}
+
+#[test]
+fn quoting_in_main_opens_no_canvas_in_a_wide_window_either() -> Result<(), String> {
+    let beside = Opened { canvas: false, side_chat: true };
+    assert_eq!(opened_from_a_side_chat(false, &["reply-send-to-main", "canvas-arrives"])?, beside);
+    Ok(())
+}
+
+#[test]
+fn a_quote_made_outside_a_press_keeps_a_waiting_canvas_closed() -> Result<(), String> {
+    for phone in [true, false] {
+        assert!(!opened_from_a_side_chat(phone, &["canvas-arrives", "quote-later"])?.canvas, "phone: {phone}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_canvas_still_opens_by_itself_with_its_session_when_nothing_is_quoted() -> Result<(), String> {
+    for phone in [true, false] {
+        assert!(opened_from_a_side_chat(phone, &["visit-main", "canvas-arrives"])?.canvas, "phone: {phone}");
+        assert!(opened_from_a_side_chat(phone, &["canvas-arrives", "visit-main"])?.canvas, "phone: {phone}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_card_of_a_started_session_opens_it_in_main_on_whichever_computer_it_is() {
+    use icebow_client::{By, SpawnedRef, Step, Update};
+    use icebow_proto::{SessionId, SessionSidecar, SessionState, SessionSummary, SidecarAccess};
+    use nsh_core::{platform::Os, prelude::*};
+    use nsh_engine::{EngineConfig, Points, Root, Size};
+    use nsh_testing::Headless;
+
+    use super::{beside::SessionSurface, feed::opened_feed, inbox::gone};
+    use crate::{desk::Desk, screens::settings::Opener, ui::LineField};
+
+    fn started(seq: u64, child: &str, computer: &str) -> Step {
+        let spawned = SpawnedRef {
+            child: SessionId(child.into()),
+            computer: computer.into(),
+            here: computer.is_empty(),
+            agent: "Codex".into(),
+            model: String::new(),
+            effort: String::new(),
+            swapped_from: String::new(),
+        };
+        Step {
+            text: "Review the change".into(),
+            by: By::Spawned,
+            about: Vec::new(),
+            from: None,
+            drawn: None,
+            canvas: None,
+            plugin_card: None,
+            role: None,
+            spawned: Some(spawned),
+            compacted: None,
+            detail: None,
+            files: Vec::new(),
+            mentions: Vec::new(),
+            todos: Vec::new(),
+            at: 1_700_000_000_000,
+            seq,
+            point: None,
+        }
+    }
+
+    #[component]
+    fn StartedCardHarness() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("icebow-started-card-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let desk = Desk::test_with_homes(&[root.join("mac"), root.join("pc")]);
+        let hosts = desk.hosts();
+        let (mac, pc) = (hosts[0], hosts[1]);
+        let listed = |id: &str| SessionSummary { state: SessionState::Done, turns: 1, ..gone(&SessionId(id.into())) };
+        mac.hear_for_test(Update::Link(Link::Connected));
+        let role = SessionSidecar {
+            parent: SessionId("w-alone".into()),
+            parent_host: None,
+            agent_id: "agy".into(),
+            handle: "antigravity".into(),
+            label: "Antigravity".into(),
+            access: SidecarAccess::ReadOnly,
+            model: None,
+            effort: None,
+        };
+        let its_side_chat = SessionSummary { role: Some(role), ..listed("w-alone-side") };
+        let known = vec![listed("w-asker"), listed("w-alone"), listed("w-side"), its_side_chat];
+        mac.hear_for_test(Update::Sessions(known));
+        pc.hear_for_test(Update::Link(Link::Connected));
+        pc.hear_for_test(Update::Host("ROCKYPC".into()));
+        pc.hear_for_test(Update::Sessions(vec![listed("w-far")]));
+        let steps = vec![started(1, "w-alone", ""), started(2, "w-far", "RockyPC"), started(3, "w-lost", "Old laptop")];
+        let asker = SessionId("w-asker".into());
+        mac.hear_for_test(Update::Steps { session: asker.clone(), steps });
+        let gh = crate::screens::github::Open::new(desk, Opener::new(signal(None)));
+        let stage = desk.stage();
+        stage.register(SessionSurface::new(desk, gh));
+        // Left with its side chat open, which opening it brings back.
+        desk.open_sidecar(&mac, &SessionId("w-alone-side".into()));
+        // The Stage over all of Main: full in a window, a sheet on a phone.
+        let cover = {
+            let asker = asker.clone();
+            move || {
+                desk.open_on(&mac, &asker);
+                stage.open_beside(mac, &mac, &SessionId("w-side".into()));
+                if is_desktop() && !untracked(|| stage.is_full()) {
+                    stage.toggle_full();
+                }
+            }
+        };
+        let main = move || {
+            let open = desk.current().open_session().map_or_else(|| "none".to_owned(), |session| session.id.0);
+            let covered = stage.is_full() || (!is_desktop() && stage.is_open());
+            SharedString::from(format!("Main: {open}, covered {covered}"))
+        };
+        let body = move || {
+            let feed = opened_feed(desk, mac, asker.clone(), LineField::default(), gh, false);
+            let cover = nsh_base::button().test_id("cover").on_press(cover.clone()).child(text("Cover"));
+            view().flex_1().child(text(main)).child(cover).child(feed)
+        };
+        if is_desktop() {
+            nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+        } else {
+            body().into_element()
+        }
+    }
+
+    for (os, width) in [(Os::MacOs, 1200.0), (Os::Ios, 390.0)] {
+        let mut config = EngineConfig::new(Root::of::<StartedCardHarness>());
+        config.environment.os = os;
+        config.viewport = Size::new(Points(width), Points(840.0));
+        let mut app = Headless::start(config).unwrap();
+        for (child, card) in [("w-alone", "w-alone"), ("w-far", "w-far · RockyPC")] {
+            app.wait_for("id:cover").unwrap();
+            app.press("id:cover").unwrap();
+            app.wait_for("text:Main: w-asker, covered true").unwrap();
+            app.press(&format!("id:open-{card}")).unwrap();
+            app.wait_for(&format!("text:Main: {child}, covered false")).unwrap();
+        }
+        app.wait_for("text:w-lost · Old laptop").unwrap();
+        let lost = app.screen().count("id:open-w-lost · Old laptop").unwrap();
+        assert_eq!(lost, 0, "its computer is not paired here");
+    }
 }
