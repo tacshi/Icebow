@@ -8,7 +8,9 @@ use crate::{
     host::Host,
     keybindings::{NavZone, focus_scope},
     timeline,
-    ui::{Icon, NavFocusable, Type, dialog_frame, glyph_tile, label, note, printout, row_button, tile_row},
+    ui::{
+        Icon, NavFocusable, Type, command_hint, dialog_frame, glyph_tile, label, note, printout, row_button, tile_row,
+    },
 };
 
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -145,6 +147,7 @@ pub(in crate::screens) fn background(host: Host) -> impl IntoElement {
                             host.look_at_task(Some(key_remote.clone()));
                             true
                         })
+                        .child(command_hint(name, "background-task-hint"))
                 };
                 let head = view().flex_row().items_center().gap_2().mx(px(-8.0)).child(pick).child(stop);
                 let shown = when(chosen, move || printed(host, task));
