@@ -210,7 +210,7 @@ fn chip_state_among_with_ci(
     } else if pr.state.eq_ignore_ascii_case("closed") {
         (PullRequestChipStatus::Closed, tr_args_string("app.github_pulls.prefix_closed", &[("prefix", &prefix)]))
     } else if waits_to_merge(session, pr) {
-        let says = tr_args_string("app.github_pulls.prefix_merges_when_checks_pass", &[("prefix", &prefix)]);
+        let says = tr_args_string("app.github_pulls.prefix_auto_merge", &[("prefix", &prefix)]);
         (PullRequestChipStatus::Open, says)
     } else if watch.is_some_and(|w| w.conflicts || w.mergeable == Mergeability::Conflicting) {
         (PullRequestChipStatus::Conflicts, tr_args_string("app.github_pulls.prefix_conflicts", &[("prefix", &prefix)]))
@@ -508,7 +508,7 @@ pub(in crate::screens) mod tests {
         assert!(waits_to_merge(&session, &pr));
         assert_eq!(
             pull_request_chip_state(&session, &pr),
-            (PullRequestChipStatus::Open, "PR #7 \u{b7} Merges when checks pass".to_owned())
+            (PullRequestChipStatus::Open, "PR #7 \u{b7} Auto-merge".to_owned())
         );
         session.pr_watch.as_mut().unwrap().auto_merge = None;
         assert!(!waits_to_merge(&session, &pr));

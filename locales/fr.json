@@ -383,12 +383,12 @@
       "review_merge": "Relire et fusionner"
     },
     "github_pulls": {
+      "prefix_auto_merge": "%{prefix} · Fusion auto",
       "prefix_awaiting_approval": "%{prefix} · En attente d’approbation",
       "prefix_closed": "%{prefix} · Fermée",
       "prefix_conflicts": "%{prefix} · Conflits",
       "prefix_failed": "%{prefix} · Échec",
       "prefix_merged": "%{prefix} · Fusionnée",
-      "prefix_merges_when_checks_pass": "%{prefix} · Fusion une fois les vérifications réussies",
       "prefix_passed": "%{prefix} · Réussi",
       "prefix_ready": "%{prefix} · Prête",
       "prefix_running": "%{prefix} · En cours"

@@ -195,7 +195,7 @@ impl Flag {
             Self::ChangesRequested => "app.github_detail.changes_requested",
             Self::Draft => "app.github_detail.draft",
             Self::NewCommits => "app.screens_github.new_commits",
-            Self::MergesItself => "app.github_detail.merges_when_checks_pass",
+            Self::MergesItself => "app.github_detail.auto_merge",
             Self::ChecksRunning => "app.github_list.checks_running",
             Self::ChecksNeedApproval => "app.screens_github.needs_approval",
         })
@@ -280,6 +280,7 @@ mod tests {
         pull.checks = CheckRollup::Pending;
         assert_eq!(Flag::of_pull(&pull, None, false), Some(Flag::ChecksRunning));
         assert_eq!(Flag::of_pull(&pull, None, true), Some(Flag::MergesItself));
+        assert_eq!(Flag::MergesItself.says(), "Auto-merge");
         pull.reviewed_head_sha = Some("old".into());
         assert_eq!(Flag::of_pull(&pull, None, true), Some(Flag::NewCommits));
         pull.mergeable = Mergeability::Conflicting;

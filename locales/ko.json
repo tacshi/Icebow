@@ -383,12 +383,12 @@
       "review_merge": "검토 후 병합"
     },
     "github_pulls": {
+      "prefix_auto_merge": "%{prefix} · 자동 병합",
       "prefix_awaiting_approval": "%{prefix} · 승인 대기",
       "prefix_closed": "%{prefix} · 닫힘",
       "prefix_conflicts": "%{prefix} · 충돌",
       "prefix_failed": "%{prefix} · 실패",
       "prefix_merged": "%{prefix} · 병합됨",
-      "prefix_merges_when_checks_pass": "%{prefix} · 검사 통과 시 병합됩니다",
       "prefix_passed": "%{prefix} · 통과",
       "prefix_ready": "%{prefix} · 준비 완료",
       "prefix_running": "%{prefix} · 실행 중"

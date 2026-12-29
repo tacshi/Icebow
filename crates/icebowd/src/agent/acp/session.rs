@@ -336,6 +336,35 @@ fn resume_methods(is_v2: bool, forks: bool, can: &Value) -> [&'static str; 2] {
     [primary, alternate]
 }
 
+/// Extra directories to advertise via ACP `additionalDirectories`: secondary session folders,
+/// the session's `handed`/`received`/`attached` folders, and the safe external git metadata
+/// directories of linked git worktrees (`objects`, `refs`, `logs`, and each worktree's own
+/// `gitdir`) so sandboxed agents can stage, commit, and rebase without opening `.git/hooks` or
+/// `.git/config`.
+fn additional_directories(folders: &[PathBuf], outbox: &Path, inbox: &Path, attached: &Path) -> Vec<PathBuf> {
+    let more = folders.get(1..).unwrap_or_default();
+    let mut dirs: Vec<PathBuf> =
+        more.iter().cloned().chain([outbox.to_path_buf(), inbox.to_path_buf(), attached.to_path_buf()]).collect();
+    // Deduplicate by exact canonical path rather than ancestor `starts_with`, because sandboxes
+    // like Codex keep `<repo>/.git` read-only even when `<repo>` itself is a writable root.
+    let mut seen: Vec<PathBuf> = folders
+        .iter()
+        .chain(dirs.iter())
+        .map(|dir| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone()))
+        .collect();
+    for folder in folders {
+        for git_dir in crate::files::worktree_git_dirs(folder) {
+            let canon = std::fs::canonicalize(&git_dir).unwrap_or_else(|_| git_dir.clone());
+            if seen.contains(&canon) {
+                continue;
+            }
+            seen.push(canon);
+            dirs.push(git_dir);
+        }
+    }
+    dirs
+}
+
 pub(super) async fn open(command: &[String], start: &Start) -> Result<Opened> {
     open_inner(command, start, false).await
 }
@@ -358,7 +387,7 @@ async fn open_inner(command: &[String], start: &Start, resume_only: bool) -> Res
     let mut wire = Wire::start(command, start.folders.first().map(PathBuf::as_path), &env)?;
     let agent = wire.greet(hello(), hello_v1()).await?;
     let can = session_capabilities(&agent);
-    let (first, more) = start.folders.split_first().context("a session has a folder to work in")?;
+    let first = start.folders.first().context("a session has a folder to work in")?;
     let tools = start.tool.as_deref().and_then(<[String]>::split_first);
     let mcp_env: Vec<Value> = if start.disabled_tools.is_empty() {
         Vec::new()
@@ -370,15 +399,15 @@ async fn open_inner(command: &[String], start: &Start, resume_only: bool) -> Res
         .into_iter()
         .collect();
     let mut place = json!({ "cwd": first, "mcpServers": tools });
-    let more: Vec<&std::path::PathBuf> = more.iter().chain([&start.outbox, &start.inbox, &start.attached]).collect();
-    let additional_directories = !can["additionalDirectories"].is_null();
-    if additional_directories {
-        place["additionalDirectories"] = json!(more);
+    let has_additional_directories = !can["additionalDirectories"].is_null();
+    if has_additional_directories {
+        place["additionalDirectories"] =
+            json!(additional_directories(&start.folders, &start.outbox, &start.inbox, &start.attached));
     }
     let forks = !can["fork"].is_null();
     // Every ACP v2 agent resumes its sessions, so none says that it can.
     let can_resume = wire.dialect().is_v2() || !can["load"].is_null() || !can["resume"].is_null();
-    let can_reconnect_for_folders = additional_directories && can_resume;
+    let can_reconnect_for_folders = has_additional_directories && can_resume;
     let mut over = None;
     if let Some(session) = &start.agent_session {
         let mut again = place.clone();
@@ -634,5 +663,87 @@ mod tests {
         let v1_caps = json!({ "resume": {} });
         assert_eq!(resume_methods(false, false, &v1_caps), ["session/resume", "session/load"]);
         assert_eq!(resume_methods(false, true, &v1_caps), ["session/load", "session/resume"]);
+    }
+
+    #[test]
+    fn additional_directories_includes_linked_worktree_common_git_dir_without_duplicates() {
+        let root = std::env::temp_dir().join(format!("icebow-acp-add-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        let wt1 = root.join("wt1");
+        let wt2 = root.join("wt2");
+        let outbox = root.join("handed");
+        let inbox = root.join("received");
+        let attached = root.join("attached");
+        for dir in [&repo, &outbox, &inbox, &attached] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let run = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(cwd).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        run(&repo, &["init", "--quiet", "-b", "main"]);
+        run(&repo, &["config", "user.name", "Ada"]);
+        run(&repo, &["config", "user.email", "ada@example.com"]);
+        run(&repo, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("README.md"), "hi\n").unwrap();
+        run(&repo, &["add", "README.md"]);
+        run(&repo, &["commit", "--quiet", "-m", "init"]);
+        run(&repo, &["worktree", "add", "--quiet", "-b", "b1", &wt1.to_string_lossy(), "main"]);
+        run(&repo, &["worktree", "add", "--quiet", "-b", "b2", &wt2.to_string_lossy(), "main"]);
+
+        let clean = |path: PathBuf| crate::files::strip_verbatim_prefix(&std::fs::canonicalize(path).unwrap());
+        let common_git = clean(repo.join(".git"));
+        let wt1_gitdir = clean(repo.join(".git/worktrees/wt1"));
+        let wt2_gitdir = clean(repo.join(".git/worktrees/wt2"));
+        let objects = common_git.join("objects");
+        let refs = common_git.join("refs");
+        let logs = common_git.join("logs");
+
+        // Single linked worktree adds only objects/refs/logs + its own gitdir, never `.git` itself.
+        let single = additional_directories(std::slice::from_ref(&wt1), &outbox, &inbox, &attached);
+        assert_eq!(
+            single,
+            vec![
+                outbox.clone(),
+                inbox.clone(),
+                attached.clone(),
+                objects.clone(),
+                refs.clone(),
+                logs.clone(),
+                wt1_gitdir.clone(),
+            ]
+        );
+
+        // Two linked worktrees of the same repo deduplicate shared dirs while keeping both gitdirs.
+        let both = additional_directories(&[wt1.clone(), wt2.clone()], &outbox, &inbox, &attached);
+        assert_eq!(
+            both,
+            vec![
+                wt2,
+                outbox.clone(),
+                inbox.clone(),
+                attached.clone(),
+                objects.clone(),
+                refs.clone(),
+                logs.clone(),
+                wt1_gitdir.clone(),
+                wt2_gitdir,
+            ]
+        );
+
+        // Even when the main repo is also attached, worktree git dirs stay listed explicitly so
+        // sandboxes that mark `<repo>/.git` read-only still allow committing from the worktree.
+        let with_main = additional_directories(&[wt1, repo.clone()], &outbox, &inbox, &attached);
+        assert_eq!(
+            with_main,
+            vec![repo.clone(), outbox.clone(), inbox.clone(), attached.clone(), objects, refs, logs, wt1_gitdir]
+        );
+
+        // A regular repo needs no extra git dir.
+        let plain = additional_directories(&[repo], &outbox, &inbox, &attached);
+        assert_eq!(plain, vec![outbox, inbox, attached]);
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

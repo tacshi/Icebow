@@ -12,6 +12,8 @@ use icebow_proto::{
 };
 use serde_json::{Value, json};
 
+use crate::files::{strip_verbatim_prefix, strip_verbatim_prefix_str};
+
 const MAX_STORAGE_BYTES: usize = 256 * 1024;
 const KV_FILE: &str = "kv.json";
 const CONFIG_FILE: &str = "config.json";
@@ -681,20 +683,6 @@ impl PluginStorage {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     }
-}
-
-pub(super) fn strip_verbatim_prefix_str(raw: &str) -> String {
-    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\").or_else(|| raw.strip_prefix(r"\\?\unc\")) {
-        return format!(r"\\{unc}");
-    }
-    if let Some(local) = raw.strip_prefix(r"\\?\") {
-        return local.to_owned();
-    }
-    raw.to_owned()
-}
-
-pub(super) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    PathBuf::from(strip_verbatim_prefix_str(&path.to_string_lossy()))
 }
 
 fn normalize_project_config_map(
