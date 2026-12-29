@@ -141,6 +141,11 @@ pub enum Numeric {
 }
 
 impl Question {
+    /// The answer to it before anything is picked or written.
+    pub fn unanswered(&self) -> QuestionAnswer {
+        QuestionAnswer { question: self.id.clone(), ..QuestionAnswer::default() }
+    }
+
     pub fn answer_error(&self, answer: Option<&QuestionAnswer>) -> Option<&'static str> {
         let words = answer.map_or("", |a| a.written.trim());
         let picks = answer.map_or(&[][..], |a| a.picked.as_slice());

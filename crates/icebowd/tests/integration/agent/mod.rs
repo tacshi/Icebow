@@ -41,7 +41,7 @@ fn projects_when(updates: &Receiver<Update>, done: impl Fn(&[Project]) -> bool) 
 
 fn refused(updates: &Receiver<Update>) -> String {
     until(updates, |update| match update {
-        Update::Refused(why) => Some(why.clone()),
+        Update::Refused(why) | Update::AnswerRefused { why, .. } => Some(why.clone()),
         _ => None,
     })
 }

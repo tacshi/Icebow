@@ -157,6 +157,11 @@ enum Asking {
     GitStatus(SessionId),
     /// Something the person does to one of a session's repositories.
     GitAct(SessionId),
+    /// The person's answer to what a session asks.
+    Answer {
+        session: SessionId,
+        request: String,
+    },
     /// Something the person does to a pull request or issue.
     ForgeAct(ForgeItem),
     Look,
@@ -254,6 +259,9 @@ impl Shared {
             Call::RemoveManagedProject { project, .. } => Asking::RemoveManagedProject(project.clone()),
             Call::GitStatus { session } => Asking::GitStatus(session.clone()),
             Call::GitAct { session, .. } => Asking::GitAct(session.clone()),
+            Call::Choose { session, request, .. } | Call::Reply { session, request, .. } => {
+                Asking::Answer { session: session.clone(), request: request.clone() }
+            }
             Call::Look { .. } => Asking::Look,
             Call::RexList { .. } => Asking::RexList,
             Call::RexRead { .. } => Asking::RexRead,

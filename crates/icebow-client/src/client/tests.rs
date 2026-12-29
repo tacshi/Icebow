@@ -1119,6 +1119,29 @@ fn what_is_done_to_pull_requests_is_answered_for_the_one_it_was_asked_of() {
 }
 
 #[test]
+fn an_answer_the_host_refuses_names_the_request_it_was_for() {
+    let mut host = Played::begin("answers");
+    let (session, request) = (SessionId("w1".into()), "ask-1".to_owned());
+    let choose = Call::Choose {
+        session: session.clone(),
+        request: request.clone(),
+        choice: "no".into(),
+        override_agent: None,
+        override_chosen: Vec::new(),
+    };
+    let reply = Call::Reply { session: session.clone(), request: request.clone(), answers: Vec::new() };
+    for call in [choose, reply] {
+        let heard = host.answers(call, Answer::Error("too late".into()));
+        assert!(
+            matches!(&heard, Update::AnswerRefused { session: of, request: asked, why }
+                if *of == session && *asked == request && why == "too late"),
+            "{heard:?}"
+        );
+    }
+    host.end();
+}
+
+#[test]
 fn how_a_sessions_repositories_stand_never_opens_that_session() {
     let mut host = Played::begin("git-acts");
     let session = SessionId("w1".into());

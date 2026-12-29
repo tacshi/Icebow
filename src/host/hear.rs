@@ -371,6 +371,7 @@ impl Host {
             Update::FileRead { session, file, from } => self.hear_file_read(session, *file, from),
             Update::Artifacts { session, artifacts } => self.hear_artifacts(session, artifacts),
             Update::Attached { session, from, files } => self.hear_attached(session, from, files),
+            Update::AnswerRefused { session, request, why } => self.hear_answer_refused(session, request, why),
             Update::Refused(why) => self.hear_refused(why),
         }
     }
@@ -498,6 +499,7 @@ impl Host {
         self.git.let_go();
         self.activity.set(HostActivity::default());
         self.hush(|_| true);
+        self.answering.let_go();
         self.pending_artifact_open.replace(None);
         self.pending_picture_file.replace(None);
         self.read_file_in_flight.replace(0);
@@ -681,6 +683,7 @@ impl Host {
                     self.bump_timeline_rev(&id);
                 }
             }
+            self.answering.keep_asked(&sessions);
             self.drafts.apply_remote(self.place().home(), &sessions);
             self.sync_session_signals(&sessions);
             self.sessions.set(sessions);

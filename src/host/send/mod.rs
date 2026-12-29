@@ -1641,16 +1641,6 @@ impl Host {
         }
     }
 
-    pub(crate) fn choose(&self, session: &SessionId, request: &str, choice: &str) {
-        self.command(Call::Choose {
-            session: session.clone(),
-            request: request.to_owned(),
-            choice: choice.to_owned(),
-            override_agent: None,
-            override_chosen: Vec::new(),
-        });
-    }
-
     pub(crate) fn stop(&self, session: &SessionId) {
         self.command(Call::Stop { session: session.clone() });
     }
