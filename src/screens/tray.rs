@@ -1304,7 +1304,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
         .child(background)
         .child(checks)
         .child(pr_chips)
-        .children(team_prs)
+        .children(team_prs.into_iter().flatten())
 }
 
 #[cfg(test)]

@@ -8,7 +8,8 @@ use nsh_core::prelude::*;
 use super::{
     Open, open_link,
     pulls::{
-        chip_state_among, is_finished, pr_dedup_key, pr_matches_link, pull_requests, running_checks, waits_to_merge,
+        chip_state_among, is_finished, is_merged, pr_dedup_key, pr_matches_link, pull_requests, running_checks,
+        waits_to_merge,
     },
 };
 use crate::{
@@ -19,7 +20,7 @@ use crate::{
     ui::{NavFocusable, PullRequestChipStatus, hint_on, pull_request_chip},
 };
 
-/// More unfinished pull requests of a team than this are one chip under the Line, which opens it.
+/// More pull requests of a team than this do not each have a chip under the Line: see [`split_under_line`].
 const MOST_UNDER_LINE: usize = 3;
 
 /// A pull request and the member's session that made it, on the computer it runs on.
@@ -57,7 +58,8 @@ pub(in crate::screens) fn pulls_of(desk: Desk, root_host: Host, member: &TeamMem
     pull_requests(&by).into_iter().map(|link| TeamPull { host, by: by.clone(), link }).collect()
 }
 
-/// The unfinished pull requests of the team `id` leads, without those `id` lists as its own.
+/// The pull requests of the team `id` leads, merged and closed ones too, without those `id` lists
+/// as its own.
 fn pulls_led_by(desk: Desk, host: Host, id: &SessionId) -> Vec<TeamPull> {
     let Some(root) = host.session(id).filter(|session| session.team.as_ref().is_some_and(|team| team.is_root)) else {
         return Vec::new();
@@ -67,13 +69,41 @@ fn pulls_led_by(desk: Desk, host: Host, id: &SessionId) -> Vec<TeamPull> {
     let mut pulls: Vec<TeamPull> = members.iter().flat_map(|member| pulls_of(desk, host, member)).collect();
     pulls.retain(|pull| {
         let key = pr_dedup_key(&pull.link);
-        let shown = !is_finished(&pull.by, &pull.link) && !listed.contains(&key);
+        let shown = !listed.contains(&key);
         if shown {
             listed.push(key);
         }
         shown
     });
     pulls
+}
+
+/// A team's `pulls` under the Line: those with a chip each, and those one chip counts. Past a few,
+/// what the team finished over time is counted, so that it never hides what is still open.
+fn split_under_line(pulls: Vec<TeamPull>) -> (Vec<TeamPull>, Vec<TeamPull>) {
+    let finished = pulls.iter().filter(|pull| is_finished(&pull.by, &pull.link)).count();
+    if pulls.len() - finished > MOST_UNDER_LINE {
+        return (Vec::new(), pulls);
+    }
+    // One alone says more on a chip of its own than counted on one.
+    if pulls.len() <= MOST_UNDER_LINE || finished == 1 {
+        return (pulls, Vec::new());
+    }
+    pulls.into_iter().partition(|pull| !is_finished(&pull.by, &pull.link))
+}
+
+/// How many `pulls` are and how they stand together, for the chip that counts them.
+fn counted_state(pulls: &[TeamPull]) -> (PullRequestChipStatus, SharedString) {
+    let count = pulls.len();
+    let merged = pulls.iter().filter(|pull| is_merged(&pull.by, &pull.link)).count();
+    if pulls.iter().any(|pull| !is_finished(&pull.by, &pull.link)) {
+        (PullRequestChipStatus::Open, tr_args("app.github_team.count_prs", &[("count", &count)]))
+    } else if merged == count {
+        (PullRequestChipStatus::Merged, tr_args("app.github_team.count_prs_merged", &[("count", &count)]))
+    } else {
+        let status = if merged > 0 { PullRequestChipStatus::Merged } else { PullRequestChipStatus::Closed };
+        (status, tr_args("app.github_team.count_prs_finished", &[("count", &count)]))
+    }
 }
 
 /// A chip for each of `pulls`, naming its repository when they are to several.
@@ -83,12 +113,23 @@ pub(in crate::screens) fn pull_chips(
     zone: NavZone,
     enabled: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
+    chips_among(gh, pulls, pulls, zone, enabled)
+}
+
+/// A chip for each of `shown`, naming its repository when `all` are to several.
+fn chips_among(
+    gh: Open,
+    shown: Memo<Vec<TeamPull>>,
+    all: Memo<Vec<TeamPull>>,
+    zone: NavZone,
+    enabled: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
     each(
-        move || pulls.get(),
+        move || shown.get(),
         |pull: &TeamPull| (pull.by.id.clone(), pr_dedup_key(&pull.link)),
         move |pull, at| {
             let state = computed(move || {
-                let all: Vec<GitHubLink> = pulls.with(|pulls| pulls.iter().map(|pull| pull.link.clone()).collect());
+                let all: Vec<GitHubLink> = all.with(|pulls| pulls.iter().map(|pull| pull.link.clone()).collect());
                 pull.with(|pull| pull.state_among(&all))
             });
             let by = move || pull.with(|pull| tr_args("app.github_team.by_who", &[("who", &pull.by.title)]));
@@ -112,35 +153,53 @@ pub(in crate::screens) fn pull_chips(
     )
 }
 
-/// The team's unfinished pull requests under the Line of the session that leads it.
+/// The team's pull requests under the Line of the session that leads it: a chip each, and once there
+/// are too many for that, one that counts the rest and opens the team.
 pub(in crate::screens) fn under_line(
     desk: Desk,
     host: Host,
     gh: Open,
     id: impl Fn() -> SessionId + Copy + 'static,
     enabled: impl Fn() -> bool + Copy + 'static,
-) -> impl IntoElement {
+) -> [AnyElement; 2] {
     let pulls = computed(move || pulls_led_by(desk, host, &id()));
-    let few = computed(move || pulls.with(|pulls| pulls.len() <= MOST_UNDER_LINE) || !leads_team(host, &id()));
-    dynamic(move || {
-        if few.get() {
-            return untracked(|| pull_chips(gh, pulls, NavZone::Session, enabled)).into_element();
-        }
-        let says = move || SharedString::from(format!("{} team PRs", pulls.with(Vec::len)));
-        let open = move || desk.stage().open(SurfaceId::team());
-        pull_request_chip(|| PullRequestChipStatus::Open, says)
-            .test_id("team-pull-requests")
-            .on_press(open)
-            .nav_focus_scoped_when(NavZone::Session, 2, 500, false, enabled, move || {
+    // Without a team there is no panel for a chip that counts them to open.
+    let split = move || {
+        if leads_team(host, &id()) { split_under_line(pulls.get()) } else { (pulls.get(), Vec::new()) }
+    };
+    let own = computed(move || split().0);
+    let counted = computed(move || split().1);
+    let count_chip = when(
+        move || counted.with(|counted| !counted.is_empty()),
+        move || {
+            let state = computed(move || counted.with(|counted| counted_state(counted)));
+            let status = move || state.with(|(status, _)| *status);
+            let says = move || state.with(|(_, says)| says.clone());
+            let open = move || desk.stage().open(SurfaceId::team());
+            let on_activate = move || {
                 open();
+                if let Some(kb) = current_keybindings() {
+                    kb.nav().focus_zone(NavZone::Stage);
+                }
                 true
-            })
-            .into_element()
-    })
+            };
+            pull_request_chip(status, says).test_id("team-pull-requests").on_press(open).nav_focus_scoped_when(
+                NavZone::Session,
+                2,
+                600,
+                false,
+                enabled,
+                on_activate,
+            )
+        },
+    );
+    [chips_among(gh, own, pulls, NavZone::Session, enabled).into_element(), count_chip.into_element()]
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use icebow_client::Update;
     use icebow_proto::{GitHubKind, SessionTeam, TeamMemberState, TeamSnapshot};
     use nsh_core::platform::Os;
@@ -161,7 +220,7 @@ mod tests {
         }
     }
 
-    fn of_team(id: &str, links: Vec<GitHubLink>) -> SessionSummary {
+    fn of_team(id: &str, total_members: u16, links: Vec<GitHubLink>) -> SessionSummary {
         let team = SessionTeam {
             root: SessionId("w-root".into()),
             root_host: None,
@@ -170,7 +229,7 @@ mod tests {
             working: 0,
             waiting: 1,
             needs_you: 0,
-            total_members: 2,
+            total_members,
             has_tasks: false,
         };
         SessionSummary { id: SessionId(id.into()), links, team: Some(team), ..session() }
@@ -206,11 +265,12 @@ mod tests {
             let desk = Desk::test_with_homes(std::slice::from_ref(&home));
             let host = desk.hosts().into_iter().next().expect("test host");
             let gh = Open::new(desk, Opener::new(signal(None)));
-            let hear = move |links: Vec<GitHubLink>| {
+            let hear_of = move |members: u16, links: Vec<GitHubLink>| {
                 // The session that leads lists #1 itself, so it is not said twice.
-                let root = of_team("w-root", vec![pull(1, "open")]);
-                host.hear_for_test(Update::Sessions(vec![root, of_team("w-fe", links)]));
+                let root = of_team("w-root", members, vec![pull(1, "open")]);
+                host.hear_for_test(Update::Sessions(vec![root, of_team("w-fe", members, links)]));
             };
+            let hear = move |links| hear_of(2, links);
             hear(vec![pull(1, "open"), pull(2, "merged"), pull(627, "open")]);
             host.hear_for_test(Update::Team(Box::new(TeamSnapshot {
                 root: SessionId("w-root".into()),
@@ -221,14 +281,25 @@ mod tests {
                 wakes_paused: false,
                 updated_ms: 0,
             })));
-            let more = move || hear((10..14).map(|number| pull(number, "open")).collect());
+            let of = |numbers: std::ops::Range<u64>, state: &'static str| numbers.map(move |n| pull(n, state));
+            let elsewhere = || GitHubLink { repo: "o/site".into(), url: String::new(), ..pull(14, "open") };
+            let steps = move |step: &str| match step {
+                "open" => hear(of(10..14, "open").collect()),
+                "landed" => hear(of(10..14, "merged").chain([elsewhere()]).collect()),
+                "one" => hear(of(10..13, "open").chain(of(13..14, "merged")).collect()),
+                "merged" => hear(of(10..14, "merged").collect()),
+                "no-team" => hear_of(1, of(10..14, "merged").collect()),
+                _ => hear(of(10..13, "merged").chain(of(13..14, "closed")).collect()),
+            };
+            let step =
+                move |id: &'static str| nsh_base::button().test_id(id).on_press(move || steps(id)).child(text("Step"));
             let beside = computed(move || pulls_of(desk, host, &member("w-fe")));
             let under = |id: &'static str| under_line(desk, host, gh, move || SessionId(id.into()), || true);
             view()
-                .child(nsh_base::button().test_id("more").on_press(more).child(text("More")))
+                .children(["open", "landed", "one", "merged", "closed", "no-team"].map(step))
                 .child(view().test_id("beside").child(pull_chips(gh, beside, NavZone::Stage, || true)))
-                .child(view().test_id("under-root").child(under("w-root")))
-                .child(view().test_id("under-member").child(under("w-fe")))
+                .child(view().test_id("under-root").children(under("w-root")))
+                .child(view().test_id("under-member").children(under("w-fe")))
         }
 
         let mut config = EngineConfig::new(Root::of::<Harness>());
@@ -240,10 +311,30 @@ mod tests {
         let times = |app: &Headless, says: &str| app.screen().texts().into_iter().filter(|text| *text == says).count();
         assert_eq!(times(&app, "PR #627"), 2, "beside its member and under the leading session's Line");
         assert_eq!(times(&app, "PR #1"), 1, "the leading session lists it already");
-        assert_eq!(times(&app, "PR #2 \u{b7} Merged"), 1, "a merged one leaves the Line");
+        assert_eq!(times(&app, "PR #2 \u{b7} Merged"), 2, "a merged one stays under the Line");
 
-        app.press("id:more").unwrap();
+        app.press("id:open").unwrap();
         app.wait_for("text:4 team PRs").unwrap();
-        assert_eq!(times(&app, "PR #10"), 1);
+        assert_eq!(times(&app, "PR #10"), 1, "too many for a chip each under the Line");
+
+        app.press("id:landed").unwrap();
+        app.wait_for("text:4 team PRs \u{b7} Merged").unwrap();
+        assert_eq!(times(&app, "site #14"), 2, "the open one keeps its chip, named among all of the team's");
+        assert_eq!(times(&app, "r #10 \u{b7} Merged"), 1);
+
+        app.press("id:one").unwrap();
+        app.wait_for_gone("id:team-pull-requests", Duration::from_secs(5)).unwrap();
+        assert_eq!(times(&app, "PR #13 \u{b7} Merged"), 2, "one alone is not counted");
+
+        app.press("id:merged").unwrap();
+        app.wait_for("text:4 team PRs \u{b7} Merged").unwrap();
+        assert_eq!(times(&app, "PR #10 \u{b7} Merged"), 1);
+
+        app.press("id:closed").unwrap();
+        app.wait_for("text:4 team PRs \u{b7} Finished").unwrap();
+
+        app.press("id:no-team").unwrap();
+        app.wait_for_gone("id:team-pull-requests", Duration::from_secs(5)).unwrap();
+        assert_eq!(times(&app, "PR #10 \u{b7} Merged"), 2, "one started session is no team to open");
     }
 }
