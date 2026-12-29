@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use icebow_proto::AgentQuota;
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, input, popover, theme};
-use nsh_core::prelude::*;
+use nsh_core::{element::linked_signal, prelude::*};
 
 mod providers;
 
@@ -37,6 +37,9 @@ const INLINE_MAX_CHOICES: usize = 4;
 const INLINE_MAX_CHARS: usize = 36;
 /// How wide a setting's name grows, beside its choices in the footer, before it truncates.
 const CAPTION_MAX_W: f32 = 132.0;
+/// How many models show as soon as a list does, more than fit without scrolling. Each frame after
+/// makes as many again, so an agent with hundreds of them opens as fast as one with a few.
+const ROWS_A_FRAME: usize = 24;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Taker {
@@ -401,7 +404,8 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
     let takers = move || takers.get()();
     let on_take = move |key: &SharedString| on_take.get()(key);
     let title = move || title.get()();
-    let all = move || all.get()();
+    // The chip and every row, pill and label of the menu read these, so they are worked out once a change.
+    let all = computed(move || all.get()());
     let on_open = move || on_open.get()();
     let on_choose = move |option: &SharedString, value: &SharedString| on_choose.get()(option, value);
     let on_pick_model = move |agent_key: &SharedString, option: &SharedString, model: &SharedString| {
@@ -409,16 +413,16 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
     };
     let pinned = move || pinned.get()();
     let on_pin = move |agent_key: &SharedString, model: &SharedString| on_pin.get()(agent_key, model);
-    let model = move || model_of(&all()).map(|option| option.says.clone()).unwrap_or_default();
-    let effort = move || reasoning_of(&all()).map(|option| option.says.clone()).unwrap_or_default();
+    let model = move || all.with(|all| model_of(all).map(|option| option.says.clone())).unwrap_or_default();
+    let effort = move || all.with(|all| reasoning_of(all).map(|option| option.says.clone())).unwrap_or_default();
     let listed = signal(false);
     let expanded_footer = signal(None::<SharedString>);
-    let rank = move || reasoning_of(&all()).and_then(|option| effort_of(option).rank());
+    let rank = move || all.with(|all| reasoning_of(all).and_then(|option| effort_of(option).rank()));
     let chip = agent_chip(agent, model, effort, rank, move || listed.get());
     if !is_desktop() {
         let items = move || {
             untracked(on_open);
-            agent_items(&takers(), &title(), &all())
+            all.with(|all| agent_items(&takers(), &title(), all))
         };
         let select = move |id: &str| match picked(id) {
             Some(Picked::Agent(key)) => on_take(&key),
@@ -434,17 +438,21 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
 
     let content = move || {
         let query = signal(String::new());
-        let initial_takers = takers();
-        let has_saves = initial_takers.len() > 1
-            && !visible_models(&initial_takers, &all(), &pinned(), "", &Shelf::Pinned, &agent()).is_empty();
+        // Here and not beside `all`: these follow every session of every computer, and only an open menu shows them.
+        let takers = computed(takers);
+        let several = computed(move || takers.with(|takers| takers.len() > 1));
+        let models_on = move |query: &str, shelf: &Shelf| {
+            takers.with(|takers| all.with(|all| visible_models(takers, all, &pinned(), query, shelf, &agent())))
+        };
+        let pin_count = computed(move || models_on("", &Shelf::Pinned).len());
+        let has_saves = several.get() && pin_count.get() > 0;
         let shelf = signal(if has_saves { Shelf::Pinned } else { Shelf::Chosen });
         let highlighted = signal(0_usize);
         expanded_footer.set(None);
         let search_ref = element_ref();
 
         let compact = move || room::compact();
-        let several = move || takers().len() > 1;
-        let has_reasoning = computed(move || reasoning_of(&all()).is_some());
+        let has_reasoning = computed(move || all.with(|all| reasoning_of(all).is_some()));
         // An agent that never has effort leaves no gap.
         let had_reasoning = signal(false);
         effect(move || {
@@ -453,23 +461,34 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
             }
         });
         let effort_gap = computed(move || {
-            let keeps = several() || had_reasoning.get();
+            let keeps = several.get() || had_reasoning.get();
             if keeps && !has_reasoning.get() { EFFORT_H } else { 0.0 }
         });
 
-        let can_search = move || total_searchable_models(&takers(), &all()) >= 3 || several();
-
-        let pin_count =
-            computed(move || visible_models(&takers(), &all(), &pinned(), "", &Shelf::Pinned, &agent()).len());
+        let can_search = computed(move || {
+            several.get() || takers.with(|takers| all.with(|all| total_searchable_models(takers, all) >= 3))
+        });
 
         effect(move || {
-            if shelf.get() == Shelf::Pinned && (!several() || pin_count.get() == 0) {
+            if shelf.get() == Shelf::Pinned && (!several.get() || pin_count.get() == 0) {
                 shelf.set(Shelf::Chosen);
             }
         });
 
-        let entries =
-            computed(move || visible_models(&takers(), &all(), &pinned(), &query.get(), &shelf.get(), &agent()));
+        let entries = computed(move || query.with(|query| shelf.with(|shelf| models_on(query, shelf))));
+
+        // Another list starts over from its first rows; a pick in the same one keeps those it has.
+        let made = linked_signal(move || {
+            query.with(|_| ());
+            shelf.with(|_| ());
+            ROWS_A_FRAME
+        });
+        effect(move || {
+            if made.get() < entries.with(Vec::len) {
+                request_animation_frame(move |_| made.update(|made| *made += ROWS_A_FRAME));
+            }
+        });
+        let rows = move || entries.with(|entries| entries.iter().take(made.get()).cloned().collect::<Vec<_>>());
 
         effect(move || {
             let len = entries.with(Vec::len);
@@ -481,7 +500,7 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
         });
 
         let activate_entry = move |entry: &ModelEntry| {
-            let active_agent = takers().into_iter().find(|t| t.chosen).map(|t| t.key);
+            let active_agent = takers.with_untracked(|takers| takers.iter().find(|t| t.chosen).map(|t| t.key.clone()));
             if !entry.agent_key.is_empty() && active_agent.as_ref() != Some(&entry.agent_key) {
                 on_pick_model(&entry.agent_key, &entry.option_key, &entry.model_key);
             } else {
@@ -492,7 +511,7 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
         // Header band: always HEADER_H (38pt) so the horizontal hairline runs straight
         // across to the Reasoning column when present.
         let top_bar = dynamic(move || {
-            let searchable = can_search();
+            let searchable = can_search.get();
             untracked(move || {
                 if searchable {
                     let clear = when(
@@ -593,7 +612,7 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
                         .into_element()
                 } else {
                     let named = when(
-                        move || takers().is_empty(),
+                        move || takers.with(Vec::is_empty),
                         move || {
                             label(agent, Type::Meta)
                                 .font_weight(STRONG)
@@ -818,18 +837,19 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
                 .pt_1p5()
                 .pb(move || px(6.0 + effort_gap.get()))
                 .gap_0p5()
-                .child(each(move || entries.get(), |e: &ModelEntry| e.id.clone(), model_row))
+                .child(each(rows, |e: &ModelEntry| e.id.clone(), model_row))
                 .child(empty_models),
         );
 
-        let rail = when(several, move || provider_rail(takers, shelf, query, move || pin_count.get(), on_take));
+        let rail =
+            when(move || several.get(), move || provider_rail(takers, shelf, query, move || pin_count.get(), on_take));
 
         let body = view()
             .flex_row()
             .style_with(move |s| {
                 let gap = effort_gap.get();
                 let s = s.max_h(px(MODELS_MAX_H + gap));
-                if several() { s.min_h(px(MODELS_MIN_H + gap)) } else { s }
+                if several.get() { s.min_h(px(MODELS_MIN_H + gap)) } else { s }
             })
             .child(rail)
             .child(model_list);
@@ -838,7 +858,7 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
         let effort_section = when(
             move || has_reasoning.get(),
             move || {
-                let opt = move || reasoning_of(&all()).cloned();
+                let opt = move || all.with(|all| reasoning_of(all).cloned());
                 let header = move || opt().map(|o| said(&o.name)).unwrap_or_else(|| tr("app.line_agent.effort"));
                 let value = move || opt().map(|o| effort_of(&o)).unwrap_or_default();
                 let choose = move |key: &SharedString| {
@@ -867,17 +887,12 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
             choices: Vec<Pick>,
         }
         let footer_options = computed(move || {
-            let options = all();
+            let (mode, extras) = all.with(|all| (mode_of(all).cloned(), extras_of(all)));
             let mut out = Vec::new();
-            if let Some(m) = mode_of(&options) {
-                out.push(FooterOption {
-                    is_mode: true,
-                    key: m.key.clone(),
-                    name: said(&m.name),
-                    choices: m.choices.clone(),
-                });
+            if let Some(m) = mode {
+                out.push(FooterOption { is_mode: true, key: m.key, name: said(&m.name), choices: m.choices });
             }
-            for extra in extras_of(&options) {
+            for extra in extras {
                 out.push(FooterOption {
                     is_mode: false,
                     key: extra.key,
@@ -910,8 +925,10 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
                             let opt_k = stored(opt_key.clone());
                             let val = stored(choice.key.clone());
                             let label_name = choice.name.clone();
-                            let chosen_now =
-                                move || all().into_iter().any(|o| o.key == opt_k.get() && o.chosen == val.get());
+                            let chosen_now = move || {
+                                let (key, value) = (opt_k.get(), val.get());
+                                all.with(|all| all.iter().any(|o| o.key == key && o.chosen == value))
+                            };
                             let spoken = {
                                 let label_name = label_name.clone();
                                 let opt_name = opt_name.clone();
@@ -953,28 +970,13 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
                 // Compact select dropdown when an option has >4 choices or very long labels
                 let select_key = stored(opt_key);
                 let opt_label = opt_name.clone();
-                let items_for_pick = {
-                    move || {
-                        let key = select_key.get();
-                        all()
-                            .into_iter()
-                            .find(|o| o.key == key)
-                            .map(|o| {
-                                o.choices
-                                    .into_iter()
-                                    .map(|c| crate::ui::settings::choices::Pick {
-                                        key: c.key,
-                                        name: c.name,
-                                        about: c.about,
-                                    })
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default()
-                    }
+                let items_for_pick = move || {
+                    let key = select_key.get();
+                    all.with(|all| all.iter().find(|o| o.key == key).map(|o| o.choices.clone())).unwrap_or_default()
                 };
                 let chosen_for_pick = move || {
                     let key = select_key.get();
-                    all().into_iter().find(|o| o.key == key).map(|o| o.chosen).unwrap_or_default()
+                    all.with(|all| all.iter().find(|o| o.key == key).map(|o| o.chosen.clone())).unwrap_or_default()
                 };
                 let opt_label_stored = stored(opt_label);
                 let select_el = crate::ui::settings::choices::pick(
@@ -1019,7 +1021,7 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
         });
 
         let notice = when(
-            move || entries.with(|entries| may_interrupt(&takers(), entries)),
+            move || takers.with(|takers| entries.with(|entries| may_interrupt(takers, entries))),
             || {
                 view()
                     .px_3()
@@ -1031,7 +1033,7 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
         );
 
         view()
-            .style_with(move |s| s.w(px(card_width(compact(), several()))))
+            .style_with(move |s| s.w(px(card_width(compact(), several.get()))))
             .overflow_hidden()
             .rounded(crate::ui::paint::CORNER_LG)
             .border_1()

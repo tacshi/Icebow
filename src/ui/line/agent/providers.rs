@@ -39,7 +39,7 @@ impl Shelf {
 }
 
 pub(super) fn provider_rail(
-    takers: impl Fn() -> Vec<Taker> + Copy + 'static,
+    takers: Memo<Vec<Taker>>,
     shelf: Signal<Shelf>,
     query: Signal<String>,
     pin_count: impl Fn() -> usize + Copy + 'static,
@@ -127,7 +127,8 @@ pub(super) fn provider_rail(
             Some(SharedString::from(parts.join(", ")))
         };
         let press = move || {
-            let Some(taker) = untracked(takers).into_iter().find(|t| t.key == key.get()) else { return };
+            let key = key.get();
+            let Some(taker) = takers.with_untracked(|all| all.iter().find(|t| t.key == key).cloned()) else { return };
             query.set(String::new());
             if taker.chosen {
                 shelf.set(Shelf::Chosen);
@@ -213,11 +214,13 @@ pub(super) fn provider_rail(
         .border_r(px(1.0))
         .border_color(crate::ui::paint::BORDER)
         .bg(|| theme().muted.opacity(0.30))
-        .child(
-            scroll().flex_1().min_h(px(0.0)).label(Tr("app.line_agent.which_agent")).child(
-                view().p_1p5().gap_0p5().child(pinned_row).child(each(takers, |t: &Taker| t.key.clone(), provider)),
-            ),
-        )
+        .child(scroll().flex_1().min_h(px(0.0)).label(Tr("app.line_agent.which_agent")).child(
+            view().p_1p5().gap_0p5().child(pinned_row).child(each(
+                move || takers.get(),
+                |t: &Taker| t.key.clone(),
+                provider,
+            )),
+        ))
 }
 
 fn rail_item(selected: impl Fn() -> bool + Copy + 'static) -> nsh_base::ButtonElement {
