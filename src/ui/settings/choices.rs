@@ -4,7 +4,9 @@
 use crate::ui::room;
 use std::rc::Rc;
 
-use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, SliderValue, popover, tab, tabs, theme};
+use nsh_base::{
+    ButtonElement, MenuButtonItem, PopoverEvent, SliderValue, TabElement, TabsElement, popover, tab, tabs, theme,
+};
 use nsh_core::{geometry::Axis, platform::Os, prelude::*};
 use nsh_system_controls::{SegmentedControlItem, segmented_control};
 
@@ -20,6 +22,61 @@ use crate::{
         tokens::{self, Ink, grouped},
     },
 };
+
+/// Touch hit slop that expands a compact visual control of `height` to at least
+/// [`room::touch_target`] vertically (and gives 4pt horizontal breathing room) on touch devices,
+/// staying zero on pointer-driven desktops.
+pub fn touch_hit_slop(height: f32) -> EdgeInsets {
+    if is_desktop() {
+        return EdgeInsets::all(px(0.0));
+    }
+    let reach_y = ((room::touch_target() - height) / 2.0).max(0.0);
+    EdgeInsets { top: px(reach_y), right: px(4.0), bottom: px(reach_y), left: px(4.0) }
+}
+
+/// Shared horizontal segmented track built on `nsh_base::tabs()`, using Icebow's `Segment` token,
+/// hairline border, and `2pt` inner padding so nested `segment_tab` items read concentrically.
+pub fn segment_track(name: &'static str) -> TabsElement {
+    tabs()
+        .orientation(Some(Axis::Horizontal))
+        .accessibility_label(move || Some(crate::i18n::tr_or_literal(name)))
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .rounded(px(8.0))
+        .bg(crate::ui::paint::SEGMENT)
+        .border(px(0.5))
+        .border_color(|| theme().border.opacity(0.65))
+}
+
+/// One styled segment inside [`segment_track`], built on `nsh_base::tab()` with keyboard focus
+/// ring, `SegmentActive` selected elevation, and full `44pt` mobile touch targets via `hit_slop`.
+pub fn segment_tab(selected: impl Fn() -> bool + Copy + 'static, height: f32) -> TabElement {
+    let min_w = if is_desktop() { 0.0 } else { room::touch_target() };
+    let slop = touch_hit_slop(height);
+    tab()
+        .selected(selected)
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .h(px(height))
+        .min_w(px(min_w))
+        .px_2()
+        .rounded(px(6.0))
+        .when(!is_desktop(), |t| t.hit_slop(slop))
+        .text_color(crate::ui::paint::MUTED_FG)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
+        .focus_visible(focus_ring)
+        .style_when(selected, |s| {
+            s.bg(crate::ui::paint::SEGMENT_ACTIVE).text_color(crate::ui::paint::FOREGROUND).shadow_sm()
+        })
+}
 
 /// Visual layout of a [`segmented`] control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

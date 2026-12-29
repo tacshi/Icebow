@@ -267,10 +267,14 @@ pub mod paint {
     pub const RING: ColorFn = || theme().ring;
     pub const DESTRUCTIVE: ColorFn = || theme().destructive;
     pub const LIVE: ColorFn = || ink(Ink::Live);
+    pub const LIVE_WASH: ColorFn = || ink(Ink::LiveWash);
     pub const SELECTION: ColorFn = || ink(Ink::Selection);
+    pub const SEGMENT: ColorFn = || ink(Ink::Segment);
+    pub const SEGMENT_ACTIVE: ColorFn = || ink(Ink::SegmentActive);
     pub const ATTENTION: ColorFn = || ink(Ink::Attention);
     pub const ATTENTION_TEXT: ColorFn = || ink(Ink::AttentionText);
     pub const ATTENTION_WASH: ColorFn = || ink(Ink::AttentionWash);
+    pub const DANGER_WASH: ColorFn = || ink(Ink::DangerWash);
     pub const SUCCESS: ColorFn = || ink(Ink::Success);
     pub const CORNER_SM: RadiusFn = || corner(Corner::Small);
     pub const CORNER_MD: RadiusFn = || corner(Corner::Medium);

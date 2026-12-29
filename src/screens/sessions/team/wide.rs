@@ -229,12 +229,13 @@ impl Wide {
             .relative()
             .flex_shrink_0()
             .style_with(move |s| s.w(px(side_w())))
-            .style_when(move || !is_book(), |s| s.border_r(px(1.0)).border_color(crate::ui::paint::BORDER))
+            .style_when(move || !is_book(), |s| s.border_r(px(0.5)).border_color(crate::ui::paint::BORDER))
             .test_id("team-side")
             .child(
                 scroll()
                     .flex_1()
                     .min_h(px(0.0))
+                    .fading_edge_length(|| nsh_core::FadingEdge::both(px(12.0)))
                     .label(Tr("app.sessions_team.team"))
                     .child(view().p_2().gap_0p5().child(self.board_row()).child(tasks).child(list)),
             )
@@ -252,16 +253,32 @@ impl Wide {
             })
         };
         let unread = computed(move || self.unread());
-        let count = when(
-            move || unread.get() > 0,
-            move || {
-                view().flex_shrink_0().px_1p5().rounded_full().bg(|| ink(Ink::LiveWash)).child(
-                    label(move || SharedString::from(format!("{} new", unread.get())), Type::Micro)
-                        .font_weight(STRONG)
-                        .text_color(crate::ui::paint::LIVE),
-                )
-            },
-        );
+        let total = computed(move || self.team.with(|team| team.as_ref().map_or(0, |(_, s)| s.posts.len())));
+        let count = dynamic(move || {
+            let n_unread = unread.get();
+            if n_unread > 0 {
+                return view()
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .rounded_full()
+                    .bg(crate::ui::paint::LIVE_WASH)
+                    .child(
+                        label(SharedString::from(format!("{n_unread} new")), Type::Micro)
+                            .font_weight(STRONG)
+                            .text_color(crate::ui::paint::LIVE),
+                    )
+                    .into_element();
+            }
+            let n_total = total.get();
+            if n_total > 0 {
+                return label(SharedString::from(n_total.to_string()), Type::Micro)
+                    .tabular_nums()
+                    .flex_shrink_0()
+                    .text_color(crate::ui::paint::MUTED_FG)
+                    .into_element();
+            }
+            view().into_element()
+        });
         self.tab_row(TeamTab::Board, "app.sessions_team.board", Icon::Comment, newest, count)
     }
 
@@ -272,6 +289,16 @@ impl Wide {
                 _ => tr("app.sessions_team.no_tasks_yet"),
             })
         };
+        let ratio = computed(move || {
+            self.team.with(|team| {
+                let (_, snap) = team.as_ref()?;
+                if snap.tasks.is_empty() {
+                    return None;
+                }
+                let done = snap.tasks.iter().filter(|t| t.status == icebow_proto::TeamTaskStatus::Done).count();
+                Some(SharedString::from(format!("{done}/{}", snap.tasks.len())))
+            })
+        });
         let activity = computed(move || {
             self.team.with(|team| {
                 let Some((host, snap)) = team.as_ref() else { return status::TasksTabActivity::Quiet };
@@ -282,7 +309,7 @@ impl Wide {
         let dot = when(
             move || activity.get() != status::TasksTabActivity::Quiet,
             move || {
-                view().size(px(7.0)).rounded_full().flex_shrink_0().bg(move || {
+                view().size(px(7.0)).rounded_full().flex_shrink_0().accessibility_elements_hidden(true).bg(move || {
                     if activity.get() == status::TasksTabActivity::NeedsYou {
                         ink(Ink::Attention)
                     } else {
@@ -291,7 +318,17 @@ impl Wide {
                 })
             },
         );
-        self.tab_row(TeamTab::Tasks, "app.sessions_team.tasks", Icon::Plan, line, dot)
+        let count = when(
+            move || ratio.with(Option::is_some),
+            move || {
+                label(move || ratio.get().unwrap_or_default(), Type::Micro)
+                    .tabular_nums()
+                    .flex_shrink_0()
+                    .text_color(crate::ui::paint::MUTED_FG)
+            },
+        );
+        let trailing = view().flex_row().flex_shrink_0().items_center().gap_1p5().child(dot).child(count);
+        self.tab_row(TeamTab::Tasks, "app.sessions_team.tasks", Icon::Plan, line, trailing)
     }
 
     /// A row for what the whole team shares, over the rows of its members.

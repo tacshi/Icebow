@@ -5,12 +5,12 @@
 //! status, approval requests, and to-do list), the shared `@mention` board, and one-tap live
 //! drill-down into any member session.
 
-use std::rc::Rc;
+use std::{collections::BTreeSet, rc::Rc};
 
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use icebow_proto::{HostId, SessionId, TaskState, TeamMember, TeamMemberState, TeamSnapshot};
-use nsh_base::{input, theme};
-use nsh_core::prelude::*;
+use nsh_base::{input, tab, tabs, theme};
+use nsh_core::{geometry::Axis, prelude::*};
 
 use super::super::github;
 use super::{composer::reply_bar, feed::opened_feed};
@@ -20,9 +20,10 @@ use crate::{
     keybindings::NavZone,
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        BarAction, BarButton, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, TreeStep, TreeStepStatus, TreeTone, Type,
-        Variant, button, crisp_ring, fingers, icon, ink, is_own_worktree_branch, label, panes, pressable,
-        small_icon_button, step_rail_list, tool_button, tree_meta_text,
+        BarAction, BarButton, INSTANT, Icon, Ink, NavFocusable, SINK, STRONG, Size, TreeStep, TreeStepStatus, TreeTone,
+        Type, Variant, blur_tint, button, crisp_ring, fingers, focus_ring, icon, icon_text_button, ink,
+        is_own_worktree_branch, label, panes, small_icon_button, step_rail_list, tool_button, touch_hit_slop,
+        touch_target, tree_meta_text,
     },
 };
 
@@ -33,6 +34,7 @@ mod status;
 mod tasks;
 mod wide;
 
+use board::{Board, BoardFilter};
 use roster::render_team_roster;
 use status::TasksTabActivity;
 use tasks::Tasks;
@@ -168,6 +170,9 @@ pub(crate) struct TeamSurface {
     auto_opened_tasks: Stored<Option<SessionId>>,
     /// The post being written, kept while the panel shows something else.
     draft: Signal<String>,
+    board_filter: Signal<BoardFilter>,
+    expanded_posts: Signal<BTreeSet<u64>>,
+    long_posts: Signal<BTreeSet<u64>>,
     task_draft: Signal<String>,
     /// The task whose details show.
     opened_task: Signal<Option<u32>>,
@@ -186,6 +191,9 @@ impl TeamSurface {
             focused_member: signal(None),
             auto_opened_tasks: stored(None),
             draft: signal(String::new()),
+            board_filter: signal(BoardFilter::All),
+            expanded_posts: signal(BTreeSet::new()),
+            long_posts: signal(BTreeSet::new()),
             task_draft: signal(String::new()),
             opened_task: signal(None),
             promote_members: signal(Vec::new()),
@@ -247,43 +255,166 @@ fn team_line(root_host: Host, team: &TeamSnapshot) -> SharedString {
 
 fn switcher_tab_bar(
     desk: Desk,
-    tab: Signal<TeamTab>,
+    tab_sig: Signal<TeamTab>,
     focused: Signal<Option<FocusedMember>>,
+    in_switcher: bool,
     auto_opened_tasks: Stored<Option<SessionId>>,
 ) -> AnyElement {
     let tab_state = computed(move || {
-        TeamSurface::active_team(desk).map_or((0, 0, TasksTabActivity::Quiet), |(host, team)| {
+        TeamSurface::active_team(desk).map_or((0, 0, 0, TasksTabActivity::Quiet), |(host, team)| {
             let lead = status::lead_member(host, &team);
-            (team.posts.len(), status::left_to_do(&team), status::tasks_tab_activity(&team, lead.as_ref()))
+            let needs_you = team.members.iter().filter(|m| m.state == TeamMemberState::NeedsYou).count()
+                + usize::from(lead.as_ref().is_some_and(|l| l.state == TeamMemberState::NeedsYou));
+            (team.posts.len(), status::left_to_do(&team), needs_you, status::tasks_tab_activity(&team, lead.as_ref()))
         })
     });
     let has_tasks =
         computed(move || TeamSurface::active_team(desk).is_some_and(|(host, _)| host.supports_team_tasks()));
     let compact = !fingers();
+    let seg_h = match (compact, in_switcher) {
+        (true, true) => 22.0,
+        (true, false) => 24.0,
+        (false, true) => 28.0,
+        (false, false) => 30.0,
+    };
+    let seg_px = match (compact, in_switcher) {
+        (true, true) => 7.0,
+        (true, false) => 9.0,
+        (false, _) => 10.0,
+    };
+    let seg_radius = if in_switcher { 5.0 } else { 6.0 };
+    let icon_size = if compact { if in_switcher { 12.0 } else { 13.0 } } else { 14.0 };
+    let text_step = if compact && in_switcher { Type::Micro } else { Type::Meta };
+    let slop = touch_hit_slop(seg_h);
+
+    // One sliding `SegmentActive` pill underneath the tabs, measured from each tab's laid-out bounds.
+    let track_left = signal(0.0_f32);
+    let frames = signal([(0.0_f32, 0.0_f32); 3]);
+    let slide_x = animated_value(0.0_f32);
+    let last_tab = std::cell::Cell::new(None::<TeamTab>);
+    let tab_index = |which: TeamTab| match which {
+        TeamTab::Members => 0usize,
+        TeamTab::Board => 1usize,
+        TeamTab::Tasks => 2usize,
+    };
+
+    effect(move || {
+        let current = tab_sig.get();
+        let idx = tab_index(current);
+        let (x, w) = frames.get()[idx];
+        let origin = track_left.get();
+        if w <= 0.0 {
+            return;
+        }
+        let target = (x - origin - 2.0).max(0.0);
+        let switched = last_tab.replace(Some(current)).is_some_and(|prev| prev != current);
+        if !switched || reduce_motion() {
+            slide_x.set(target);
+        } else {
+            drop(spawn(async move {
+                let _ = slide_x.timing(target, SINK, Easing::EaseInOut).await;
+            }));
+        }
+    });
+
+    let active_pill_w = computed(move || frames.get()[tab_index(tab_sig.get())].1);
+    let indicator = view()
+        .absolute()
+        .top(px(2.0))
+        .bottom(px(2.0))
+        .left(px(2.0))
+        .pointer_events(PointerEvents::None)
+        .rounded(px(seg_radius))
+        .bg(crate::ui::paint::SEGMENT_ACTIVE)
+        .shadow_sm()
+        .style_with(move |s| {
+            let w = active_pill_w.get();
+            if w > 0.0 { s.w(px(w)).opacity(1.0) } else { s.w(px(0.0)).opacity(0.0) }
+        })
+        .bind_translate_x(&slide_x);
+
     let seg = move |which: TeamTab, title: Tr, glyph: Icon, idx: u16| {
-        let active = move || tab.get() == which;
+        let active = move || tab_sig.get() == which;
+        let slot = tab_index(which);
         let count = move || match which {
             TeamTab::Members => 0,
             TeamTab::Board => tab_state.get().0,
             TeamTab::Tasks => tab_state.get().1,
         };
-        let task_activity = move || if which == TeamTab::Tasks { tab_state.get().2 } else { TasksTabActivity::Quiet };
-        pressable()
+        let task_activity = move || if which == TeamTab::Tasks { tab_state.get().3 } else { TasksTabActivity::Quiet };
+        let attention_dot = (which == TeamTab::Members).then(|| {
+            when(
+                move || tab_state.get().2 > 0,
+                || {
+                    view()
+                        .size(px(6.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .accessibility_elements_hidden(true)
+                        .bg(crate::ui::paint::ATTENTION)
+                },
+            )
+        });
+        let spoken = move || {
+            let base = tr(title.0);
+            match which {
+                TeamTab::Members => {
+                    let n = tab_state.get().2;
+                    if n > 0 {
+                        let attn = tr_args_string("app.sessions_team.n_needs_you", &[("n", &n)]);
+                        Some(SharedString::from(format!("{base}, {attn}")))
+                    } else {
+                        Some(base)
+                    }
+                }
+                TeamTab::Board => {
+                    let n = count();
+                    if n > 0 { Some(SharedString::from(format!("{base}, {n}"))) } else { Some(base) }
+                }
+                TeamTab::Tasks => {
+                    let n = count();
+                    let state = match task_activity() {
+                        TasksTabActivity::NeedsYou => Some(tr("app.sessions_team.needs_you")),
+                        TasksTabActivity::Running => Some(tr("app.sessions_team.working")),
+                        TasksTabActivity::Quiet => None,
+                    };
+                    match (n > 0, state) {
+                        (true, Some(s)) => Some(SharedString::from(format!("{base}, {n}, {s}"))),
+                        (true, None) => Some(SharedString::from(format!("{base}, {n}"))),
+                        (false, Some(s)) => Some(SharedString::from(format!("{base}, {s}"))),
+                        (false, None) => Some(base),
+                    }
+                }
+            }
+        };
+        tab()
+            .z_index(1)
             .flex_row()
             .items_center()
-            .gap_1()
-            .h(px(if compact { 20.0 } else { 28.0 }))
-            .px(px(if compact { 6.0 } else { 9.0 }))
-            .rounded(px(5.0))
+            .gap(px(5.0))
+            .h(px(seg_h))
+            .px(px(seg_px))
+            .rounded(px(seg_radius))
+            .when(!is_desktop(), |t| t.min_w(px(touch_target())).hit_slop(slop))
             .transition_colors()
             .duration(INSTANT)
             .ease_out()
+            .focus_visible(focus_ring)
             .hover(|h| h.text_color(crate::ui::paint::FOREGROUND))
             .style_with(move |s| {
                 if active() {
-                    s.bg(|| ink(Ink::SegmentActive)).text_color(crate::ui::paint::FOREGROUND)
+                    let fallback_bg = active_pill_w.get() <= 0.0;
+                    let s = s.text_color(crate::ui::paint::FOREGROUND);
+                    if fallback_bg { s.bg(crate::ui::paint::SEGMENT_ACTIVE).shadow_sm() } else { s }
                 } else {
                     s.text_color(crate::ui::paint::MUTED_FG)
+                }
+            })
+            .on_layout(move |bounds: &Bounds<Points>| {
+                let next = (bounds.origin.x.0, bounds.size.width.0);
+                let prev = frames.get_untracked()[slot];
+                if (prev.0 - next.0).abs() > 0.5 || (prev.1 - next.1).abs() > 0.5 {
+                    frames.update(|all| all[slot] = next);
                 }
             })
             .test_id(match which {
@@ -291,25 +422,27 @@ fn switcher_tab_bar(
                 TeamTab::Board => "team-tab-board",
                 TeamTab::Tasks => "team-tab-tasks",
             })
-            .role(AccessibilityRole::Tab)
             .selected(active)
+            .accessibility_label(spoken)
             .on_press(move || {
                 auto_opened_tasks.replace(None);
                 focused.set(None);
-                tab.set(which);
+                tab_sig.set(which);
             })
             .nav_focus_scoped(NavZone::Stage, 0, 160 + idx, false, move || {
                 auto_opened_tasks.replace(None);
                 focused.set(None);
-                tab.set(which);
+                tab_sig.set(which);
                 true
             })
-            .child(icon(glyph, if compact { 11.5 } else { 13.0 }))
+            .child(icon(glyph, icon_size))
             .child(
-                label(title, if compact { Type::Micro } else { Type::Meta })
+                label(title, text_step)
                     .number_of_lines(1)
+                    .font_weight(FontWeight::MEDIUM)
                     .style_when(active, |s| s.font_weight(STRONG)),
             )
+            .child(attention_dot)
             .child(when(
                 move || task_activity() != TasksTabActivity::Quiet,
                 move || {
@@ -317,6 +450,7 @@ fn switcher_tab_bar(
                         .size(px(6.0))
                         .rounded_full()
                         .flex_shrink_0()
+                        .accessibility_elements_hidden(true)
                         .bg(move || match task_activity() {
                             TasksTabActivity::NeedsYou => ink(Ink::Attention),
                             TasksTabActivity::Running => ink(Ink::Live),
@@ -340,14 +474,25 @@ fn switcher_tab_bar(
             ))
     };
 
-    view()
+    tabs()
+        .orientation(Some(Axis::Horizontal))
+        .accessibility_label(|| Some(tr("app.sessions_team.team")))
+        .relative()
         .flex_row()
         .items_center()
         .gap(px(2.0))
         .p(px(2.0))
-        .rounded(crate::ui::paint::CORNER_SM)
-        .bg(crate::ui::paint::SELECTION)
-        .role(AccessibilityRole::Tablist)
+        .rounded(px(if in_switcher { 7.0 } else { 8.0 }))
+        .when(!in_switcher, |track| {
+            track.bg(crate::ui::paint::SEGMENT).border(px(0.5)).border_color(|| theme().border.opacity(0.65))
+        })
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let x = bounds.origin.x.0;
+            if (track_left.get_untracked() - x).abs() > 0.5 {
+                track_left.set(x);
+            }
+        })
+        .child(indicator)
         .child(seg(TeamTab::Members, Tr("app.sessions_team.team"), Icon::People, 0))
         .child(seg(TeamTab::Board, Tr("app.sessions_team.board"), Icon::Comment, 1))
         .child(when(move || has_tasks.get(), move || seg(TeamTab::Tasks, Tr("app.sessions_team.tasks"), Icon::Plan, 2)))
@@ -465,16 +610,33 @@ fn member_meta_items(member: &TeamMember) -> Vec<AnyElement> {
 /// How wide the board's posts and its field get.
 const BOARD_COLUMN: f32 = 660.0;
 
-/// The words of a line the person writes to the whole team, and the names tests find it by.
-struct Entry {
-    asks: &'static str,
-    spoken: &'static str,
-    send: &'static str,
-    test_ids: [&'static str; 2],
+/// Shared frosted translucent footer dock hosting the Board and Tasks composers so both blend
+/// smoothly over plain or photo-backed Stage surfaces.
+pub(super) fn frosted_composer_dock(content: impl IntoElement) -> View {
+    view()
+        .flex_shrink_0()
+        .border_t(px(0.5))
+        .border_color(crate::ui::paint::BORDER)
+        .bg(|| blur_tint(0.84))
+        .backdrop_blur(px(20.0))
+        .items_center()
+        .child(view().w_full().max_w(px(BOARD_COLUMN)).px_3p5().pt_2().pb_3().child(content))
+}
+
+/// The words and icons of a line the person writes to the whole team, and the names tests find it
+/// by.
+pub(super) struct Entry {
+    pub asks: &'static str,
+    pub spoken: &'static str,
+    pub send: &'static str,
+    pub lead_icon: Option<Icon>,
+    pub send_icon: Option<Icon>,
+    pub multiline: bool,
+    pub test_ids: [&'static str; 2],
 }
 
 impl Entry {
-    fn field(self, draft: Signal<String>, send: impl Fn() + Copy + 'static) -> View {
+    pub(super) fn field(self, draft: Signal<String>, send: impl Fn() + Copy + 'static) -> View {
         self.field_with(draft, send, None::<AnyElement>, |el| {
             el.on_change(move |v: &str| draft.set(v.to_owned())).on_submit(move |_: &str| send())
         })
@@ -491,48 +653,77 @@ impl Entry {
         let spoken = self.spoken;
         let [input_id, send_id] = self.test_ids;
         let written = move || draft.with(|draft| !draft.trim().is_empty());
-        let has_leading = leading.is_some();
-        let text_input = configure(
-            input()
-                .flex_1()
-                .min_w(px(0.0))
-                .h_full()
-                .text_color(crate::ui::paint::FOREGROUND)
-                .placeholder(Tr(self.asks))
-                .placeholder_color(|| color(theme().muted_foreground))
-                .caret_color(|| color(theme().ring))
-                .label(Tr(spoken))
-                .return_key_type(ReturnKeyType::Send)
-                .value(move || draft.get())
-                .test_id(input_id),
-        );
-        let field_box = view()
+        let has_custom_lead = leading.is_some();
+        let lead = match leading {
+            Some(custom) => Some(view().flex_shrink_0().when(self.multiline, |v| v.mb(px(2.0))).child(custom)),
+            None => self.lead_icon.map(|glyph| {
+                view()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .text_color(crate::ui::paint::MUTED_FG)
+                    .accessibility_elements_hidden(true)
+                    .child(icon(glyph, 14.0))
+            }),
+        };
+        let commit_size = if touch { Size::Md } else { Size::Sm };
+        let commit = match self.send_icon {
+            Some(glyph) => icon_text_button(Variant::Primary, commit_size, glyph, Tr(self.send)),
+            None => button(Variant::Primary, commit_size, Tr(self.send)),
+        }
+        .disabled(move || !written())
+        .test_id(send_id)
+        .accessibility_label(move || Some(tr(spoken)))
+        .on_press(send)
+        .nav_focus_scoped_when(NavZone::Stage, 4, 0, false, written, move || {
+            send();
+            true
+        });
+
+        let base_h = if touch { 36.0 } else { 28.0 };
+        let mut field = input()
             .flex_1()
             .min_w(px(0.0))
-            .h(px(if touch { 42.0 } else { 34.0 }))
+            .bg(|| theme().card.opacity(0.0))
+            .border(px(0.0))
+            .text_size(px(if touch { 16.0 } else { Type::Step.size() }))
+            .text_color(crate::ui::paint::FOREGROUND)
+            .placeholder(Tr(self.asks))
+            .placeholder_color(|| color(theme().muted_foreground))
+            .caret_color(|| color(theme().ring))
+            .label(Tr(spoken))
+            .return_key_type(ReturnKeyType::Send)
+            .submit_behavior(SubmitBehavior::Submit)
+            .value(move || draft.get())
+            .test_id(input_id);
+
+        field = if self.multiline {
+            field.multiline(true).min_h(px(base_h)).max_h(px(112.0)).py(px(if touch { 6.0 } else { 4.0 }))
+        } else {
+            field.h(px(base_h))
+        };
+        let field = configure(field);
+
+        let pl = if has_custom_lead {
+            6.0
+        } else if self.lead_icon.is_some() {
+            10.0
+        } else {
+            11.0
+        };
+        let box_row = view()
             .flex_row()
-            .items_center()
-            .gap_1()
-            .pl(px(if has_leading { 6.0 } else { 10.0 }))
-            .pr_2()
-            .rounded(crate::ui::paint::CORNER_SM)
-            .bg(|| theme().muted.opacity(0.65))
+            .gap_1p5()
+            .pl(px(pl))
+            .pr(px(5.0))
+            .py(px(if touch { 5.0 } else { 4.0 }))
+            .rounded(crate::ui::paint::CORNER_MD)
+            .bg(crate::ui::paint::CARD)
             .border_1()
             .border_color(crate::ui::paint::BORDER)
-            .focus_within(|s| s.border_color(crate::ui::paint::RING))
-            .child(leading)
-            .child(text_input);
-        view().flex_row().items_center().gap_2().child(field_box).child(
-            button(Variant::Primary, if touch { Size::Md } else { Size::Sm }, Tr(self.send))
-                .disabled(move || !written())
-                .test_id(send_id)
-                .accessibility_label(move || Some(tr(spoken)))
-                .on_press(send)
-                .nav_focus_scoped_when(NavZone::Stage, 4, 0, false, written, move || {
-                    send();
-                    true
-                }),
-        )
+            .focus_within(|s| s.border_color(crate::ui::paint::RING));
+        let box_row = if self.multiline { box_row.items_end() } else { box_row.items_center() };
+        box_row.child(lead).child(field).child(commit)
     }
 }
 
@@ -677,7 +868,7 @@ impl Surface for TeamSurface {
         let tab = self.tab;
         let focused = self.focused_member;
         let auto_opened_tasks = self.auto_opened_tasks;
-        Some(untracked(move || switcher_tab_bar(desk, tab, focused, auto_opened_tasks)))
+        Some(untracked(move || switcher_tab_bar(desk, tab, focused, true, auto_opened_tasks)))
     }
 
     /// The way back from an opened member, which has no place in the switcher's tab.
@@ -742,7 +933,7 @@ impl Surface for TeamSurface {
                         )
                         .into_element();
                 }
-                untracked(move || switcher_tab_bar(desk, tab, focused, auto_opened_tasks))
+                untracked(move || switcher_tab_bar(desk, tab, focused, false, auto_opened_tasks))
             })
             .into_element(),
         )
@@ -755,6 +946,7 @@ impl Surface for TeamSurface {
         let focused = self.focused_member;
         let field = ctx.field;
         let drafts = self.draft;
+        let (board_filter, expanded_posts, long_posts) = (self.board_filter, self.expanded_posts, self.long_posts);
         let (task_draft, opened_task, promote_members, auto_opened_tasks) =
             (self.task_draft, self.opened_task, self.promote_members, self.auto_opened_tasks);
         let team = computed(move || Self::active_team(desk));
@@ -797,6 +989,9 @@ impl Surface for TeamSurface {
                 if let Some(root) = new_root {
                     opened.replace(Some(root));
                     opened_task.set(None);
+                    board_filter.set(BoardFilter::All);
+                    expanded_posts.set(BTreeSet::new());
+                    long_posts.set(BTreeSet::new());
                 }
                 if !preserve_jump {
                     if let Some(auto_state) = next_auto {
@@ -815,6 +1010,7 @@ impl Surface for TeamSurface {
                 untracked(|| {
                     batch(|| {
                         focused.set(None);
+                        board_filter.set(BoardFilter::All);
                         tab.set(TeamTab::Board);
                         reveal_post.set(Some(req));
                     });
@@ -927,8 +1123,17 @@ impl Surface for TeamSurface {
                 })
                 .into_element(),
                 Shown::Roster(host, root) => render_team_roster(panel(host), gh, latest(team, root), tab),
-                Shown::Board(host, root) => {
-                    board::render_board(host, ctx.stage, latest(team, root), drafts, reveal_post)
+                Shown::Board(root_host, root) => {
+                    let board = Board {
+                        panel: panel(root_host),
+                        stage: ctx.stage,
+                        draft: drafts,
+                        filter: board_filter,
+                        expanded: expanded_posts,
+                        long_posts,
+                        reveal_post,
+                    };
+                    board.show(latest(team, root))
                 }
                 Shown::Tasks(host, root) => {
                     let tasks = Tasks { panel: panel(host), draft: task_draft, opened: opened_task };

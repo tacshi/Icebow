@@ -138,6 +138,16 @@
       "flowchart_said": "Organigramme : %{said}",
       "flowchart_title_said": "Organigramme %{title} : %{said}"
     },
+    "face_id": {
+      "back": "Retour",
+      "checking": "Vérification…",
+      "enter_password": "Saisir le mot de passe",
+      "give_name_its_password": "Donner son mot de passe à %{name}",
+      "give_password": "Autoriser",
+      "use_face_id": "Utiliser Face ID",
+      "use_optic_id": "Utiliser Optic ID",
+      "use_touch_id": "Utiliser Touch ID"
+    },
     "files": {
       "a_to_z": "A–Z",
       "plus_attach": "+ Joindre"
@@ -209,6 +219,17 @@
       "later": "Résultat suivant",
       "none": "Aucun résultat"
     },
+    "forge_acts": {
+      "approved": "#%{number} approuvée",
+      "approving": "Approbation…",
+      "commented": "Commentaire publié sur #%{number}",
+      "deleted_branch": "Branche de #%{number} supprimée",
+      "merged": "#%{number} fusionnée",
+      "refused": "#%{number}: %{why}",
+      "requested_changes": "Modifications demandées sur #%{number}",
+      "requesting_changes": "Envoi de la demande de modifications…",
+      "reverted": "Pull request d’annulation de #%{number} ouverte"
+    },
     "git_acts": {
       "all_committed": "Tout est validé",
       "commit": "Valider",
@@ -228,17 +249,6 @@
       "put_aside": "Modifications mises de côté",
       "stash": "Mettre les modifications de côté",
       "unstash": "Reprendre les modifications"
-    },
-    "forge_acts": {
-      "approved": "#%{number} approuvée",
-      "approving": "Approbation…",
-      "commented": "Commentaire publié sur #%{number}",
-      "deleted_branch": "Branche de #%{number} supprimée",
-      "merged": "#%{number} fusionnée",
-      "refused": "#%{number}: %{why}",
-      "requested_changes": "Modifications demandées sur #%{number}",
-      "requesting_changes": "Envoi de la demande de modifications…",
-      "reverted": "Pull request d’annulation de #%{number} ouverte"
     },
     "github_detail": {
       "all_total_noun_passed": "Les %{total} %{noun} ont réussi",
@@ -859,6 +869,7 @@
       "diff_goal": "Diff + objectif",
       "diff_when_dirty_repo_when_clean": "Diff s’il y a des changements, sinon le dépôt",
       "dismiss_read_only_notice": "Ignorer l’avis de lecture seule",
+      "edits_stay_on_comp": "Les modifications restent sur %{comp}",
       "git_diff_and_session_goal": "Diff Git et objectif de la session",
       "inspect_files_diffs_and_web_search_only": "Lecture des fichiers et diffs, recherche web uniquement",
       "model": "Modèle",
@@ -870,12 +881,39 @@
       "recent_summary": "Résumé récent",
       "recovery": "Récupération",
       "repo_only": "Dépôt seul",
-      "edits_stay_on_comp": "Les modifications restent sur %{comp}",
       "switch_to_workspace_and_retry": "Passer en Espace de travail et réessayer",
       "switch_to_workspace_retry": "Passer en mode Workspace et réessayer",
       "title_chosen": "%{title}, sélectionné",
       "workspace_folders_only": "Dossiers de travail uniquement",
       "workspace_retry": "Workspace et réessayer"
+    },
+    "line_team": {
+      "add_agent_to_team": "Ajouter %{agent} à l’équipe",
+      "add_teammate": "Ajouter un équipier",
+      "auto_lead_plans_and_picks": "Auto — le chef planifie les tâches et choisit l’équipe",
+      "change_agent": "Changer d’agent",
+      "choose_teammate": "Choisir un équipier",
+      "click_to_switch_back_to_solo": "Cliquer pour revenir en session solo",
+      "computer": "Ordinateur",
+      "coordinate_multiple_agents": "Coordonner plusieurs agents",
+      "coordinate_multiple_agents_from_this_session": "Coordonner plusieurs agents depuis cette session",
+      "edit_focus": "Modifier le rôle",
+      "focus_is_optional": "Le rôle est facultatif",
+      "lead_name": "Chef : %{name}",
+      "n_teammates": "%{n} équipiers",
+      "new_worktree": "Nouvel arbre de travail",
+      "one_teammate": "1 coéquipier",
+      "optional_focus_for_agent": "Rôle facultatif pour %{agent}",
+      "optional_focus_placeholder": "Rôle facultatif…",
+      "remove_agent_from_team": "Retirer %{agent} de l’équipe",
+      "shared_folder": "Partagé",
+      "start_as_a_team": "Démarrer en équipe",
+      "start_team": "Démarrer l’équipe",
+      "start_team_auto": "Démarrer l’équipe (Auto)",
+      "switch_to_solo": "Passer en session solo",
+      "team_mode_auto_on": "Mode équipe activé, auto",
+      "team_mode_n_members_on": "Mode équipe activé, %{n} membres",
+      "worktree_for_agent_mode": "Espace de travail pour %{agent} : %{mode}"
     },
     "looking": {
       "copy_from_remote": "Copier depuis le presse-papiers distant",
@@ -1645,7 +1683,15 @@
       "automatic_wakes_paused_at_limit_posting": "Réveils automatiques suspendus à la limite. Publier un message ici remet le compteur à zéro.",
       "back_to_team": "Retour à l’équipe",
       "board": "Tableau",
+      "board_collapse_long": "Replier les longs",
+      "board_collapse_post": "Replier le message",
+      "board_expand_all": "Tout déplier",
+      "board_filter_all": "Tous",
+      "board_filter_mentions": "Mentions",
+      "board_no_mentions": "Aucun message avec @mention pour l’instant.",
       "board_ref": "Tableau %{seq}",
+      "board_reply": "Répondre",
+      "board_show_full_post": "Afficher tout · %{lines} lignes",
       "close_team_panel": "Fermer le panneau d’équipe",
       "failed": "Échec",
       "host": "Hôte",
@@ -1659,10 +1705,11 @@
       "loading_team": "Chargement de l’équipe…",
       "m_title_needs_your_approval": "%{m_title} attend votre accord",
       "m_title_state_inspect_session": "%{m_title}, %{state}, examiner la session",
+      "make_this_session_a_team": "Transformer cette session en équipe",
+      "make_this_session_a_team_about": "Ajoutez une tâche ci-dessous pour planifier sur le tableau, ou choisissez des équipiers en gardant tout le contexte déjà discuté.",
       "mention_in_board": "Mentionner dans le tableau",
       "mention_keys_hint": "↑↓ · Tab ou ↵",
       "mention_member": "Mentionner un membre de l’équipe",
-      "move_to": "Déplacer vers",
       "n_failed": "%{n} en échec",
       "n_members": "%{n} membres",
       "n_needs_you": "%{n} vous attend",
@@ -1693,19 +1740,28 @@
       "post_to_team_board": "Publier sur le tableau d’équipe",
       "show_earlier_board_post_one": "Afficher 1 message précédent",
       "show_earlier_board_posts": "Afficher %{n} messages précédents",
+      "start_a_team": "Créer une équipe",
+      "start_a_team_ellipsis": "Créer une équipe…",
       "starting": "Démarrage",
       "stop_m_title": "Arrêter %{m_title}",
       "task_after": "Après %{tasks}",
+      "task_depends_on": "Dépend de",
       "task_doing": "En cours",
+      "task_n_doing": "%{n} en cours",
+      "task_n_in_review": "%{n} en revue",
+      "task_n_todo": "%{n} à faire",
+      "task_none_in_column": "Aucune tâche",
       "task_owner_stopped": "Sa session s’est arrêtée",
       "task_ready": "Prête à commencer",
       "task_review": "En revue",
+      "task_status_group": "État de la tâche",
       "task_todo": "À faire",
       "tasks": "Tâches",
       "team": "Équipe",
       "team_board": "Tableau d’équipe",
       "team_board_is_empty_turn_reports_mention": "Le tableau d’équipe est vide. Les comptes rendus de tour, les @mentions et vos messages apparaissent ici.",
       "team_n": "Équipe · %{n}",
+      "team_ready_waiting_for_approval": "Équipe prête — les coéquipiers démarreront après votre réponse à la demande en attente.",
       "team_summary": "Équipe : %{summary}",
       "to_all": "à @all",
       "unknown": "Inconnu",
@@ -1713,12 +1769,7 @@
       "waiting": "En attente",
       "waiting_for_permission": "En attente d’autorisation",
       "working": "Au travail",
-      "you": "Vous",
-      "make_this_session_a_team": "Transformer cette session en équipe",
-      "make_this_session_a_team_about": "Ajoutez une tâche ci-dessous pour planifier sur le tableau, ou choisissez des équipiers en gardant tout le contexte déjà discuté.",
-      "start_a_team": "Créer une équipe",
-      "start_a_team_ellipsis": "Créer une équipe…",
-      "team_ready_waiting_for_approval": "Équipe prête — les coéquipiers démarreront après votre réponse à la demande en attente."
+      "you": "Vous"
     },
     "settings_general": {
       "app_icon": "Icône de l’app",
@@ -1762,16 +1813,16 @@
       "enter_computer_password": "Saisir le mot de passe de l’ordinateur",
       "enter_new_computer_password": "Saisir le nouveau mot de passe de l’ordinateur",
       "face_id_unlock_password": "Mot de passe de déverrouillage Face ID",
-      "optic_id_unlock_password": "Mot de passe de déverrouillage Optic ID",
-      "touch_id_unlock_password": "Mot de passe de déverrouillage Touch ID",
       "forget": "Oublier",
       "mac_studio_or_user_studio_local": "mac-studio ou user@studio.local",
       "max_live_sessions_per_team": "Nombre maximal de sessions actives par équipe",
+      "optic_id_unlock_password": "Mot de passe de déverrouillage Optic ID",
       "optional": "Facultatif",
       "remove_name": "Retirer %{name}",
       "saved_in_keychain": "Enregistré dans le trousseau",
       "ssh_host": "Hôte SSH",
-      "start_name": "Démarrer %{name}"
+      "start_name": "Démarrer %{name}",
+      "touch_id_unlock_password": "Mot de passe de déverrouillage Touch ID"
     },
     "settings_projects": {
       "a_project_already": "Déjà un projet",
@@ -1790,8 +1841,8 @@
     "settings_sessions": {
       "bring_back_title": "Restaurer %{title}",
       "clear_archived": "Effacer les sessions archivées",
-      "clear_archived_kept_one": "1 session archivée a été conservée car elle possède encore un worktree, une branche non fusionnée ou un fork.",
       "clear_archived_kept_many": "%{count} sessions archivées ont été conservées car elles possèdent encore un worktree, une branche non fusionnée ou un fork.",
+      "clear_archived_kept_one": "1 session archivée a été conservée car elle possède encore un worktree, une branche non fusionnée ou un fork.",
       "it": "Il",
       "open_title": "Ouvrir %{title}",
       "unexpected_sign_in_response_why": "Réponse de connexion inattendue : %{why}"
@@ -2172,7 +2223,6 @@
       "agent_quota_summary_toggle": "Quota de l’agent : %{summary}. %{toggle}",
       "confirm": "Confirmer",
       "confirm_using_spoken_target": "Confirmer l’utilisation de %{spoken_target}",
-      "unavailable": "Indisponible",
       "exp_left": "Exp. %{left}",
       "expires_in_left": "Expire dans %{left}",
       "expiring": "Expiration proche",
@@ -2189,6 +2239,7 @@
       "resets_in_when": "réinitialisation dans %{when}",
       "resetting": "Réinitialisation…",
       "show_reset_timers_and_tickets": "Afficher les délais et tickets de réinitialisation",
+      "unavailable": "Indisponible",
       "unlimited": "Illimité",
       "updated_ago": "Mis à jour %{ago}",
       "use_spoken_target": "Utiliser %{spoken_target}"
@@ -2217,44 +2268,6 @@
       "stop_tunnel": "Arrêter le tunnel",
       "stop_tunnel_on_port_port_to_host": "Arrêter le tunnel du port %{port} vers %{host}",
       "tunnels": "Tunnels"
-    },
-    "face_id": {
-      "back": "Retour",
-      "checking": "Vérification…",
-      "enter_password": "Saisir le mot de passe",
-      "give_name_its_password": "Donner son mot de passe à %{name}",
-      "give_password": "Autoriser",
-      "use_face_id": "Utiliser Face ID",
-      "use_optic_id": "Utiliser Optic ID",
-      "use_touch_id": "Utiliser Touch ID"
-    },
-    "line_team": {
-      "add_agent_to_team": "Ajouter %{agent} à l’équipe",
-      "add_teammate": "Ajouter un équipier",
-      "auto_lead_plans_and_picks": "Auto — le chef planifie les tâches et choisit l’équipe",
-      "choose_teammate": "Choisir un équipier",
-      "click_to_switch_back_to_solo": "Cliquer pour revenir en session solo",
-      "coordinate_multiple_agents": "Coordonner plusieurs agents",
-      "coordinate_multiple_agents_from_this_session": "Coordonner plusieurs agents depuis cette session",
-      "focus_is_optional": "Le rôle est facultatif",
-      "lead_name": "Chef : %{name}",
-      "n_teammates": "%{n} équipiers",
-      "new_worktree": "Nouvel arbre de travail",
-      "optional_focus_for_agent": "Rôle facultatif pour %{agent}",
-      "optional_focus_placeholder": "Rôle facultatif…",
-      "remove_agent_from_team": "Retirer %{agent} de l’équipe",
-      "shared_folder": "Partagé",
-      "start_as_a_team": "Démarrer en équipe",
-      "start_team": "Démarrer l’équipe",
-      "start_team_auto": "Démarrer l’équipe (Auto)",
-      "switch_to_solo": "Passer en session solo",
-      "team_mode_auto_on": "Mode équipe activé, auto",
-      "team_mode_n_members_on": "Mode équipe activé, %{n} membres",
-      "worktree_for_agent_mode": "Espace de travail pour %{agent} : %{mode}",
-      "change_agent": "Changer d’agent",
-      "computer": "Ordinateur",
-      "edit_focus": "Modifier le rôle",
-      "one_teammate": "1 coéquipier"
     }
   },
   "common": {
@@ -2326,16 +2339,41 @@
       "more_short": "Poursuivez…",
       "new": "Décrivez ce que vous voulez. Tapez @ pour mentionner ou / pour les commandes",
       "new_short": "Décrivez ce que vous voulez…",
+      "new_team": "Décrivez l’objectif de l’équipe. Tapez @ pour mentionner ou / pour les commandes",
+      "new_team_short": "Objectif de l’équipe…",
       "plan": "Indiquez comment réviser le plan…",
       "plan_short": "Indiquez quoi modifier dans le plan…",
       "quote": "Poser une question à ce sujet…",
       "quote_plan": "Indiquez quoi modifier ici…",
       "working": "Ajoutez des instructions pendant que l’agent travaille…",
-      "working_short": "Indiquez la suite…",
-      "new_team": "Décrivez l’objectif de l’équipe. Tapez @ pour mentionner ou / pour les commandes",
-      "new_team_short": "Objectif de l’équipe…"
+      "working_short": "Indiquez la suite…"
     },
     "session_folders": "Dossiers de session…"
+  },
+  "confirm": {
+    "clear_archived_about": "Cela supprime définitivement ces sessions archivées, leur historique ainsi que leurs fichiers remis et reçus. Les sessions ayant encore un worktree, une branche non fusionnée ou un fork sont conservées. Cette action est irréversible.",
+    "clear_archived_title_many": "Effacer %{count} sessions archivées ?",
+    "clear_archived_title_one": "Effacer 1 session archivée ?",
+    "delete_branch_about": "Cela supprime la branche source de la PR #%{number} sur le dépôt distant.",
+    "delete_branch_title": "Supprimer la branche de la PR ?",
+    "delete_rex_session_about": "Tous les onglets de terminal ouverts et les processus en cours dans cette session Rex seront arrêtés.",
+    "delete_rex_session_title": "Supprimer la session Rex « %{name} » ?",
+    "remove_computer_about": "Cela dissocie %{name} de cet appareil. Un nouveau code d’association sera nécessaire pour vous reconnecter.",
+    "remove_computer_title": "Retirer %{name} ?",
+    "remove_device_about": "Cela dissocie immédiatement %{name}, qui perdra l’accès à distance jusqu’à une nouvelle association.",
+    "remove_device_title": "Retirer %{name} ?",
+    "remove_plugin_about": "Ses outils, canevas et planifications seront supprimés de cet hôte.",
+    "remove_plugin_title": "Retirer l’extension « %{name} » ?",
+    "reset_shortcuts_about": "Tous les raccourcis clavier et télécommande personnalisés reviendront aux valeurs par défaut du profil actif.",
+    "reset_shortcuts_title": "Réinitialiser tous les raccourcis personnalisés ?",
+    "revert_pr_about": "Cela ouvre une PR d’annulation qui défait les modifications fusionnées de la PR #%{number}.",
+    "revert_pr_title": "Annuler la PR #%{number} ?",
+    "stop_hosting_about_reach": "Vos appareils jumelés ne pourront plus accéder à %{name} tant que vous n’aurez pas réactivé cette option.",
+    "stop_hosting_about_work": "Les agents qui travaillent sur %{name} seront interrompus.",
+    "stop_hosting_action": "Désactiver",
+    "stop_hosting_title": "Ne plus exécuter de sessions sur cet ordinateur ?",
+    "stop_hosting_title_many": "Arrêter %{count} sessions actives ?",
+    "stop_hosting_title_one": "Arrêter 1 session active ?"
   },
   "device": {
     "computer": "ordinateur",
@@ -2640,6 +2678,8 @@
     "started_dev_server": "Serveur de dev démarré",
     "started_rex_pane": "Volet Rex démarré",
     "started_task": "A commencé la tâche %{id} : %{title}",
+    "started_team_auto": "Équipe démarrée (Auto)",
+    "started_team_members": "Équipe démarrée · %{members}",
     "started_with_name": "Démarré avec %{name}",
     "started_with_name_reason": "Démarré avec %{name} (%{reason})",
     "starting": "Démarrage",
@@ -2714,9 +2754,25 @@
     "you_answered_answers": "Vous avez répondu %{answers}",
     "you_answered_nothing": "Vous n’avez rien répondu",
     "you_chose_choice": "Vous avez choisi « %{choice} »",
-    "you_chose_choice_title": "Vous avez choisi « %{choice} » — %{title}",
-    "started_team_auto": "Équipe démarrée (Auto)",
-    "started_team_members": "Équipe démarrée · %{members}"
+    "you_chose_choice_title": "Vous avez choisi « %{choice} » — %{title}"
+  },
+  "i18n_fixes": {
+    "collapsed": "réduit",
+    "expanded": "développé",
+    "index_of_total": "%{index} sur %{total}",
+    "invalid_mcp_command": "Saisissez une commande MCP valide avec des guillemets équilibrés.",
+    "invalid_mcp_url": "Saisissez une URL MCP http:// ou https:// valide.",
+    "offline_keep_draft": "L’hôte est hors ligne. Votre message a été conservé pour l’envoyer une fois reconnecté.",
+    "on_host": "sur %{host}",
+    "pct_left": "%{pct}% restant",
+    "published_snapshot_copied": "Instantané publié — lien copié dans le presse-papiers.",
+    "quota_item_left": "%{name} %{value} restant",
+    "quota_two_windows": "%{name} 5 h %{five}% restant, hebdo %{week}% restant",
+    "quota_unavailable": "%{name} indisponible",
+    "rex_session_spoken": "%{name}, %{count} onglets, %{state}",
+    "rex_session_spoken_one": "%{name}, 1 onglet, %{state}",
+    "server_actions": "Actions pour %{name}",
+    "what_on_host": "%{what} sur %{host}"
   },
   "language": {
     "en": "Anglais",
@@ -2799,6 +2855,14 @@
         "sub": "Scinder le terminal ou volet Rex verticalement",
         "title": "Scinder le terminal vers le bas"
       },
+      "start_team": {
+        "sub": "Planifier des tâches ou ajouter des équipiers dans cette session",
+        "title": "Créer une équipe…"
+      },
+      "team": {
+        "sub": "Ouvrir l’équipe, le tableau et les tâches de cette session",
+        "title": "Ouvrir l’équipe"
+      },
       "term": {
         "sub": "Afficher ou masquer le terminal",
         "title": "Basculer le terminal"
@@ -2827,14 +2891,6 @@
       "zoom": {
         "sub": "Agrandir ou restaurer le volet scindé actif",
         "title": "Agrandir / restaurer le volet terminal"
-      },
-      "start_team": {
-        "sub": "Planifier des tâches ou ajouter des équipiers dans cette session",
-        "title": "Créer une équipe…"
-      },
-      "team": {
-        "sub": "Ouvrir l’équipe, le tableau et les tâches de cette session",
-        "title": "Ouvrir l’équipe"
       }
     },
     "footer": {
@@ -4127,8 +4183,8 @@
     "paired": {
       "add_computer": "Ajouter un ordinateur…",
       "add_help_code": "Sur l’ordinateur, ouvrez Réglages › Appareils dans Icebow, puis choisissez Ajouter un appareil. Saisissez le code affiché ou collez son code long s’il est sur un autre réseau.",
-      "add_help_page": "Sur l’ordinateur, ouvrez Réglages › Appareils dans Icebow, puis choisissez Ajouter un appareil. Saisissez le code affiché.",
       "add_help_own": "Sur l’autre ordinateur, ouvrez Réglages › Appareils dans Icebow, puis choisissez Ajouter un appareil. Saisissez le code affiché ici ou collez son code long s’il est sur un autre réseau. Chaque ordinateur verra ensuite les sessions de l’autre.",
+      "add_help_page": "Sur l’ordinateur, ouvrez Réglages › Appareils dans Icebow, puis choisissez Ajouter un appareil. Saisissez le code affiché.",
       "add_help_scan": "Sur l’ordinateur, ouvrez Réglages › Appareils dans Icebow, puis choisissez Ajouter un appareil. Saisissez ou scannez le code affiché. Cet appareil (%{device}) doit être sur le même Wi‑Fi.",
       "any_enabled": "Tout modèle activé",
       "ask_me_first": "Me demander d’abord",
@@ -4268,8 +4324,8 @@
       "installed": "Extensions installées",
       "open_stage": "Ouvrir le panneau latéral",
       "open_stage_named": "Ouvrir le panneau latéral : %{name}",
-      "reconnect_name": "Reconnecter %{name}",
       "reads_files": "Sur %{hosts}, ce plugin peut lire tous les fichiers auxquels vous avez accès, pas seulement vos projets. Ne le gardez que si vous lui faites confiance.",
+      "reconnect_name": "Reconnecter %{name}",
       "reload": "Recharger",
       "reload_plugin": "Recharger l’extension",
       "requires_newer_app": "Nécessite une version plus récente d’Icebow.",
@@ -4285,8 +4341,8 @@
       },
       "scorecard": {
         "breaker_open": "Arrêtée après 5 erreurs. Rechargez l’extension pour réessayer.",
-        "error_one": "1 appel a échoué",
-        "error_many": "%{count} appels ont échoué"
+        "error_many": "%{count} appels ont échoué",
+        "error_one": "1 appel a échoué"
       },
       "secret": {
         "done_editing_a11y": "Terminer la modification de %{name}",
@@ -4683,48 +4739,5 @@
     "quota": {
       "title": "Quota"
     }
-  },
-  "confirm": {
-    "remove_computer_title": "Retirer %{name} ?",
-    "remove_computer_about": "Cela dissocie %{name} de cet appareil. Un nouveau code d’association sera nécessaire pour vous reconnecter.",
-    "remove_device_title": "Retirer %{name} ?",
-    "remove_device_about": "Cela dissocie immédiatement %{name}, qui perdra l’accès à distance jusqu’à une nouvelle association.",
-    "remove_plugin_title": "Retirer l’extension « %{name} » ?",
-    "remove_plugin_about": "Ses outils, canevas et planifications seront supprimés de cet hôte.",
-    "delete_rex_session_title": "Supprimer la session Rex « %{name} » ?",
-    "delete_rex_session_about": "Tous les onglets de terminal ouverts et les processus en cours dans cette session Rex seront arrêtés.",
-    "delete_branch_title": "Supprimer la branche de la PR ?",
-    "delete_branch_about": "Cela supprime la branche source de la PR #%{number} sur le dépôt distant.",
-    "revert_pr_title": "Annuler la PR #%{number} ?",
-    "revert_pr_about": "Cela ouvre une PR d’annulation qui défait les modifications fusionnées de la PR #%{number}.",
-    "clear_archived_title_one": "Effacer 1 session archivée ?",
-    "clear_archived_title_many": "Effacer %{count} sessions archivées ?",
-    "clear_archived_about": "Cela supprime définitivement ces sessions archivées, leur historique ainsi que leurs fichiers remis et reçus. Les sessions ayant encore un worktree, une branche non fusionnée ou un fork sont conservées. Cette action est irréversible.",
-    "reset_shortcuts_title": "Réinitialiser tous les raccourcis personnalisés ?",
-    "reset_shortcuts_about": "Tous les raccourcis clavier et télécommande personnalisés reviendront aux valeurs par défaut du profil actif.",
-    "stop_hosting_title": "Ne plus exécuter de sessions sur cet ordinateur ?",
-    "stop_hosting_title_one": "Arrêter 1 session active ?",
-    "stop_hosting_title_many": "Arrêter %{count} sessions actives ?",
-    "stop_hosting_about_work": "Les agents qui travaillent sur %{name} seront interrompus.",
-    "stop_hosting_about_reach": "Vos appareils jumelés ne pourront plus accéder à %{name} tant que vous n’aurez pas réactivé cette option.",
-    "stop_hosting_action": "Désactiver"
-  },
-  "i18n_fixes": {
-    "on_host": "sur %{host}",
-    "what_on_host": "%{what} sur %{host}",
-    "index_of_total": "%{index} sur %{total}",
-    "pct_left": "%{pct}% restant",
-    "quota_unavailable": "%{name} indisponible",
-    "quota_two_windows": "%{name} 5 h %{five}% restant, hebdo %{week}% restant",
-    "quota_item_left": "%{name} %{value} restant",
-    "server_actions": "Actions pour %{name}",
-    "rex_session_spoken": "%{name}, %{count} onglets, %{state}",
-    "rex_session_spoken_one": "%{name}, 1 onglet, %{state}",
-    "expanded": "développé",
-    "collapsed": "réduit",
-    "published_snapshot_copied": "Instantané publié — lien copié dans le presse-papiers.",
-    "offline_keep_draft": "L’hôte est hors ligne. Votre message a été conservé pour l’envoyer une fois reconnecté.",
-    "invalid_mcp_url": "Saisissez une URL MCP http:// ou https:// valide.",
-    "invalid_mcp_command": "Saisissez une commande MCP valide avec des guillemets équilibrés."
   }
 }

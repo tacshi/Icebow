@@ -294,11 +294,14 @@ fn desktop_team_panel_shows_members_todos_board_and_remote_drill_down() {
         let tab = signal(TeamTab::Members);
         let focused = signal(None);
         let draft = signal(String::new());
+        let board_filter = signal(BoardFilter::All);
+        let expanded_posts = signal(BTreeSet::new());
+        let long_posts = signal(BTreeSet::new());
         let snap = stored(sample_snapshot());
         let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
 
         nsh_core::element::desktop::window().id("main").open(true).content(move || {
-            view().flex_1().child(view().p_2().child(switcher_tab_bar(desk, tab, focused, stored(None)))).child(
+            view().flex_1().child(view().p_2().child(switcher_tab_bar(desk, tab, focused, false, stored(None)))).child(
                 dynamic(move || {
                     let current = snap.get();
                     if let Some(fm) = focused.get()
@@ -310,9 +313,16 @@ fn desktop_team_panel_shows_members_todos_board_and_remote_drill_down() {
                         TeamTab::Members => {
                             render_team_roster(docked(desk, host, focused), gh, move || snap.get(), tab)
                         }
-                        TeamTab::Board | TeamTab::Tasks => {
-                            board::render_board(host, desk.stage(), move || snap.get(), draft, signal(None))
+                        TeamTab::Board | TeamTab::Tasks => Board {
+                            panel: docked(desk, host, focused),
+                            stage: desk.stage(),
+                            draft,
+                            filter: board_filter,
+                            expanded: expanded_posts,
+                            long_posts,
+                            reveal_post: signal(None),
                         }
+                        .show(move || snap.get()),
                     }
                 }),
             )
@@ -366,17 +376,27 @@ fn mobile_team_sheet_renders_touch_targets_and_board_without_clipping() {
         let tab = signal(TeamTab::Members);
         let focused = signal(None);
         let draft = signal(String::new());
+        let board_filter = signal(BoardFilter::All);
+        let expanded_posts = signal(BTreeSet::new());
+        let long_posts = signal(BTreeSet::new());
         let snap = stored(sample_snapshot());
         let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
 
-        view().flex_1().child(view().p_2().child(switcher_tab_bar(desk, tab, focused, stored(None)))).child(dynamic(
-            move || match tab.get() {
+        view().flex_1().child(view().p_2().child(switcher_tab_bar(desk, tab, focused, false, stored(None)))).child(
+            dynamic(move || match tab.get() {
                 TeamTab::Members => render_team_roster(docked(desk, host, focused), gh, move || snap.get(), tab),
-                TeamTab::Board | TeamTab::Tasks => {
-                    board::render_board(host, desk.stage(), move || snap.get(), draft, signal(None))
+                TeamTab::Board | TeamTab::Tasks => Board {
+                    panel: docked(desk, host, focused),
+                    stage: desk.stage(),
+                    draft,
+                    filter: board_filter,
+                    expanded: expanded_posts,
+                    long_posts,
+                    reveal_post: signal(None),
                 }
-            },
-        ))
+                .show(move || snap.get()),
+            }),
+        )
     }
 
     let mut config = EngineConfig::new(Root::of::<MobileTeamHarness>());

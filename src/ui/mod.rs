@@ -60,7 +60,7 @@ pub(crate) use line::{
 };
 pub(crate) use line::{ChipSurface, Mentions, Named};
 pub(crate) use motion::{
-    BASE, INSTANT, SwipeRule, animate_popover, glides, line_arrives, pager_spring, palette_closes, palette_opens,
+    BASE, INSTANT, SINK, SwipeRule, animate_popover, glides, line_arrives, pager_spring, palette_closes, palette_opens,
     press_scale, refresh_spin, remote_strip_arrives, remote_strip_moves, result_closes, result_opens, stage_moves,
     swipe_committed, swipe_exit, swipe_spring, words_rise,
 };
@@ -91,8 +91,8 @@ pub(crate) use session::{
 pub(crate) use settings::{
     HostStatus, Part,
     choices::{
-        Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segmented, segmented_named, share_slider, swatches,
-        ways,
+        Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segment_tab, segment_track, segmented, segmented_named,
+        share_slider, swatches, touch_hit_slop, ways,
     },
     confirm_destructive,
     fields::{
@@ -114,7 +114,7 @@ pub(crate) use status::{
 };
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
 pub(crate) use tokens::{
-    Corner, Ink, TILE, corner, ground, grouped, grouped_here, ink, paint, palette_picture, pictured_panel,
+    Corner, Ink, TILE, blur_tint, corner, ground, grouped, grouped_here, ink, paint, palette_picture, pictured_panel,
     take_the_systems_colours,
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};

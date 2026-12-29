@@ -1,34 +1,49 @@
-//! The team's tasks in its panel: what is to do and in what order, who does what, and what is done.
+//! The team's tasks in its panel: progress summary, what is active and what waits, who does what,
+//! and structured task details with semantic segmented status controls.
 
-use crate::i18n::{Tr, tr_args_string, tr_string};
+use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use icebow_proto::{TeamMember, TeamMemberState, TeamSnapshot, TeamTask, TeamTaskEdit, TeamTaskStatus};
 use nsh_base::theme;
-use nsh_core::prelude::*;
+use nsh_core::{FadingEdge, prelude::*};
 
 use super::{
-    BOARD_COLUMN, Entry, FocusedMember, InMain, Panel, dotted, member_display_name, member_is_active,
+    BOARD_COLUMN, Entry, FocusedMember, InMain, Panel, dotted, frosted_composer_dock, member_display_name,
+    member_is_active, member_subtitle,
     status::{self, task_status_name as status_name},
 };
 use crate::{
     keybindings::NavZone,
     ui::{
-        INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, brief_text, button, crisp_ring,
-        disclosure_chevron, fingers, icon, ink, label, line_arrives, pressable, quiet_tree_card, stage_scroll,
-        touch_target, tree_row_divider,
+        INSTANT, Icon, Ink, NavFocusable, STRONG, Type, brief_text, crisp_ring, disclosure_chevron, fingers, icon, ink,
+        label, line_arrives, mono, press_scale, pressable, quiet_tree_card, segment_tab, segment_track, stage_scroll,
+        touch_hit_slop, touch_target,
     },
 };
 
-/// What a task goes through, in the order the panel shows it.
+/// Pipeline order used left-to-right in wide Kanban mode and keyboard navigation ordering.
 const COURSE: [TeamTaskStatus; 4] =
     [TeamTaskStatus::Todo, TeamTaskStatus::Doing, TeamTaskStatus::Review, TeamTaskStatus::Done];
 
+/// Active-first order used when stacked vertically in a narrow docked panel.
+const STACKED_COURSE: [TeamTaskStatus; 4] =
+    [TeamTaskStatus::Doing, TeamTaskStatus::Review, TeamTaskStatus::Todo, TeamTaskStatus::Done];
+
 /// The width from which there is room for all of [`COURSE`] side by side.
 const SIDE_BY_SIDE: f32 = 760.0;
+
+/// Shared horizontal content spine (`14pt` card padding + `18pt` mark slot + `10pt` gap).
+const TASK_SPINE: f32 = 42.0;
+
+/// Default bottom clearance reserved under the scroll content before the composer reports its height.
+const INITIAL_COMPOSER_CLEARANCE: f32 = 64.0;
 
 pub(super) const TASK_ENTRY: Entry = Entry {
     asks: "app.sessions_team.add_a_task",
     spoken: "app.sessions_team.add_a_task",
     send: "common.add",
+    lead_icon: Some(Icon::Plus),
+    send_icon: None,
+    multiline: false,
     test_ids: ["team-task-input", "team-task-send"],
 };
 
@@ -42,7 +57,7 @@ pub(super) struct Tasks {
     pub opened: Signal<Option<u32>>,
 }
 
-/// How a task stands, for its mark and the words under its title.
+/// How a task stands, for its mark and the status cue under its title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Standing {
     Waits,
@@ -91,23 +106,129 @@ impl Standing {
     }
 
     fn mark(self) -> AnyElement {
-        let slot = view().w(px(16.0)).h(px(20.0)).items_center().justify_center().flex_shrink_0();
-        let ring = |strong: bool| {
-            let line = move || theme().muted_foreground.opacity(if strong { 0.9 } else { 0.4 });
-            view().size(px(9.0)).rounded_full().border(px(1.5)).border_color(line)
-        };
-        let dot = |of: Ink| view().size(px(8.0)).rounded_full().bg(move || ink(of));
+        let slot = view().w(px(18.0)).h(px(20.0)).items_center().justify_center().flex_shrink_0();
         match self {
-            Self::Waits => slot.child(ring(false)),
-            Self::Ready => slot.child(ring(true)),
-            Self::Doing { works: true } => slot.child(crisp_ring(Ink::Live, 12.0)),
-            Self::Doing { works: false } | Self::Review => slot.child(dot(Ink::Live)),
-            Self::NeedsYou => slot.child(dot(Ink::Attention)),
-            Self::Left => slot.text_color(crate::ui::paint::DESTRUCTIVE).child(icon(Icon::Close, 13.0)),
-            Self::Done => slot.text_color(crate::ui::paint::SUCCESS).child(icon(Icon::Check, 13.0)),
+            Self::Ready => slot
+                .child(
+                    view()
+                        .size(px(12.0))
+                        .rounded_full()
+                        .border(px(1.5))
+                        .border_color(|| theme().foreground.opacity(0.55)),
+                )
+                .into_element(),
+            Self::Waits => slot
+                .text_color(|| theme().muted_foreground.opacity(0.58))
+                .child(icon(Icon::DashedCircle, 13.5))
+                .into_element(),
+            Self::Doing { works: true } => slot.child(crisp_ring(Ink::Live, 13.5)).into_element(),
+            Self::Doing { works: false } => slot
+                .child(
+                    view()
+                        .size(px(12.0))
+                        .rounded_full()
+                        .bg(crate::ui::paint::LIVE_WASH)
+                        .border(px(1.5))
+                        .border_color(crate::ui::paint::LIVE)
+                        .items_center()
+                        .justify_center()
+                        .child(view().size(px(5.0)).rounded_full().bg(crate::ui::paint::LIVE)),
+                )
+                .into_element(),
+            Self::Review => slot
+                .child(
+                    view()
+                        .size(px(12.0))
+                        .rounded_full()
+                        .bg(crate::ui::paint::ATTENTION_WASH)
+                        .border(px(1.5))
+                        .border_color(crate::ui::paint::ATTENTION_TEXT)
+                        .items_center()
+                        .justify_center()
+                        .child(view().size(px(5.0)).rounded_full().bg(crate::ui::paint::ATTENTION_TEXT)),
+                )
+                .into_element(),
+            Self::NeedsYou => slot
+                .child(
+                    view()
+                        .size(px(14.0))
+                        .rounded_full()
+                        .items_center()
+                        .justify_center()
+                        .bg(crate::ui::paint::ATTENTION_WASH)
+                        .child(view().size(px(7.0)).rounded_full().bg(crate::ui::paint::ATTENTION)),
+                )
+                .into_element(),
+            Self::Left => slot.text_color(crate::ui::paint::DESTRUCTIVE).child(icon(Icon::Close, 13.5)).into_element(),
+            Self::Done => slot.text_color(crate::ui::paint::SUCCESS).child(icon(Icon::Check, 14.0)).into_element(),
         }
-        .into_element()
     }
+}
+
+/// Shared compact status pill used across task metadata rows.
+fn status_pill(text: String, bg: fn() -> AdaptiveColor, fg: fn() -> AdaptiveColor) -> View {
+    view()
+        .flex_shrink_0()
+        .px_1p5()
+        .py(px(1.0))
+        .rounded(px(4.5))
+        .bg(bg)
+        .child(label(text, Type::Micro).font_weight(STRONG).text_color(fg))
+}
+
+/// Renders localized prerequisite chips (`After [#1] [#2]`, `[#1] [#2] の後`, `在 [#1] [#2] 之后`)
+/// with one live status-tinted chip per unresolved dependency.
+fn waiting_dep_chips(task: &TeamTask, team: &TeamSnapshot) -> View {
+    const SENTINEL: &str = "\u{0000}";
+    let template = tr_args_string("app.sessions_team.task_after", &[("tasks", &SENTINEL)]);
+    let (prefix, suffix) = template.split_once(SENTINEL).unwrap_or((template.as_str(), ""));
+    let prefix = prefix.trim();
+    let suffix = suffix.trim();
+
+    let chips: Vec<AnyElement> = task
+        .waits_for(&team.tasks)
+        .into_iter()
+        .map(|dep_id| {
+            let dep_status = team.tasks.iter().find(|x| x.id == dep_id).map_or(TeamTaskStatus::Todo, place);
+            let (chip_bg, chip_fg) = match dep_status {
+                TeamTaskStatus::Doing => (crate::ui::paint::LIVE_WASH, crate::ui::paint::LIVE),
+                TeamTaskStatus::Review => (crate::ui::paint::ATTENTION_WASH, crate::ui::paint::ATTENTION_TEXT),
+                _ => (crate::ui::paint::MUTED, crate::ui::paint::MUTED_FG),
+            };
+            view()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(3.5))
+                .px_1p5()
+                .py(px(1.0))
+                .rounded(px(4.5))
+                .bg(chip_bg)
+                .child(
+                    view()
+                        .size(px(5.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .accessibility_elements_hidden(true)
+                        .bg(move || status_dot_color(dep_status)),
+                )
+                .child(mono(format!("#{dep_id}"), Type::Micro).tabular_nums().text_color(chip_fg))
+                .into_element()
+        })
+        .collect();
+
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .child(
+            (!prefix.is_empty()).then(|| label(prefix.to_owned(), Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
+        )
+        .children(chips)
+        .child(
+            (!suffix.is_empty()).then(|| label(suffix.to_owned(), Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
+        )
 }
 
 /// Which part of [`COURSE`] shows `task`: one a newer Icebow put elsewhere is still to do.
@@ -130,6 +251,26 @@ fn owner_name(task: &TeamTask, team: &TeamSnapshot) -> String {
     }
 }
 
+fn status_dot_color(status: TeamTaskStatus) -> AdaptiveColor {
+    match status {
+        TeamTaskStatus::Doing => ink(Ink::Live),
+        TeamTaskStatus::Review => ink(Ink::Attention),
+        TeamTaskStatus::Done => ink(Ink::Success),
+        TeamTaskStatus::Todo | TeamTaskStatus::Removed | TeamTaskStatus::Unknown => {
+            theme().muted_foreground.opacity(0.5)
+        }
+    }
+}
+
+/// Inset hairline divider aligned to [`TASK_SPINE`].
+fn task_row_divider() -> View {
+    view()
+        .ml(px(TASK_SPINE))
+        .mr(px(14.0))
+        .h(px(0.5))
+        .bg(|| theme().border.opacity(0.65))
+        .accessibility_elements_hidden(true)
+}
 /// The place of a control in the order the arrow keys go through the tasks: the row of task `id`
 /// under `status`, or the `nth` control of its details.
 fn nav_order(status: TeamTaskStatus, id: u32, nth: u16) -> u16 {
@@ -139,28 +280,48 @@ fn nav_order(status: TeamTaskStatus, id: u32, nth: u16) -> u16 {
 }
 
 impl Tasks {
-    /// The team's tasks under what each goes through, over a field for a new one. Updates redraw
-    /// the tasks they change and nothing else.
+    /// The team's tasks under what each goes through, over a frosted field for a new one. Updates
+    /// redraw only the tasks they change and nothing else.
     pub fn show(self, snap: impl Fn() -> TeamSnapshot + Copy + 'static) -> AnyElement {
         let across = signal(0.0_f32);
-        // Side by side every place shows, so that an empty one says so; stacked, those with tasks.
+        let composer_h = signal(INITIAL_COMPOSER_CLEARANCE);
+        // Side by side shows every column in pipeline order; stacked shows active work first and
+        // omits empty groups.
         let places = computed(move || {
             let side_by_side = across.get() >= SIDE_BY_SIDE;
             let tasks = snap().tasks;
+            let order = if side_by_side { COURSE } else { STACKED_COURSE };
             let shows = |status: &TeamTaskStatus| side_by_side || tasks.iter().any(|task| place(task) == *status);
-            let places: Vec<_> = COURSE.into_iter().filter(|_| !tasks.is_empty()).filter(shows).collect();
+            let places: Vec<_> = order.into_iter().filter(|_| !tasks.is_empty()).filter(shows).collect();
             (side_by_side, places)
         });
         let lists = dynamic(move || {
             let (side_by_side, places) = places.get();
             if places.is_empty() {
                 let none = label(Tr("app.sessions_team.no_tasks_yet"), Type::Meta).text_pretty();
-                return view().p_4().items_center().child(none.text_color(crate::ui::paint::MUTED_FG)).into_element();
+                return view()
+                    .p_6()
+                    .pb(move || px(composer_h.get() + 16.0))
+                    .items_center()
+                    .child(none.text_color(crate::ui::paint::MUTED_FG))
+                    .into_element();
             }
+            let summary = untracked(|| self.summary_header(snap));
             let lists = places.into_iter().map(|status| self.list(status, side_by_side, snap));
             let lists: Vec<View> = untracked(|| lists.collect());
-            let all = view().gap_3().p_3().children(lists);
-            if side_by_side { all.flex_row().items_start() } else { all }.into_element()
+            let groups = if side_by_side {
+                view().flex_row().items_start().gap_3().children(lists)
+            } else {
+                view().gap_3p5().children(lists)
+            };
+            let inner = view()
+                .w_full()
+                .when(!side_by_side, |v| v.max_w(px(BOARD_COLUMN)))
+                .px_3p5()
+                .pt_3()
+                .pb(move || px(composer_h.get() + 12.0))
+                .gap_3p5();
+            view().items_center().child(inner.child(summary).child(groups)).into_element()
         });
         let add = move || {
             let title = self.draft.get_untracked().trim().to_owned();
@@ -172,7 +333,19 @@ impl Tasks {
                 self.draft.set(String::new());
             }
         };
+        let composer = frosted_composer_dock(TASK_ENTRY.field(self.draft, add))
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .on_layout(move |bounds: &Bounds<Points>| {
+                let h = bounds.size.height.0;
+                if h > 0.0 && (composer_h.get_untracked() - h).abs() > 0.5 {
+                    composer_h.set(h);
+                }
+            });
         view()
+            .relative()
             .flex_1()
             .min_h(px(0.0))
             .test_id("team-tasks")
@@ -182,16 +355,117 @@ impl Tasks {
                     across.set(now);
                 }
             })
-            .child(stage_scroll().child(lists))
+            .child(stage_scroll().fading_edge_length(|| FadingEdge::both(px(12.0))).child(lists))
+            .child(composer)
+            .into_element()
+    }
+
+    fn summary_header(self, snap: impl Fn() -> TeamSnapshot + Copy + 'static) -> View {
+        let stats = computed(move || {
+            let team = snap();
+            let lead = status::lead_member(self.panel.root_host, &team);
+            let total = team.tasks.len();
+            let mut done = 0usize;
+            let mut review = 0usize;
+            let mut doing = 0usize;
+            let mut todo = 0usize;
+            let mut needs_you = 0usize;
+            for task in &team.tasks {
+                if Standing::of(task, &team, lead.as_ref()) == Standing::NeedsYou {
+                    needs_you += 1;
+                }
+                match place(task) {
+                    TeamTaskStatus::Done => done += 1,
+                    TeamTaskStatus::Review => review += 1,
+                    TeamTaskStatus::Doing => doing += 1,
+                    TeamTaskStatus::Todo | TeamTaskStatus::Removed | TeamTaskStatus::Unknown => todo += 1,
+                }
+            }
+            (total, done, review, doing, todo, needs_you)
+        });
+
+        let breakdown = dynamic(move || {
+            let (_, _, review, doing, todo, needs_you) = stats.get();
+            let mut items: Vec<AnyElement> = Vec::new();
+            let mut push = |text: SharedString, color: fn() -> AdaptiveColor, strong: bool| {
+                if !items.is_empty() {
+                    items.push(
+                        label("\u{00b7}", Type::Micro)
+                            .text_color(crate::ui::paint::MUTED_FG)
+                            .opacity(0.5)
+                            .into_element(),
+                    );
+                }
+                let el = label(text, Type::Micro).tabular_nums().text_color(color);
+                items.push(if strong { el.font_weight(FontWeight::MEDIUM) } else { el }.into_element());
+            };
+            if needs_you > 0 {
+                push(
+                    tr_args("app.sessions_team.n_needs_you", &[("n", &needs_you)]),
+                    crate::ui::paint::ATTENTION_TEXT,
+                    true,
+                );
+            }
+            if doing > 0 {
+                push(tr_args("app.sessions_team.task_n_doing", &[("n", &doing)]), crate::ui::paint::LIVE, true);
+            }
+            if review > 0 {
+                push(
+                    tr_args("app.sessions_team.task_n_in_review", &[("n", &review)]),
+                    crate::ui::paint::MUTED_FG,
+                    false,
+                );
+            }
+            if todo > 0 {
+                push(tr_args("app.sessions_team.task_n_todo", &[("n", &todo)]), crate::ui::paint::MUTED_FG, false);
+            }
+            view().flex_row().flex_wrap().items_center().gap_1p5().children(items).into_element()
+        });
+
+        let bar = dynamic(move || {
+            let (total, done, review, doing, todo, _) = stats.get();
+            if total == 0 {
+                return view().into_element();
+            }
+            let seg = |count: usize, color: fn() -> AdaptiveColor| {
+                (count > 0).then(|| view().flex_grow(count as f32).h_full().rounded_full().bg(color))
+            };
+            let rest = (todo > 0).then(|| view().flex_grow(todo as f32).h_full());
+            view()
+                .w_full()
+                .h(px(4.0))
+                .rounded_full()
+                .bg(crate::ui::paint::BORDER)
+                .flex_row()
+                .gap(px(1.5))
+                .overflow_hidden()
+                .accessibility_elements_hidden(true)
+                .child(seg(done, crate::ui::paint::SUCCESS))
+                .child(seg(review, crate::ui::paint::ATTENTION))
+                .child(seg(doing, crate::ui::paint::LIVE))
+                .child(rest)
+                .into_element()
+        });
+
+        view()
+            .gap_1p5()
+            .px_0p5()
+            .test_id("team-tasks-summary")
             .child(
                 view()
-                    .border_t(px(0.5))
-                    .border_color(crate::ui::paint::BORDER)
-                    .bg(crate::ui::paint::BACKGROUND)
-                    .items_center()
-                    .child(view().w_full().max_w(px(BOARD_COLUMN)).p_2p5().child(TASK_ENTRY.field(self.draft, add))),
+                    .flex_row()
+                    .items_baseline()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        label(move || status::done_line(&snap()), Type::Meta)
+                            .font_weight(STRONG)
+                            .tabular_nums()
+                            .text_color(crate::ui::paint::FOREGROUND),
+                    )
+                    .child(breakdown),
             )
-            .into_element()
+            .child(bar)
     }
 
     fn list(
@@ -202,20 +476,48 @@ impl Tasks {
     ) -> View {
         let tasks = computed(move || snap().tasks.into_iter().filter(|task| place(task) == status).collect::<Vec<_>>());
         let count = move || tasks.with(Vec::len);
+        // Memoize non-emptiness so adding/moving tasks within a group updates `each` in place
+        // without remounting `quiet_tree_card` or replaying open-detail animations.
+        let has_tasks = computed(move || count() > 0);
+        let is_active_group = matches!(status, TeamTaskStatus::Doing | TeamTaskStatus::Review);
+        let has_live = move || {
+            status == TeamTaskStatus::Doing
+                && tasks.with(|list| {
+                    let team = snap();
+                    let lead = status::lead_member(self.panel.root_host, &team);
+                    list.iter()
+                        .any(|task| matches!(Standing::of(task, &team, lead.as_ref()), Standing::Doing { works: true }))
+                })
+        };
         let heading = view()
             .flex_row()
-            .gap_1p5()
+            .items_center()
+            .justify_between()
             .px_1()
-            .pb_1()
+            .pb_1p5()
             .child(
-                label(move || status_name(status), Type::Micro)
-                    .font_weight(STRONG)
-                    .text_color(crate::ui::paint::MUTED_FG),
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        view()
+                            .size(px(6.0))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .accessibility_elements_hidden(true)
+                            .bg(move || status_dot_color(status)),
+                    )
+                    .child(label(move || status_name(status), Type::Micro).font_weight(STRONG).text_color(move || {
+                        if is_active_group { theme().foreground } else { theme().muted_foreground }
+                    })),
             )
             .child(
-                label(move || SharedString::from(count().to_string()), Type::Micro)
-                    .tabular_nums()
-                    .text_color(crate::ui::paint::MUTED_FG),
+                view().px_1p5().py(px(1.0)).rounded_full().bg(crate::ui::paint::MUTED).child(
+                    label(move || SharedString::from(count().to_string()), Type::Micro)
+                        .tabular_nums()
+                        .text_color(crate::ui::paint::MUTED_FG),
+                ),
             );
         let rows = move || {
             each(
@@ -224,16 +526,32 @@ impl Tasks {
                 move |task, at| {
                     let id = task.with_untracked(|task| task.id);
                     view()
-                        .child(when(move || at.get() > 0, tree_row_divider))
+                        .child(when(move || at.get() > 0, task_row_divider))
                         .child(self.row(task, snap))
                         .child(when(move || self.opened.get() == Some(id), move || self.details(task, snap)))
                 },
             )
         };
-        let list = view()
-            .test_id(&format!("team-tasks-{}", status.as_str()))
-            .child(heading)
-            .child(when(move || count() > 0, move || quiet_tree_card(|| false, rows())));
+        let card = when(move || has_tasks.get(), move || quiet_tree_card(has_live, rows()));
+        let empty_col = when(
+            move || side_by_side && !has_tasks.get(),
+            || {
+                view()
+                    .py_4()
+                    .px_3()
+                    .rounded(crate::ui::paint::CORNER_MD)
+                    .border_1()
+                    .border_color(|| theme().border.opacity(0.65))
+                    .items_center()
+                    .child(
+                        label(Tr("app.sessions_team.task_none_in_column"), Type::Micro)
+                            .text_color(crate::ui::paint::MUTED_FG)
+                            .opacity(0.75),
+                    )
+            },
+        );
+        let list =
+            view().test_id(&format!("team-tasks-{}", status.as_str())).child(heading).child(card).child(empty_col);
         if side_by_side { list.flex_1().min_w(px(0.0)) } else { list.w_full() }
     }
 
@@ -249,7 +567,7 @@ impl Tasks {
         });
         let is_open = move || self.opened.get() == Some(id);
         let turn = move || self.opened.update(|opened| *opened = (*opened != Some(id)).then_some(id));
-        let under = computed(move || {
+        let under_spoken = computed(move || {
             task.with(|task| {
                 let team = snap();
                 dotted([&standing.get().says(task, &team), &owner_name(task, &team)])
@@ -259,14 +577,90 @@ impl Tasks {
             let standing = standing.get();
             untracked(|| standing.mark())
         });
+        let meta_row = dynamic(move || {
+            let t = task.get();
+            let team = snap();
+            let stand = standing.get();
+            let says = stand.says(&t, &team);
+            let owner = owner_of(&t, &team);
+            let owner_text = owner_name(&t, &team);
+
+            let mut parts: Vec<AnyElement> = vec![
+                mono(format!("#{id}"), Type::Micro)
+                    .tabular_nums()
+                    .flex_shrink_0()
+                    .text_color(crate::ui::paint::MUTED_FG)
+                    .opacity(0.8)
+                    .into_element(),
+            ];
+            let sep = || {
+                label("\u{00b7}", Type::Micro)
+                    .flex_shrink_0()
+                    .text_color(crate::ui::paint::MUTED_FG)
+                    .opacity(0.45)
+                    .into_element()
+            };
+
+            if !says.is_empty() {
+                parts.push(sep());
+                let cue: AnyElement = match stand {
+                    Standing::Ready => {
+                        status_pill(says, crate::ui::paint::LIVE_WASH, crate::ui::paint::LIVE).into_element()
+                    }
+                    Standing::Waits => waiting_dep_chips(&t, &team).into_element(),
+                    Standing::NeedsYou => {
+                        status_pill(says, crate::ui::paint::ATTENTION_WASH, crate::ui::paint::ATTENTION_TEXT)
+                            .into_element()
+                    }
+                    Standing::Left => {
+                        status_pill(says, crate::ui::paint::DANGER_WASH, crate::ui::paint::DESTRUCTIVE).into_element()
+                    }
+                    Standing::Doing { .. } | Standing::Review | Standing::Done => view().into_element(),
+                };
+                parts.push(cue);
+            }
+
+            if !owner_text.is_empty() {
+                parts.push(sep());
+                let glyph = owner.map(|m| {
+                    view()
+                        .flex_shrink_0()
+                        .text_color(crate::ui::paint::MUTED_FG)
+                        .accessibility_elements_hidden(true)
+                        .child(icon(Icon::of_agent(&m.agent_name), 11.5))
+                });
+                parts.push(
+                    view()
+                        .flex_row()
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .items_center()
+                        .gap_1()
+                        .child(glyph)
+                        .child(
+                            label(owner_text, Type::Micro)
+                                .number_of_lines(1)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
+                                .text_color(crate::ui::paint::MUTED_FG),
+                        )
+                        .into_element(),
+                );
+            }
+
+            view().flex_row().flex_wrap().items_center().gap_1p5().children(parts).into_element()
+        });
+
+        let is_done = move || standing.get() == Standing::Done;
+
         pressable()
             .w_full()
             .flex_row()
             .items_start()
-            .gap_2()
-            .px_3()
-            .py(px(if touch { 10.0 } else { 8.0 }))
-            .min_h(px(if touch { touch_target() } else { 36.0 }))
+            .gap_2p5()
+            .px_3p5()
+            .py(px(if touch { 11.0 } else { 10.0 }))
+            .min_h(px(if touch { touch_target() } else { 40.0 }))
             .transition_colors()
             .duration(INSTANT)
             .ease_out()
@@ -275,7 +669,10 @@ impl Tasks {
             .test_id(&format!("team-task-{id}"))
             .accessibility_label(move || {
                 let said = task.with(|task| format!("#{id} {}, {}", task.title, status_name(place(task))));
-                Some(under.with(|under| if under.is_empty() { said.into() } else { format!("{said}, {under}").into() }))
+                Some(
+                    under_spoken
+                        .with(|under| if under.is_empty() { said.into() } else { format!("{said}, {under}").into() }),
+                )
             })
             .expanded(move || Some(is_open()))
             .on_press(turn)
@@ -288,43 +685,34 @@ impl Tasks {
                 view()
                     .flex_1()
                     .min_w(px(0.0))
-                    .gap(px(2.0))
+                    .gap_1()
                     .child(
-                        view()
-                            .flex_row()
-                            .gap_1p5()
-                            .child(
-                                label(format!("#{id}"), Type::Step)
-                                    .tabular_nums()
-                                    .line_height(px(20.0))
-                                    .flex_shrink_0()
-                                    .text_color(crate::ui::paint::MUTED_FG),
-                            )
-                            .child(
-                                label(move || SharedString::from(task.with(|task| task.title.clone())), Type::Step)
-                                    .line_height(px(20.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .min_w(px(0.0))
-                                    .flex_shrink(1.0),
-                            ),
-                    )
-                    .child(when(
-                        move || under.with(|under| !under.is_empty()),
-                        move || {
-                            label(move || SharedString::from(under.get()), Type::Micro).text_color(move || {
-                                match standing.get() {
-                                    Standing::NeedsYou => ink(Ink::AttentionText),
-                                    Standing::Left => theme().destructive,
-                                    _ => theme().muted_foreground,
+                        label(move || SharedString::from(task.with(|task| task.title.clone())), Type::Step)
+                            .line_height(px(19.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .style_with(move |s| {
+                                if is_done() {
+                                    s.text_color(crate::ui::paint::MUTED_FG).line_through()
+                                } else {
+                                    s.text_color(crate::ui::paint::FOREGROUND)
                                 }
-                            })
-                        },
-                    )),
+                            }),
+                    )
+                    .child(meta_row),
             )
-            .child(view().min_h(px(20.0)).items_center().justify_center().child(disclosure_chevron(is_open)))
+            .child(
+                view()
+                    .w(px(18.0))
+                    .h(px(20.0))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .child(disclosure_chevron(is_open)),
+            )
     }
 
-    /// What the task says beside its title, where the person can move it, and the way to its owner.
+    /// Expanded task details aligned to [`TASK_SPINE`]: description prose, inspectable owner card,
+    /// prerequisite list with live status, semantic segmented status switcher, and remove action.
     fn details(self, task: ReadSignal<TeamTask>, snap: impl Fn() -> TeamSnapshot + Copy + 'static) -> View {
         let words = move || SharedString::from(task.with(|task| task.details.clone()));
         let owner = computed(move || {
@@ -340,66 +728,254 @@ impl Tasks {
             })
         });
         let (id, at) = task.with_untracked(|task| (task.id, place(task)));
-        let moves = dynamic(move || {
-            let now = task.with(|task| task.status);
-            let go = |status: TeamTaskStatus, variant: Variant, nth: u16| {
-                let press = move || {
-                    let edit = TeamTaskEdit { task: Some(id), status: Some(status), ..TeamTaskEdit::default() };
-                    self.panel.root_host.change_task(&untracked(snap).root, edit);
-                };
-                button(variant, Size::Xs, move || status_name(status))
-                    .test_id(&format!("team-task-to-{}", status.as_str()))
-                    .on_press(press)
-                    .nav_focus_scoped(NavZone::Stage, 3, nav_order(at, id, nth), false, move || {
-                        press();
-                        true
-                    })
+        let touch = fingers();
+
+        let visit = dynamic(move || {
+            let Some(member) = owner.get() else {
+                return view().into_element();
             };
-            let to = COURSE.into_iter().filter(|status| *status != now).zip(2..);
-            let to: Vec<_> = to.map(|(status, nth)| go(status, Variant::Default, nth)).collect();
-            let move_to = view()
+            if self.panel.member_in_main(&member) == InMain::Beside {
+                return view().into_element();
+            }
+            let target = FocusedMember::of(&member);
+            let title = member_display_name(&member);
+            let sub = dotted([&member_subtitle(&member), &format!("@{}", member.session.0)]);
+            let glyph = Icon::of_agent(&member.agent_name);
+            let visit_press = move || self.panel.open(target.clone());
+            let visit_nav = visit_press.clone();
+            pressable()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_2p5()
+                .py_1p5()
+                .min_h(px(if touch { touch_target() } else { 38.0 }))
+                .rounded(crate::ui::paint::CORNER_SM)
+                .bg(crate::ui::paint::MUTED)
+                .border(px(0.5))
+                .border_color(crate::ui::paint::BORDER)
+                .transition_colors()
+                .duration(INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(crate::ui::paint::SELECTION).border_color(|| ink(Ink::Live).opacity(0.3)))
+                .test_id("team-task-owner")
+                .accessibility_label(|| Some(tr("app.sessions_team.open_its_session")))
+                .on_press(visit_press)
+                .nav_focus_scoped(NavZone::Stage, 3, nav_order(at, id, 1), false, move || {
+                    visit_nav();
+                    true
+                })
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            view()
+                                .size(px(22.0))
+                                .rounded(px(6.0))
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .bg(crate::ui::paint::CARD)
+                                .border(px(0.5))
+                                .border_color(crate::ui::paint::BORDER)
+                                .text_color(crate::ui::paint::FOREGROUND)
+                                .accessibility_elements_hidden(true)
+                                .child(icon(glyph, 12.5)),
+                        )
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(
+                                    label(title, Type::Meta)
+                                        .font_weight(STRONG)
+                                        .number_of_lines(1)
+                                        .text_color(crate::ui::paint::FOREGROUND),
+                                )
+                                .child(
+                                    label(sub, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG),
+                                ),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_0p5()
+                        .text_color(crate::ui::paint::LIVE)
+                        .child(label(Tr("app.sessions_team.inspect"), Type::Micro).font_weight(STRONG))
+                        .child(icon(Icon::ChevronRight, 12.0)),
+                )
+                .into_element()
+        });
+
+        let deps_list = dynamic(move || {
+            let after = task.with(|t| t.after.clone());
+            if after.is_empty() {
+                return view().into_element();
+            }
+            let team = snap();
+            let rows: Vec<AnyElement> = after
+                .into_iter()
+                .map(|dep_id| {
+                    let dep = team.tasks.iter().find(|x| x.id == dep_id);
+                    let dep_status = dep.map_or(TeamTaskStatus::Todo, place);
+                    let dep_title: SharedString = dep
+                        .map(|d| SharedString::from(d.title.clone()))
+                        .unwrap_or_else(|| SharedString::from(format!("#{dep_id}")));
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.0))
+                        .bg(crate::ui::paint::MUTED)
+                        .child(
+                            view()
+                                .size(px(5.5))
+                                .rounded_full()
+                                .flex_shrink_0()
+                                .accessibility_elements_hidden(true)
+                                .bg(move || status_dot_color(dep_status)),
+                        )
+                        .child(
+                            mono(format!("#{dep_id}"), Type::Micro)
+                                .tabular_nums()
+                                .flex_shrink_0()
+                                .text_color(crate::ui::paint::MUTED_FG),
+                        )
+                        .child(
+                            label(dep_title, Type::Micro)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .number_of_lines(1)
+                                .text_color(crate::ui::paint::FOREGROUND),
+                        )
+                        .child(
+                            label(status_name(dep_status), Type::Micro)
+                                .flex_shrink_0()
+                                .text_color(crate::ui::paint::MUTED_FG),
+                        )
+                        .into_element()
+                })
+                .collect();
+            view()
+                .gap_1()
+                .child(
+                    label(Tr("app.sessions_team.task_depends_on"), Type::Micro)
+                        .font_weight(STRONG)
+                        .text_color(crate::ui::paint::MUTED_FG),
+                )
+                .children(rows)
+                .into_element()
+        });
+
+        let moves = dynamic(move || {
+            let now = task.with(place);
+            let scale = press_scale(false);
+            let seg_h = if touch { 28.0 } else { 22.0 };
+            let mut nav_idx = 2u16;
+            let segments: Vec<AnyElement> =
+                COURSE
+                    .into_iter()
+                    .map(|status| {
+                        let is_current = status == now;
+                        let press = move || {
+                            if is_current {
+                                return;
+                            }
+                            let edit = TeamTaskEdit { task: Some(id), status: Some(status), ..TeamTaskEdit::default() };
+                            self.panel.root_host.change_task(&untracked(snap).root, edit);
+                        };
+                        let mut btn = segment_tab(move || is_current, seg_h).on_press(press);
+                        if !is_current {
+                            let nth = nav_idx;
+                            nav_idx += 1;
+                            btn = btn
+                                .active(move |s| s.scale(scale))
+                                .test_id(&format!("team-task-to-{}", status.as_str()))
+                                .nav_focus_scoped(NavZone::Stage, 3, nav_order(at, id, nth), false, move || {
+                                    press();
+                                    true
+                                });
+                        }
+                        btn.child(
+                            label(move || status_name(status), Type::Micro)
+                                .number_of_lines(1)
+                                .font_weight(if is_current { STRONG } else { FontWeight::MEDIUM }),
+                        )
+                        .into_element()
+                    })
+                    .collect();
+
+            let segmented = segment_track("app.sessions_team.task_status_group").children(segments);
+
+            let remove_h = if touch { 30.0 } else { 24.0 };
+            let remove_slop = touch_hit_slop(remove_h);
+            let remove_press = move || {
+                let edit =
+                    TeamTaskEdit { task: Some(id), status: Some(TeamTaskStatus::Removed), ..TeamTaskEdit::default() };
+                self.panel.root_host.change_task(&untracked(snap).root, edit);
+            };
+            let remove = pressable()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .h(px(remove_h))
+                .when(!is_desktop(), |b| b.min_w(px(touch_target())).hit_slop(remove_slop))
+                .px_2()
+                .rounded(px(6.0))
+                .text_color(crate::ui::paint::MUTED_FG)
+                .transition_colors()
+                .duration(INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(crate::ui::paint::DANGER_WASH).text_color(crate::ui::paint::DESTRUCTIVE))
+                .active(move |s| {
+                    s.bg(crate::ui::paint::DANGER_WASH).text_color(crate::ui::paint::DESTRUCTIVE).scale(scale)
+                })
+                .test_id("team-task-to-removed")
+                .on_press(remove_press)
+                .nav_focus_scoped(NavZone::Stage, 3, nav_order(at, id, 7), false, move || {
+                    remove_press();
+                    true
+                })
+                .child(icon(Icon::Trash, 12.0))
+                .child(label(Tr("common.remove"), Type::Micro).font_weight(FontWeight::MEDIUM));
+
+            view()
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .gap_1p5()
-                .child(label(Tr("app.sessions_team.move_to"), Type::Micro).text_color(crate::ui::paint::MUTED_FG))
-                .children(to);
-            let remove = go(TeamTaskStatus::Removed, Variant::Ghost, 7);
-            view().flex_row().flex_wrap().justify_between().gap_1p5().child(move_to).child(remove).into_element()
+                .justify_between()
+                .gap_2()
+                .pt_2()
+                .border_t(px(0.5))
+                .border_color(|| theme().border.opacity(0.65))
+                .child(segmented)
+                .child(remove)
+                .into_element()
         });
-        let visit = when(
-            move || {
-                owner.with(|owner| {
-                    owner.as_ref().is_some_and(|member| self.panel.member_in_main(member) != InMain::Beside)
-                })
-            },
-            move || {
-                let visit = move || {
-                    if let Some(owner) = owner.with_untracked(|owner| owner.as_ref().map(FocusedMember::of)) {
-                        self.panel.open(owner);
-                    }
-                };
-                view().flex_row().child(
-                    button(Variant::Default, Size::Xs, Tr("app.sessions_team.open_its_session"))
-                        .test_id("team-task-owner")
-                        .on_press(visit)
-                        .nav_focus_scoped(NavZone::Stage, 3, nav_order(at, id, 1), false, move || {
-                            visit();
-                            true
-                        }),
-                )
-            },
-        );
+
         let arrives = motion().entering(line_arrives());
         view()
             .bind_motion(&arrives)
-            .pl(px(36.0))
-            .pr_3()
+            .pl(px(TASK_SPINE))
+            .pr(px(14.0))
             .pb_3()
-            .gap_2()
+            .gap_2p5()
             .test_id("team-task-details")
             .child(when(move || !words().is_empty(), move || brief_text(words, Type::Meta)))
             .child(visit)
+            .child(deps_list)
             .child(moves)
     }
 }
@@ -544,16 +1120,29 @@ mod tests {
             in_switcher: computed(|| false),
             field: LineField::default(),
         };
+        let team_for_add = team.clone();
+        let members_for_add = members.clone();
         let start = move || {
             let mut team = team.clone();
             team.members.clone_from(&members);
             (team.tasks[0].status, team.tasks[0].owner) = (TeamTaskStatus::Doing, Some(members[0].session.clone()));
             host.hear_for_test(Update::Team(Box::new(team)));
         };
+        let add_todo = move || {
+            let mut team = team_for_add.clone();
+            team.members.clone_from(&members_for_add);
+            team.tasks.push(task(3, TeamTaskStatus::Todo, None, &[]));
+            host.hear_for_test(Update::Team(Box::new(team)));
+        };
         nsh_core::element::desktop::window().id("main").open(true).content(move || {
             view()
                 .flex_1()
-                .child(nsh_base::button().test_id("start").on_press(start.clone()).child(text("Start")))
+                .child(
+                    view()
+                        .flex_row()
+                        .child(nsh_base::button().test_id("start").on_press(start.clone()).child(text("Start")))
+                        .child(nsh_base::button().test_id("add-todo").on_press(add_todo.clone()).child(text("Add"))),
+                )
                 .child(view().h(px(40.0)).children(surface.header_leading(ctx)))
                 .child(surface.body(ctx))
         })
@@ -571,8 +1160,11 @@ mod tests {
     #[test]
     fn a_planned_team_shows_what_is_ready_and_a_started_task_leads_to_its_session() {
         let mut app = planned(420.0);
+        app.wait_for("id:team-tasks-summary").unwrap();
+        app.wait_for("text:0 of 2 done").unwrap();
         app.wait_for("text:Ready").unwrap();
-        app.wait_for("text:After #1").unwrap();
+        app.wait_for("label:/#2 Task 2, To do, After #1/").unwrap();
+        app.wait_for("text:After").unwrap();
         let shows = |app: &Headless, what: &str| app.screen().layout(what).unwrap().is_some();
         assert!(shows(&app, "id:team-tab-tasks") && !shows(&app, "id:team-tasks-doing"));
 
@@ -589,10 +1181,14 @@ mod tests {
         assert!(!shows(&app, "id:team-tasks-doing"));
         assert!(!shows(&app, "id:team-task-owner") && !shows(&app, "id:team-task-to-todo"));
 
-        // Its details stay open as it moves on, and now lead to the session that does it.
+        // Its details stay open as it moves on, and active Doing moves above Todo when stacked.
         app.press("id:start").unwrap();
         app.wait_for("id:team-tasks-doing").unwrap();
         app.wait_for("text:Frontend panel \u{b7} Codex").unwrap();
+        let doing_y = app.screen().layout("id:team-tasks-doing").unwrap().unwrap().bounds.origin.y.0;
+        let todo_y = app.screen().layout("id:team-tasks-todo").unwrap().unwrap().bounds.origin.y.0;
+        assert!(doing_y < todo_y, "stacked tasks put active Doing ({doing_y}) above Todo ({todo_y})");
+
         app.press("id:team-task-owner").unwrap();
         app.wait_for("id:team-member-feed").unwrap();
     }
@@ -623,5 +1219,34 @@ mod tests {
             (bounds.origin.y.0, bounds.origin.x.0)
         });
         assert!(lefts.windows(2).all(|two| two[0].0 == two[1].0 && two[0].1 + 200.0 < two[1].1), "{lefts:?}");
+    }
+
+    #[test]
+    fn task_title_metadata_and_details_share_one_content_spine() {
+        let mut app = planned(420.0);
+        app.press("id:team-task-1").unwrap();
+        app.wait_for("text:They survive a restart.").unwrap();
+        let left_of = |query: &str| app.screen().layout(query).unwrap().expect(query).bounds.origin.x.0;
+        let title_x = left_of("text:Task 1");
+        let id_x = left_of("text:#1 >> nth=0");
+        let details_x = left_of("text:They survive a restart.");
+        assert!(
+            (title_x - id_x).abs() < 0.5 && (title_x - details_x).abs() < 0.5,
+            "title ({title_x}), #id ({id_x}), and details ({details_x}) must share one leading spine"
+        );
+    }
+
+    #[test]
+    fn adding_a_sibling_task_keeps_open_task_details_mounted() {
+        let mut app = planned(420.0);
+        app.press("id:team-task-1").unwrap();
+        app.wait_for("text:They survive a restart.").unwrap();
+        assert_eq!(app.screen().accessibility_state("id:team-task-1").unwrap().expanded, Some(true));
+
+        app.press("id:add-todo").unwrap();
+        app.wait_for("id:team-task-3").unwrap();
+        app.wait_for("text:0 of 3 done").unwrap();
+        assert_eq!(app.screen().accessibility_state("id:team-task-1").unwrap().expanded, Some(true));
+        assert!(app.screen().layout("text:They survive a restart.").unwrap().is_some());
     }
 }
