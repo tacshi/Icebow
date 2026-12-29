@@ -39,11 +39,10 @@ const PR_STEM_SVG: &str =
     r#"<circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"/>"#;
 const PR_NODE_SVG: &str = r#"<circle cx="18" cy="18" r="3"/>"#;
 
-// A5: Subagent / Swarm split layers (split Icon::Fork)
-const FORK_TRUNK_SVG: &str =
-    r#"<circle cx="12" cy="18" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>"#;
-const FORK_LEFT_NODE_SVG: &str = r#"<circle cx="6" cy="6" r="3"/>"#;
-const FORK_RIGHT_NODE_SVG: &str = r#"<circle cx="18" cy="6" r="3"/>"#;
+// A5: Subagent / Swarm split layers (split Icon::Subagents)
+const SUBAGENT_HEAD_SVG: &str = r#"<path d="M10 7V3.5H7"/><rect width="14" height="10.5" x="3" y="7" rx="2"/>"#;
+const SUBAGENT_EYES_SVG: &str = r#"<path d="M7.5 11.25v2"/><path d="M12.5 11.25v2"/>"#;
+const SUBAGENT_BEHIND_SVG: &str = r#"<path d="M21 11v7.5a2.5 2.5 0 0 1-2.5 2.5H8"/>"#;
 
 // A6: Plan / Checklist split layers (split Icon::Plan)
 const PLAN_FRAME_SVG: &str = r#"<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>"#;
@@ -108,7 +107,7 @@ impl StepGlyphKind {
             Self::Edit => Some(Icon::Edit),
             Self::Web => Some(Icon::Globe),
             Self::Tool => Some(Icon::Plug),
-            Self::Subagent => Some(Icon::Fork),
+            Self::Subagent => Some(Icon::Subagents),
             Self::Plan => Some(Icon::Plan),
             Self::Guardian => Some(Icon::Shield),
             Self::Compact => Some(Icon::Shrink),
@@ -710,56 +709,27 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 )
                 .into_element()
         }
-        // A5: Subagent / Swarm — alternating upper worker nodes on Icon::Fork
+        // A5: Subagent / Swarm — the front agent's eyes and the agent behind it light in turn
         StepGlyphKind::Subagent => {
-            let left_node = motion();
-            let right_node = motion();
-            let left_halo = motion();
-            let right_halo = motion();
-            let _ = left_node.play(motion::step_subagent_node(false));
-            let _ = right_node.play(motion::step_subagent_node(true));
-            let _ = left_halo.play(motion::step_subagent_halo(false));
-            let _ = right_halo.play(motion::step_subagent_halo(true));
-            let pad = (STEP_ICON_SLOT - STEP_ICON_SIZE) / 2.0;
-            let halo_d = 4.6;
-            let left_x = pad + STEP_ICON_SIZE * (6.0 / 24.0) - halo_d / 2.0;
-            let right_x = pad + STEP_ICON_SIZE * (18.0 / 24.0) - halo_d / 2.0;
-            let node_y = pad + STEP_ICON_SIZE * (6.0 / 24.0) - halo_d / 2.0;
+            let eyes = motion();
+            let behind = motion();
+            let _ = eyes.play(motion::step_subagent_turn(false));
+            let _ = behind.play(motion::step_subagent_turn(true));
             view()
                 .relative()
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
                 .text_color(crate::ui::paint::LIVE)
-                .child(
-                    view()
-                        .absolute()
-                        .left(px(left_x))
-                        .top(px(node_y))
-                        .size(px(halo_d))
-                        .rounded_full()
-                        .bg(crate::ui::paint::LIVE)
-                        .bind_motion(&left_halo),
-                )
-                .child(
-                    view()
-                        .absolute()
-                        .left(px(right_x))
-                        .top(px(node_y))
-                        .size(px(halo_d))
-                        .rounded_full()
-                        .bg(crate::ui::paint::LIVE)
-                        .bind_motion(&right_halo),
-                )
-                .child(svg_layer(FORK_TRUNK_SVG, STEP_ICON_SIZE))
+                .child(svg_layer(SUBAGENT_HEAD_SVG, STEP_ICON_SIZE))
                 .child(
                     view()
                         .absolute()
                         .inset_0()
                         .items_center()
                         .justify_center()
-                        .bind_motion(&left_node)
-                        .child(svg_layer(FORK_LEFT_NODE_SVG, STEP_ICON_SIZE)),
+                        .bind_motion(&eyes)
+                        .child(svg_layer(SUBAGENT_EYES_SVG, STEP_ICON_SIZE)),
                 )
                 .child(
                     view()
@@ -767,8 +737,8 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                         .inset_0()
                         .items_center()
                         .justify_center()
-                        .bind_motion(&right_node)
-                        .child(svg_layer(FORK_RIGHT_NODE_SVG, STEP_ICON_SIZE)),
+                        .bind_motion(&behind)
+                        .child(svg_layer(SUBAGENT_BEHIND_SVG, STEP_ICON_SIZE)),
                 )
                 .into_element()
         }
@@ -1132,6 +1102,7 @@ mod tests {
         assert_eq!(StepGlyphKind::Guardian.failed_look(), FailedLook::Own(Icon::ShieldBlocked));
         assert_eq!(StepGlyphKind::Command.resting_icon(), Some(Icon::Terminal));
         assert_eq!(StepGlyphKind::Command.failed_look(), FailedLook::Own(Icon::TerminalFailed));
+        assert_eq!(StepGlyphKind::Subagent.resting_icon(), Some(Icon::Subagents));
         assert_eq!(StepGlyphKind::Other.resting_icon(), None);
         assert_eq!(StepGlyphKind::Other.failed_look(), FailedLook::Own(Icon::Close));
         assert_eq!(StepGlyphKind::Search.failed_look(), FailedLook::Own(Icon::SearchFailed));

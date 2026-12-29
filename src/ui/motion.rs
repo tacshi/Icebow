@@ -814,8 +814,8 @@ pub fn step_canvas_inner() -> MotionSpec {
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.35, 1.0]).values(MotionChannel::Scale, [0.88, 1.04])
 }
 
-/// Alternating child-node opacity signal for a running Subagent/Swarm fork glyph (A5).
-pub fn step_subagent_node(inverted: bool) -> MotionSpec {
+/// Alternating opacity signal between the two agents of a running Subagent/Swarm glyph (A5).
+pub fn step_subagent_turn(inverted: bool) -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
@@ -826,20 +826,6 @@ pub fn step_subagent_node(inverted: bool) -> MotionSpec {
         .frame_rate(AMBIENT_HZ);
     let opacities = if inverted { [1.0, 0.28] } else { [0.28, 1.0] };
     MotionSpec::new(timing).values(MotionChannel::Opacity, opacities)
-}
-
-/// Alternating subtle halo behind each child node of a running Subagent/Swarm fork glyph (A5).
-pub fn step_subagent_halo(inverted: bool) -> MotionSpec {
-    if reduced() {
-        return instant_idle(0.0);
-    }
-    let timing = KeyframeTiming::new(1500.0)
-        .easing(STEP_SMOOTH)
-        .infinite()
-        .direction(PlaybackDirection::Alternate)
-        .frame_rate(AMBIENT_HZ);
-    let (scales, opacities) = if inverted { ([1.16, 0.72], [0.34, 0.08]) } else { ([0.72, 1.16], [0.08, 0.34]) };
-    MotionSpec::new(timing).values(MotionChannel::Scale, scales).values(MotionChannel::Opacity, opacities)
 }
 
 /// Sequential checklist row cascade for a running Plan clipboard glyph (A6).
