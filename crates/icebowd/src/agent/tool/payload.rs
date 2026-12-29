@@ -279,7 +279,7 @@ fn is_token_boundary(prev: Option<u8>) -> bool {
 }
 
 fn ascii_eq_ignore_case_at(bytes: &[u8], pos: usize, needle: &[u8]) -> bool {
-    bytes.get(pos..pos + needle.len()).is_some_and(|slice| slice.eq_ignore_ascii_case(needle))
+    bytes.get(pos..).and_then(|rest| rest.get(..needle.len())).is_some_and(|slice| slice.eq_ignore_ascii_case(needle))
 }
 
 fn find_pem_end(raw: &str, start: usize) -> usize {
@@ -384,7 +384,7 @@ fn redact_inline_secrets(raw: &str) -> Cow<'_, str> {
         }
 
         // 4. URLs with embedded user:pass@ credentials (scheme://user:pass@host).
-        if bytes[i] == b':' && bytes.get(i..i + 3) == Some(b"://") {
+        if bytes[i] == b':' && bytes.get(i..).is_some_and(|rest| rest.starts_with(b"://")) {
             let cred_start = i + 3;
             let mut scan = cred_start;
             let mut colon_at = None;
@@ -454,7 +454,7 @@ fn match_known_secret_prefix(bytes: &[u8], start: usize) -> Option<usize> {
         (b"sk-", 20),
     ];
     for &(prefix, min_len) in PREFIXES {
-        if bytes.get(start..start + prefix.len()) == Some(prefix) {
+        if bytes.get(start..).is_some_and(|rest| rest.starts_with(prefix)) {
             let mut end = start + prefix.len();
             while end < bytes.len() && is_token_char(bytes[end]) {
                 end += 1;
@@ -580,7 +580,7 @@ fn sanitize_value(val: &Value, key: Option<&str>, ctx: SanitizeCtx, changed: &mu
                     break;
                 }
                 let child_ctx = SanitizeCtx {
-                    depth: ctx.depth + 1,
+                    depth: ctx.depth.saturating_add(1),
                     cap_strings: ctx.cap_strings,
                     preview_fill: ctx.preview_fill && ctx.depth == 0,
                     in_env: child_env,
@@ -591,7 +591,7 @@ fn sanitize_value(val: &Value, key: Option<&str>, ctx: SanitizeCtx, changed: &mu
         }
         Value::Array(items) => {
             let limit = if ctx.cap_strings { MAX_ARRAY_ITEMS } else { usize::MAX };
-            let mut out = Vec::with_capacity(items.len().min(limit + 1));
+            let mut out = Vec::with_capacity(items.len().min(limit.saturating_add(1)));
             for (idx, item) in items.iter().enumerate() {
                 if idx >= limit {
                     *changed = true;
@@ -599,7 +599,7 @@ fn sanitize_value(val: &Value, key: Option<&str>, ctx: SanitizeCtx, changed: &mu
                     break;
                 }
                 let child_ctx = SanitizeCtx {
-                    depth: ctx.depth + 1,
+                    depth: ctx.depth.saturating_add(1),
                     cap_strings: ctx.cap_strings,
                     preview_fill: false,
                     in_env: ctx.in_env,
@@ -741,5 +741,19 @@ mod tests {
         assert!(scrubbed.contains("postgres://[redacted]@db.internal:5432/app"), "{scrubbed}");
         assert!(scrubbed.contains("Basic summary line"), "{scrubbed}");
         assert!(!scrubbed.contains("dXNlcjpzZWNyZXQ") && !scrubbed.contains("supersecret"), "{scrubbed}");
+
+        // JSON outputs containing nested and top-level arrays sanitize cleanly without overflow.
+        let board_json = json!({
+            "tasks": [{ "id": 1, "title": "Ship", "token": "ghp_1234567890abcdef" }],
+            "posts": [{ "body": "Ready" }]
+        })
+        .to_string();
+        let board_out = sanitize_mcp_output_text(&board_json).unwrap();
+        assert!(board_out.contains("\"title\": \"Ship\""), "{board_out}");
+        assert!(board_out.contains("\"token\": \"[redacted]\""), "{board_out}");
+        assert!(!board_out.contains("ghp_1234567890"), "{board_out}");
+
+        let top_array = json!([{ "id": 1 }, { "id": 2 }]).to_string();
+        assert_eq!(sanitize_mcp_output_text(&top_array).as_deref(), Some(top_array.as_str()));
     }
 }
