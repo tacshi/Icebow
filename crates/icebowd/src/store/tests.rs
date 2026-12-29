@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use icebow_proto::{CiState, HostId, Task};
 
 use super::*;
@@ -46,6 +48,9 @@ fn a_session_brought_in_gets_what_its_app_says_later_until_icebow_takes_it_up() 
     assert_eq!(summary.says, "A race.");
     let grown = store.agent_sessions().unwrap()["abc"].clone().expect("its app may go on with it");
     assert_eq!((grown.said, grown.touched_ms), (2, 20));
+    let when: HashSet<u64> = first.iter().map(|(at, _)| *at).collect();
+    let begun = store.said_in_those_begun(&HashSet::from([10, 11])).unwrap();
+    assert_eq!(begun, HashMap::from([(10, when)]), "only of those that began then");
     let more = [said("Fix it"), reply("Fixed.")];
     let (put, _) = store.bring_more(&session, &more, (1, "Fixed."), 30).unwrap().expect("Icebow has not taken it up");
     assert_eq!(put.iter().map(|timed| timed.seq.0).collect::<Vec<_>>(), [3, 4]);

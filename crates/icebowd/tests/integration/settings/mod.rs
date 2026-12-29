@@ -1445,6 +1445,10 @@ fn sessions_the_agents_own_apps_kept_are_offered_by_folder_and_brought_in_settle
                 "message": { "role": "assistant", "content": [{ "type": "text", "text": "A race in setup." }] } }),
         ],
     );
+    // The same session in a second file, as an app that copies its files leaves it.
+    let copied = std::fs::read_to_string(apps.join(".claude/projects/-web/c-1.jsonl")).unwrap();
+    let copied: Vec<serde_json::Value> = copied.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    kept_file(&apps.join(".claude/projects/-web/c-1-copy.jsonl"), &copied);
     kept_file(
         &apps.join(".claude/projects/-hidden/c-2.jsonl"),
         &[

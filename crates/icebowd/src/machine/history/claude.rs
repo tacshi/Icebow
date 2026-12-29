@@ -63,15 +63,19 @@ fn glance(file: &Path, touched_ms: u64) -> Option<Past> {
 
 pub(super) fn read(file: &Path) -> Result<Vec<Said>> {
     let lines = super::every(file, &["\"type\":\"user\"", "\"type\":\"assistant\""])?;
-    Ok(lines
-        .iter()
-        .filter(|line| !aside(line))
-        .filter_map(|line| match line["type"].as_str()? {
-            "user" => words(&line["message"]["content"]).map(|text| person(stamp(line), text)),
-            "assistant" => replied(&line["message"]["content"]).map(|text| reply(stamp(line), text)),
-            _ => None,
-        })
-        .collect())
+    Ok(lines.iter().filter_map(said).collect())
+}
+
+/// What a line says, when it is the person's words or the agent's.
+pub(super) fn said(line: &Value) -> Option<Said> {
+    if aside(line) {
+        return None;
+    }
+    match line["type"].as_str()? {
+        "user" => words(&line["message"]["content"]).map(|text| person(stamp(line), text)),
+        "assistant" => replied(&line["message"]["content"]).map(|text| reply(stamp(line), text)),
+        _ => None,
+    }
 }
 
 /// Whether a line is outside the conversation: a subagent's, one Claude Code adds itself, or the
