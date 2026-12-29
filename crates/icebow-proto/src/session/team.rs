@@ -39,10 +39,9 @@ pub enum TeamMemberState {
 
 impl TeamMemberState {
     /// `says` is the session's own word on how it stands: why it stopped, once it did.
+    /// Reflects live turn state only (finite background jobs are handled in display surfaces so
+    /// finished turns do not occupy the team's live-session limit or block task handoff).
     pub fn from_session(state: SessionState, settled: bool, turns: u64, says: &str) -> Self {
-        if settled {
-            return Self::Stopped;
-        }
         match state {
             SessionState::Running => {
                 if turns == 0 {
@@ -52,7 +51,9 @@ impl TeamMemberState {
                 }
             }
             SessionState::Waiting => Self::NeedsYou,
+            SessionState::Done if settled => Self::Stopped,
             SessionState::Done => Self::Waiting,
+            SessionState::Stopped if settled => Self::Stopped,
             SessionState::Stopped if parse_stopped_error(says).is_some() => Self::Failed,
             SessionState::Stopped => Self::Stopped,
         }
@@ -281,6 +282,17 @@ mod tests {
     fn unknown_team_member_state_deserializes_forward_compatibly() {
         let parsed: TeamMemberState = serde_json::from_str("\"hibernating\"").unwrap();
         assert_eq!(parsed, TeamMemberState::Unknown);
+    }
+
+    #[test]
+    fn active_turns_stay_live_even_if_previously_settled() {
+        assert_eq!(TeamMemberState::from_session(SessionState::Running, true, 2, "Running"), TeamMemberState::Working);
+        assert_eq!(
+            TeamMemberState::from_session(SessionState::Waiting, true, 2, "Approve?"),
+            TeamMemberState::NeedsYou
+        );
+        assert_eq!(TeamMemberState::from_session(SessionState::Done, false, 1, "Turn ended"), TeamMemberState::Waiting);
+        assert_eq!(TeamMemberState::from_session(SessionState::Done, true, 1, "Turn ended"), TeamMemberState::Stopped);
     }
 
     #[test]

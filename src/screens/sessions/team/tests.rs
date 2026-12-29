@@ -305,10 +305,12 @@ fn desktop_team_panel_shows_members_todos_board_and_remote_drill_down() {
                     if let Some(fm) = focused.get()
                         && let Some(m) = current.members.iter().find(|m| m.session == fm.session)
                     {
-                        return render_unpaired_remote_member(m, tab, focused);
+                        return render_unpaired_remote_member(&current, m, tab, focused);
                     }
                     match tab.get() {
-                        TeamTab::Members => render_team_roster(docked(desk, host, focused), gh, move || snap.get()),
+                        TeamTab::Members => {
+                            render_team_roster(docked(desk, host, focused), gh, move || snap.get(), tab)
+                        }
                         TeamTab::Board | TeamTab::Tasks => render_board(host, move || snap.get(), draft),
                     }
                 }),
@@ -356,7 +358,7 @@ fn mobile_team_sheet_renders_touch_targets_and_board_without_clipping() {
 
         view().flex_1().child(view().p_2().child(switcher_tab_bar(desk, tab, focused, stored(None)))).child(dynamic(
             move || match tab.get() {
-                TeamTab::Members => render_team_roster(docked(desk, host, focused), gh, move || snap.get()),
+                TeamTab::Members => render_team_roster(docked(desk, host, focused), gh, move || snap.get(), tab),
                 TeamTab::Board | TeamTab::Tasks => render_board(host, move || snap.get(), draft),
             },
         ))
@@ -378,6 +380,143 @@ fn mobile_team_sheet_renders_touch_targets_and_board_without_clipping() {
     };
     let room = bottom(&app, "id:team-board") - bottom(&app, "id:team-board-input");
     assert!(room >= 10.0 - 0.5, "the board's composer keeps its padding below the field: {room}");
+}
+
+#[test]
+fn lead_row_and_open_tasks_footer_stay_live_while_children_wait() {
+    use icebow_proto::{TeamTask, TeamTaskStatus};
+
+    #[component]
+    fn LeadTaskHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-team-lead-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        let root = SessionId("w-root".into());
+        let mut snap = sample_snapshot();
+        for member in &mut snap.members {
+            member.state = TeamMemberState::Waiting;
+            member.activity = "Task complete on branch.".into();
+            member.request_title = None;
+            member.tasks.clear();
+        }
+        snap.tasks = vec![
+            TeamTask {
+                id: 1,
+                title: "Platform support".into(),
+                status: TeamTaskStatus::Done,
+                owner: Some(SessionId("w-fe".into())),
+                ..TeamTask::default()
+            },
+            TeamTask {
+                id: 2,
+                title: "Verify on simulator".into(),
+                status: TeamTaskStatus::Doing,
+                owner: Some(root.clone()),
+                ..TeamTask::default()
+            },
+        ];
+        let team_meta = |is_root| {
+            Some(SessionTeam {
+                root: root.clone(),
+                root_host: None,
+                root_computer: None,
+                is_root,
+                working: 0,
+                waiting: if is_root { 2 } else { 0 },
+                needs_you: 0,
+                total_members: if is_root { 2 } else { 0 },
+                has_tasks: true,
+                planned: false,
+            })
+        };
+        let lead_session = |state: SessionState, says: &str| SessionSummary {
+            title: "Ship Team & Board".into(),
+            state,
+            settled: false,
+            turns: 3,
+            says: says.into(),
+            team: team_meta(true),
+            ..gone(&root)
+        };
+        let child_session = SessionSummary {
+            title: "Frontend panel".into(),
+            state: SessionState::Done,
+            settled: false,
+            turns: 2,
+            team: team_meta(false),
+            ..gone(&SessionId("w-fe".into()))
+        };
+        host.hear_for_test(Update::SupportsBoard(true));
+        host.hear_for_test(Update::SupportsTeamTasks(true));
+        host.hear_for_test(Update::Sessions(vec![
+            lead_session(SessionState::Running, "Format, test, and clippy"),
+            child_session.clone(),
+        ]));
+        host.hear_for_test(Update::Steps { session: root.clone(), steps: Vec::new() });
+        host.hear_for_test(Update::Team(Box::new(snap.clone())));
+        host.open(&root);
+
+        let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+        let surface = TeamSurface::new(desk, gh);
+        let ctx = SurfaceContext {
+            stage: desk.stage(),
+            presentation: computed(|| Presentation::Docked),
+            active: computed(|| true),
+            in_switcher: computed(|| false),
+            field: LineField::default(),
+        };
+        let finish = {
+            let mut finished = snap.clone();
+            finished.tasks[1].status = TeamTaskStatus::Done;
+            let done_lead = lead_session(SessionState::Done, "Verified on simulator.");
+            move || {
+                host.hear_for_test(Update::Sessions(vec![done_lead.clone(), child_session.clone()]));
+                host.hear_for_test(Update::Team(Box::new(finished.clone())));
+            }
+        };
+        let open_child = move || host.open(&SessionId("w-fe".into()));
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .flex_1()
+                .child(nsh_base::button().test_id("finish-all").on_press(finish.clone()).child(text("Finish")))
+                .child(nsh_base::button().test_id("open-child").on_press(open_child).child(text("Child")))
+                .child(view().h(px(40.0)).children(surface.header_leading(ctx)))
+                .child(surface.body(ctx))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<LeadTaskHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = ViewportSize::new(Points(460.0), Points(720.0));
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for("text:Lead working \u{00b7} 1 of 2 done").unwrap();
+    app.wait_for("id:team-member-lead").unwrap();
+    app.wait_for("text:Viewing").unwrap();
+    app.wait_for("text:#2 Doing").unwrap();
+    app.wait_for("text:#1 Done").unwrap();
+    app.wait_for("id:team-tab-tasks-live").unwrap();
+    app.wait_for("id:team-roster-open-tasks").unwrap();
+
+    // Footer jumps straight to Tasks tab.
+    app.press("id:team-roster-open-tasks").unwrap();
+    app.wait_for("id:team-tasks").unwrap();
+
+    // Back to Team tab, then switch main view to a child session so Lead becomes inspectable.
+    app.press("id:team-tab-roster").unwrap();
+    app.wait_for("id:team-member-lead").unwrap();
+    app.press("id:open-child").unwrap();
+    app.press("id:team-member-lead").unwrap();
+    app.wait_for("id:team-member-feed").unwrap();
+    app.press("id:team-member-back").unwrap();
+    app.wait_for("id:team-roster").unwrap();
+
+    // Once the Lead rests and all tasks are done, summary says All tasks done and footer clears.
+    app.press("id:finish-all").unwrap();
+    app.wait_for("text:All tasks done").unwrap();
+    assert!(app.screen().layout("id:team-roster-open-tasks").unwrap().is_none());
+    assert!(app.screen().layout("id:team-tab-tasks-live").unwrap().is_none());
 }
 
 #[test]
