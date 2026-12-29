@@ -1111,6 +1111,7 @@ mod tests {
                     needs_you: 1,
                     total_members: 2,
                     has_tasks: false,
+                    planned: false,
                 }),
                 ..gone(&SessionId(id.into()))
             };

@@ -1697,7 +1697,12 @@
       "waiting": "等待中",
       "waiting_for_permission": "等待授權",
       "working": "工作中",
-      "you": "你"
+      "you": "你",
+      "make_this_session_a_team": "將此工作階段轉為團隊",
+      "make_this_session_a_team_about": "可在下方新增任務開始規劃，或選擇成員沿用目前上下文協作。",
+      "start_a_team": "建立團隊",
+      "start_a_team_ellipsis": "建立團隊…",
+      "team_ready_waiting_for_approval": "團隊已就緒——回覆目前請求後將自動啟動隊友。"
     },
     "settings_general": {
       "app_icon": "App 圖像",
@@ -2195,6 +2200,34 @@
       "give_name_its_password": "向 %{name} 提供密碼",
       "give_password": "允許",
       "use_face_id": "使用 Face ID"
+    },
+    "line_team": {
+      "add_agent_to_team": "將 %{agent} 加入團隊",
+      "add_teammate": "新增成員",
+      "auto_lead_plans_and_picks": "自動 — 由主工作階段規劃任務並指派成員",
+      "choose_teammate": "選擇成員",
+      "click_to_switch_back_to_solo": "點擊切回單一工作階段",
+      "coordinate_multiple_agents": "協作多個代理",
+      "coordinate_multiple_agents_from_this_session": "在此工作階段協作多個代理",
+      "focus_is_optional": "分工可留空",
+      "lead_name": "主導：%{name}",
+      "n_teammates": "%{n} 名成員",
+      "new_worktree": "新工作樹",
+      "optional_focus_for_agent": "%{agent} 的分工（選填）",
+      "optional_focus_placeholder": "分工（選填）…",
+      "remove_agent_from_team": "從團隊移除 %{agent}",
+      "shared_folder": "共用目錄",
+      "start_as_a_team": "以團隊方式開始",
+      "start_team": "啟動團隊",
+      "start_team_auto": "啟動團隊（自動）",
+      "switch_to_solo": "切回單一工作階段",
+      "team_mode_auto_on": "團隊模式已開啟，自動指派",
+      "team_mode_n_members_on": "團隊模式已開啟，共 %{n} 名成員",
+      "worktree_for_agent_mode": "%{agent} 的工作區：%{mode}",
+      "change_agent": "切換代理",
+      "computer": "電腦",
+      "edit_focus": "編輯分工",
+      "one_teammate": "1 位隊友"
     }
   },
   "common": {
@@ -2271,7 +2304,9 @@
       "quote": "針對這段內容提問…",
       "quote_plan": "說明要如何調整這段內容…",
       "working": "在代理執行期間補充指示…",
-      "working_short": "說明下一步做什麼…"
+      "working_short": "說明下一步做什麼…",
+      "new_team": "描述團隊目標，輸入 @ 提及或 / 使用指令",
+      "new_team_short": "團隊目標…"
     },
     "session_folders": "工作階段資料夾…"
   },
@@ -2652,7 +2687,9 @@
     "you_answered_answers": "你回答了 %{answers}",
     "you_answered_nothing": "你未作回答",
     "you_chose_choice": "你選擇了「%{choice}」",
-    "you_chose_choice_title": "你選擇了「%{choice}」 — %{title}"
+    "you_chose_choice_title": "你選擇了「%{choice}」 — %{title}",
+    "started_team_auto": "已啟動團隊（自動）",
+    "started_team_members": "已啟動團隊 · %{members}"
   },
   "language": {
     "en": "英文",
@@ -2763,6 +2800,14 @@
       "zoom": {
         "sub": "放大或還原目前的分割窗格",
         "title": "放大／還原終端機窗格"
+      },
+      "start_team": {
+        "sub": "在目前工作階段規劃任務或新增成員",
+        "title": "建立團隊…"
+      },
+      "team": {
+        "sub": "開啟此工作階段的團隊、看板與任務",
+        "title": "開啟團隊"
       }
     },
     "footer": {
@@ -3185,8 +3230,8 @@
         "many": "子代理",
         "one": "子代理",
         "result": "執行結果",
-        "row_hide_a11y": "%{role}，%{state}。隱藏任務說明與執行結果",
-        "row_show_a11y": "%{role}，%{state}。顯示任務說明與執行結果",
+        "row_hide_a11y": "%{role}，%{state}。隱藏詳細資訊",
+        "row_show_a11y": "%{role}，%{state}。顯示詳細資訊",
         "running_count": "%{count} 個執行中",
         "running_done": "%{running} 個執行中 · %{done} 個已完成",
         "show_a11y": "%{heading}，%{summary}。顯示子代理",
@@ -3302,6 +3347,9 @@
         "move_down": "下移",
         "move_up": "上移",
         "order_title": "容錯移轉順序",
+        "restricted_note": "在「團隊」中設為「詢問」或「僅手動」的提供者不會參與自動容錯移轉。",
+        "skipped_ask": "已略過 — 在團隊中設為詢問",
+        "skipped_manual_only": "已略過 — 在團隊中設為僅手動",
         "title": "額度容錯移轉"
       },
       "guardian": {
@@ -3833,7 +3881,8 @@
       "projects": "專案",
       "schedules": "排程",
       "sessions": "工作階段",
-      "shortcuts": "快速鍵"
+      "shortcuts": "快速鍵",
+      "teams": "團隊"
     },
     "network": {
       "allow_previews": {
@@ -4064,7 +4113,7 @@
       "host_running": "Icebow 主機正在執行",
       "let_me_pick": "由我選擇",
       "model_choice": {
-        "about_any": "代理可使用任何已啟用的供應商和模型，僅在額度不足時詢問你。",
+        "about_any": "代理可使用任意已允許的提供者與模型，僅在提供者需要核准或額度偏低時詢問你。",
         "about_defaults": "當代理請求非預設模型或思考強度時，暫停並請求核准。",
         "about_pick": "代理每次啟動工作階段時都會暫停，由你選擇供應商、模型和思考強度。",
         "title": "代理模型選擇"
@@ -4482,6 +4531,28 @@
       "reset_all": "全部重設",
       "reset_title": "重設快速鍵",
       "tip": "提示：在 Icebow 任意位置對卡片按鈕或工具列按鈕按右鍵，即可直接綁定或修改快速鍵。"
+    },
+    "teams": {
+      "approvals": {
+        "title": "核准",
+        "unasked_off_note": "目前在此電腦上代理啟動新工作階段前會先詢問你。在核准卡片中選擇「一律允許」後，即可在此規則下自動啟動工作階段。"
+      },
+      "limits": {
+        "host_only_note": "模型選擇與工作階段上限需在 %{host} 的螢幕上修改。",
+        "title": "限制"
+      },
+      "providers": {
+        "about_allowed": "允許代理啟動工作階段、呼叫協同諮詢與容錯移轉。",
+        "about_ask": "不參與自動路由與容錯移轉；代理啟動或諮詢前會先詢問你。",
+        "about_manual_only": "不參與自動路由與容錯移轉；直接拒絕代理的啟動與諮詢請求。",
+        "access_a11y": "%{name} 的團隊權限",
+        "allowed": "允許",
+        "ask": "詢問",
+        "empty": "尚未安裝已啟用的提供者。",
+        "footnote": "控制代理在新團隊工作階段、側邊協同諮詢、自動路由與額度容錯移轉中可以使用哪些提供者。你自己啟動的工作階段與 @ 提及不受限制。",
+        "manual_only": "僅手動",
+        "title": "提供者"
+      }
     },
     "title": "設定",
     "welcome": {

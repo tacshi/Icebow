@@ -198,16 +198,30 @@ fn action(
         .child(view().size(px(16.0)).flex_shrink_0().when(on, |v| v.child(icon(Icon::Check, 16.0))))
 }
 
+fn submenu_checked_label(item: &MenuButtonItem) -> SharedString {
+    let selected = crate::i18n::tr("app.widgets_agents.selected");
+    match item.subtitle.as_deref().filter(|s| !s.is_empty()) {
+        Some(subtitle) => SharedString::from(format!("{}, {subtitle}, {selected}", item.label)),
+        None => SharedString::from(format!("{}, {selected}", item.label)),
+    }
+}
+
 fn submenu(item: &MenuButtonItem, choose: impl Fn(&SharedString) + Copy + 'static) -> SubmenuElement {
     let (items, one_choice) = (item.items.clone(), item.single_selection);
     let onward = view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronRight, 14.0));
     let back = pressed(nsh_base::button())
         .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronLeft, 16.0)))
         .child(label(item.label.clone(), Type::Body).font_weight(STRONG).number_of_lines(1).flex_1().min_w(px(0.0)));
+    let trigger = row_of(item)
+        .when_some(item.checked, |row, on| {
+            let row = row.checked(on);
+            if on { row.accessibility_label(submenu_checked_label(item)) } else { row }
+        })
+        .child(onward);
     nsh_base::submenu()
         .disabled(item.disabled)
         .offset(px(4.0))
-        .trigger(row_of(item).child(onward))
+        .trigger(trigger)
         .back(back)
         .child(dynamic(move || level(&items, one_choice, choose)))
 }
@@ -320,6 +334,47 @@ mod tests {
             assert!(!app.shows("Attach"), "{id}");
             app.press("label:More").unwrap();
             app.wait_for("Attach").unwrap();
+        }
+    }
+
+    #[test]
+    fn a_checked_submenu_reports_its_checked_state_in_a_browser() {
+        #[component]
+        fn CheckedSubmenu() -> impl IntoElement {
+            let items = || {
+                let models = [MenuButtonItem::new("m1", "Model 1").checked(true)];
+                vec![MenuButtonItem::section(
+                    "Which agent",
+                    [
+                        MenuButtonItem::submenu("Antigravity", models.clone())
+                            .subtitle("Model 1")
+                            .checked(true)
+                            .svg(Icon::Check.bar_symbol()),
+                        MenuButtonItem::submenu("Codex", models),
+                    ],
+                )]
+            };
+            view().items_start().child(system_menu(|| "More".into(), items, |_| {}, view().size(px(48.0))))
+        }
+
+        for idiom in [Idiom::Phone, Idiom::Desktop] {
+            let mut config = EngineConfig::new(Root::of::<CheckedSubmenu>());
+            config.environment.os = Os::Web;
+            config.environment.idiom = idiom;
+            config.viewport = nsh_core::Size::new(px(390.0), px(844.0));
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("label:More").unwrap();
+            app.press("label:More").unwrap();
+            app.wait_for("Antigravity").unwrap();
+            let active = format!("label:Antigravity, Model 1, {}", crate::i18n::tr("app.widgets_agents.selected"));
+            app.wait_for(&active).unwrap();
+            if idiom == Idiom::Phone {
+                let state = app.screen().accessibility_state(&active).unwrap();
+                assert_eq!(state.checked, Some(nsh_core::Checked::True), "{idiom:?}: {state:?}");
+            }
+            assert_eq!(app.screen().count("label:/^Codex.*Selected/").unwrap(), 0);
+            app.press(&active).unwrap();
+            app.wait_for("Model 1").unwrap();
         }
     }
 

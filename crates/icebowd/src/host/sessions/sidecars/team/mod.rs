@@ -8,6 +8,7 @@
 //! updates run asynchronously off `Shared::listen()` so `tell()` never re-locks `Store`.
 
 mod board;
+mod start;
 mod tasks;
 
 pub(in crate::host::sessions) use board::Wakes;

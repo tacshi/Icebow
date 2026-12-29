@@ -1487,7 +1487,7 @@ fn queued(
 ) -> impl IntoElement {
     let held = move || {
         let session = host.session(&id()).map(|session| session.held).unwrap_or_default();
-        session.into_iter().map(|held| Waiting { key: held.id.into(), text: held.text.into() }).collect::<Vec<_>>()
+        session.into_iter().map(|held| Waiting { key: held.id.into(), text: said(&held.text) }).collect::<Vec<_>>()
     };
     when(
         move || !held().is_empty(),

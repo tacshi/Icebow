@@ -1369,3 +1369,145 @@ fn an_agent_changes_schedules_only_as_the_person_allows() {
     answers(remove, "Remove this schedule from this computer?", "ask");
     assert!(kept().is_empty());
 }
+
+#[test]
+fn team_access_controls_start_session_consult_auto_routing_and_failover() {
+    let home = home("errand-team-access");
+    let known = |id: &str, name: &str| KnownAgent {
+        id: id.into(),
+        name: name.into(),
+        command: scripted_agent(),
+        found: true,
+        listed: None,
+    };
+    let _host = icebowd::start(Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![known("quill-acp", "Quill"), known("ink-acp", "Ink")],
+        editors: Vec::new(),
+        tool: Some(Program::At(env!("CARGO_BIN_EXE_icebowd").into())),
+        link: false,
+        relays: Some(icebow_link::Relays::Off),
+    })
+    .unwrap();
+    let (own, updates) = device(&home);
+    connected(&updates);
+    let ask = |call| icebow_client::ask_once(&home, call).unwrap();
+    ask(Call::Set { key: "agent".into(), value: "quill-acp".into() });
+    ask(Call::Set { key: "auto_failover".into(), value: "true".into() });
+    ask(Call::Set { key: "failover_order".into(), value: "quill-acp,ink-acp".into() });
+    ask(Call::Set { key: "team-access:ink-acp".into(), value: "manual_only".into() });
+    ask(Call::Unasked { host: icebow_proto::HostId("here".into()), unasked: true });
+
+    let listed = ask(Call::ListAgents { computer: String::new(), agent: None, refresh: false });
+    let ink_entry = listed["agents"].as_array().unwrap().iter().find(|a| a["id"] == "ink-acp").unwrap();
+    assert_eq!(ink_entry["team_access"], "manual_only");
+    let quill_entry = listed["agents"].as_array().unwrap().iter().find(|a| a["id"] == "quill-acp").unwrap();
+    assert_eq!(quill_entry["team_access"], "allowed");
+
+    let started = ask(Call::Send(Saying { text: "Coordinator".into(), ..Saying::default() }));
+    let caller = SessionId(started["session"].as_str().unwrap().into());
+    sessions_when(&updates, |s| s.iter().any(|it| it.id == caller && it.state == SessionState::Done));
+
+    // 1. ManualOnly refuses explicit start_session immediately even with auto-allow on.
+    let blocked = ask(Call::Errand {
+        session: caller.clone(),
+        computer: String::new(),
+        capability: None,
+        text: "Check docs".into(),
+        to: None,
+        folders: Vec::new(),
+        agent: Some("ink-acp".into()),
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
+        branching: None,
+        report: true,
+        task: None,
+        wait: 5,
+    });
+    assert_eq!(blocked["errand"]["state"], "failed", "{blocked}");
+    let why = blocked["errand"]["says"].as_str().unwrap_or_default();
+    assert!(why.contains("manual-only") && why.contains("Quill"), "{why}");
+
+    // 2. ManualOnly blocks autonomous MCP consult, while human @ink consult (direct OR mid-sentence
+    //    @ink mention in the person's message) still succeeds.
+    let consult_args = serde_json::json!({ "agent": "ink", "request": "Second opinion", "seconds": 10 });
+    assert!(own.send(&format!("use icebow.consult {consult_args}"), &[], None, None));
+    let consulted = sessions_when(&updates, |s| {
+        s.iter().any(|it| it.id != caller && it.title.contains("consult") && it.state == SessionState::Done)
+    });
+    let agent_consult_session = consulted.iter().find(|it| it.id != caller && it.title.contains("consult")).unwrap();
+    let msg = last_message(&home, &agent_consult_session.id);
+    assert!(msg.contains("manual-only") && msg.contains("Quill"), "{msg}");
+
+    // Mid-sentence human @ink mention grants one-turn consult even while Ink is ManualOnly.
+    let mid_sentence = ask(Call::Send(Saying {
+        text: format!("use icebow.consult {consult_args}"),
+        providers: vec!["ink".into()],
+        ..Saying::default()
+    }));
+    let mid_sid = SessionId(mid_sentence["session"].as_str().unwrap().into());
+    sessions_when(&updates, |s| s.iter().any(|it| it.id == mid_sid && it.state == SessionState::Done));
+    let mid_msg = last_message(&home, &mid_sid);
+    assert!(mid_msg.contains("\"state\": \"done\"") && mid_msg.contains("ink-acp"), "{mid_msg}");
+
+    let human_consult = ask(Call::Consult(icebow_proto::ConsultSidecar {
+        session: Some(caller.clone()),
+        agent: "ink".into(),
+        text: "Human @ink check".into(),
+        wait_seconds: Some(15),
+        ..icebow_proto::ConsultSidecar::default()
+    }));
+    assert_eq!(human_consult["agent"], "ink-acp", "{human_consult}");
+    assert_eq!(human_consult["state"], "done", "{human_consult}");
+
+    // 3. Switch Ink to Ask: start_session pauses at approval card without Always even when unasked.
+    ask(Call::Set { key: "team-access:ink-acp".into(), value: "ask".into() });
+    let ask_errand = ask(Call::Errand {
+        session: caller.clone(),
+        computer: String::new(),
+        capability: None,
+        text: "Ask gated work".into(),
+        to: None,
+        folders: Vec::new(),
+        agent: Some("ink-acp".into()),
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
+        branching: None,
+        report: true,
+        task: None,
+        wait: 1,
+    });
+    assert_eq!(ask_errand["errand"]["state"], "asking", "{ask_errand}");
+    let eid = ask_errand["errand"]["id"].as_str().unwrap().to_owned();
+    let req_id = format!("errand-{eid}");
+    let waiting = sessions_when(&updates, |s| {
+        s.iter().any(|it| it.id == caller && it.request.as_ref().is_some_and(|r| r.id == req_id))
+    });
+    let req = find(&waiting, &caller).request.unwrap();
+    assert!(!req.choices.iter().any(|c| c.id == "always"), "Ask card must not offer Always: {req:?}");
+    assert!(own.choose(&caller, &req.id, "ask"));
+    let approved = ask(Call::AwaitErrand { errand: eid, wait: 15 });
+    assert_eq!(approved["errand"]["state"], "done", "{approved}");
+
+    // 4. Ask also pauses autonomous MCP consult and respects Decline and Allow.
+    let ask_consult = serde_json::json!({ "agent": "ink", "request": "Review patch", "seconds": 15 });
+    assert!(own.send(&format!("use icebow.consult {ask_consult}"), &[], None, None));
+    let (asking_s, consult_req) = asked(&updates);
+    assert_eq!(consult_req.title, "Consult Ink?");
+    assert!(own.choose(&asking_s, &consult_req.id, "reject"));
+    sessions_when(&updates, |s| s.iter().any(|it| it.id == asking_s && it.state == SessionState::Done));
+    let declined_msg = last_message(&home, &asking_s);
+    assert!(declined_msg.contains("declined consulting Ink"), "{declined_msg}");
+
+    assert!(own.send(&format!("use icebow.consult {ask_consult}"), &[], None, None));
+    let (asking_s2, consult_req2) = asked(&updates);
+    assert_eq!(consult_req2.title, "Consult Ink?");
+    assert!(own.choose(&asking_s2, &consult_req2.id, "allow"));
+    sessions_when(&updates, |s| s.iter().any(|it| it.id == asking_s2 && it.state == SessionState::Done));
+    let allowed_msg = last_message(&home, &asking_s2);
+    assert!(allowed_msg.contains("\"state\": \"done\"") && allowed_msg.contains("ink-acp"), "{allowed_msg}");
+}

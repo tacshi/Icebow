@@ -865,7 +865,183 @@ impl Desk {
             }
         }
         let (text, pointed) = untracked(|| self.with_sessions_named(&text, host));
-        host.send(text, pointed, mentioned_ids);
+        host.send_with_team(text, pointed, mentioned_ids);
+    }
+
+    /// Current inline New Session Team draft.
+    pub(crate) fn team_draft(&self) -> crate::host::TeamDraft {
+        self.shared.team_draft().get()
+    }
+
+    /// Whether inline Team mode is currently enabled for New Session composition (and supported by
+    /// the target host).
+    pub(crate) fn team_mode_enabled(&self) -> bool {
+        self.shared.team_draft().with(|d| d.enabled) && self.current().supports_board()
+    }
+
+    pub(crate) fn set_team_mode(&self, enabled: bool) {
+        self.shared.team_draft().update(|d| d.enabled = enabled);
+    }
+
+    pub(crate) fn next_team_member_uid(&self) -> u64 {
+        self.team_next_uid.with(|next| {
+            let id = *next;
+            *next = next.saturating_add(1);
+            id
+        })
+    }
+
+    pub(crate) fn add_team_member(
+        &self,
+        mut spec: icebow_proto::TeamStartMember,
+        model_name: Option<String>,
+        effort_name: Option<String>,
+    ) {
+        let uid = self.next_team_member_uid();
+        spec.worktree = untracked(|| self.current().can_branch());
+        spec.focus.clear();
+        self.shared.team_draft().update(|d| {
+            d.enabled = true;
+            d.members.push(crate::host::TeamDraftMember { uid, spec, model_name, effort_name });
+        });
+    }
+
+    pub(crate) fn update_team_member(
+        &self,
+        uid: u64,
+        spec: icebow_proto::TeamStartMember,
+        model_name: Option<String>,
+        effort_name: Option<String>,
+    ) {
+        self.shared.team_draft().update(|d| {
+            if let Some(m) = d.members.iter_mut().find(|m| m.uid == uid) {
+                m.spec.agent = spec.agent;
+                m.spec.agent_name = spec.agent_name;
+                m.spec.model = spec.model;
+                m.model_name = model_name;
+                m.spec.effort = spec.effort;
+                m.effort_name = effort_name;
+                m.spec.computer = spec.computer;
+            }
+        });
+    }
+
+    pub(crate) fn toggle_team_member_worktree(&self, uid: u64) {
+        self.shared.team_draft().update(|d| {
+            if let Some(m) = d.members.iter_mut().find(|m| m.uid == uid) {
+                m.spec.worktree = !m.spec.worktree;
+            }
+        });
+    }
+
+    pub(crate) fn set_team_member_focus(&self, uid: u64, focus: String) {
+        let bounded: String = focus.chars().take(icebow_proto::MAX_TASK_TITLE_CHARS).collect();
+        self.shared.team_draft().update(|d| {
+            if let Some(m) = d.members.iter_mut().find(|m| m.uid == uid) {
+                m.spec.focus = bounded;
+            }
+        });
+    }
+
+    pub(crate) fn remove_team_member(&self, uid: u64) {
+        self.shared.team_draft().update(|d| {
+            d.members.retain(|m| m.uid != uid);
+        });
+    }
+
+    /// Resolves the root `(Host, SessionId)` of the live team for the currently open session, if
+    /// any — including when viewing a teammate session (`is_root == false`) or an archived lead.
+    pub(crate) fn open_session_team_root(&self) -> Option<(Host, SessionId)> {
+        let host = self.current();
+        let open = host.open_session()?;
+        let meta = open.team?;
+        let root_host = match meta.root_host.as_ref() {
+            Some(id) => self.host_by_id(id)?,
+            None => host,
+        };
+        (root_host.supports_board() && super::order::leads_team(root_host, &meta.root))
+            .then_some((root_host, meta.root))
+    }
+
+    /// Whether `session` on `host` is an eligible solo session that can start a team mid-session.
+    pub(crate) fn can_start_team_for(&self, host: Host, session: &SessionSummary) -> bool {
+        if !host.supports_board() || session.archived || session.role.is_some() {
+            return false;
+        }
+        if session.team.as_ref().is_some_and(|t| !t.is_root) {
+            return false;
+        }
+        !super::order::leads_team(host, &session.id)
+    }
+
+    /// Whether the currently open session can be started as a team (not archived, not a sidecar,
+    /// not already a child of another team, not already leading a team, and its host supports
+    /// Team boards).
+    pub(crate) fn can_start_team_in_open_session(&self) -> Option<(Host, SessionId)> {
+        let host = self.current();
+        let open = host.open_session()?;
+        self.can_start_team_for(host, &open).then_some((host, open.id))
+    }
+
+    /// Returns the open solo session if the user explicitly opened the Team setup panel on it.
+    pub(crate) fn team_setup_target(&self) -> Option<(Host, SessionId)> {
+        let (host, sid) = self.can_start_team_in_open_session()?;
+        let key = (host.place().home().clone(), sid.clone());
+        self.team_setup_for.with(|target| target.as_ref() == Some(&key)).then_some((host, sid))
+    }
+
+    pub(crate) fn clear_team_setup(&self) {
+        if self.team_setup_for.with_untracked(Option::is_some) {
+            self.team_setup_for.set(None);
+        }
+    }
+
+    /// Opens the Team panel for the currently open session: showing its live team (for leads,
+    /// teammates, or archived leads), or opening mid-session Team setup for an eligible solo
+    /// session.
+    pub(crate) fn open_team_panel(&self) {
+        if untracked(|| self.open_session_team_root()).is_some() {
+            batch(|| {
+                self.clear_team_setup();
+                self.stage.open(crate::stage::SurfaceId::team());
+            });
+            return;
+        }
+        let Some((host, sid)) = untracked(|| self.can_start_team_in_open_session()) else {
+            return;
+        };
+        batch(|| {
+            self.team_setup_for.set(Some((host.place().home().clone(), sid)));
+            self.stage.open(crate::stage::SurfaceId::team());
+        });
+    }
+
+    /// Opens `session` on `host` (if not already open) and launches the mid-session Team setup
+    /// panel on it (used from the session row `⋯` / context menu).
+    pub(crate) fn open_team_setup_for(&self, host: Host, session: &SessionId) {
+        if !untracked(|| self.is_open(&host, session)) {
+            self.open(host.place().home(), session);
+        }
+        self.open_team_panel();
+    }
+
+    /// Toggles the Team panel for the currently open session (live team or mid-session setup).
+    pub(crate) fn toggle_team_panel(&self) {
+        let team_id = crate::stage::SurfaceId::team();
+        if untracked(|| self.stage.is_surface_visible(&team_id)) {
+            self.stage.close_surface(&team_id);
+            self.clear_team_setup();
+        } else {
+            self.open_team_panel();
+        }
+    }
+
+    /// Promotes the currently open solo session into a team with optional explicit teammates.
+    pub(crate) fn promote_open_session_to_team(&self, members: Vec<icebow_proto::TeamStartMember>) -> bool {
+        let Some((host, sid)) = untracked(|| self.can_start_team_in_open_session()) else {
+            return false;
+        };
+        host.promote_to_team(&sid, icebow_proto::TeamStart { members })
     }
 
     /// Sends what was said about the plan open on `host`, which sends its agent back to planning

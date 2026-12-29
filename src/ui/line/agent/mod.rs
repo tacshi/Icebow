@@ -192,6 +192,22 @@ fn matches_query(query: &str, agent_name: &str, choice: &Pick) -> bool {
     query.to_lowercase().split_whitespace().all(|word| hay.contains(word))
 }
 
+/// The model option key and choices an agent offers: the active agent by its live `Model` setting
+/// (when populated), otherwise the models it last advertised.
+fn offered_models<'a>(
+    taker: Option<&'a Taker>,
+    live: Option<&'a Choosable>,
+) -> (&'a str, &'a [Pick], Option<&'a Choosable>) {
+    if taker.is_none_or(|t| t.chosen)
+        && let Some(live) = live.filter(|option| !option.choices.is_empty())
+    {
+        return (live.key.as_str(), live.choices.as_slice(), Some(live));
+    }
+    let option = taker.map(|t| t.model_option.as_str()).filter(|key| !key.is_empty()).unwrap_or("model");
+    let models = taker.map(|t| t.models.as_slice()).unwrap_or(&[]);
+    (option, models, None)
+}
+
 fn visible_models(
     takers: &[Taker],
     options: &[Choosable],
@@ -202,38 +218,28 @@ fn visible_models(
 ) -> Vec<ModelEntry> {
     let chosen = takers.iter().find(|t| t.chosen);
     let live = model_of(options);
-    // What an agent offers: the chosen one by its live settings, another as it last listed them.
-    let offered = |taker: Option<&Taker>| -> (SharedString, Vec<Pick>) {
-        match (taker.filter(|t| !t.chosen), live) {
-            (None, Some(live)) => (live.key.clone(), live.choices.clone()),
-            _ => {
-                let option = taker.map(|t| t.model_option.clone()).filter(|key| !key.is_empty());
-                (option.unwrap_or_else(|| "model".into()), taker.map(|t| t.models.clone()).unwrap_or_default())
-            }
-        }
-    };
-    let entry = |taker: Option<&Taker>, option_key: &SharedString, choice: Pick, show_provider: bool| {
+    let entry = |taker: Option<&Taker>, option_key: &str, choice: &Pick, show_provider: bool| {
         let running = live.filter(|_| taker.is_none_or(|t| t.chosen));
         let agent_key = taker.map(|t| t.key.clone()).unwrap_or_default();
         let agent_name =
             taker.map(|t| t.name.clone()).unwrap_or_else(|| SharedString::from(current_agent_name.to_owned()));
         ModelEntry {
             id: format!("{agent_key}{PART}{}", choice.key).into(),
-            option_key: option_key.clone(),
+            option_key: SharedString::from(option_key.to_owned()),
             active: running.is_some_and(|o| o.chosen == choice.key),
             is_default: running.is_some_and(|o| !o.default_value.is_empty() && o.default_value == choice.key),
             pinned: !agent_key.is_empty() && pinned.iter().any(|(a, m)| *a == agent_key && *m == choice.key),
-            model_key: choice.key,
-            name: choice.name,
-            about: choice.about,
+            model_key: choice.key.clone(),
+            name: choice.name.clone(),
+            about: choice.about.clone(),
             agent_key,
             agent_name,
             show_provider,
         }
     };
     let all_of = |taker: Option<&Taker>, show_provider: bool| {
-        let (option, choices) = offered(taker);
-        choices.into_iter().map(|choice| entry(taker, &option, choice, show_provider)).collect::<Vec<_>>()
+        let (option, choices, _) = offered_models(taker, live);
+        choices.iter().map(|choice| entry(taker, option, choice, show_provider)).collect::<Vec<_>>()
     };
     let several = takers.len() > 1;
 
@@ -258,9 +264,9 @@ fn visible_models(
             .iter()
             .filter_map(|(agent, model)| {
                 let taker = takers.iter().find(|t| t.key == *agent)?;
-                let (option, choices) = offered(Some(taker));
-                let choice = choices.into_iter().find(|c| c.key == *model)?;
-                Some(entry(Some(taker), &option, choice, several))
+                let (option, choices, _) = offered_models(Some(taker), live);
+                let choice = choices.iter().find(|c| c.key == *model)?;
+                Some(entry(Some(taker), option, choice, several))
             })
             .collect(),
     }
@@ -1089,30 +1095,66 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
 
 const PART: &str = "\u{1f}";
 
-/// The agent's menu as the system shows it (phones and tablets): which agent, if there are
-/// several, each other one a submenu of its models, then a submenu of each setting of the one it
-/// has, each one choice.
+/// Combines the active agent's current model name with its quota note (if any) for its system menu
+/// subtitle.
+fn chosen_agent_subtitle(model_says: &str, quota_note: &str) -> SharedString {
+    match (model_says.is_empty(), quota_note.is_empty()) {
+        (true, true) => SharedString::default(),
+        (false, true) => SharedString::from(model_says.to_owned()),
+        (true, false) => SharedString::from(quota_note.to_owned()),
+        (false, false) => SharedString::from(format!("{model_says} \u{00b7} {quota_note}")),
+    }
+}
+
+/// The agent's menu as the system shows it (phones and tablets): when several agents are offered,
+/// each one with models opens a submenu of its models (with the active agent carrying the live
+/// `Model` choices so `Model` is not repeated below), followed by a submenu for each remaining
+/// setting of the active agent.
 pub(super) fn agent_items(takers: &[Taker], title: &str, options: &[Choosable]) -> Vec<MenuButtonItem> {
     let mut items = Vec::new();
+    let live_model = model_of(options).filter(|option| !option.choices.is_empty());
+    let folded = live_model.filter(|_| takers.len() > 1 && takers.iter().any(|taker| taker.chosen));
+
     if takers.len() > 1 {
-        let agent = |taker: &Taker| {
-            let model = |model: &Pick| {
-                let id = [taker.key.as_str(), taker.model_option.as_str(), model.key.as_str()].join(PART);
-                MenuButtonItem::new(format!("{PART}{id}"), model.name.clone())
-            };
-            let item = if taker.chosen || taker.models.is_empty() {
-                MenuButtonItem::new(format!("{PART}{}", taker.key), taker.name.clone()).checked(taker.chosen)
+        let any_submenu = takers.iter().any(|taker| !offered_models(Some(taker), live_model).1.is_empty());
+        let agents = takers.iter().map(|taker| {
+            let (option_key, models, live) = offered_models(Some(taker), live_model);
+            let item = if models.is_empty() {
+                let item = MenuButtonItem::new(format!("{PART}{}", taker.key), taker.name.clone());
+                if taker.chosen || !any_submenu { item.checked(taker.chosen) } else { item }
             } else {
-                MenuButtonItem::submenu(taker.name.clone(), taker.models.iter().map(model))
+                let choices = models.iter().map(|model| {
+                    if taker.chosen {
+                        let id = format!("{option_key}{PART}{}", model.key);
+                        let entry = MenuButtonItem::new(id, model.name.clone());
+                        match live {
+                            Some(live) => entry.checked(model.key == live.chosen),
+                            None => entry,
+                        }
+                    } else {
+                        let id = [taker.key.as_str(), option_key, model.key.as_str()].join(PART);
+                        MenuButtonItem::new(format!("{PART}{id}"), model.name.clone())
+                    }
+                });
+                let item = MenuButtonItem::submenu(taker.name.clone(), choices);
+                if taker.chosen {
+                    item.checked(true).icon("checkmark").svg(Icon::Check.bar_symbol()).single_selection(live.is_some())
+                } else {
+                    item
+                }
             };
-            if taker.quota_note.is_empty() { item } else { item.subtitle(taker.quota_note.clone()) }
-        };
-        let agents = takers.iter().map(agent);
+            let subtitle = chosen_agent_subtitle(live.map_or("", |option| option.says.as_str()), &taker.quota_note);
+            if subtitle.is_empty() { item } else { item.subtitle(subtitle) }
+        });
         let which = if interrupts(takers) { INTERRUPTS } else { "app.line_agent.which_agent" };
-        items.push(MenuButtonItem::section(tr(which), agents).single_selection(true));
+        let section = MenuButtonItem::section(tr(which), agents);
+        items.push(if any_submenu { section } else { section.single_selection(true) });
     }
-    if !options.is_empty() {
-        let option = |option: &Choosable| {
+
+    let remaining: Vec<&Choosable> =
+        options.iter().filter(|option| folded.is_none_or(|folded| folded.key != option.key)).collect();
+    if !remaining.is_empty() {
+        let option = |option: &&Choosable| {
             let choice = |choice: &Pick| {
                 let id = format!("{}{PART}{}", option.key, choice.key);
                 MenuButtonItem::new(id, choice.name.clone()).checked(choice.key == option.chosen)
@@ -1121,7 +1163,7 @@ pub(super) fn agent_items(takers: &[Taker], title: &str, options: &[Choosable]) 
                 .subtitle(option.says.clone())
                 .single_selection(true)
         };
-        items.push(MenuButtonItem::section(title.to_owned(), options.iter().map(option)));
+        items.push(MenuButtonItem::section(title.to_owned(), remaining.iter().map(option)));
     }
     items
 }

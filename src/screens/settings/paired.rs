@@ -12,9 +12,9 @@ use crate::{
     i18n::{Tr, l, tr, tr_args, tr_string},
     scanner::scans,
     ui::{
-        Devices, Icon, NavFocusable, Paired, SecretDrawerCopy, SegmentedStyle, TextDrawerCopy, Type, glides,
-        glyph_tile, group_of, label, listed, note, on_a_computer, pairing, row_button, row_toggle_button,
-        secret_edit_drawer, segmented, setting, spaced, text_edit_drawer, tile_row,
+        Devices, Icon, NavFocusable, Paired, SecretDrawerCopy, TextDrawerCopy, Type, glides, glyph_tile, group_of,
+        label, listed, note, on_a_computer, pairing, row_button, row_toggle_button, secret_edit_drawer, spaced,
+        text_edit_drawer, tile_row,
     },
     unlock,
 };
@@ -222,22 +222,16 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 (true, _) => tr("settings.paired.unasked_own"),
                 (false, _) => tr("settings.paired.unasked_other"),
             });
-            let guardrail = own.then(|| {
-                let keep = move |choice: AgentModelChoice| host.set("errand-defaults-only", choice.as_str());
-                view().pl(px(40.0)).pb_2().child(model_choice(models, keep))
-            });
-            view()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_3()
-                        .pl(px(40.0))
-                        .pb_1p5()
-                        .child(says.flex_1().min_w(px(0.0)))
-                        .child(first),
-                )
-                .child(guardrail)
+            view().child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .pl(px(40.0))
+                    .pb_1p5()
+                    .child(says.flex_1().min_w(px(0.0)))
+                    .child(first),
+            )
         });
         let ssh_field = can_ssh.then(|| {
             when(
@@ -311,62 +305,10 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 },
             )
         });
-        let team_limits = own.then(|| {
-            when(
-                move || host.supports_board() && host.settings().is_some(),
-                move || {
-                    let max_live =
-                        move || host.settings().map_or(icebow_proto::DEFAULT_TEAM_MAX_LIVE, |s| s.team_max_live);
-                    let max_wakes =
-                        move || host.settings().map_or(icebow_proto::DEFAULT_TEAM_MAX_WAKES, |s| s.team_max_wakes);
-                    let live_control = segmented(
-                        "app.settings_paired.max_live_sessions_per_team",
-                        SegmentedStyle::Standard,
-                        vec![("4", None, "4"), ("8", None, "8"), ("16", None, "16"), ("32", None, "32")],
-                        move || match max_live() {
-                            v if v <= 4 => "4",
-                            v if v <= 8 => "8",
-                            v if v <= 16 => "16",
-                            _ => "32",
-                        },
-                        move |v| host.set("team_max_live", v),
-                    );
-                    let wakes_control = segmented(
-                        "app.settings_paired.automatic_board_wakes_before_pause",
-                        SegmentedStyle::Standard,
-                        vec![("12", None, "12"), ("24", None, "24"), ("50", None, "50"), ("100", None, "100")],
-                        move || match max_wakes() {
-                            v if v <= 12 => "12",
-                            v if v <= 24 => "24",
-                            v if v <= 50 => "50",
-                            _ => "100",
-                        },
-                        move |v| host.set("team_max_wakes", v),
-                    );
-                    view()
-                        .pl(px(40.0))
-                        .pb_2()
-                        .gap_2()
-                        .child(setting(
-                            Tr("settings.paired.team_live.title"),
-                            Tr("settings.paired.team_live.about"),
-                            live_control,
-                            crate::ui::compact(),
-                        ))
-                        .child(setting(
-                            Tr("settings.paired.team_wakes.title"),
-                            Tr("settings.paired.team_wakes.about"),
-                            wakes_control,
-                            crate::ui::compact(),
-                        ))
-                },
-            )
-        });
         view()
             .child(listed(Icon::Computer, name, state, move || host.connected(), end))
             .child(local_trouble)
             .child(asks)
-            .child(team_limits)
             .child(ssh_field)
             .child(unlock_field)
     };
@@ -459,33 +401,6 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
 pub(super) fn copy_long(host: Host, long: &icebow_link::Ticket) {
     drop(set_clipboard_text(long.to_text()));
     host.say(tr_string("settings.paired.copied_long_code"));
-}
-
-/// Picks which models agents may start sessions with unasked, and says what the one chosen means.
-pub(super) fn model_choice(
-    chosen: impl Fn() -> AgentModelChoice + Copy + 'static,
-    on_choose: impl Fn(AgentModelChoice) + Copy + 'static,
-) -> impl IntoElement {
-    let named = |choice: AgentModelChoice| {
-        Tr(match choice {
-            AgentModelChoice::Any => "settings.paired.any_enabled",
-            AgentModelChoice::DefaultsOnly => "settings.paired.defaults_only",
-            AgentModelChoice::PersonPicks => "settings.paired.let_me_pick",
-        })
-    };
-    let control = segmented(
-        "app.settings_paired.agent_model_choice",
-        SegmentedStyle::Standard,
-        AgentModelChoice::ALL.map(|choice| (choice.as_str(), None, named(choice))).into(),
-        move || chosen().as_str(),
-        move |value| AgentModelChoice::parse(value).into_iter().for_each(on_choose),
-    );
-    let about = move || match chosen() {
-        AgentModelChoice::Any => tr("settings.paired.model_choice.about_any"),
-        AgentModelChoice::DefaultsOnly => tr("settings.paired.model_choice.about_defaults"),
-        AgentModelChoice::PersonPicks => tr("settings.paired.model_choice.about_pick"),
-    };
-    setting(Tr("settings.paired.model_choice.title"), about, control, crate::ui::compact())
 }
 
 pub(super) fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {

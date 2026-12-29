@@ -62,6 +62,7 @@ fn described_agent(agent: &AgentOffer, usual: Option<&str>) -> DescribedAgent {
         default_model: OptionKind::Model.chosen_name(&agent.options),
         quota: agent.quota.clone(),
         options: agent.options.clone(),
+        team_access: agent.team_access,
     }
 }
 
@@ -95,6 +96,18 @@ fn asked_from(host: &Host, computer: &Computer, config: &mut DescribedConfig) {
     config.auto_allow = computer.unasked;
     let there = AgentModelChoice::of_flags(config.errand_defaults_only, config.errand_pick);
     (config.errand_defaults_only, config.errand_pick) = host.agent_model_choice().max(there).flags();
+}
+
+fn apply_caller_team_access(host: &Host, agents: &mut [DescribedAgent]) {
+    let caller = host.team_access_map();
+    if caller.is_empty() {
+        return;
+    }
+    for agent in agents {
+        if let Some(&access) = caller.get(&agent.id) {
+            agent.team_access = agent.team_access.max(access);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -195,6 +208,7 @@ async fn there(host: Arc<Host>, computer: Computer, reaching: Duration) -> Descr
             if let Some(cfg) = &mut peer.config {
                 asked_from(&host, &computer, cfg);
             }
+            apply_caller_team_access(&host, &mut peer.agent_details);
             return peer;
         }
         // Peer does not advertise `light_errand` yet (older host): fall through to full subscribe.
@@ -224,6 +238,7 @@ async fn there(host: Arc<Host>, computer: Computer, reaching: Duration) -> Descr
             if let Some(config) = &mut there.config {
                 asked_from(&host, &computer, config);
             }
+            apply_caller_team_access(&host, &mut there.agent_details);
             there
         }
         None => offline_described(&host, computer, unreached),
@@ -438,6 +453,7 @@ fn agent_catalog_json(agent: &AgentOffer, usual: Option<&str>, active_sessions: 
         "name": agent.name,
         "default": usual.is_some_and(|u| u == agent.name || u == agent.id),
         "signed_in": agent.signed_in,
+        "team_access": agent.team_access.as_str(),
         "active_sessions": active_sessions,
         "default_model": OptionKind::Model.chosen_name(&agent.options),
         "models_cached": models_cached,
@@ -485,7 +501,7 @@ pub(crate) async fn list_agents(
 ) -> Result<Value> {
     let own = host.name();
     let target = place(own.as_deref(), host.computers(), computer_wanted)?;
-    let (computer_name, is_here, settings, active_load) = match target {
+    let (computer_name, is_here, mut settings, active_load) = match target {
         Place::Here => {
             if refresh {
                 let _ = tokio::time::timeout(REFRESH_WAIT, host.probe_agents_now(agent_filter)).await;
@@ -500,6 +516,12 @@ pub(crate) async fn list_agents(
             (computer.name, false, settings, load)
         }
     };
+    let caller_access = host.team_access_map();
+    for agent in &mut settings.agents {
+        if let Some(&access) = caller_access.get(&agent.id) {
+            agent.team_access = agent.team_access.max(access);
+        }
+    }
     let enabled: Vec<&AgentOffer> = enabled_agents(&settings).collect();
     let wanted = agent_filter.map(str::trim).filter(|s| !s.is_empty());
     let filtered: Vec<&AgentOffer> = match wanted {
@@ -520,8 +542,8 @@ pub(crate) async fn list_agents(
         None => enabled,
     };
     let host_auto = settings.agent.is_empty() || settings.agent == AGENT_AUTO;
-    let effective = routing::choose_for_host(&settings, &active_load, false);
-    let recommended = routing::choose_for_host(&settings, &active_load, true).map(|route| {
+    let effective = routing::choose_for_errand(&settings, &active_load, false);
+    let recommended = routing::choose_for_errand(&settings, &active_load, true).map(|route| {
         let requires_auto = !host_auto && effective.as_ref().is_none_or(|eff| eff.id != route.id);
         json!({
             "id": route.id,

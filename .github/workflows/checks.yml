@@ -1,9 +1,11 @@
 name: Checks
 
+# A pull request gets the quick checks, none of which waits for a Mac. Everything runs on main every three
+# hours, and on any branch by hand: `gh workflow run checks.yml --ref <branch>`.
 on:
-  push:
-    branches: [main]
   pull_request:
+  schedule:
+    - cron: "7 2-23/3 * * *"
   workflow_dispatch:
 
 permissions:
@@ -12,7 +14,7 @@ permissions:
 
 concurrency:
   group: checks-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -26,7 +28,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
-      windows_tests: ${{ steps.filter.outputs.windows_tests }}
     steps:
       - id: filter
         env:
@@ -37,25 +38,17 @@ jobs:
         run: |
           if [ "$EVENT" != "pull_request" ]; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
-            echo "windows_tests=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! FILES=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files" --jq '.[].filename'); then
             echo "rust=true" >> "$GITHUB_OUTPUT"
-            echo "windows_tests=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           RUST_RE='^(src|crates|tests|patches|locales|assets|plugins|release-notes|\.cargo)/|^packaging/macos/host-Info\.plist$|^(Cargo\.toml|Cargo\.lock|rustfmt\.toml|theme\.json|nsh\.json)$|^\.github/workflows/checks\.yml$'
-          WIN_RE='^(src|crates|patches)/.*[/_-]windows([/._-]|$)'
           if grep -Eq "$RUST_RE" <<< "$FILES"; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
             echo "rust=false" >> "$GITHUB_OUTPUT"
-          fi
-          if grep -Eiq "$WIN_RE" <<< "$FILES"; then
-            echo "windows_tests=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "windows_tests=false" >> "$GITHUB_OUTPUT"
           fi
 
   scripts:
@@ -111,8 +104,7 @@ jobs:
 
   mac-host:
     name: Mac · Clippy & host
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -186,8 +178,7 @@ jobs:
 
   mac-app-unit:
     name: Mac · App unit
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -207,8 +198,7 @@ jobs:
 
   mac-app-sessions:
     name: Mac · App flows (${{ matrix.shard }}/2)
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -254,8 +244,7 @@ jobs:
 
   windows:
     name: Windows
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -271,5 +260,4 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test the host
-        if: needs.changes.outputs.windows_tests == 'true'
         run: cargo test --no-fail-fast -p icebow-proto -p icebow-link -p icebow-client -p icebowd

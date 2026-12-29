@@ -5,10 +5,8 @@ use icebow_proto::{TeamMember, TeamMemberState, TeamSnapshot, TeamTask, TeamTask
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{BOARD_COLUMN, Entry, FocusedMember, dotted, member_display_name, member_is_active};
+use super::{BOARD_COLUMN, Entry, FocusedMember, InMain, Panel, dotted, member_display_name, member_is_active};
 use crate::{
-    desk::Desk,
-    host::Host,
     keybindings::NavZone,
     ui::{
         INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, brief_text, button, crisp_ring,
@@ -24,7 +22,7 @@ const COURSE: [TeamTaskStatus; 4] =
 /// The width from which there is room for all of [`COURSE`] side by side.
 const SIDE_BY_SIDE: f32 = 760.0;
 
-const TASK_ENTRY: Entry = Entry {
+pub(super) const TASK_ENTRY: Entry = Entry {
     asks: "app.sessions_team.add_a_task",
     spoken: "app.sessions_team.add_a_task",
     send: "common.add",
@@ -34,9 +32,7 @@ const TASK_ENTRY: Entry = Entry {
 /// The tasks of a team as the panel shows them.
 #[derive(Clone, Copy)]
 pub(super) struct Tasks {
-    pub desk: Desk,
-    pub root_host: Host,
-    pub focused: Signal<Option<FocusedMember>>,
+    pub panel: Panel,
     /// The new task being written, kept while the panel shows something else.
     pub draft: Signal<String>,
     /// The task whose details show.
@@ -190,7 +186,7 @@ impl Tasks {
                 return;
             }
             let edit = TeamTaskEdit { title: Some(title), ..TeamTaskEdit::default() };
-            if self.root_host.change_task(&untracked(snap).root, edit) {
+            if self.panel.root_host.change_task(&untracked(snap).root, edit) {
                 self.draft.set(String::new());
             }
         };
@@ -350,7 +346,7 @@ impl Tasks {
             let go = |status: TeamTaskStatus, variant: Variant, nth: u16| {
                 let press = move || {
                     let edit = TeamTaskEdit { task: Some(id), status: Some(status), ..TeamTaskEdit::default() };
-                    self.root_host.change_task(&untracked(snap).root, edit);
+                    self.panel.root_host.change_task(&untracked(snap).root, edit);
                 };
                 button(variant, Size::Xs, move || status_name(status))
                     .test_id(&format!("team-task-to-{}", status.as_str()))
@@ -373,11 +369,15 @@ impl Tasks {
             view().flex_row().flex_wrap().justify_between().gap_1p5().child(move_to).child(remove).into_element()
         });
         let visit = when(
-            move || owner.with(Option::is_some),
+            move || {
+                owner.with(|owner| {
+                    owner.as_ref().is_some_and(|member| self.panel.member_in_main(member) != InMain::Beside)
+                })
+            },
             move || {
                 let visit = move || {
                     if let Some(owner) = owner.with_untracked(|owner| owner.as_ref().map(FocusedMember::of)) {
-                        owner.show(self.desk, self.root_host, self.focused);
+                        self.panel.open(owner);
                     }
                 };
                 view().flex_row().child(
@@ -418,6 +418,7 @@ mod tests {
         *,
     };
     use crate::{
+        desk::Desk,
         screens::{github, sessions::inbox::gone},
         stage::{Presentation, Surface, SurfaceContext},
         ui::LineField,
@@ -468,6 +469,9 @@ mod tests {
         assert_eq!(TeamTab::Members.opening(&team, true), TeamTab::Members);
         team.members.clear();
         assert_eq!(TeamTab::Members.opening(&team, true), TeamTab::Tasks);
+        // Auto teams with no members and no tasks yet also open on Tasks.
+        team.tasks.clear();
+        assert_eq!(TeamTab::Members.opening(&team, true), TeamTab::Tasks);
         assert_eq!(TeamTab::Board.opening(&team, true), TeamTab::Board);
         assert_eq!(TeamTab::Tasks.opening(&team, false), TeamTab::Members);
     }
@@ -493,6 +497,7 @@ mod tests {
                 needs_you: 0,
                 total_members: 0,
                 has_tasks: true,
+                planned: false,
             }),
             ..gone(&root)
         };

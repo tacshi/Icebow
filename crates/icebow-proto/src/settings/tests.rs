@@ -448,3 +448,35 @@ fn effort_xhigh_labels_normalize_to_extra_high() {
     non_effort.normalize_effort_names();
     assert_eq!(non_effort.choices[0].name, "Extra");
 }
+
+#[test]
+fn agent_team_access_orders_parses_and_merges_with_shared_config() {
+    assert!(AgentTeamAccess::Allowed < AgentTeamAccess::Ask);
+    assert!(AgentTeamAccess::Ask < AgentTeamAccess::ManualOnly);
+    assert!(AgentTeamAccess::Allowed.allows_auto());
+    assert!(!AgentTeamAccess::Ask.allows_auto());
+    assert!(!AgentTeamAccess::ManualOnly.allows_auto());
+    assert_eq!(AgentTeamAccess::parse(""), Some(AgentTeamAccess::Allowed));
+    assert_eq!(AgentTeamAccess::parse("ask"), Some(AgentTeamAccess::Ask));
+    assert_eq!(AgentTeamAccess::parse("manual_only"), Some(AgentTeamAccess::ManualOnly));
+    assert_eq!(AgentTeamAccess::parse("manual-only"), Some(AgentTeamAccess::ManualOnly));
+    assert_eq!(AgentTeamAccess::parse("bogus"), None);
+
+    let default_offer =
+        AgentOffer { id: "codex-acp".into(), name: "Codex".into(), found: true, ..AgentOffer::default() };
+    let wire = serde_json::to_value(&default_offer).unwrap();
+    assert!(wire.get("team_access").is_none(), "default team_access must be omitted on the wire");
+
+    let mut shared = crate::SharedConfig::default();
+    shared
+        .agents
+        .team_access
+        .insert("codex-acp".into(), crate::SyncedText { updated_ms: 100, text: "manual_only".into() });
+    let settings = HostSettings {
+        agents: vec![AgentOffer { team_access: AgentTeamAccess::Ask, ..default_offer }],
+        shared_config: Some(shared),
+        ..HostSettings::default()
+    };
+    assert_eq!(settings.provider_team_access("codex-acp"), AgentTeamAccess::ManualOnly);
+    assert_eq!(settings.provider_team_access("claude-agent-acp"), AgentTeamAccess::Allowed);
+}

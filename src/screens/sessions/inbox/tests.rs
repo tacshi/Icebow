@@ -40,7 +40,7 @@ fn a_row_says_how_long_a_turn_has_run_and_how_long_ago_it_ended() {
         ..of(SessionState::Stopped, since(1.0), since(0.1))
     };
     assert!(!ended(&retrying));
-    let keys: Vec<&str> = acts(&retrying, false, false, false).into_iter().map(|a| a.key).collect();
+    let keys: Vec<&str> = acts(&retrying, false, false, false, false).into_iter().map(|a| a.key).collect();
     assert!(
         !keys.contains(&SETTLE) && !keys.contains(&ARCHIVE),
         "retrying row must not offer Settle/Archive: {keys:?}"
@@ -147,12 +147,15 @@ fn a_clock_that_runs_behind_the_hosts_still_says_now() {
 #[test]
 fn non_archived_sessions_offer_pin_and_mute_actions() {
     let done = SessionSummary { state: SessionState::Done, settled: false, ..gone(&SessionId("w1".into())) };
-    let keys =
-        |muted, can_beside| acts(&done, muted, can_beside, false).into_iter().map(|act| act.key).collect::<Vec<_>>();
+    let keys = |muted, can_beside| {
+        acts(&done, muted, can_beside, false, false).into_iter().map(|act| act.key).collect::<Vec<_>>()
+    };
     assert_eq!(keys(false, false), vec![PIN, SETTLE, ARCHIVE, MUTE, COPY_ID]);
     assert_eq!(keys(true, false), vec![PIN, SETTLE, ARCHIVE, UNMUTE, COPY_ID]);
     assert_eq!(keys(false, true), vec![BESIDE, PIN, SETTLE, ARCHIVE, MUTE, COPY_ID]);
-    let active_sidecar_keys: Vec<_> = acts(&done, false, false, true).into_iter().map(|act| act.key).collect();
+    let with_team: Vec<_> = acts(&done, false, false, false, true).into_iter().map(|act| act.key).collect();
+    assert_eq!(with_team, vec![START_TEAM, PIN, SETTLE, ARCHIVE, MUTE, COPY_ID]);
+    let active_sidecar_keys: Vec<_> = acts(&done, false, false, true, false).into_iter().map(|act| act.key).collect();
     assert_eq!(
         active_sidecar_keys,
         vec![PIN, MUTE, COPY_ID],
@@ -160,7 +163,7 @@ fn non_archived_sessions_offer_pin_and_mute_actions() {
     );
     let pinned = SessionSummary { pinned: true, ..done.clone() };
     assert_eq!(
-        acts(&pinned, false, false, false).into_iter().map(|act| act.key).collect::<Vec<_>>(),
+        acts(&pinned, false, false, false, false).into_iter().map(|act| act.key).collect::<Vec<_>>(),
         vec![UNPIN, SETTLE, ARCHIVE, MUTE, COPY_ID]
     );
     let sidecar = SessionSummary {
@@ -176,16 +179,19 @@ fn non_archived_sessions_offer_pin_and_mute_actions() {
         }),
         ..done.clone()
     };
-    assert!(!acts(&sidecar, false, false, false).iter().any(|act| act.key == PIN), "a sidecar cannot be pinned");
+    assert!(!acts(&sidecar, false, false, false, false).iter().any(|act| act.key == PIN), "a sidecar cannot be pinned");
     assert!(
-        acts(&sidecar, false, false, false).iter().any(|act| act.key == COPY_ID),
+        acts(&sidecar, false, false, false, false).iter().any(|act| act.key == COPY_ID),
         "a sidecar can still copy its ID"
     );
     let archived = SessionSummary { archived: true, ..done.clone() };
-    let archived_keys: Vec<_> = acts(&archived, false, true, false).into_iter().map(|act| act.key).collect();
+    let archived_keys: Vec<_> = acts(&archived, false, true, false, false).into_iter().map(|act| act.key).collect();
     assert_eq!(archived_keys, vec![RESTORE, COPY_ID]);
     let nameless = SessionSummary { id: SessionId(String::new()), ..done };
-    assert!(!acts(&nameless, false, false, false).iter().any(|act| act.key == COPY_ID), "empty id omits Copy ID");
+    assert!(
+        !acts(&nameless, false, false, false, false).iter().any(|act| act.key == COPY_ID),
+        "empty id omits Copy ID"
+    );
 }
 
 #[test]
@@ -502,6 +508,7 @@ fn team_root_promotes_bucket_and_formats_single_row_summary() {
         needs_you: 1,
         total_members: 3,
         has_tasks: false,
+        planned: false,
     });
     assert_eq!(own_bucket(&root), Some(InboxBucket::NeedsYou));
     assert_eq!(
@@ -696,6 +703,7 @@ fn a_team_row_unfolds_to_its_sessions_and_opens_one_in_main() {
                 needs_you: 0,
                 total_members: members,
                 has_tasks: false,
+                planned: false,
             }),
             ..gone(&SessionId(id.into()))
         }

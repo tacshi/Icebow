@@ -2,8 +2,8 @@ use std::{future::Future, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, anyhow, bail};
 use icebow_proto::{
-    AgentModelChoice, Cells, Computer, DeviceId, GitAct, HostId, HostSettings, ProjectId, Request, SessionId,
-    SessionState, SessionSummary, Shell, StepDetail,
+    AgentModelChoice, AgentTeamAccess, Cells, Computer, DeviceId, GitAct, HostId, HostSettings, ProjectId, Request,
+    SessionId, SessionState, SessionSummary, Shell, StepDetail,
 };
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -194,6 +194,10 @@ impl Host {
 
     pub(crate) fn agent_model_choice(&self) -> AgentModelChoice {
         self.setup.agent_model_choice()
+    }
+
+    pub(crate) fn team_access_map(&self) -> std::collections::HashMap<String, AgentTeamAccess> {
+        self.setup.team_access_map()
     }
 
     pub(crate) async fn probe_agents_now(&self, only: Option<&str>) {

@@ -1697,7 +1697,12 @@
       "waiting": "Waiting",
       "waiting_for_permission": "Waiting for permission",
       "working": "Working",
-      "you": "You"
+      "you": "You",
+      "make_this_session_a_team": "Make this session a team",
+      "make_this_session_a_team_about": "Add a task below to start planning on the board, or pick teammates to coordinate using everything already discussed here.",
+      "start_a_team": "Start a team",
+      "start_a_team_ellipsis": "Start a team…",
+      "team_ready_waiting_for_approval": "Team ready — teammates will start once you answer the pending request."
     },
     "settings_general": {
       "app_icon": "App icon",
@@ -2195,6 +2200,34 @@
       "give_name_its_password": "Give %{name} its password",
       "give_password": "Allow",
       "use_face_id": "Use Face ID"
+    },
+    "line_team": {
+      "add_agent_to_team": "Add %{agent} to team",
+      "add_teammate": "Add teammate",
+      "auto_lead_plans_and_picks": "Auto — lead plans tasks and picks teammates",
+      "choose_teammate": "Choose teammate",
+      "click_to_switch_back_to_solo": "Click to switch back to a solo session",
+      "coordinate_multiple_agents": "Coordinate multiple agents",
+      "coordinate_multiple_agents_from_this_session": "Coordinate multiple agents from this session",
+      "focus_is_optional": "Focus is optional",
+      "lead_name": "Lead: %{name}",
+      "n_teammates": "%{n} teammates",
+      "new_worktree": "New worktree",
+      "optional_focus_for_agent": "Optional focus for %{agent}",
+      "optional_focus_placeholder": "Optional focus…",
+      "remove_agent_from_team": "Remove %{agent} from team",
+      "shared_folder": "Shared",
+      "start_as_a_team": "Start as a team",
+      "start_team": "Start team",
+      "start_team_auto": "Start team (Auto)",
+      "switch_to_solo": "Switch to solo session",
+      "team_mode_auto_on": "Team mode on, auto",
+      "team_mode_n_members_on": "Team mode on, %{n} members",
+      "worktree_for_agent_mode": "Workspace for %{agent}: %{mode}",
+      "change_agent": "Change agent",
+      "computer": "Computer",
+      "edit_focus": "Edit focus",
+      "one_teammate": "1 teammate"
     }
   },
   "common": {
@@ -2271,7 +2304,9 @@
       "quote": "Ask about this…",
       "quote_plan": "Say what to change about this…",
       "working": "Add instructions while the agent works…",
-      "working_short": "Say what to do next…"
+      "working_short": "Say what to do next…",
+      "new_team": "Describe the goal for the team. Type @ to mention or / for commands",
+      "new_team_short": "Goal for the team…"
     },
     "session_folders": "Session folders…"
   },
@@ -2652,7 +2687,9 @@
     "you_answered_answers": "You answered %{answers}",
     "you_answered_nothing": "You answered nothing",
     "you_chose_choice": "You chose “%{choice}”",
-    "you_chose_choice_title": "You chose “%{choice}” — %{title}"
+    "you_chose_choice_title": "You chose “%{choice}” — %{title}",
+    "started_team_auto": "Started team (Auto)",
+    "started_team_members": "Started team · %{members}"
   },
   "language": {
     "en": "English",
@@ -2763,6 +2800,14 @@
       "zoom": {
         "sub": "Toggle full-tab zoom on the focused split pane",
         "title": "Zoom / Restore Terminal Pane"
+      },
+      "start_team": {
+        "sub": "Plan tasks or add teammates in this session",
+        "title": "Start a team…"
+      },
+      "team": {
+        "sub": "Open this session’s Team, Board, and Tasks",
+        "title": "Open Team"
       }
     },
     "footer": {
@@ -3185,8 +3230,8 @@
         "many": "Subagents",
         "one": "Subagent",
         "result": "RESULT",
-        "row_hide_a11y": "%{role}, %{state}. Hide brief and result",
-        "row_show_a11y": "%{role}, %{state}. Show brief and result",
+        "row_hide_a11y": "%{role}, %{state}. Hide details",
+        "row_show_a11y": "%{role}, %{state}. Show details",
         "running_count": "%{count} running",
         "running_done": "%{running} running · %{done} done",
         "show_a11y": "%{heading}, %{summary}. Show subagents",
@@ -3302,6 +3347,9 @@
         "move_down": "Move down",
         "move_up": "Move up",
         "order_title": "Failover order",
+        "restricted_note": "Providers set to Ask or Manual only in Teams are excluded from automatic failover.",
+        "skipped_ask": "Skipped — set to Ask in Teams",
+        "skipped_manual_only": "Skipped — set to Manual only in Teams",
         "title": "Quota failover"
       },
       "guardian": {
@@ -3833,7 +3881,8 @@
       "projects": "Projects",
       "schedules": "Schedules",
       "sessions": "Sessions",
-      "shortcuts": "Shortcuts"
+      "shortcuts": "Shortcuts",
+      "teams": "Teams"
     },
     "network": {
       "allow_previews": {
@@ -4064,7 +4113,7 @@
       "host_running": "Icebow’s host is running",
       "let_me_pick": "Let me pick",
       "model_choice": {
-        "about_any": "Agents use any provider and model that is turned on. You are asked only when quota is low.",
+        "about_any": "Agents use any allowed provider and model. You are asked when a provider requires approval or quota is low.",
         "about_defaults": "Pause for approval when an agent requests a non-default model or effort.",
         "about_pick": "Pause each time an agent starts a session, so you can pick its provider, model and effort.",
         "title": "Agent model choice"
@@ -4482,6 +4531,28 @@
       "reset_all": "Reset all",
       "reset_title": "Reset shortcuts",
       "tip": "Tip: Right-click any card button or toolbar button anywhere in Icebow to bind or change its key directly."
+    },
+    "teams": {
+      "approvals": {
+        "title": "Approvals",
+        "unasked_off_note": "Agents currently ask before starting sessions on this computer. Choose Always on an approval card to run unattended sessions under this guardrail."
+      },
+      "limits": {
+        "host_only_note": "Model choice and session limits are changed on %{host}’s screen.",
+        "title": "Limits"
+      },
+      "providers": {
+        "about_allowed": "Agents can start sessions, consult, and fail over to it.",
+        "about_ask": "Excluded from auto routing and failover. Asks you before starting or consulting.",
+        "about_manual_only": "Excluded from auto routing and failover. Refuses agent start and consult calls.",
+        "access_a11y": "Team access for %{name}",
+        "allowed": "Allowed",
+        "ask": "Ask",
+        "empty": "No enabled providers are installed yet.",
+        "footnote": "Controls which providers agents can use for new team sessions, sidecar consults, automatic routing, and quota failover. Your own sessions and @ mentions are never restricted.",
+        "manual_only": "Manual only",
+        "title": "Providers"
+      }
     },
     "title": "Settings",
     "welcome": {

@@ -101,6 +101,7 @@ enum CommandId {
     OpenChanges,
     OpenPullRequest,
     OpenFiles,
+    OpenTeam,
     OpenBackground,
     TogglePin,
     ToggleMute,
@@ -468,6 +469,9 @@ struct SessionResults {
     pull_request: Option<String>,
     files: Option<String>,
     background: Option<String>,
+    /// `Some(true)` when the open session leads a team; `Some(false)` when it is an eligible solo
+    /// session that can start a team.
+    team: Option<bool>,
     sidecars: Vec<SidecarPaletteRow>,
 }
 
@@ -502,7 +506,7 @@ impl SessionResults {
                 tr_args_string("app.screens_palette.count_background_tasks", &[("count", &count)])
             }
         });
-        Self { changes, pull_request, files, background, sidecars: Vec::new() }
+        Self { changes, pull_request, files, background, team: None, sidecars: Vec::new() }
     }
 }
 
@@ -945,6 +949,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
                     host.open_files(&session.id, false);
                 }
             }
+            CommandId::OpenTeam => desk.open_team_panel(),
             CommandId::OpenBackground => {
                 let host = desk.current();
                 if let Some(session) = host.open_session() {
@@ -1277,6 +1282,13 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 let github_shown = actions.desk.github_shown();
                 let rex_shown = current.rex_shown();
                 let mut results = open_session.as_ref().map(SessionResults::from_session).unwrap_or_default();
+                results.team = if actions.desk.open_session_team_root().is_some() {
+                    Some(true)
+                } else if actions.desk.can_start_team_in_open_session().is_some() {
+                    Some(false)
+                } else {
+                    None
+                };
                 results.sidecars = collect_open_sidecars(actions.desk, current, open_session.as_ref(), &mut host_index);
                 if !github_enabled {
                     results.pull_request = None;

@@ -80,6 +80,52 @@ impl AgentModelChoice {
     }
 }
 
+/// How agents and automatic routing may use a provider without the person picking it manually.
+/// Ordered from loosest to strictest: across paired computers, the stricter policy holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentTeamAccess {
+    /// Eligible for automatic routing, quota failover, and agent `start_session` / `consult`.
+    #[default]
+    Allowed,
+    /// Excluded from automatic routing and quota failover; agent `start_session` and `consult`
+    /// pause for the person's approval.
+    Ask,
+    /// Excluded from automatic routing and quota failover; agent `start_session` and `consult`
+    /// are refused immediately. Still available when the person picks it manually.
+    ManualOnly,
+}
+
+impl AgentTeamAccess {
+    pub const ALL: [Self; 3] = [Self::Allowed, Self::Ask, Self::ManualOnly];
+
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Allowed)
+    }
+
+    /// Whether automatic routing (`auto`) and automatic quota failover may pick this provider.
+    pub const fn allows_auto(self) -> bool {
+        matches!(self, Self::Allowed)
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Allowed => "allowed",
+            Self::Ask => "ask",
+            Self::ManualOnly => "manual_only",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "allowed" => Some(Self::Allowed),
+            "ask" => Some(Self::Ask),
+            "manual_only" | "manual-only" => Some(Self::ManualOnly),
+            _ => None,
+        }
+    }
+}
+
 /// How Icebow routes outbound network traffic (relays, agent downloads, GitHub, pushes, and agents).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -351,6 +397,9 @@ pub struct AgentOffer {
     /// Whether the person turned this agent off in Icebow.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
+    /// Whether agents and automatic routing may use this provider (`allowed`, `ask`, `manual_only`).
+    #[serde(default, skip_serializing_if = "AgentTeamAccess::is_default")]
+    pub team_access: AgentTeamAccess,
     /// Whether this agent supports signing out from Icebow.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_sign_out: bool,
@@ -1297,6 +1346,25 @@ fn is_default_team_max_wakes(value: &u32) -> bool {
 impl HostSettings {
     pub fn agent_model_choice(&self) -> AgentModelChoice {
         AgentModelChoice::of_flags(self.errand_defaults_only, self.errand_pick)
+    }
+
+    /// Team/auto access policy for `id` (or agent display name), checking both `agents` and
+    /// `shared_config` so synced policies hold even for providers only installed on a paired peer.
+    pub fn provider_team_access(&self, id: &str) -> AgentTeamAccess {
+        let from_offer = self
+            .agents
+            .iter()
+            .find(|agent| agent.id == id || agent.name.eq_ignore_ascii_case(id))
+            .map(|agent| agent.team_access)
+            .unwrap_or_default();
+        let from_shared = self
+            .shared_config
+            .as_ref()
+            .and_then(|shared| shared.agents.team_access.get(id))
+            .filter(|entry| entry.updated_ms > 0)
+            .and_then(|entry| AgentTeamAccess::parse(&entry.text))
+            .unwrap_or_default();
+        from_offer.max(from_shared)
     }
 
     /// Whether `Auto` agent source prioritizes globally installed agents on PATH over Icebow's managed copy.
