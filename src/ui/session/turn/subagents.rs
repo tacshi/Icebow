@@ -672,7 +672,7 @@ pub(super) fn subagents_card(
                     toggle();
                     true
                 })
-                .child(tree_header_glyph(Icon::Fork, summary_tone))
+                .child(tree_header_glyph(Icon::Subagents, summary_tone))
                 .child(
                     label(heading, Type::Step)
                         .font_weight(FontWeight::MEDIUM)

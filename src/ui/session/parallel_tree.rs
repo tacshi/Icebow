@@ -300,7 +300,7 @@ pub fn tree_row_divider() -> View {
     view().ml(px(36.0)).mr_3().h(px(0.5)).bg(|| theme().border.opacity(0.65)).accessibility_elements_hidden(true)
 }
 
-/// Leading `16×20pt` glyph slot for cluster headers (`Icon::Fork`, `Icon::People`), tinted by tone.
+/// Leading `16×20pt` glyph slot for cluster headers (`Icon::Subagents`, `Icon::People`), tinted by tone.
 pub fn tree_header_glyph(glyph: Icon, tone: impl Fn() -> TreeTone + Copy + 'static) -> View {
     view()
         .w(px(MARK_W))
@@ -376,7 +376,7 @@ fn step_icon_for(kind: Option<StepKind>, status: TreeStepStatus) -> AnyElement {
         Some(StepKind::Web) => Icon::Globe,
         Some(StepKind::Think) => Icon::Lightbulb,
         Some(StepKind::Plan) => Icon::Plan,
-        Some(StepKind::Subagent) => Icon::Fork,
+        Some(StepKind::Subagent) => Icon::Subagents,
         Some(StepKind::Guardian) => Icon::Shield,
         Some(StepKind::Comment) => Icon::Comment,
         Some(StepKind::Automation) => Icon::Bolt,
