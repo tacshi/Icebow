@@ -205,7 +205,7 @@ fn machine_info_and_note_flow_into_settings_and_prompt() {
     let prompt = setup.told(&has);
     assert!(prompt.contains("This computer:") && prompt.contains("note: CUDA workstation"), "{prompt}");
 
-    assert!(setup.set(MACHINE_NOTE, &"x".repeat(MACHINE_NOTE_MAX + 1), Screen::Own).is_err());
+    assert!(setup.set(MACHINE_NOTE, &"x".repeat(201), Screen::Own).is_err());
 
     setup.set(MACHINE_NOTE, "", Screen::Own).unwrap();
     assert!(setup.settings().machine.note.is_empty());

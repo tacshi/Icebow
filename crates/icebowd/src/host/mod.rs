@@ -3,6 +3,7 @@
 //! `answer`, which hands it to the part that owns it.
 
 mod activity;
+mod apps;
 mod asking;
 mod bridge;
 mod claims;
@@ -11,7 +12,6 @@ mod git;
 mod github;
 mod jobs;
 pub(crate) mod plugins;
-mod preview;
 mod results;
 mod sessions;
 pub(crate) mod setup;
@@ -38,6 +38,7 @@ use tokio::sync::{Notify, broadcast};
 pub(in crate::host) use self::bridge::open_plugins;
 use self::{
     activity::Activity,
+    apps::{Apps, PreviewHub},
     bridge::open_plugins_with_bridge,
     claims::Claims,
     devices::{Browsers, Pairing, Pushes, RexBridge, RexSessionDelivery, Simulators},
@@ -48,13 +49,13 @@ use self::{
     github::GitHub,
     jobs::{Jobs, Schedules, StartRequest},
     plugins::{HostConnectors, PluginManager, fence_untrusted},
-    preview::PreviewHub,
     results::Results,
     sessions::Sessions,
     setup::Setup,
     shared::{Settings, Shared},
 };
 pub(crate) use self::{
+    apps::App,
     asking::CallerAnswer,
     bridge::wrap_untrusted_plugin_output,
     sessions::MOST_HOPS,
@@ -95,6 +96,7 @@ pub(crate) struct Host {
     activity: Arc<Activity>,
     pushes: Arc<Pushes>,
     preview: Arc<PreviewHub>,
+    apps: Apps,
     asking: AtomicU8,
     password_ask: Mutex<Option<PasswordAsk>>,
     /// Has the system's prompts looked for at once.
@@ -293,6 +295,7 @@ impl Host {
             activity,
             pushes,
             preview,
+            apps: Apps::default(),
             asking,
             password_ask: Mutex::default(),
             prompt_soon,
@@ -635,7 +638,13 @@ impl Host {
         let (sessions, pairing, setup, results) = (&self.sessions, &self.pairing, &self.setup, &self.results);
         let done = |()| Value::Null;
         match call {
-            Call::Send(said) => sessions.take_said(said, screen).await,
+            Call::Send(said) => {
+                let sent = sessions.take_said(said, screen).await?;
+                if let Some(session) = sent["session"].as_str().filter(|_| !agent_peer) {
+                    self.wrote_from(SessionId(session.to_owned()), from);
+                }
+                Ok(sent)
+            }
             Call::StartTeam { session, team } => {
                 let sessions = Arc::clone(sessions);
                 let sent = tokio::task::spawn_blocking(move || sessions.start_team(&session, &team, screen)).await??;

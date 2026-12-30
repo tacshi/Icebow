@@ -21,6 +21,7 @@ impl Keeper {
         self.shared.light_errand.store(theirs.has(Feature::LightErrand), Ordering::Relaxed);
         self.shared.team_tasks.store(theirs.has(Feature::TeamTasks), Ordering::Relaxed);
         self.shared.said_once.store(theirs.has(Feature::SaidOnce), Ordering::Relaxed);
+        self.shared.asks_apps.store(theirs.has(Feature::AppSettings), Ordering::Relaxed);
         emit(&self.hear, Update::ShowsScreen(theirs.has(Feature::Screen)));
         emit(&self.hear, Update::ScreenControl(theirs.has(Feature::ScreenControl)));
         emit(&self.hear, Update::ChoosesBranches(theirs.has(Feature::Branches)));
@@ -49,6 +50,7 @@ impl Keeper {
                 {
                     return Err("The connection to the host was lost.".to_owned());
                 }
+                self.shared.say_is_app();
                 self.shared.act(Call::Devices {});
                 self.shared.act(Call::Terminals {});
                 let following = self.shared.following.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
@@ -354,6 +356,7 @@ impl Keeper {
             Frame::PreviewCommand { request_id, session, command } => {
                 emit(&self.hear, Update::PreviewCommand { request_id, session, command })
             }
+            Frame::App { request, act } => emit(&self.hear, Update::App { request, act }),
             Frame::RexList(list) => emit(&self.hear, Update::RexList(list)),
             Frame::RexPane(pane) => emit(&self.hear, Update::RexPane(pane)),
             Frame::RexOutput { host_id, session_id, block_id, data, fresh, nonce } => {

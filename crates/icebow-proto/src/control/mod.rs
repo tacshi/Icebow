@@ -1,4 +1,5 @@
 mod card;
+mod catalog;
 pub mod checks;
 mod git_act;
 mod items;
@@ -10,6 +11,9 @@ pub use card::{
     parse_card_blocks, submitting_action,
 };
 
+pub use catalog::{
+    AppAct, SETTINGS, Setting, SettingChange, SettingGuard, SettingKind, SettingNow, SettingPlace, setting,
+};
 pub use git_act::{Checkout, GitAct, LooseFile};
 pub use items::{
     Brought, ConsultSidecar, Delivery, Item, MAX_SUBAGENT_STEPS, Mention, MissedMirror, Point, Quote,
@@ -135,6 +139,11 @@ pub enum Frame {
         request_id: String,
         session: SessionId,
         command: PreviewCommand,
+    },
+    /// Asks this one app to do something with its own settings, and to say so in `Call::AppAnswer`.
+    App {
+        request: String,
+        act: AppAct,
     },
     /// Live Rex sessions/blocks snapshot pushed when any client creates, closes, or renames
     /// a Rex session or pane.
@@ -772,6 +781,45 @@ pub enum Call {
         act: ScheduleAct,
         #[serde(default)]
         wait: u64,
+    },
+    /// The settings that have to do with `about`, or all of them in brief, in words for the agent of
+    /// `session`: those of `computer`, and of the app the person uses or the one on `device`.
+    #[serde(rename = "settings.read")]
+    ReadSettings {
+        session: SessionId,
+        #[serde(default)]
+        computer: String,
+        #[serde(default)]
+        device: String,
+        #[serde(default)]
+        about: String,
+    },
+    /// Changes settings for the agent of `session`: at once where they are the agent's to change,
+    /// else once the person, asked for up to `wait` seconds, allows it.
+    #[serde(rename = "settings.change")]
+    ChangeSettings {
+        session: SessionId,
+        #[serde(default)]
+        computer: String,
+        #[serde(default)]
+        device: String,
+        changes: Vec<SettingChange>,
+        #[serde(default)]
+        why: String,
+        #[serde(default)]
+        wait: u64,
+    },
+    /// Says that this is an app, which answers a `Frame::App`.
+    #[serde(rename = "app.opened")]
+    AppOpened {},
+    #[serde(rename = "app.answer")]
+    AppAnswer {
+        request: String,
+        #[serde(default)]
+        settings: Vec<SettingNow>,
+        /// Why it did not do what was asked.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        error: String,
     },
     #[serde(rename = "devices.remove")]
     RemoveDevice { device: DeviceId },

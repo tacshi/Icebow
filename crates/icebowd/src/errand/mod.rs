@@ -1,6 +1,7 @@
 mod follow;
 pub(crate) mod job;
 pub(crate) mod schedules;
+pub(crate) mod settings;
 mod survey;
 
 use std::{
@@ -289,6 +290,39 @@ fn brief(text: &str) -> String {
     }
     let cut: String = one.chars().take(STEP).collect();
     format!("{}\u{2026}", cut.rsplit_once(' ').map_or(cut.as_str(), |(kept, _)| kept))
+}
+
+/// Asks the person of `session`, for up to `wait` seconds. Says why not when they do not allow it, and
+/// that `nothing` came of it.
+async fn refused(
+    host: &Host,
+    session: &SessionId,
+    request: Request,
+    wait: u64,
+    nothing: &str,
+) -> Result<Option<String>> {
+    struct Pending<'a>(&'a Host, &'a SessionId, String);
+    impl Drop for Pending<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.expire_approval(self.1, &self.2);
+        }
+    }
+    let pending = Pending(host, session, request.id.clone());
+    let mut answered = host.raise(session, request)?;
+    let answer = match tokio::time::timeout(Duration::from_secs(wait), &mut answered).await {
+        Ok(answer) => answer,
+        Err(_) if host.expire_approval(session, &pending.2)? => {
+            return Ok(Some(format!("The person did not answer within {wait} seconds. {nothing}")));
+        }
+        // They answered just then.
+        Err(_) => answered.await,
+    };
+    Ok(match answer.as_deref() {
+        Ok(YES) if host.was_stopped(session) => Some(format!("The session that asked was stopped. {nothing}")),
+        Ok(YES) => None,
+        Ok(_) => Some(format!("The person said no. {nothing}")),
+        Err(_) => Some(format!("The session ended before the person answered. {nothing}")),
+    })
 }
 
 fn prompt_preview(text: &str) -> (String, Vec<RequestDetail>) {

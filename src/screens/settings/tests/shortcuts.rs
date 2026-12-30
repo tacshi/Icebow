@@ -10,7 +10,7 @@ use nsh_core::{platform::Os, prelude::*};
 use nsh_engine::{EngineConfig, Points, Root, Size};
 use nsh_testing::Headless;
 
-use super::super::shortcuts::shortcuts_view;
+use super::super::app::shortcuts_view;
 use crate::{
     keybindings::{
         ActionId, BadgeMode, Binding, CardHandlers, CardPriority, Keybindings, KeybindingsConfig, NavHandlers, NavMode,

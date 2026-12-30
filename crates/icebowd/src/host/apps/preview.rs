@@ -5,67 +5,46 @@
 //! open previews, broadcasts `Change::PreviewCommand`, and awaits the first client reply.
 
 use std::{
-    collections::HashMap,
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
 
 use anyhow::{Result, bail};
 use icebow_proto::{MAX_PREVIEW_RESULT, PreviewCommand, SessionId, normalize_loopback_url};
 use serde_json::Value;
-use tokio::sync::oneshot;
 
-use super::shared::{Change, Shared};
+use super::asked::Asked;
+use crate::host::shared::{Change, Shared};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(12);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(8);
 
-pub(super) struct PreviewHub {
+pub(in crate::host) struct PreviewHub {
     ui_clients: AtomicUsize,
     preview_clients: AtomicUsize,
-    next_id: AtomicU64,
-    pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
+    asked: Asked<Result<Value, String>>,
 }
 
 impl Default for PreviewHub {
     fn default() -> Self {
-        Self {
-            ui_clients: AtomicUsize::new(0),
-            preview_clients: AtomicUsize::new(0),
-            next_id: AtomicU64::new(1),
-            pending: Mutex::new(HashMap::new()),
-        }
-    }
-}
-
-struct PendingGuard<'a> {
-    hub: &'a PreviewHub,
-    request_id: String,
-}
-
-impl Drop for PendingGuard<'_> {
-    fn drop(&mut self) {
-        self.hub.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.request_id);
+        Self { ui_clients: AtomicUsize::new(0), preview_clients: AtomicUsize::new(0), asked: Asked::default() }
     }
 }
 
 impl PreviewHub {
-    pub(super) fn ui_connected(&self) {
+    pub(in crate::host) fn ui_connected(&self) {
         self.ui_clients.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(super) fn ui_disconnected(&self) {
+    pub(in crate::host) fn ui_disconnected(&self) {
         self.ui_clients.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(1))).ok();
     }
 
-    pub(super) fn has_ui_clients(&self) -> bool {
+    pub(in crate::host) fn has_ui_clients(&self) -> bool {
         self.ui_clients.load(Ordering::Relaxed) > 0
     }
 
-    pub(super) fn set_preview_open(&self, was_open: &mut bool, open: bool) {
+    pub(in crate::host) fn set_preview_open(&self, was_open: &mut bool, open: bool) {
         if *was_open == open {
             return;
         }
@@ -78,7 +57,7 @@ impl PreviewHub {
     }
 
     /// Dispatches a preview command to connected Icebow UI clients and awaits the first reply.
-    pub(super) async fn execute(
+    pub(in crate::host) async fn execute(
         &self,
         shared: &Shared,
         session: SessionId,
@@ -128,18 +107,11 @@ impl PreviewHub {
         command: PreviewCommand,
         timeout: Duration,
     ) -> Result<Value> {
-        let request_id = format!("pv-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(request_id.clone(), tx);
-        let _guard = PendingGuard { hub: self, request_id: request_id.clone() };
-
-        shared.tell(Change::PreviewCommand { request_id: request_id.clone(), session, command });
-
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(Ok(value))) => Ok(value),
-            Ok(Ok(Err(why))) => bail!("{why}"),
-            Ok(Err(_)) => bail!("Preview request was cancelled before a client replied."),
-            Err(_) => bail!(
+        let tell = |request_id| shared.tell(Change::PreviewCommand { request_id, session, command });
+        match self.asked.ask("pv-", timeout, tell).await {
+            Some(Ok(value)) => Ok(value),
+            Some(Err(why)) => bail!("{why}"),
+            None => bail!(
                 "No Icebow UI client replied to the preview request within {}s. \
                  Make sure the side panel Preview is open and responsive, or fall back to a headless browser.",
                 timeout.as_secs()
@@ -151,11 +123,7 @@ impl PreviewHub {
     ///
     /// Returns `true` if this reply resolved an active request (duplicate replies from other
     /// connected devices are ignored and return `false`).
-    pub(super) fn reply(&self, request_id: &str, ok: bool, result: Value) -> bool {
-        let sender = self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(request_id);
-        let Some(tx) = sender else {
-            return false;
-        };
+    pub(in crate::host) fn reply(&self, request_id: &str, ok: bool, result: Value) -> bool {
         let outcome = if ok {
             let size = serde_json::to_vec(&result).map(|b| b.len()).unwrap_or(usize::MAX);
             if size > MAX_PREVIEW_RESULT {
@@ -171,12 +139,14 @@ impl PreviewHub {
                 .unwrap_or_else(|| "Preview command failed in client WebView.".to_owned());
             Err(msg)
         };
-        tx.send(outcome).is_ok()
+        self.asked.answer(request_id, outcome)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicU64;
+
     use icebow_proto::PreviewFocus;
     use serde_json::json;
 

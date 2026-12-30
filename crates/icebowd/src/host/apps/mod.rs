@@ -1,0 +1,180 @@
+//! The apps connected to this host, one of which it may ask to tell or change its own settings, or
+//! to open a page of them.
+
+mod asked;
+mod preview;
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use anyhow::{Result, anyhow, bail};
+use icebow_proto::{AppAct, DeviceId, SessionId, SettingNow};
+
+pub(super) use preview::PreviewHub;
+
+use self::asked::Asked;
+use super::{Host, shared::Change};
+
+const ANSWERING: Duration = Duration::from_secs(10);
+
+/// An app connected now, on a device, or on this computer itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct App {
+    connection: u64,
+    pub(crate) device: Option<DeviceId>,
+}
+
+#[derive(Default)]
+pub(super) struct Apps {
+    next: AtomicU64,
+    /// The last connected last.
+    open: Mutex<Vec<App>>,
+    /// Where the person last wrote to each session from.
+    wrote: Mutex<HashMap<SessionId, Option<DeviceId>>>,
+    asked: Asked<Result<Vec<SettingNow>, String>>,
+}
+
+fn held<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the ids of what is asked of an app start with, so that no other app answers for it.
+fn asked_of(connection: u64) -> String {
+    format!("app-{connection}-")
+}
+
+impl Apps {
+    fn on(&self, device: Option<&DeviceId>) -> Option<App> {
+        held(&self.open).iter().rev().find(|app| app.device.as_ref() == device).cloned()
+    }
+
+    /// The app of the device the person last wrote to `session` from or, where that is not open, the
+    /// one on this computer, or the only one there is.
+    fn usual(&self, session: &SessionId) -> Option<App> {
+        let wrote = held(&self.wrote).get(session).cloned();
+        let only = || match held(&self.open).as_slice() {
+            [only] => Some(only.clone()),
+            _ => None,
+        };
+        wrote.and_then(|device| self.on(device.as_ref())).or_else(|| self.on(None)).or_else(only)
+    }
+}
+
+impl Host {
+    /// Takes note of an app that tells its settings, and gives the number it goes by while connected.
+    pub(crate) fn app_opened(&self, device: Option<DeviceId>) -> u64 {
+        let connection = self.apps.next.fetch_add(1, Ordering::Relaxed);
+        held(&self.apps.open).push(App { connection, device });
+        connection
+    }
+
+    pub(crate) fn app_closed(&self, connection: u64) {
+        held(&self.apps.open).retain(|app| app.connection != connection);
+    }
+
+    pub(crate) fn wrote_from(&self, session: SessionId, device: Option<&DeviceId>) {
+        held(&self.apps.wrote).insert(session, device.cloned());
+    }
+
+    pub(crate) fn app_on(&self, device: Option<&DeviceId>) -> Option<App> {
+        self.apps.on(device)
+    }
+
+    /// The app on the device called `wanted` or, with none named, the one the person of `session`
+    /// uses; and what its device is called.
+    pub(crate) fn app_for(&self, session: &SessionId, wanted: &str) -> Result<(App, String)> {
+        let own = self.name().unwrap_or_else(|| "this computer".to_owned());
+        let names: HashMap<DeviceId, String> =
+            self.pairing.devices()?.into_iter().map(|device| (device.id, device.name)).collect();
+        let called = |app: &App| match &app.device {
+            Some(device) => names.get(device).cloned().unwrap_or_else(|| "another device".to_owned()),
+            None => own.clone(),
+        };
+        let wanted = wanted.trim();
+        let found = match wanted {
+            "" => self.apps.usual(session),
+            "here" => self.apps.on(None),
+            _ => held(&self.apps.open).iter().rev().find(|app| called(app).eq_ignore_ascii_case(wanted)).cloned(),
+        };
+        if let Some(app) = found {
+            let name = called(&app);
+            return Ok((app, name));
+        }
+        let mut open: Vec<String> = held(&self.apps.open).iter().map(called).collect();
+        open.sort();
+        open.dedup();
+        match open.as_slice() {
+            [] => bail!(
+                "No Icebow app that can be asked for its settings is connected. The person has to open Icebow, or \
+                 update it."
+            ),
+            open => bail!("Name the `device` whose app to use. Open now: {}.", open.join(", ")),
+        }
+    }
+
+    /// Has `app` do `act`, and answers with its settings after it.
+    pub(crate) async fn ask_app(&self, app: &App, act: AppAct) -> Result<Vec<SettingNow>> {
+        let tell = |request| self.shared.tell(Change::App { connection: app.connection, request, act });
+        match self.apps.asked.ask(&asked_of(app.connection), ANSWERING, tell).await {
+            Some(answer) => answer.map_err(|why| anyhow!(why)),
+            None => bail!("The Icebow app did not answer in time."),
+        }
+    }
+
+    /// Takes the answer of the app `connection` to what it was asked.
+    pub(crate) fn app_answered(
+        &self,
+        connection: u64,
+        request: &str,
+        settings: Vec<SettingNow>,
+        error: String,
+    ) -> bool {
+        let answer = if error.is_empty() { Ok(settings) } else { Err(error) };
+        request.starts_with(&asked_of(connection)) && self.apps.asked.answer(request, answer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opened(apps: &Apps, connection: u64, device: Option<&str>) {
+        let device = device.map(|id| DeviceId(id.to_owned()));
+        held(&apps.open).push(App { connection, device });
+    }
+
+    #[test]
+    fn the_app_the_person_wrote_from_is_the_one_changed() {
+        let apps = Apps::default();
+        let session = SessionId("w-1".into());
+        assert_eq!(apps.usual(&session), None);
+        opened(&apps, 1, Some("phone"));
+        assert_eq!(apps.usual(&session).unwrap().connection, 1, "the only one open");
+        opened(&apps, 2, Some("tablet"));
+        assert_eq!(apps.usual(&session), None, "one of two is not guessed");
+        held(&apps.wrote).insert(session.clone(), Some(DeviceId("tablet".into())));
+        assert_eq!(apps.usual(&session).unwrap().connection, 2);
+        opened(&apps, 3, None);
+        assert_eq!(apps.usual(&session).unwrap().connection, 2);
+        held(&apps.open).retain(|app| app.connection != 2);
+        assert_eq!(apps.usual(&session).unwrap().connection, 3, "else the one on this computer");
+    }
+
+    #[tokio::test]
+    async fn only_the_app_that_was_asked_answers() {
+        let asked = Asked::<u8>::default();
+        let mut id = String::new();
+        let unheard = asked.ask(&asked_of(1), Duration::from_millis(5), |given| id = given).await;
+        assert_eq!(unheard, None);
+        assert!(id.starts_with("app-1-") && !id.starts_with(&asked_of(11)));
+        assert!(!asked.answer(&id, 1), "an answer too late is for nobody");
+        let heard = asked.ask("app-1-", Duration::from_secs(5), |id| assert!(asked.answer(&id, 7))).await;
+        assert_eq!(heard, Some(7));
+    }
+}

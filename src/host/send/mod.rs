@@ -1850,6 +1850,21 @@ impl Host {
         let _ = self.ask(Call::PreviewReply { request_id, ok, result });
     }
 
+    /// What this host asked of the app since this was last called, each to be answered with
+    /// [`Host::answer_app`].
+    pub(crate) fn take_app_asks(&self) -> Vec<(String, AppAct)> {
+        let asked = self.app_asks.get();
+        if !asked.is_empty() {
+            self.app_asks.set(Vec::new());
+        }
+        asked
+    }
+
+    pub(crate) fn answer_app(&self, request: String, went: Result<Vec<SettingNow>, String>) {
+        let (settings, error) = went.map_or_else(|why| (Vec::new(), why), |settings| (settings, String::new()));
+        let _ = self.ask(Call::AppAnswer { request, settings, error });
+    }
+
     pub(crate) fn report_preview_status(&self, open: bool, url: Option<String>) {
         let _ = self.ask(Call::PreviewStatus { open, url });
     }

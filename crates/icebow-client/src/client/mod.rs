@@ -89,6 +89,10 @@ struct Shared {
     outbox: Outbox,
     /// Whether the host of the current connection takes what is said with a `once` key at most once.
     said_once: AtomicBool,
+    /// Whether the host of the current connection asks apps for their settings.
+    asks_apps: AtomicBool,
+    /// Whether this client is an app that answers when it is asked.
+    is_app: AtomicBool,
     closed: AtomicBool,
     doors: Doors,
     heard: AtomicU64,
@@ -247,6 +251,12 @@ impl Shared {
     fn ask(&self, call: Call) -> bool {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.ask_with_id(id, call)
+    }
+
+    fn say_is_app(&self) {
+        if self.is_app.load(Ordering::Relaxed) && self.asks_apps.load(Ordering::Relaxed) {
+            self.act(Call::AppOpened {});
+        }
     }
 
     fn act(&self, call: Call) -> bool {
@@ -497,6 +507,8 @@ impl Client {
             asked: Mutex::new(Vec::new()),
             outbox: Outbox::default(),
             said_once: AtomicBool::new(false),
+            asks_apps: AtomicBool::new(false),
+            is_app: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             doors: Doors::default(),
             heard: AtomicU64::new(0),
@@ -534,6 +546,13 @@ impl Client {
         };
         start(keeper);
         Self { host, shared }
+    }
+
+    /// Says that this is an app with settings of its own, now and on each new connection. The host may
+    /// ask it for them from then on: each [`Update::App`] is to be answered with `Call::AppAnswer`.
+    pub fn answers_as_app(&self) {
+        self.shared.is_app.store(true, Ordering::Relaxed);
+        self.shared.say_is_app();
     }
 
     /// Whether the connected peer advertised lightweight errand RPCs (`host.overview`,

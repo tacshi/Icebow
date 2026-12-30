@@ -21,6 +21,7 @@ use icebow_proto::{
 };
 
 mod agents;
+mod change;
 mod synced;
 mod told;
 
@@ -33,10 +34,10 @@ pub(super) use told::Has;
 use super::{
     devices::Pairing,
     plugins::HostConnectors,
-    shared::{Change, NAME, Screen, Settings, Shared},
+    shared::{Change, Screen, Settings, Shared},
 };
 use crate::{
-    agent::{self, Account, AgentPrefs, Agents, pins_release, routing, sdk_release},
+    agent::{self, Account, AgentPrefs, Agents, routing, sdk_release},
     files::forge::ForgeConnectors,
     machine::{sleep::WakeLock, terminals::Terminals},
     store::Store,
@@ -77,7 +78,6 @@ const TEAM_MAX_LIVE: &str = "team_max_live";
 const TEAM_MAX_WAKES: &str = "team_max_wakes";
 const PREFER_GLOBAL_AGENTS: &str = "prefer_global_agents";
 const MACHINE_NOTE: &str = "machine_note";
-const MACHINE_NOTE_MAX: usize = 200;
 pub(super) const GITHUB: &str = "github";
 
 /// Whether GitHub integration is enabled on this host (on by default).
@@ -105,8 +105,6 @@ fn now_ms() -> u64 {
 fn bump_ms(prev: u64) -> u64 {
     now_ms().max(prev.saturating_add(1))
 }
-
-const HOST_NAME: usize = 40;
 
 const OFFERS: &str = "offers:";
 const COMMANDS: &str = "commands:";
@@ -1359,353 +1357,6 @@ impl Setup {
                 self.pairing.tsnet_logout().await
             }
             _ => self.set(key, value, screen),
-        }
-    }
-
-    pub(super) fn set(&self, key: &str, value: &str, screen: Screen) -> Result<()> {
-        let value = value.trim();
-        if let Some(option) = key.strip_prefix(OPTION) {
-            return self.choose_option(option, value);
-        }
-        if key.starts_with(INSTRUCTION)
-            || key.starts_with(INSTRUCTION_OFF)
-            || key.starts_with(INSTRUCTION_DELETED)
-            || key == OWN_WORDS
-        {
-            self.set_words(key, value)?;
-            self.tell(Change::Settings);
-            return Ok(());
-        }
-        if key == MACHINE_NOTE {
-            let clean: String = value.split_whitespace().collect::<Vec<_>>().join(" ");
-            if clean.chars().count() > MACHINE_NOTE_MAX {
-                bail!("That note is too long: a computer's note is {MACHINE_NOTE_MAX} characters at most.");
-            }
-            if clean.is_empty() {
-                self.unset_setting(MACHINE_NOTE)?;
-            } else {
-                self.set_setting(MACHINE_NOTE, &clean)?;
-            }
-            self.tell(Change::Settings);
-            return Ok(());
-        }
-        if key == AUTO_FAILOVER {
-            let res = match value {
-                "true" | "1" | "on" => self.write_stamped(AUTO_FAILOVER, AUTO_FAILOVER_AT, Some("true")),
-                "false" | "0" | "off" | "" => self.write_stamped(AUTO_FAILOVER, AUTO_FAILOVER_AT, None),
-                other => bail!("Auto failover must be on or off, not {other}."),
-            };
-            if res.is_ok() {
-                self.tell(Change::Settings);
-            }
-            return res;
-        }
-        if key == GITHUB {
-            match value {
-                "true" | "1" | "on" => self.unset_setting(GITHUB)?,
-                "false" | "0" | "off" | "" => self.set_setting(GITHUB, "false")?,
-                other => bail!("GitHub integration must be on or off, not {other}."),
-            }
-            self.tell(Change::Settings);
-            return Ok(());
-        }
-        if key == COMPACT_AT {
-            match value.parse::<u64>() {
-                Ok(0) => self.write_stamped(COMPACT_AT, COMPACT_AT_TS, None)?,
-                Ok(at @ 100_000..=1_000_000) => {
-                    self.write_stamped(COMPACT_AT, COMPACT_AT_TS, Some(&at.to_string()))?;
-                }
-                _ => bail!("Compaction must be 100000 to 1000000 tokens, or 0 to leave it to the agent, not {value}."),
-            }
-            self.tell(Change::Settings);
-            return Ok(());
-        }
-        if key == FAILOVER_ORDER {
-            let mut ids = Vec::new();
-            for part in value.split(',').map(str::trim).filter(|part| !part.is_empty()) {
-                if !self.agents.knows(part) && self.profile(part).is_none() {
-                    bail!("This host does not know an agent called {part}.");
-                }
-                if !ids.iter().any(|existing| existing == part) {
-                    ids.push(part.to_owned());
-                }
-            }
-            let joined = ids.join(",");
-            let res = if joined.is_empty() {
-                self.write_stamped(FAILOVER_ORDER, FAILOVER_ORDER_AT, None)
-            } else {
-                self.write_stamped(FAILOVER_ORDER, FAILOVER_ORDER_AT, Some(&joined))
-            };
-            if res.is_ok() {
-                self.tell(Change::Settings);
-            }
-            return res;
-        }
-        if key == PINNED_DOCK {
-            let mut keys = Vec::new();
-            for part in value.split(',').map(str::trim).filter(|part| !part.is_empty()) {
-                let Some((plugin_id, dock_id)) = part.split_once(':') else {
-                    bail!("Pinned dock entry `{part}` must be formatted as `<plugin>:<dock_id>`.");
-                };
-                if !valid_plugin_id(plugin_id) || !valid_plugin_tool_name(dock_id) {
-                    bail!("Pinned dock entry `{part}` contains an invalid plugin or dock id.");
-                }
-                if !keys.iter().any(|existing| existing == part) {
-                    if keys.len() >= MAX_PINNED_DOCK_ITEMS {
-                        bail!("You can pin at most {MAX_PINNED_DOCK_ITEMS} plugin apps to the dock.");
-                    }
-                    keys.push(part.to_owned());
-                }
-            }
-            let prev_ts = self.setting(PINNED_DOCK_AT).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-            let next_ts = bump_ms(prev_ts);
-            let res = Settings::write(&self.shared, |s| {
-                if keys.is_empty() {
-                    s.unset(PINNED_DOCK)?;
-                } else {
-                    s.set(PINNED_DOCK, &keys.join(","))?;
-                }
-                s.set(PINNED_DOCK_AT, &next_ts.to_string())?;
-                Ok(())
-            });
-            if res.is_ok() {
-                self.tell(Change::Settings);
-            }
-            return res;
-        }
-        if key == KEEP_AWAKE {
-            let Some(mode) = KeepAwake::parse(value) else {
-                bail!("Keep awake must be off, while_busy, or always, not {value}.");
-            };
-            self.set_setting(KEEP_AWAKE, mode.as_str())?;
-            self.sync_wake();
-            self.tell(Change::Settings);
-            return Ok(());
-        }
-        if let Some(id) = key.strip_prefix(TEAM_ACCESS) {
-            let id = id.trim();
-            if id.is_empty() || id.len() > MAX_SYNCED_OPTION_BYTES {
-                bail!("Invalid agent id `{id}` for team access.");
-            }
-            let Some(access) = AgentTeamAccess::parse(value) else {
-                bail!("Team access must be allowed, ask, or manual_only, not {value}.");
-            };
-            let val = (!access.is_default()).then_some(access.as_str());
-            self.write_stamped(&format!("{TEAM_ACCESS}{id}"), &format!("{TEAM_ACCESS_AT}{id}"), val)?;
-            self.tell(Change::Settings);
-            return Ok(());
-        }
-        if let Some(id) = key.strip_prefix(AGENT_DISABLED) {
-            if !self.agents.knows(id) && self.profile(id).is_none() {
-                bail!("This host does not know an agent called {id}.");
-            }
-            if value == "true" || value == "1" {
-                Settings::write(&self.shared, |s| {
-                    s.set(key, "true")?;
-                    if s.get(AGENT)?.as_deref() == Some(id) {
-                        s.unset(AGENT)?;
-                    }
-                    Ok(())
-                })?;
-            } else {
-                self.unset_setting(key)?;
-            }
-            self.tell(Change::Settings);
-            return Ok(());
-        }
-        if screen == Screen::Elsewhere {
-            bail!("A host's settings are changed on the host's own screen.")
-        }
-        if key == GUARDIAN {
-            match value {
-                "true" | "1" | "on" => self.write_stamped(GUARDIAN, GUARDIAN_AT, None)?,
-                "false" | "0" | "off" | "" => self.write_stamped(GUARDIAN, GUARDIAN_AT, Some("false"))?,
-                other => bail!("Guardian must be on or off, not {other}."),
-            }
-            self.tell(Change::Settings);
-            return Ok(());
-        }
-        if let Some(id) = key.strip_prefix(AGENT_SOURCE) {
-            if !self.agents.knows(id) {
-                bail!("This host does not know an agent called {id}.");
-            }
-            let Some(source) = AgentSource::parse(value) else {
-                bail!("Install source must be auto, global, managed, or custom, not {value}.");
-            };
-            if source.is_auto() {
-                self.unset_setting(key)?;
-            } else {
-                self.set_setting(key, source.as_str())?;
-            }
-            self.sync_agent_prefs();
-            self.agents.clear_runtime_state(Some(id));
-            if let Some(name) = self.agents.name_of(id) {
-                self.probes().remove(&name);
-            }
-            self.tell(Change::Settings);
-            return Ok(());
-        }
-        if let Some(id) = key.strip_prefix(AGENT_PIN) {
-            if !pins_release(id) {
-                bail!("Icebow\u{2019}s copy of {id} runs only the release it was built with.");
-            }
-            match value.trim() {
-                "" => self.unset_setting(key)?,
-                asked => {
-                    let Some(release) = sdk_release(asked) else {
-                        bail!("The Claude Agent SDK release must be latest or a version such as 0.3.354, not {asked}.");
-                    };
-                    self.set_setting(key, &release)?;
-                }
-            }
-            self.sync_agent_prefs();
-            self.tell(Change::Settings);
-            return Ok(());
-        }
-        if let Some(id) = key.strip_prefix(AGENT_PATH) {
-            if !self.agents.knows(id) {
-                bail!("This host does not know an agent called {id}.");
-            }
-            if value.is_empty() {
-                self.unset_setting(key)?;
-            } else {
-                self.set_setting(key, value)?;
-            }
-            self.sync_agent_prefs();
-            self.agents.clear_runtime_state(Some(id));
-            if let Some(name) = self.agents.name_of(id) {
-                self.probes().remove(&name);
-            }
-            self.tell(Change::Settings);
-            return Ok(());
-        }
-        match key {
-            NAME if value.is_empty() => self.unset_setting(NAME),
-            NAME if value.chars().count() > HOST_NAME => {
-                bail!("That name is too long: a computer's name is {HOST_NAME} characters at most.")
-            }
-            NAME => self.set_setting(NAME, value),
-            AGENT => {
-                let known = value == AGENT_AUTO || value == AGENT_CUSTOM;
-                if !known && !self.agents.knows(value) && self.profile(value).is_none() {
-                    bail!("This host does not know an agent called {value}.")
-                }
-                if value == AGENT_CUSTOM {
-                    self.set_setting(AGENT, value)
-                } else {
-                    let prev = self.setting(AGENT_AT).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-                    let next = bump_ms(prev);
-                    let res = Settings::write(&self.shared, |s| {
-                        s.set(AGENT, value)?;
-                        s.unset(AGENT_SYNCED)?;
-                        s.set(AGENT_AT, &next.to_string())
-                    });
-                    if res.is_ok() {
-                        self.tell(Change::Settings);
-                    }
-                    res
-                }
-            }
-            COMMAND => self.set_setting(COMMAND, value),
-            PREFER_GLOBAL_AGENTS => {
-                match value {
-                    "true" | "1" | "on" => self.unset_setting(PREFER_GLOBAL_AGENTS)?,
-                    "false" | "0" | "off" | "" => self.set_setting(PREFER_GLOBAL_AGENTS, "false")?,
-                    other => bail!("Install priority must be on or off, not {other}."),
-                }
-                self.sync_agent_prefs();
-                self.agents.clear_runtime_state(None);
-                self.probes().clear();
-                self.tell(Change::Settings);
-                Ok(())
-            }
-            ALLOW_TUNNELS => {
-                match value {
-                    "true" | "1" | "on" => self.set_setting(ALLOW_TUNNELS, "true")?,
-                    "false" | "0" | "off" | "" => self.unset_setting(ALLOW_TUNNELS)?,
-                    other => bail!("Allow tunnels must be on or off, not {other}."),
-                }
-                self.tell(Change::Settings);
-                Ok(())
-            }
-            RELAYS => self.set_relays(value),
-            TAILSCALE_EMBEDDED | TAILSCALE_LOGIN | TAILSCALE_LOGOUT => {
-                bail!("Tailscale settings must be applied asynchronously.")
-            }
-            PROXY => self.set_proxy_value(value),
-            PROXY_MODE => {
-                let Some(mode) = ProxyMode::parse(value) else {
-                    bail!("Proxy mode must be system, none, or custom, not {value}.");
-                };
-                let mut current = self.proxy();
-                current.mode = mode;
-                self.save_proxy(current)
-            }
-            PROXY_URL => {
-                let mut current = self.proxy();
-                current.url = value.to_owned();
-                self.save_proxy(current)
-            }
-            PROXY_NO_PROXY => {
-                let mut current = self.proxy();
-                current.no_proxy = value.to_owned();
-                self.save_proxy(current)
-            }
-            ERRAND_DEFAULTS_ONLY => {
-                match AgentModelChoice::parse(value) {
-                    Some(AgentModelChoice::Any) => self.unset_setting(ERRAND_DEFAULTS_ONLY)?,
-                    Some(choice) => self.set_setting(ERRAND_DEFAULTS_ONLY, choice.as_str())?,
-                    None => bail!("Agent model guardrail must be on, off or pick, not {value}."),
-                }
-                self.tell(Change::Settings);
-                Ok(())
-            }
-            TEAM_MAX_LIVE => {
-                let trimmed = value.trim();
-                if trimmed.is_empty() {
-                    self.unset_setting(TEAM_MAX_LIVE)?;
-                } else {
-                    let parsed: u32 = trimmed
-                        .parse()
-                        .map_err(|_| anyhow::anyhow!("Team live session limit must be a whole number."))?;
-                    if !(icebow_proto::MIN_TEAM_MAX_LIVE..=icebow_proto::MAX_TEAM_MAX_LIVE).contains(&parsed) {
-                        bail!(
-                            "Team live session limit must be between {} and {}.",
-                            icebow_proto::MIN_TEAM_MAX_LIVE,
-                            icebow_proto::MAX_TEAM_MAX_LIVE
-                        );
-                    }
-                    self.set_setting(TEAM_MAX_LIVE, &parsed.to_string())?;
-                }
-                self.tell(Change::Settings);
-                Ok(())
-            }
-            TEAM_MAX_WAKES => {
-                let trimmed = value.trim();
-                if trimmed.is_empty() {
-                    self.unset_setting(TEAM_MAX_WAKES)?;
-                } else {
-                    let parsed: u32 = trimmed
-                        .parse()
-                        .map_err(|_| anyhow::anyhow!("Team automatic wake limit must be a whole number."))?;
-                    if !(icebow_proto::MIN_TEAM_MAX_WAKES..=icebow_proto::MAX_TEAM_MAX_WAKES).contains(&parsed) {
-                        bail!(
-                            "Team automatic wake limit must be between {} and {}.",
-                            icebow_proto::MIN_TEAM_MAX_WAKES,
-                            icebow_proto::MAX_TEAM_MAX_WAKES
-                        );
-                    }
-                    self.set_setting(TEAM_MAX_WAKES, &parsed.to_string())?;
-                }
-                self.tell(Change::Settings);
-                Ok(())
-            }
-            BRING_IN_NEW => match value {
-                "true" | "1" | "on" => self.set_setting(BRING_IN_NEW, "true"),
-                "false" | "0" | "off" | "" => self.unset_setting(BRING_IN_NEW),
-                other => bail!("Bringing in new sessions must be on or off, not {other}."),
-            },
-            _ => bail!("This host has no setting called {key}. It may need updating."),
         }
     }
 }

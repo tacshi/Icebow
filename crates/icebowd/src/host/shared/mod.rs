@@ -14,8 +14,8 @@ use std::{
 
 use anyhow::Result;
 use icebow_proto::{
-    BoardPost, Canvas, CanvasScope, Event, PluginHapticCommand, PreviewCommand, RexListSnapshot, Seq, SessionId,
-    TeamSnapshot,
+    AppAct, BoardPost, Canvas, CanvasScope, Event, PluginHapticCommand, PreviewCommand, RexListSnapshot, Seq,
+    SessionId, TeamSnapshot,
 };
 use tokio::sync::broadcast;
 
@@ -41,20 +41,46 @@ pub(crate) enum Screen {
 #[derive(Debug, Clone)]
 pub(crate) enum Change {
     Shell(Event),
-    Item { session: SessionId, timed: Timed },
+    Item {
+        session: SessionId,
+        timed: Timed,
+    },
     Settings,
-    Saying { session: SessionId, text: String },
-    Busy { session: SessionId, text: Option<String> },
+    Saying {
+        session: SessionId,
+        text: String,
+    },
+    Busy {
+        session: SessionId,
+        text: Option<String>,
+    },
     Asking(screen::Asking),
     PasswordAsk,
     Activity,
     Simulators,
     Canvas(Box<Canvas>),
-    CanvasRemoved { scope: CanvasScope, producer: String, id: String },
-    PreviewCommand { request_id: String, session: SessionId, command: PreviewCommand },
+    CanvasRemoved {
+        scope: CanvasScope,
+        producer: String,
+        id: String,
+    },
+    PreviewCommand {
+        request_id: String,
+        session: SessionId,
+        command: PreviewCommand,
+    },
+    /// For the app of one connection alone.
+    App {
+        connection: u64,
+        request: String,
+        act: AppAct,
+    },
     RexList(Box<RexListSnapshot>),
     Team(Box<TeamSnapshot>),
-    BoardPost { root: SessionId, post: BoardPost },
+    BoardPost {
+        root: SessionId,
+        post: BoardPost,
+    },
     PluginHaptic(PluginHapticCommand),
 }
 

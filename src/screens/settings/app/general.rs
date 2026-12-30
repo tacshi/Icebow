@@ -50,7 +50,11 @@ fn active_sessions(own: Host) -> usize {
 
 /// What to ask before sessions stop running on the computer `name`, as a title and what it means:
 /// nothing when no session is `active` there and no device is `paired` with it.
-pub(super) fn stop_hosting_warning(active: usize, paired: bool, name: &str) -> Option<(SharedString, SharedString)> {
+pub(in crate::screens::settings) fn stop_hosting_warning(
+    active: usize,
+    paired: bool,
+    name: &str,
+) -> Option<(SharedString, SharedString)> {
     if active == 0 && !paired {
         return None;
     }
@@ -270,7 +274,7 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
             return;
         }
         if let Some(editor) = RemoteEditor::from_key(key) {
-            prefs.set_remote_editor(editor);
+            prefs.set_remote_editor(Some(editor));
             manual_open.set(false);
         }
     };
@@ -617,7 +621,7 @@ fn pinned_quick_actions_group(desk: Desk) -> impl IntoElement {
     )
 }
 
-pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
+pub(in crate::screens::settings) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
     let prefs = desk.prefs();
     let has_tray = matches!(os(), Os::MacOs | Os::Windows);
     let has_writing = os() == Os::MacOs;
@@ -799,7 +803,7 @@ fn backdrop_rows(desk: Desk) -> impl IntoElement {
         .child(shows)
 }
 
-pub(super) fn appearance(desk: Desk) -> impl IntoElement {
+pub(in crate::screens::settings) fn appearance(desk: Desk) -> impl IntoElement {
     let prefs = desk.prefs();
     let chosen = move || match prefs.look() {
         Appearance::System => "system",

@@ -658,3 +658,35 @@ fn what_is_under_a_plugins_name_starts_where_the_name_does() -> Result<(), Strin
     }
     Ok(())
 }
+
+#[test]
+fn an_agent_changes_the_settings_of_the_app_as_the_person_lets_it() -> Result<(), String> {
+    let bench = Bench::new("settings-asked");
+    let _host = computer(&bench.home, true);
+    let mut app = bench.mac(PANES);
+    app.wait_for("label:Where: No project")?;
+    let kept = || std::fs::read_to_string(bench.home.join("prefs")).unwrap_or_default();
+    let change = |key: &str, value: &str| {
+        format!(r#"use icebow.settings {{"action":"change","changes":[{{"key":"{key}","value":"{value}"}}]}}"#)
+    };
+    say(&mut app, &change("appearance", "dark"))?;
+    app.wait_for("text:/^Changed a setting$/")?;
+    app.wait_for("text:/^system \u{2192} dark$/")?;
+    assert!(kept().starts_with("appearance=dark\n"), "{}", kept());
+    app.press("text:/^Undo$/")?;
+    app.wait_for("text:/^Undid a change of settings$/")?;
+    assert!(kept().starts_with("appearance=system\n"), "{}", kept());
+
+    say(&mut app, &change("notifications", "off"))?;
+    app.wait_for("text:/^Change this setting on /")?;
+    app.wait_for("text:/Show notifications: on \u{2192} off/")?;
+    assert!(!kept().contains("notifications=off"));
+    app.press("text:/^Yes$/")?;
+    app.wait_for("text:/^on \u{2192} off$/")?;
+    assert!(kept().contains("notifications=off"), "{}", kept());
+
+    say(&mut app, &change("system-permissions", ""))?;
+    app.wait_for("id:settings >> id:settings-body")?;
+    app.wait_for("id:settings-body >> text:/^What agents may do$/")?;
+    Ok(())
+}

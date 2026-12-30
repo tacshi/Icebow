@@ -145,6 +145,8 @@ fn is_allowed_agent_local_call(call: &Call) -> bool {
             | Call::ListSchedules { .. }
             | Call::PastSessions { .. }
             | Call::ActOnSchedule { .. }
+            | Call::ReadSettings { .. }
+            | Call::ChangeSettings { .. }
             | Call::ReportScheduleOutcome { .. }
             | Call::Errand { .. }
             | Call::AwaitErrand { .. }
@@ -770,6 +772,7 @@ pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Term
             shell: None,
             shell_light: None,
             ui_registered: false,
+            app: None,
             preview_open: false,
             pointer_held: false,
             watching: WatchedSessions::default(),
@@ -804,6 +807,7 @@ pub(crate) async fn serve(
         shell: None,
         shell_light: None,
         ui_registered: false,
+        app: None,
         preview_open: false,
         pointer_held: false,
         watching: WatchedSessions::default(),
@@ -847,6 +851,8 @@ struct Connection {
     /// session so `catch_up()` stays compact instead of sending the full historical snapshot.
     shell_light: Option<Option<SessionId>>,
     ui_registered: bool,
+    /// The number this app goes by while it is connected, once it said it is one.
+    app: Option<u64>,
     preview_open: bool,
     pointer_held: bool,
     watching: WatchedSessions,
@@ -860,6 +866,9 @@ impl Drop for Connection {
         }
         if self.ui_registered {
             self.host.preview_ui_disconnected();
+        }
+        if let Some(app) = self.app {
+            self.host.app_closed(app);
         }
         self.host.set_preview_open(&mut self.preview_open, false);
     }
@@ -984,7 +993,8 @@ impl Connection {
             .with(Feature::GitActs, true)
             .with(Feature::TeamTasks, true)
             .with(Feature::TeamStart, true)
-            .with(Feature::SwitchMidTurn, true);
+            .with(Feature::SwitchMidTurn, true)
+            .with(Feature::AppSettings, true);
         let hello_wait =
             tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
                 .await
@@ -1234,6 +1244,8 @@ impl Connection {
                 | Call::ListAgents { .. }
                 | Call::ListSchedules { .. }
                 | Call::ActOnSchedule { .. }
+                | Call::ReadSettings { .. }
+                | Call::ChangeSettings { .. }
                 | Call::AwaitErrand { .. }
                 | Call::RunOnComputer { .. }
                 | Call::AwaitRemoteJob { .. }
@@ -1500,6 +1512,23 @@ impl Connection {
                 host.reject_if_read_only_role(&session, "manage_schedule")?;
                 Ok(json!({ "told": errand::schedules::act(&host, &session, &computer, act, wait).await? }))
             }
+            Call::ReadSettings { session, computer, device, about } => {
+                errands_only()?;
+                let told = errand::settings::read(&host, &session, &computer, &device, &about).await?;
+                Ok(json!({ "told": told }))
+            }
+            Call::ChangeSettings { session, computer, device, changes, why, wait } => {
+                errands_only()?;
+                host.reject_if_read_only_role(&session, "settings")?;
+                let asked = errand::settings::Asked { computer, device, changes, why };
+                Ok(json!({ "told": errand::settings::change(&host, &session, asked, wait).await? }))
+            }
+            Call::PluginCardAction { session, plugin, card_id, action_id, .. }
+                if plugin == errand::settings::ICEBOW =>
+            {
+                errand::settings::press(&host, &session, &card_id, &action_id).await?;
+                Ok(Value::Null)
+            }
             Call::AwaitErrand { errand, wait } => {
                 Ok(json!({ "errand": errands_only()?.standing(&errand, wait).await? }))
             }
@@ -1591,6 +1620,16 @@ impl Connection {
                 self.shell_light = Some(session);
                 self.send(&Frame::Event(snapshot)).await?;
                 Ok(json!({ "seq": seq }))
+            }
+            Call::AppOpened {} => {
+                if self.app.is_none() && !self.is_agent_peer() && !self.is_plugin_peer() {
+                    self.app = Some(self.host.app_opened(self.device.clone()));
+                }
+                Ok(Value::Null)
+            }
+            Call::AppAnswer { request, settings, error } => {
+                let answered = self.app.is_some_and(|app| self.host.app_answered(app, &request, settings, error));
+                Ok(json!({ "accepted": answered }))
             }
             Call::PreviewStatus { open, .. } => {
                 self.host.set_preview_open(&mut self.preview_open, open);
@@ -1801,6 +1840,11 @@ impl Connection {
                 };
                 if send {
                     self.send(&Frame::CanvasRemoved { scope, producer, id }).await?;
+                }
+            }
+            Change::App { connection, request, act } => {
+                if self.app == Some(connection) {
+                    self.send(&Frame::App { request, act }).await?;
                 }
             }
             Change::PreviewCommand { request_id, session, command } => {

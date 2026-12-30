@@ -23,6 +23,8 @@ pub(super) fn test_shared() -> Arc<Shared> {
         asked: Mutex::new(Vec::new()),
         outbox: Outbox::default(),
         said_once: AtomicBool::new(false),
+        asks_apps: AtomicBool::new(false),
+        is_app: AtomicBool::new(false),
         closed: AtomicBool::new(false),
         doors: Doors::default(),
         heard: AtomicU64::new(0),

@@ -1143,8 +1143,9 @@ impl Prefs {
         self.chosen.with(|chosen| chosen.remote_editor)
     }
 
-    pub(crate) fn set_remote_editor(&self, editor: RemoteEditor) {
-        self.keep(|chosen| chosen.remote_editor = Some(editor));
+    /// Has `editor` open what is on paired computers or, with none, the first one found.
+    pub(crate) fn set_remote_editor(&self, editor: Option<RemoteEditor>) {
+        self.keep(|chosen| chosen.remote_editor = editor);
     }
 
     pub(crate) fn custom_editor_name(&self) -> String {
@@ -1490,6 +1491,19 @@ mod tests {
                 entry.write(&folder);
                 assert_eq!(Chosen::read(&folder), entry);
             }
+        }
+        let remembered =
+            [STAGE_WIDTH, GITHUB_REPO, STAGE_SPLIT, MUTED, WELCOMED, SIDECAR_PANE, UPDATES_SKIPPED, SEEN_VERSION];
+        for line in std::fs::read_to_string(folder.join("prefs")).unwrap().lines() {
+            let (key, _) = line.split_once('=').unwrap();
+            let known_as = match key {
+                PIN => "pinned-model:x",
+                SSH_HOST => "ssh_host:x",
+                PROXY_MODE | PROXY_URL | PROXY_NO_PROXY => "app_proxy",
+                key => key,
+            };
+            let known = remembered.contains(&key) || icebow_proto::setting(known_as).is_some();
+            assert!(known, "{key} is a setting: add it to the catalog in icebow-proto, so that agents can change it");
         }
         std::fs::write(folder.join("prefs"), "appearance=dark\n").unwrap();
         assert_eq!(

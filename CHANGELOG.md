@@ -18,6 +18,8 @@ Icebow's first release, for Mac and Windows, with a host for Linux, and iPhone, 
   request, discard or stash without asking the agent.
 - **Find it again.** Search in a conversation, or in all of them.
 - **Work on a schedule.** Icebow begins a session at the times you choose, set by you or by an agent you ask.
+- **Settings by asking.** Tell an agent what you want different in Icebow. It changes harmless settings at once, with an
+  Undo, and asks you before the rest.
 - **Asks before it matters.** Guardian lets safe local work through and asks you about the rest.
 - **Beside the session:** terminals, files you can edit, changes, a preview of your dev server, Canvases, and pull requests
   on GitHub, GitLab, Codeberg, Gitea, Forgejo and Bitbucket.

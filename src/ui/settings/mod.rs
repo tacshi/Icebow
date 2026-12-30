@@ -93,13 +93,12 @@ const HEAD: f32 = 52.0;
 /// `beside`, the list stands beside the part `chosen` (a wide tablet): its
 /// row is marked, and none leads anywhere else.
 pub fn settings_list(
-    parts: Vec<Part>,
+    parts: impl Fn() -> Vec<Part> + Copy + 'static,
     beside: bool,
     chosen: impl Fn() -> Option<&'static str> + Copy + 'static,
     on_show: impl Fn(&'static str) + Copy + 'static,
 ) -> View {
-    let last = parts.len().saturating_sub(1);
-    let row = move |(at, part): (usize, Part)| {
+    let row = move |at: usize, last: usize, part: Part| {
         let opens = (!beside).then(|| {
             view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronRight, 16.0))
         });
@@ -130,7 +129,13 @@ pub fn settings_list(
             .child(glyph_tile(part.glyph))
             .child(named)
     };
-    card(view().child(parts.into_iter().enumerate().map(row).collect::<Vec<_>>()))
+    card(view().child(dynamic(move || {
+        let parts = parts();
+        let last = parts.len().saturating_sub(1);
+        untracked(|| {
+            view().child(parts.into_iter().enumerate().map(|(at, part)| row(at, last, part)).collect::<Vec<_>>())
+        })
+    })))
 }
 
 /// A row of the system's lists.
@@ -172,7 +177,7 @@ pub struct HostStatus {
 
 #[allow(clippy::too_many_arguments)]
 pub fn settings_frame<B>(
-    parts: Vec<Part>,
+    parts: impl Fn() -> Vec<Part> + Copy + 'static,
     shown: impl Fn() -> &'static str + Copy + 'static,
     on_show: impl Fn(&'static str) + Copy + 'static,
     on_close: impl Fn() + Copy + 'static,
@@ -187,12 +192,8 @@ pub fn settings_frame<B>(
     let sides = move || if wide.get() { SIDES } else { room::INSET };
     // The section shown names what scrolls, for screen readers: the button that opens Settings is
     // called that already.
-    let sections: Vec<Part> = parts.clone();
     let section = move || {
-        sections
-            .iter()
-            .find(|part| part.key == shown())
-            .map_or_else(|| tr("settings.title"), |part| part.display_name())
+        parts().iter().find(|part| part.key == shown()).map_or_else(|| tr("settings.title"), |part| part.display_name())
     };
     let crumbs = view()
         .flex_1()
@@ -202,13 +203,7 @@ pub fn settings_frame<B>(
         .gap_2()
         .child(label(Tr("settings.title"), Type::Body).text_color(crate::ui::paint::MUTED_FG).flex_shrink_0())
         .child(label("/", Type::Body).text_color(crate::ui::paint::MUTED_FG).flex_shrink_0())
-        .child(
-            label(section.clone(), Type::Body)
-                .flex_1()
-                .min_w(px(0.0))
-                .font_weight(FontWeight::MEDIUM)
-                .number_of_lines(1),
-        );
+        .child(label(section, Type::Body).flex_1().min_w(px(0.0)).font_weight(FontWeight::MEDIUM).number_of_lines(1));
     let head = view()
         .flex_row()
         .flex_shrink_0()
@@ -244,10 +239,16 @@ pub fn settings_frame<B>(
                 .pb_8()
                 .child(view().w_full().max_w(px(MEASURE)).child(body)),
         );
-    let parts_side = parts.clone();
-    let parts_across = parts;
-    let side = when(move || wide.get(), move || beside(parts_side.clone(), shown, on_show, status, on_status));
-    let across = when(move || !wide.get(), move || across(parts_across.clone(), shown, on_show));
+    let side = when(move || wide.get(), move || beside(parts, shown, on_show, status, on_status));
+    let across = when(
+        move || !wide.get(),
+        move || {
+            dynamic(move || {
+                let parts = parts();
+                untracked(|| across(parts, shown, on_show))
+            })
+        },
+    );
     let page = view().flex_1().min_w(px(0.0)).child(head).child(across).child(held);
     let card = view()
         .w_full()
@@ -337,7 +338,7 @@ fn part_tab(
 /// The parts of Settings beside the part shown, under their headings, and the search at their top
 /// that finds them by what they hold: `/` takes the keyboard to it.
 fn beside(
-    parts: Vec<Part>,
+    parts: impl Fn() -> Vec<Part> + Copy + 'static,
     shown: impl Fn() -> &'static str + Copy + 'static,
     on_show: impl Fn(&'static str) + Copy + 'static,
     status: impl Fn() -> HostStatus + Copy + 'static,
@@ -398,11 +399,9 @@ fn beside(
     let search =
         quiet_search(at, Tr("app.ui_settings.search_settings"), move || typed.get(), move |text| typed.set(text), ends)
             .child(when(move || typed.with(String::is_empty), || key_hint("/")));
-    let all = stored(parts);
     let listed = dynamic(move || {
         let _ = nsh_core::element::locale();
-        let found: Vec<Part> =
-            all.with(|parts| typed.with(|typed| parts.iter().filter(|part| part.found(typed)).copied().collect()));
+        let found: Vec<Part> = typed.with(|typed| parts().into_iter().filter(|part| part.found(typed)).collect());
         untracked(|| {
             if found.is_empty() {
                 return view().px_2p5().py_2().child(note(Tr("settings.search_empty"))).into_element();

@@ -14,8 +14,8 @@ use super::{
     FORGE, GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SCHEDULES, LIST_SIDECARS, LIST_TERMINALS,
     MANAGE_SCHEDULE, MESSAGE, MESSAGE_REX, PAST_SESSIONS, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN,
     PROPOSE_PLUGIN, READ_MAIN, READ_MAIN_DIFF, READ_MAIN_FILE, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR,
-    READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, SCHEDULE_STATUS, SERVER, START, START_DEV_SERVER, START_REX,
-    STOP_DEV_SERVER, WAIT, WATCH_BACKGROUND, WATCH_PR, collect_tool_input_objects,
+    READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, SCHEDULE_STATUS, SERVER, SETTINGS, START, START_DEV_SERVER,
+    START_REX, STOP_DEV_SERVER, WAIT, WATCH_BACKGROUND, WATCH_PR, collect_tool_input_objects,
     payload::{sanitize_mcp_input, sanitize_mcp_output_text, strip_untrusted_fence},
     plugin_mcp,
 };
@@ -90,6 +90,8 @@ pub(in crate::agent) fn already_told(tool: &str, args: &OwnArgs) -> bool {
         ) => true,
         // The host writes a step for each team task change ("Added task 3: …", "Finished task 3: …").
         (BOARD, Some("task")) => true,
+        // It leaves a card of what changed, what the person answered, or the page that was opened.
+        (SETTINGS, Some("change")) => true,
         ("plugin_linear__post_issue_card", _) => true,
         ("plugin_mobile-ota__serve" | "plugin_mobile-ota__build_and_serve", _) => args.post_card != Some(false),
         _ => false,
@@ -179,6 +181,7 @@ pub(in crate::agent) fn done_label(tool: &str, args: &OwnArgs) -> Option<String>
         LIST_SCHEDULES => "Checked your schedules",
         PAST_SESSIONS => "Looked through past sessions",
         SCHEDULE_STATUS => "Recorded schedule status",
+        SETTINGS => "Checked your settings",
         READ_PLUGIN_SKILL => "Read plugin skill",
         GENERIC_PLUGIN => "Ran plugin tool",
         other => {
@@ -240,6 +243,10 @@ pub(in crate::agent) fn failed_label(tool: &str, args: &OwnArgs) -> String {
         PAST_SESSIONS => "Could not look through past sessions",
         MANAGE_SCHEDULE => "Could not update schedule",
         SCHEDULE_STATUS => "Could not record schedule status",
+        SETTINGS => match args.action.as_deref() {
+            Some("change") => "Could not change settings",
+            _ => "Could not check your settings",
+        },
         PROPOSE_PLUGIN => "Could not propose plugin",
         READ_PLUGIN_SKILL => "Could not read plugin skill",
         GENERIC_PLUGIN => "Could not run plugin tool",

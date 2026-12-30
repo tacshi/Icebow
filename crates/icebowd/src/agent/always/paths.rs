@@ -168,6 +168,13 @@ pub(in crate::agent) fn is_sensitive_path(path: &Path) -> bool {
         {
             return true;
         }
+        // Icebow's own settings, which change by the `settings` tool, where the person has their say.
+        if window[0] == ".icebow"
+            && (window[1].starts_with("state.sqlite")
+                || matches!(window[1].as_str(), "prefs" | "keybindings.json" | "shared_config.json"))
+        {
+            return true;
+        }
         if SENSITIVE_HOME_DIRS.iter().any(|dir| {
             let mut segs = dir.split('/');
             let first = segs.next().unwrap_or("");
@@ -198,6 +205,14 @@ pub(in crate::agent) fn is_sensitive_path(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icebows_own_settings_are_not_written_around_the_person() {
+        for name in ["state.sqlite", "state.sqlite-wal", "prefs", "keybindings.json", "shared_config.json"] {
+            assert!(is_sensitive_path(Path::new(&format!("/Users/me/.icebow/{name}"))), "{name}");
+            assert!(!is_sensitive_path(Path::new(&format!("/Users/me/.icebow/worktrees/w-1/{name}"))), "{name}");
+        }
+    }
 
     #[test]
     fn tilde_paths_expand_safely_in_resolve_target_path() {
