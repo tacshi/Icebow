@@ -268,10 +268,7 @@ fn project_rejection_with_homes(path: &Path, homes: &[PathBuf]) -> Option<String
     None
 }
 
-pub(crate) fn home_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
-    home.or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty())).map(PathBuf::from)
-}
+pub(crate) use crate::files::home_dir;
 
 pub(crate) fn plain(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();

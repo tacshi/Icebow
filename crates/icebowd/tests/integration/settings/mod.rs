@@ -381,6 +381,70 @@ fn the_persons_words_reach_each_new_session_in_place_of_icebows_and_after_them()
 }
 
 #[test]
+fn a_session_in_a_repository_subfolder_is_told_the_git_piece() {
+    let home = home("subfolder-git");
+    let _host = common::host_with_agent(&home);
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.does(Call::Settings {}));
+    let tidying = settings(&updates).instructions.into_iter().find(|p| p.id == "tidying").unwrap().icebows;
+
+    let repo = home.join("code/monorepo");
+    let app = repo.join("packages/app");
+    let notes = home.join("code/notes");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::create_dir_all(&notes).unwrap();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args([
+                "-c",
+                "user.name=Ada",
+                "-c",
+                "user.email=ada@example.com",
+                "-c",
+                "init.defaultBranch=main",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    };
+    git(&["init", "--quiet"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
+
+    assert!(own.add_project(app.to_str().unwrap()));
+    assert!(own.add_project(notes.to_str().unwrap()));
+    let projects = until(&updates, |update| match update {
+        Update::Projects(projects) if projects.len() == 2 => Some(projects.clone()),
+        _ => None,
+    });
+    let app_project = projects.iter().find(|p| p.name == "app").unwrap();
+    let notes_project = projects.iter().find(|p| p.name == "notes").unwrap();
+    assert!(!app_project.repository && !notes_project.repository);
+
+    assert!(own.send("Say what were you told", std::slice::from_ref(&app_project.id), None, None));
+    let (sub_session, told_sub) = until(&updates, |update| match update {
+        Update::Message { session, text, .. } if text.starts_with("Told: ") => Some((session.clone(), text.clone())),
+        _ => None,
+    });
+    assert!(told_sub.contains(&tidying), "subfolder session should receive git piece: {told_sub}");
+    sessions_when(&updates, |sessions| sessions.iter().any(|s| s.id == sub_session && s.state == SessionState::Done));
+
+    assert!(own.send("Say what were you told", std::slice::from_ref(&notes_project.id), None, None));
+    let told_plain = until(&updates, |update| match update {
+        Update::Message { session, text, .. } if *session != sub_session && text.starts_with("Told: ") => {
+            Some(text.clone())
+        }
+        _ => None,
+    });
+    assert!(!told_plain.contains(&tidying), "non-repo session should not receive git piece: {told_plain}");
+}
+
+#[test]
 fn a_file_handed_over_is_offered_while_the_turn_still_goes_on() {
     let home = home("handing");
     let _host = common::host_with_agent(&home);
