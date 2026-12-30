@@ -395,6 +395,9 @@ pub(crate) enum Did {
         plugin: String,
         tool: String,
     },
+    /// The agent heard that the person allows all it asks while it plans, so it asks none of that from
+    /// here on. What it asked just before may still wait for the person.
+    AllowedWhilePlanning,
     /// The person approved a `preview_act` `eval` request at the ACP permission prompt.
     ApprovedPreviewEval,
     Next(Option<String>),

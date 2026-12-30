@@ -3045,6 +3045,10 @@
         "reply_model": {
           "description": "Agente, modelo y esfuerzo opcionales para nuevas sesiones desde Discord. Empieza un mensaje con [agente/modelo] para anularlo en esa sesión (o cambiar de modelo en un hilo).",
           "label": "Agente y modelo"
+        },
+        "show_steps": {
+          "description": "Publica un mensaje con los pasos realizados hasta el momento y lo mantiene actualizado hasta la respuesta. Todas las personas del canal pueden verlos, con los comandos y nombres de archivo que mencionan.",
+          "label": "Mostrar los pasos mientras trabaja"
         }
       },
       "description": "Lista servidores y canales de Discord, lee y publica mensajes, y responde al instante a menciones @ y mensajes directos mediante Discord Gateway.",

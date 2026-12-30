@@ -3045,6 +3045,10 @@
         "reply_model": {
           "description": "由 Discord 触发的新会话默认使用的智能体、模型和推理强度（可选）。在消息开头使用 [agent/model] 可为该会话覆盖设置（或在子区中切换模型）。",
           "label": "智能体与模型"
+        },
+        "show_steps": {
+          "description": "发送一条消息列出目前的步骤，并持续更新直到回复。频道中的所有人都能看到这些步骤，以及其中提到的命令和文件名。",
+          "label": "工作时显示步骤"
         }
       },
       "description": "列出 Discord 服务器与频道、读取和发送消息，并通过 Discord Gateway 即时回复 @提及与私信。",

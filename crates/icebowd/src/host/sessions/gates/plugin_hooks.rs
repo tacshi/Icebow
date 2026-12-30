@@ -161,7 +161,7 @@ impl Sessions {
         origin_plugin: Option<&str>,
         origin_meta: Option<&Value>,
     ) -> String {
-        self.plugins.set_session_turn_origin(session, origin_plugin, origin_meta);
+        self.plugins.set_session_turn_origin(session, Some(turn), origin_plugin, origin_meta);
         let is_sidecar = self.store().summary(session).ok().flatten().is_some_and(|s| s.role.is_some());
         if is_sidecar || self.woken_by_icebow(session).unwrap_or(false) {
             return text;

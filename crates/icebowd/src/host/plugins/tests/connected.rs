@@ -327,6 +327,10 @@ async fn discord_gateway_bridge_wakes_authorized_mentions_and_relays_replies_and
     let session = woke_session.expect("authorized Discord mention must wake a session");
     assert_eq!(bridge.wakes.lock().unwrap().len(), 1, "unauthorized user must never wake a session");
 
+    // These hooks do not say which thread they are for, so the session must be bound to it by then.
+    // It types there once as the message comes in, and again right after it is bound.
+    assert_eq!(wait_for_posts(&seen, "/channels/777/typing", 2).await.len(), 2, "the session is never bound");
+
     // Emit self-origin `session.asked` and `session.turn.after` hooks and verify Discord thread replies.
     mgr.emit_hook(
         "session.asked",
@@ -663,7 +667,7 @@ async fn discord_bridge_hardening_fixes_leaks_429_chunks_failed_turns_mentions_t
     let session = session.expect("mention must wake a session");
 
     // 2. Fix 1: human-typed Icebow turn (`origin_plugin: null`) must NEVER leak to Discord.
-    mgr.set_session_turn_origin(&session, Some("discord"), None);
+    mgr.set_session_turn_origin(&session, Some(1), Some("discord"), None);
     mgr.emit_hook(
         "session.turn.after",
         Some(&session),
@@ -989,7 +993,7 @@ async fn slack_bridge_hardening_fixes_leaks_429_failed_turn_allowed_channels_and
     let session = session.expect("Slack mention must wake session");
 
     // Human turn must not leak.
-    mgr.set_session_turn_origin(&session, Some("slack"), None);
+    mgr.set_session_turn_origin(&session, Some(1), Some("slack"), None);
     mgr.emit_hook(
         "session.turn.after",
         Some(&session),
@@ -1600,6 +1604,204 @@ async fn slack_muse_routing_handles_withdrawn_message_and_cross_thread_question(
     }
     assert!(answered, "thread 100.1 reply must answer the question posted in 100.1");
     assert_eq!(bridge.question_replies.lock().unwrap()[0], ("slack".into(), main_sid, "1".into()));
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A message of a stand-in Discord channel: its id and its words.
+type Posted = (String, String);
+
+/// The messages of a stand-in Discord channel as they stand, from what it was asked.
+fn discord_messages(seen: &SeenRequests, channel: &str) -> Vec<Posted> {
+    let path = format!("/channels/{channel}/messages");
+    let mut messages: Vec<Posted> = Vec::new();
+    let mut posted = 0;
+    for (method, at, body) in seen.lock().unwrap().iter() {
+        let content = || {
+            let body: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(body["allowed_mentions"], json!({ "parse": [] }), "nobody is pinged: {body}");
+            body["content"].as_str().unwrap().to_owned()
+        };
+        if method == "POST" && *at == path {
+            posted += 1;
+            messages.push((format!("m{posted}"), content()));
+        } else if let Some(id) = at.strip_prefix(&format!("{path}/")) {
+            let known = messages.iter().position(|(known, _)| known == id).expect("only what was posted changes");
+            match method.as_str() {
+                "PATCH" => messages[known].1 = content(),
+                "DELETE" => drop(messages.remove(known)),
+                _ => {}
+            }
+        }
+    }
+    messages
+}
+
+#[tokio::test]
+async fn discord_shows_the_steps_of_its_own_turns_in_one_message_until_the_reply() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let tmp = std::env::temp_dir().join(format!("icebow-connected-discord-steps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    let messages = "/channels/777/messages";
+    let mut routes: Vec<ScriptedRoute> = vec![
+        ("POST".into(), "/channels/555/messages/901/threads".into(), 200, json!({ "id": "777" }).to_string()),
+        ("POST".into(), "/channels/777/typing".into(), 200, "{}".into()),
+    ];
+    for at in 1..=9 {
+        routes.push(("PATCH".into(), format!("{messages}/m{at}"), 200, "{}".into()));
+        routes.push(("DELETE".into(), format!("{messages}/m{at}"), 200, "{}".into()));
+    }
+    let ids = (1..=9).map(|at| ("POST".into(), messages.into(), 200, json!({ "id": format!("m{at}") }).to_string()));
+    let seen = SeenRequests::default();
+    let api_base = spawn_scripted_http(Arc::new(Mutex::new(ids.collect())), routes, seen.clone()).await;
+
+    let (says, mut said) = tokio::sync::mpsc::unbounded_channel::<(&str, &str, &str)>();
+    let ws_url = spawn_mock_ws(move |mut ws| async move {
+        let hello = json!({ "op": 10, "d": { "heartbeat_interval": 60_000 } });
+        let ready = json!({ "op": 0, "s": 1, "t": "READY", "d": { "session_id": "s1", "user": { "id": "999" } } });
+        let _ = ws.send(Message::Text(hello.to_string().into())).await;
+        let _ = ws.next().await;
+        let _ = ws.send(Message::Text(ready.to_string().into())).await;
+        while let Some((id, channel, content)) = said.recv().await {
+            let message = json!({
+                "op": 0, "s": 2, "t": "MESSAGE_CREATE",
+                "d": {
+                    "id": id, "guild_id": "100", "channel_id": channel, "content": content,
+                    "author": { "id": "111", "username": "rocky", "bot": false }, "mentions": [{ "id": "999" }]
+                }
+            });
+            let _ = ws.send(Message::Text(message.to_string().into())).await;
+        }
+    })
+    .await;
+    says.send(("901", "555", "<@999> tidy up")).unwrap();
+
+    let bridge = Arc::new(FakeBridge::default());
+    let conns = HostConnectors::open(&home).unwrap();
+    conns.add_key("discord", "bot-secret", Some("IcebowBot")).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let mgr = PluginManager::open(&home, bridge.clone(), shared, conns).unwrap();
+    let dir = tmp.join("discord");
+    builtin::stage("discord", &dir).unwrap();
+    let manifest_path = dir.join(MANIFEST_FILE);
+    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["runtime"]["env"] = json!({
+        "DISCORD_API_URL": api_base,
+        "DISCORD_GATEWAY_URL": ws_url,
+        "DISCORD_DEBOUNCE_MS": "30",
+        "DISCORD_PACE_MS": "0",
+        "DISCORD_STEPS_MS": "150",
+    });
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+    mgr.add_from_dir(&dir).await.unwrap();
+
+    // The turn that the mention begins is under way before the plugin first looks.
+    let session = SessionId("w100".into());
+    let turn = |number: u64, state: &str, by: Option<&str>, steps: &[(&str, &str)]| {
+        json!({
+            "number": number, "state": state, "since_ms": 1_700_000_000_000_u64, "busy": null, "total": steps.len(),
+            "steps": steps.iter().map(|(text, status)| json!({ "text": text, "status": status })).collect::<Vec<_>>(),
+            "origin_plugin": by, "origin_meta": by.map(|_| json!({ "channelId": "777", "isThread": true })),
+        })
+    };
+    let stands = |now: Value| bridge.session_turns.lock().unwrap().entry(session.clone()).or_default().push(now);
+    let looks = async |more: usize| {
+        let asked = || bridge.steps_asked.load(std::sync::atomic::Ordering::SeqCst);
+        let until = asked() + more;
+        for _ in 0..500 {
+            if asked() >= until {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the plugin stopped looking at the steps");
+    };
+    let shows = async |what: &str, right: &dyn Fn(&[Posted]) -> bool| {
+        for _ in 0..100 {
+            if right(&discord_messages(&seen, "777")) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{what}: {:#?}", discord_messages(&seen, "777"));
+    };
+
+    stands(turn(1, "running", None, &[("Typed in the app", "running")]));
+    mgr.set_config("discord", "allowed_user_ids", json!("111")).await.unwrap();
+    mgr.set_config("discord", "listen_enabled", json!(true)).await.unwrap();
+    looks(3).await;
+    assert_eq!(bridge.wakes.lock().unwrap()[0].1, session.0);
+    assert_eq!(discord_messages(&seen, "777"), vec![], "what others began in the session is not shown");
+
+    stands(turn(1, "running", Some("discord"), &[("Check git status", "done"), ("Read my_file.rs", "running")]));
+    let first = "**Working** \u{b7} 2 steps \u{b7} started <t:1700000000:R>\n-# \u{2713} Check git status\n\u{25b8} Read my\\_file.rs";
+    shows("the steps so far", &|all| all == [("m1".to_owned(), first.to_owned())]).await;
+
+    let many: Vec<String> = (1..=11).map(|at| format!("Step {at}")).collect();
+    let many: Vec<(&str, &str)> = many.iter().map(|text| (text.as_str(), "done")).collect();
+    stands(turn(1, "running", Some("discord"), &many));
+    shows("the last steps, in the same message", &|all| {
+        all.len() == 1
+            && all[0].1.contains("11 steps")
+            && all[0].1.contains("-# \u{2026} 3 earlier\n-# \u{2713} Step 4\n")
+    })
+    .await;
+
+    // What the agent asks is not left under steps that say it is working.
+    let asks = async |what: &str| {
+        mgr.emit_hook("session.asked", Some(&session), json!({ "title": what, "origin_plugin": "discord" }));
+        mgr.drain_outbox_once().await;
+    };
+    stands(turn(1, "waiting", Some("discord"), &many));
+    asks("Approve push").await;
+    shows("only the question", &|all| all.len() == 1 && all[0].1.contains("Approve push")).await;
+    stands(turn(1, "running", Some("discord"), &many));
+    shows("the steps under the question", &|all| all.len() == 2 && all[1].1.starts_with("**Working**")).await;
+    // Not even when it is answered before the plugin looks again.
+    asks("Approve tag").await;
+    shows("the steps under the next question", &|all| {
+        all.len() == 3 && all[1].1.contains("Approve tag") && all[2].1.starts_with("**Working**")
+    })
+    .await;
+
+    // A message that waited begins the next turn before the plugin hears that this one ended.
+    stands(turn(2, "running", Some("discord"), &[("Look again", "running")]));
+    looks(1).await;
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&session),
+        json!({ "turn": 1, "finished": true, "reply": "All tidy.", "origin_plugin": "discord" }),
+    );
+    mgr.drain_outbox_once().await;
+    shows("each turn's steps over its own reply", &|all| {
+        all.len() == 5
+            && all[2].1.starts_with("-# Worked for ")
+            && all[2].1.ends_with(" \u{b7} 11 steps")
+            && all[3].1 == "All tidy."
+            && all[4].1.starts_with("**Working** \u{b7} 1 step ")
+    })
+    .await;
+
+    // That turn stops without a word, and typing with it.
+    stands(turn(2, "stopped", Some("discord"), &[("Look again", "running")]));
+    shows("the steps of a turn that stopped", &|all| {
+        all.len() == 5 && all[4].1.starts_with("-# Stopped after ") && all[4].1.ends_with(" \u{b7} 1 step")
+    })
+    .await;
+    let settled = discord_messages(&seen, "777");
+
+    // Turned off, the steps of the turn under way are taken out.
+    stands(turn(3, "running", Some("discord"), &[("Look once more", "running")]));
+    says.send(("902", "777", "once more")).unwrap();
+    shows("the steps of a later turn", &|all| all.len() == 6 && all[5].1.contains("Look once more")).await;
+    mgr.set_config("discord", "show_steps", json!(false)).await.unwrap();
+    shows("no steps once turned off", &|all| all == settled).await;
 
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);

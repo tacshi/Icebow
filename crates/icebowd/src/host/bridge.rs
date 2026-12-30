@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Result, bail};
 use icebow_proto::{
     Event, HapticPlayRequest, HapticStatus, HapticTarget, HapticTriggerRequest, JobId, JobShell, JobStatus, JobSync,
-    KeeperState, PluginHapticCommand, SessionId, SessionSummary,
+    KeeperState, PluginHapticCommand, SessionId, SessionState, SessionSummary,
 };
 use serde_json::{Value, json};
 
@@ -21,6 +21,9 @@ use super::{
     sessions::{self, Sessions},
     shared::{Change, Shared},
 };
+
+/// The most steps of a turn a plugin is told of at once: the latest.
+const MOST_STEPS_TOLD: usize = 50;
 
 pub(super) struct HostPluginBridge {
     shared: Arc<Shared>,
@@ -126,6 +129,35 @@ impl HostBridge for HostPluginBridge {
             "reply": capped,
             "says": summary.says,
             "state": summary.state,
+        })))
+    }
+
+    fn session_steps(&self, session: &SessionId, want_turn: Option<u64>) -> Result<Option<Value>> {
+        let busy = self.sessions.get().and_then(|w| w.upgrade()).and_then(|sessions| sessions.busy_now(session));
+        let (summary, turn, mut steps) = {
+            let store = self.shared.store();
+            let Some(summary) = store.summary(session)? else { return Ok(None) };
+            let turn = want_turn.unwrap_or(summary.turns);
+            let steps = store.turn_steps(session, turn)?;
+            (summary, turn, steps)
+        };
+        let total = steps.len();
+        steps.drain(..total.saturating_sub(MOST_STEPS_TOLD));
+        for step in &mut steps {
+            step.text = truncate_utf8_bytes(&step.text, 1024);
+        }
+        let origin = self.plugins.get().and_then(|w| w.upgrade()).and_then(|mgr| mgr.turn_origin(session, turn));
+        let (origin_plugin, origin_meta) = origin.unzip();
+        let latest = turn == summary.turns;
+        Ok(Some(json!({
+            "number": turn,
+            "state": if latest { summary.state } else { SessionState::Done },
+            "since_ms": latest.then_some(summary.since_ms),
+            "busy": busy.filter(|_| latest),
+            "total": total,
+            "steps": steps,
+            "origin_plugin": origin_plugin,
+            "origin_meta": origin_meta.flatten(),
         })))
     }
 

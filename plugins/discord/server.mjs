@@ -28,6 +28,12 @@ const DEBOUNCE_MS = Math.max(0, Number(process.env.DISCORD_DEBOUNCE_MS ?? 750) |
 const CHUNK_PACE_MS = Math.max(0, Number(process.env.DISCORD_PACE_MS ?? 250) || 0);
 const TYPING_INTERVAL_MS = 8000;
 const TYPING_MAX_MS = 5 * 60 * 1000;
+const STEPS_INTERVAL_MS = Math.max(20, Number(process.env.DISCORD_STEPS_MS ?? 2500) || 2500);
+/** How many looks in a row must find a session at rest: it is, for a moment, between two turns. */
+const STEPS_REST_LOOKS = 2;
+const STEPS_SHOWN = 8;
+const STEP_CHARS = 100;
+const SUPPRESS_EMBEDS = 1 << 2;
 const INTENTS_BASE = (1 << 0) | (1 << 9) | (1 << 12); // GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES
 const INTENTS_WITH_CONTENT = INTENTS_BASE | (1 << 15); // + MESSAGE_CONTENT
 const FATAL_CLOSE_CODES = new Set([4004, 4010, 4011, 4012, 4013]);
@@ -40,6 +46,7 @@ let config = {
   default_project: '',
   reply_model: {},
   create_threads: true,
+  show_steps: true,
 };
 const bridge = createBridgeStore({
   targetMapKey: 'byChannel',
@@ -54,6 +61,8 @@ const enqueueSend = createKeyedQueue((channelId, err) => {
   process.stderr.write(`Discord outbound send failed for channel ${channelId}: ${err?.message || err}\n`);
 });
 const typingTimers = new Map();
+/** The sessions whose steps are followed, by id. */
+const watches = new Map();
 
 const gw = {
   ws: null,
@@ -134,7 +143,8 @@ async function discordRequest(auth, method, path, body, { retryRateLimit = false
     }
     if (!resp.ok) {
       const detail = data?.message || '';
-      throw new Error(detail ? `Discord API HTTP ${resp.status}: ${detail}` : `Discord API HTTP ${resp.status}`);
+      const said = detail ? `Discord API HTTP ${resp.status}: ${detail}` : `Discord API HTTP ${resp.status}`;
+      throw Object.assign(new Error(said), { status: resp.status });
     }
     return data;
   }
@@ -166,15 +176,21 @@ function startTyping(sessionId, channelId) {
   };
   void ping();
   const timer = setInterval(ping, TYPING_INTERVAL_MS);
-  typingTimers.set(sessionId, timer);
+  typingTimers.set(sessionId, { timer, channelId });
 }
 
-function stopTyping(sessionId) {
-  const timer = typingTimers.get(sessionId);
-  if (timer) {
-    clearInterval(timer);
-    typingTimers.delete(sessionId);
-  }
+/** Stops typing for `sessionId`, or only where that is in `channelId`. */
+function stopTyping(sessionId, channelId = '') {
+  const typing = typingTimers.get(sessionId);
+  if (!typing || (channelId && typing.channelId !== channelId)) return;
+  clearInterval(typing.timer);
+  typingTimers.delete(sessionId);
+}
+
+function messageBody(content, replyToId = '') {
+  const body = { content, allowed_mentions: { parse: [] } };
+  if (replyToId) body.message_reference = { message_id: replyToId, fail_if_not_exists: false };
+  return body;
 }
 
 async function postToChannelNow(channelId, text, replyToId = '') {
@@ -182,19 +198,234 @@ async function postToChannelNow(channelId, text, replyToId = '') {
   const chunks = chunkMessage(text, 1950, 2000);
   for (let i = 0; i < chunks.length; i += 1) {
     if (i > 0 && CHUNK_PACE_MS > 0) await sleep(CHUNK_PACE_MS);
-    const body = {
-      content: chunks[i],
-      allowed_mentions: { parse: [] },
-    };
-    if (i === 0 && replyToId) {
-      body.message_reference = { message_id: replyToId, fail_if_not_exists: false };
-    }
+    const body = messageBody(chunks[i], i === 0 ? replyToId : '');
     await discordRequest(auth, 'POST', `/channels/${channelId}/messages`, body, { retryRateLimit: true });
   }
 }
 
 function postToChannel(channelId, text, replyToId = '') {
   return enqueueSend(channelId, () => postToChannelNow(channelId, text, replyToId));
+}
+
+function lasted(ms) {
+  const secs = Math.max(1, Math.round(ms / 1000));
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  return mins < 60 ? `${mins}m ${secs % 60}s` : `${Math.floor(mins / 60)}h ${mins % 60}m`;
+}
+
+function countSteps(total) {
+  if (!total) return '';
+  return total === 1 ? ' · 1 step' : ` · ${total} steps`;
+}
+
+/** The words of a step on one line, as plain text to Discord. */
+function plainStep(text) {
+  const line = String(text || '').replace(/\s+/g, ' ').trim();
+  const cut = [...line].length > STEP_CHARS ? `${[...line].slice(0, STEP_CHARS - 1).join('').trimEnd()}…` : line;
+  return cut.replace(/[\\`*_~|<>[\]]/g, '\\$&');
+}
+
+/** What a turn at work is doing: its last steps in small print, and the one it is on. */
+function formatWorking(turn) {
+  const steps = Array.isArray(turn.steps) ? [...turn.steps] : [];
+  const total = Number(turn.total) || steps.length;
+  let earlier = total - steps.length;
+  if (turn.busy) steps.push({ text: turn.busy, status: 'running' });
+  if (steps.length === 0) return '';
+  earlier += Math.max(0, steps.length - STEPS_SHOWN);
+  const shown = steps.slice(-STEPS_SHOWN);
+  const now = shown.pop();
+  const mark = (status) => ({ failed: '✗', running: '▸' })[status] || '✓';
+  const began = turn.since_ms ? ` · started <t:${Math.floor(turn.since_ms / 1000)}:R>` : '';
+  return [
+    `**Working**${countSteps(total)}${began}`,
+    ...(earlier > 0 ? [`-# … ${earlier} earlier`] : []),
+    ...shown.map((step) => `-# ${mark(step.status)} ${plainStep(step.text)}`),
+    `${now.status === 'failed' ? '✗' : '▸'} ${plainStep(now.text)}`,
+  ].join('\n');
+}
+
+/**
+ * The message with the steps of the turn `sessionId` is on, if there is one: `turn`, `channelId`,
+ * `messageId` and `sinceMs`. Kept with the bindings, so that a restart finds it again.
+ */
+function stepsMessage(sessionId) {
+  return bridge.bindings.bySession[sessionId]?.steps || null;
+}
+
+async function keepStepsMessage(sessionId, steps) {
+  const binding = bridge.bindings.bySession[sessionId];
+  if (!binding) return;
+  if (steps) binding.steps = steps;
+  else delete binding.steps;
+  await bridge.save();
+}
+
+/** Types in `channelId` until `sessionId` has a step to show there, and then shows its steps. */
+function showWorking(sessionId, channelId) {
+  startTyping(sessionId, channelId);
+  watchSteps(sessionId);
+}
+
+/** Follows the steps of `sessionId` until it rests. */
+function watchSteps(sessionId) {
+  const known = watches.get(sessionId);
+  if (known) {
+    known.rested = 0;
+    return;
+  }
+  // Turns by number: `turn` is the last seen here, `ended` the last known to be over, `answered` the
+  // last whose answer is on its way to Discord, and `hidden` one whose steps cannot be shown.
+  const watch = {
+    timer: null,
+    rested: 0,
+    stopped: false,
+    turn: stepsMessage(sessionId)?.turn || 0,
+    ended: 0,
+    answered: 0,
+    hidden: 0,
+    late: 0,
+    drawn: '',
+  };
+  watches.set(sessionId, watch);
+  const look = async () => {
+    try {
+      await followSteps(sessionId, watch);
+    } catch {
+      watch.rested += 1;
+    }
+    if (watches.get(sessionId) !== watch) return;
+    if (watch.rested < STEPS_REST_LOOKS) {
+      watch.timer = setTimeout(look, STEPS_INTERVAL_MS);
+      return;
+    }
+    watches.delete(sessionId);
+    const left = stepsMessage(sessionId);
+    if (left) void foldSteps(sessionId, left.channelId, { finished: !watch.stopped });
+  };
+  watch.timer = setTimeout(look, STEPS_INTERVAL_MS);
+}
+
+async function followSteps(sessionId, watch) {
+  const posted = stepsMessage(sessionId);
+  if (!config.show_steps || !config.listen_enabled || !ownsHost) {
+    if (posted) await removeSteps(sessionId, posted.channelId);
+    watch.rested = STEPS_REST_LOOKS;
+    return;
+  }
+  const { turn } = await hostCall('sessions.steps', { session: sessionId });
+  if (turn?.state !== 'running' && turn?.state !== 'waiting') {
+    watch.rested += 1;
+    watch.stopped = turn?.state === 'stopped';
+    // One that stops before its first step may never say that its turn ended.
+    if (watch.rested >= STEPS_REST_LOOKS) stopTyping(sessionId);
+    return;
+  }
+  watch.rested = 0;
+  if (turn.state === 'waiting') {
+    if (posted) await removeSteps(sessionId, posted.channelId);
+    return;
+  }
+  // Only turns this plugin began are shown, as only those are answered here.
+  if (turn.origin_plugin !== 'discord' || turn.number <= watch.ended || turn.number === watch.hidden) return;
+  const target = resolveHookTarget(turn, bridge.bindings.bySession[sessionId], 'channelId');
+  const text = formatWorking(turn);
+  if (!target?.channelId || !text) return;
+  const channelId = String(target.channelId);
+  if (watch.turn !== turn.number) {
+    // A message that waited begins its turn before the end of the last is heard of here. That one's
+    // answer goes above these steps, unless it does not come.
+    if (watch.answered < watch.turn && watch.late < STEPS_REST_LOOKS) {
+      watch.late += 1;
+      return;
+    }
+    watch.turn = turn.number;
+    watch.late = 0;
+  }
+  if (posted && posted.turn !== turn.number) await foldSteps(sessionId, posted.channelId, { turn: posted.turn });
+  if (!stepsMessage(sessionId) || text !== watch.drawn) await drawSteps(sessionId, watch, turn, target, text);
+  if (stepsMessage(sessionId)) stopTyping(sessionId, channelId);
+}
+
+function drawSteps(sessionId, watch, turn, target, text) {
+  const channelId = String(target.channelId);
+  return enqueueSend(channelId, async () => {
+    // It may have ended, and been answered, while this waited its turn.
+    if (turn.number <= watch.ended) return;
+    const posted = stepsMessage(sessionId);
+    try {
+      const auth = await requireAuth(true);
+      const path = `/channels/${channelId}/messages`;
+      const body = { ...messageBody(text), flags: SUPPRESS_EMBEDS };
+      if (posted) {
+        await discordRequest(auth, 'PATCH', `${path}/${posted.messageId}`, body);
+      } else {
+        const replyTo = target.isThread ? '' : String(target.lastMessageId || '');
+        const made = await discordRequest(auth, 'POST', path, { ...body, ...messageBody(text, replyTo) });
+        const messageId = String(made?.id || '');
+        const sinceMs = Number(turn.since_ms) || Date.now();
+        if (messageId) await keepStepsMessage(sessionId, { turn: turn.number, channelId, messageId, sinceMs });
+        else watch.hidden = turn.number;
+      }
+      watch.drawn = text;
+    } catch (err) {
+      // It may not post there, or someone deleted the message. Anything else may work next time.
+      if (err?.status === 403 || err?.status === 404) {
+        watch.hidden = turn.number;
+        if (posted) await keepStepsMessage(sessionId, null);
+      }
+    }
+  });
+}
+
+/** Takes the steps of `sessionId` out of `channelId`. */
+function removeSteps(sessionId, channelId) {
+  return enqueueSend(channelId, async () => {
+    const posted = stepsMessage(sessionId);
+    if (posted?.channelId !== channelId) return;
+    try {
+      const auth = await requireAuth(true);
+      await discordRequest(auth, 'DELETE', `/channels/${channelId}/messages/${posted.messageId}`, undefined, {
+        retryRateLimit: true,
+      });
+    } catch {
+      // Best effort.
+    }
+    await keepStepsMessage(sessionId, null);
+  });
+}
+
+/**
+ * Folds the steps of `sessionId` in `channelId` into a line that says how long they took: those of
+ * `turn`, or of whichever turn they are. Takes them out instead once they are not to be shown.
+ */
+function foldSteps(sessionId, channelId, { turn = 0, finished = true } = {}) {
+  if (!config.show_steps) return removeSteps(sessionId, channelId);
+  return enqueueSend(channelId, async () => {
+    const posted = stepsMessage(sessionId);
+    if (posted?.channelId !== channelId || (turn && posted.turn !== turn)) return;
+    try {
+      const took = lasted(Date.now() - posted.sinceMs);
+      const over = await hostCall('sessions.steps', { session: sessionId, turn: posted.turn }).catch(() => null);
+      const line = `-# ${finished ? 'Worked for' : 'Stopped after'} ${took}${countSteps(over?.turn?.total)}`;
+      const auth = await requireAuth(true);
+      const path = `/channels/${channelId}/messages/${posted.messageId}`;
+      await discordRequest(auth, 'PATCH', path, messageBody(line), { retryRateLimit: true });
+    } catch {
+      // Best effort.
+    }
+    await keepStepsMessage(sessionId, null);
+  });
+}
+
+/** Goes on with the steps that were shown when this last stopped. */
+async function resumeSteps() {
+  if (!config.listen_enabled || !ownsHost) return;
+  await bridge.ensureLoaded();
+  for (const sessionId of Object.keys(bridge.bindings.bySession)) {
+    if (stepsMessage(sessionId)) watchSteps(sessionId);
+  }
 }
 
 function scheduleFlush(channelId) {
@@ -246,7 +477,7 @@ async function flushQueuedMessages(channelId) {
               bridge.bindings.byChannel[channelId].lastSideSessionId = sideSessionId;
             }
             await bridge.save();
-            startTyping(sideSessionId, channelId);
+            showWorking(sideSessionId, channelId);
           }
           return;
         }
@@ -267,7 +498,7 @@ async function flushQueuedMessages(channelId) {
         return;
       }
       if (replyResult.handled) {
-        startTyping(existing.lastSideSessionId, channelId);
+        showWorking(existing.lastSideSessionId, channelId);
         return;
       }
     }
@@ -280,7 +511,7 @@ async function flushQueuedMessages(channelId) {
           return;
         }
         if (replyResult.handled) {
-          startTyping(sessionId, channelId);
+          showWorking(sessionId, channelId);
           return;
         }
       }
@@ -309,7 +540,7 @@ async function flushQueuedMessages(channelId) {
       await hostCall('sessions.send', sendArgs);
       bridge.bind(channelId, sessionId, originMeta, { isMain: Boolean(existing?.isMain) });
       await bridge.save();
-      startTyping(sessionId, channelId);
+      showWorking(sessionId, channelId);
       return;
     }
 
@@ -338,7 +569,7 @@ async function flushQueuedMessages(channelId) {
               return;
             }
             if (replyResult.handled) {
-              startTyping(mainId, channelId);
+              showWorking(mainId, channelId);
               return;
             }
           }
@@ -353,7 +584,7 @@ async function flushQueuedMessages(channelId) {
         if (mainId) {
           bridge.bind(channelId, mainId, originMeta, { isMain: true });
           await bridge.save();
-          startTyping(mainId, channelId);
+          showWorking(mainId, channelId);
         }
       });
       return;
@@ -364,7 +595,7 @@ async function flushQueuedMessages(channelId) {
     if (sessionId) {
       bridge.bind(channelId, sessionId, originMeta, { isMain: false });
       await bridge.save();
-      startTyping(sessionId, channelId);
+      showWorking(sessionId, channelId);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -738,30 +969,33 @@ async function handleHook({ seq, event, session, payload }) {
   const replyTo = target.isThread ? '' : String(target.lastMessageId || '');
 
   if (event === 'session.turn.after') {
-    stopTyping(session);
+    stopTyping(session, targetChannelId);
+    const turn = Number(payload?.turn) || 0;
+    const watch = watches.get(session);
+    if (watch) watch.ended = Math.max(watch.ended, turn);
     if (bridge.clearOpenQuestion(session)) {
       await bridge.save();
     }
     const reply = await resolveTurnReplyText(session, payload);
     // Acknowledge hook immediately; send chunks asynchronously with rate-limit backoff.
     void postToChannel(targetChannelId, reply, replyTo);
+    void foldSteps(session, targetChannelId, { turn, finished: payload?.finished !== false });
+    if (watch) watch.answered = Math.max(watch.answered, turn);
   } else if (event === 'session.asked') {
-    stopTyping(session);
+    stopTyping(session, targetChannelId);
     const items = Array.isArray(payload?.question_items) ? payload.question_items : [];
+    let notice = formatApprovalNotice(payload, { bold: '**' });
     if (items.length > 0) {
       bridge.setOpenQuestion(session, targetChannelId, target, payload?.request_id);
       await bridge.save();
-      void postToChannel(
-        targetChannelId,
-        formatQuestionNotice(items, {
-          heading: 'Icebow has a question for you (reply here to answer):',
-          bold: '**',
-        }),
-        replyTo,
-      );
-    } else {
-      void postToChannel(targetChannelId, formatApprovalNotice(payload, { bold: '**' }), replyTo);
+      notice = formatQuestionNotice(items, {
+        heading: 'Icebow has a question for you (reply here to answer):',
+        bold: '**',
+      });
     }
+    // Its steps make way for what it asks, and come back below that once it goes on.
+    void removeSteps(session, targetChannelId);
+    void postToChannel(targetChannelId, notice, replyTo);
   }
   return { ok: true };
 }
@@ -818,8 +1052,10 @@ async function handleTool(tool, args = {}) {
 
 function cleanup() {
   closeGateway(false);
-  for (const timer of typingTimers.values()) clearInterval(timer);
+  for (const { timer } of typingTimers.values()) clearInterval(timer);
   typingTimers.clear();
+  for (const { timer } of watches.values()) clearTimeout(timer);
+  watches.clear();
   for (const entry of debounceQueues.values()) clearTimeout(entry.timer);
   debounceQueues.clear();
 }
@@ -833,7 +1069,10 @@ serve(
       if (typeof params?.owns_host === 'boolean') {
         ownsHost = params.owns_host;
       }
-      setImmediate(reconcileGateway);
+      setImmediate(() => {
+        reconcileGateway();
+        void resumeSteps();
+      });
       return { protocol: 'icebow-plugin/1', ready: true };
     },
     config_changed: (params) => {

@@ -18,7 +18,7 @@ use super::super::Sessions;
 use crate::{
     agent::Ask,
     host::{
-        asking::{Answer, CallerAnswer, CallerSink, Given},
+        asking::{ALL_WHILE_PLANNING, Answer, Answered, CallerAnswer, CallerSink, Given},
         shared::Screen,
     },
 };
@@ -237,6 +237,26 @@ impl Sessions {
 
     fn answer(self: &Arc<Self>, session: &SessionId, request: &str, given: Given<'_>) -> Result<()> {
         let answered = self.asking.answer(session, request, given)?;
+        self.hand_over(session, request, given, answered)
+    }
+
+    /// Allows what the agent asked before it heard that it may do all it asks while it plans: that
+    /// was still on its way when the person chose so.
+    pub(in crate::host::sessions) fn allow_asked_while_planning(self: &Arc<Self>, session: &SessionId) -> Result<()> {
+        while let Some((request, answered)) = self.asking.allow_while_planning(session)? {
+            self.hand_over(session, &request, ALL_WHILE_PLANNING, answered)?;
+        }
+        Ok(())
+    }
+
+    /// Hands what the person gave to `request` to who asked.
+    fn hand_over(
+        self: &Arc<Self>,
+        session: &SessionId,
+        request: &str,
+        given: Given<'_>,
+        answered: Answered,
+    ) -> Result<()> {
         let (word, caller_answer) = match given {
             Given::Choice { choice, override_agent, override_chosen } => (
                 choice.to_owned(),
