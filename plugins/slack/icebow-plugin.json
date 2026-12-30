@@ -61,6 +61,13 @@
       "description": "Optional Icebow project name or path used for new Slack-triggered sessions. Override per message with @Icebow [project].",
       "kind": "string",
       "default_value": ""
+    },
+    {
+      "key": "reply_model",
+      "label": "Agent & model",
+      "description": "Optional agent, model, and effort used for new Slack-triggered sessions. Start a message with [agent/model] to override for that session (or switch model in a thread).",
+      "kind": "agent_model",
+      "default_value": {}
     }
   ],
   "tools": [

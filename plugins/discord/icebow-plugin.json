@@ -55,6 +55,13 @@
       "default_value": ""
     },
     {
+      "key": "reply_model",
+      "label": "Agent & model",
+      "description": "Optional agent, model, and effort used for new Discord-triggered sessions. Start a message with [agent/model] to override for that session (or switch model in a thread).",
+      "kind": "agent_model",
+      "default_value": {}
+    },
+    {
       "key": "create_threads",
       "label": "Reply in threads",
       "description": "Create a Discord thread for each new @mention in a server channel so follow-up replies stay linked to the same session.",

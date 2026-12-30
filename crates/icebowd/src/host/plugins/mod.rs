@@ -55,6 +55,7 @@ pub(crate) use self::{
     intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch, fence_untrusted},
     runtime::subprocess::{
         BridgeFuture, CanvasMutation, CanvasUpsert, HostBridge, MAX_APPROVAL_TEXT, PluginApprovalPrompt,
+        PluginSessionCreate, PluginSessionSend, PluginSessionSetModel,
     },
 };
 use self::{
@@ -1790,7 +1791,18 @@ impl PluginManager {
                             match budget {
                                 Ok(()) => self
                                     .bridge
-                                    .session_create(&slot.manifest.id, prompt_text.trim(), &spec.folders, None, None)
+                                    .session_create(
+                                        &slot.manifest.id,
+                                        &PluginSessionCreate {
+                                            prompt: prompt_text.trim(),
+                                            folders: &spec.folders,
+                                            agent: None,
+                                            model: None,
+                                            effort: None,
+                                            strict_model: true,
+                                            origin_meta: None,
+                                        },
+                                    )
                                     .map(|sid| format!("started {}", sid.0)),
                                 Err(why) => Err(why),
                             }

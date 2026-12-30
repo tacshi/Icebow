@@ -86,7 +86,7 @@ impl PluginManager {
         synced_ts: Option<u64>,
     ) -> Result<PluginSummary> {
         let slot = self.get_slot(id)?;
-        slot.storage.set_config_value(&slot.manifest.config, key, value.clone())?;
+        let normalized = slot.storage.set_config_value(&slot.manifest.config, key, value)?;
         let source = self.resolved_source(&slot);
         let own_host_id = self.own_host_id();
         {
@@ -107,7 +107,7 @@ impl PluginManager {
                         own_host_id.as_deref(),
                         slot.enabled,
                         key.trim(),
-                        value,
+                        normalized,
                     );
                 }
                 None => {}

@@ -553,6 +553,19 @@ pub(super) fn target_host_for_plugin(desk: Desk, mp: &MergedPlugin) -> Option<Ho
     untracked(|| desk.primary_connected_host())
 }
 
+/// The host whose enabled agents and model/effort options populate `agent_model` pickers for `mp`:
+/// prefers the configured `schedule_host` (owning `single_host` bridges like Discord/Slack) when
+/// connected, falling back to `target_host_for_plugin`.
+pub(super) fn agents_host_for_plugin(desk: Desk, mp: &MergedPlugin) -> Option<Host> {
+    if let Some(owner_id) = mp.schedule_host.as_deref().filter(|id| !id.is_empty())
+        && let Some(owner) = mp.hosts.iter().find(|h| h.host_id == owner_id && h.connected)
+        && let Some(host) = host_by_home(desk, &owner.home)
+    {
+        return Some(host);
+    }
+    target_host_for_plugin(desk, mp)
+}
+
 pub(super) fn stage_host_for_plugin(desk: Desk, mp: &MergedPlugin) -> Option<Host> {
     if !mp.synced {
         return mp.local_only_home.as_deref().and_then(|h| host_by_home(desk, h));

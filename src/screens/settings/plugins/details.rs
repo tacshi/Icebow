@@ -26,6 +26,7 @@ use crate::{
     },
 };
 
+use super::agent_model::plugin_agent_model_field;
 use super::badges::{ConnectorReadiness, connector_display_label, connector_status};
 use super::fleet::{
     ConfigRow, HostPluginEntry, MergedPlugin, config_rows, host_by_home, host_has_error, host_status_text, now_unix_ms,
@@ -542,6 +543,18 @@ pub(super) fn plugin_details(
                             host.command(Call::SetPluginConfig { plugin: p_id.get(), key: key_stored.get(), value });
                         }
                     };
+                    if kind == PluginConfigKind::AgentModel {
+                        let per_computer_home = row.with_untracked(|r| r.home.clone());
+                        return plugin_agent_model_field(
+                            desk,
+                            item,
+                            per_computer_home,
+                            lbl_reactive,
+                            about_reactive,
+                            cur_val,
+                            send_cfg,
+                        );
+                    }
                     let control: AnyElement = match kind {
                         PluginConfigKind::Boolean => toggle(
                             lbl_reactive,
@@ -582,10 +595,11 @@ pub(super) fn plugin_details(
                             move |val| send_cfg(Value::String(val)),
                         )
                         .into_element(),
+                        PluginConfigKind::AgentModel => unreachable!(),
                         PluginConfigKind::Unknown => note(Tr("settings.plugins.requires_newer_app")).into_element(),
                     };
                     let stack_field = matches!(kind, PluginConfigKind::String);
-                    setting(lbl_reactive, about_reactive, control, stack_field)
+                    setting(lbl_reactive, about_reactive, control, stack_field).into_element()
                 };
                 view().gap_2p5().child(each(rows, ConfigRow::key, one_field))
             },

@@ -930,6 +930,260 @@ async fn automated_and_plugin_wakes_preserve_draft_and_ci_fix_cap() {
 }
 
 #[tokio::test]
+async fn plugin_wake_create_and_send_apply_model_effort_with_strict_and_fallback_modes() {
+    use icebow_proto::{AgentOption, OptionChoice};
+
+    use crate::host::plugins::{PluginSessionCreate, PluginSessionSend, PluginSessionSetModel};
+
+    let home = std::env::temp_dir().join(format!("icebow-plugin-wake-model-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host = crate::host::Host::open(
+        &home,
+        Duration::ZERO,
+        Some(vec!["scripted_agent".into()]),
+        vec![],
+        vec![],
+        None,
+        Arc::new(Terminals::default()),
+    )
+    .unwrap();
+    let sessions = &host.sessions;
+    sessions
+        .setup
+        .keep_options(
+            "scripted_agent",
+            &[
+                AgentOption {
+                    id: "model".into(),
+                    name: "Model".into(),
+                    about: String::new(),
+                    category: "model".into(),
+                    current: "fast".into(),
+                    chosen: String::new(),
+                    choices: vec![
+                        OptionChoice { value: "fast".into(), name: "Fast".into(), about: String::new() },
+                        OptionChoice { value: "deep".into(), name: "Deep".into(), about: String::new() },
+                    ],
+                },
+                AgentOption {
+                    id: "effort".into(),
+                    name: "Effort".into(),
+                    about: String::new(),
+                    category: "thought_level".into(),
+                    current: "medium".into(),
+                    chosen: String::new(),
+                    choices: vec![
+                        OptionChoice { value: "low".into(), name: "Low".into(), about: String::new() },
+                        OptionChoice { value: "high".into(), name: "High".into(), about: String::new() },
+                    ],
+                },
+            ],
+        )
+        .unwrap();
+
+    // 1. Valid model + effort persist as session `chosen` preferences on `sessions.create`.
+    let s1 = sessions
+        .plugin_wake_create(
+            "discord",
+            &PluginSessionCreate {
+                prompt: "Audit cache",
+                folders: &[],
+                agent: None,
+                model: Some("Deep"),
+                effort: Some("high"),
+                strict_model: true,
+                origin_meta: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        sessions.store().preferred(&s1).unwrap(),
+        vec![Chosen { id: "model".into(), value: "deep".into() }, Chosen { id: "effort".into(), value: "high".into() }]
+    );
+
+    // 2. Follow-up `sessions.send` updates `chosen` on the existing session when explicitly asked.
+    sessions.store().settle(&s1, SessionState::Done, "Done.").unwrap();
+    sessions
+        .plugin_wake_send(
+            "discord",
+            &s1,
+            &PluginSessionSend {
+                prompt: "Switch to fast",
+                model: Some("fast"),
+                effort: Some("low"),
+                strict_model: true,
+                origin_meta: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        sessions.store().preferred(&s1).unwrap(),
+        vec![Chosen { id: "model".into(), value: "fast".into() }, Chosen { id: "effort".into(), value: "low".into() }]
+    );
+
+    // 3. Stale configured default (`strict_model: false`) falls back gracefully with a session note.
+    let s2 = sessions
+        .plugin_wake_create(
+            "discord",
+            &PluginSessionCreate {
+                prompt: "Quick ping",
+                folders: &[],
+                agent: None,
+                model: Some("retired-model"),
+                effort: Some("high"),
+                strict_model: false,
+                origin_meta: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(sessions.store().preferred(&s2).unwrap(), vec![Chosen { id: "effort".into(), value: "high".into() }]);
+    let items2 = sessions.store().conversation(&s2).unwrap();
+    assert!(
+        items2.iter().any(
+            |t| matches!(&t.item, icebow_proto::Item::Step { text, moment: true, .. } if text.contains("retired-model"))
+        ),
+        "fallback must record a timeline note: {items2:?}"
+    );
+
+    // 4. Unavailable configured agent (`strict_model: false`) falls back to host default with a note.
+    let s3 = sessions
+        .plugin_wake_create(
+            "discord",
+            &PluginSessionCreate {
+                prompt: "Another ping",
+                folders: &[],
+                agent: Some("nonexistent-agent"),
+                model: Some("deep"),
+                effort: None,
+                strict_model: false,
+                origin_meta: None,
+            },
+        )
+        .unwrap();
+    assert!(sessions.store().preferred(&s3).unwrap().is_empty(), "options for missing agent must be cleared");
+    let items3 = sessions.store().conversation(&s3).unwrap();
+    assert!(
+        items3.iter().any(|t| {
+            matches!(&t.item, icebow_proto::Item::Step { text, moment: true, .. } if text.contains("nonexistent-agent"))
+        }),
+        "missing agent fallback must record a timeline note: {items3:?}"
+    );
+
+    // 5. Explicit override (`strict_model: true`) fails clearly on unknown model or agent.
+    let bad_model = sessions
+        .plugin_wake_create(
+            "discord",
+            &PluginSessionCreate {
+                prompt: "Strict bad model",
+                folders: &[],
+                agent: None,
+                model: Some("nope"),
+                effort: None,
+                strict_model: true,
+                origin_meta: None,
+            },
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(bad_model.contains("Unknown model `nope`"), "{bad_model}");
+
+    let bad_agent = sessions
+        .plugin_wake_create(
+            "discord",
+            &PluginSessionCreate {
+                prompt: "Strict bad agent",
+                folders: &[],
+                agent: Some("nonexistent-agent"),
+                model: None,
+                effort: None,
+                strict_model: true,
+                origin_meta: None,
+            },
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(bad_agent.contains("nonexistent-agent"), "{bad_agent}");
+
+    // 6. `sessions.set_model` switches preferences without starting a turn and supports `reset: true`.
+    let switched = sessions
+        .plugin_set_model(
+            "discord",
+            &s1,
+            &PluginSessionSetModel { model: Some("Deep"), effort: Some("high"), reset: false },
+        )
+        .unwrap();
+    assert_eq!(switched["model"], "Deep");
+    assert_eq!(switched["effort"], "High");
+    assert_eq!(
+        sessions.store().preferred(&s1).unwrap(),
+        vec![Chosen { id: "model".into(), value: "deep".into() }, Chosen { id: "effort".into(), value: "high".into() }]
+    );
+    let reset = sessions
+        .plugin_set_model("discord", &s1, &PluginSessionSetModel { model: None, effort: None, reset: true })
+        .unwrap();
+    assert_eq!(reset["reset"], true);
+    assert!(sessions.store().preferred(&s1).unwrap().is_empty());
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn plugin_wake_create_with_model_on_custom_command_host_succeeds() {
+    use icebow_proto::{AgentOption, OptionChoice};
+
+    use crate::host::plugins::PluginSessionCreate;
+
+    let home = std::env::temp_dir().join(format!("icebow-plugin-wake-custom-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+    sessions.setup.set("command", "my-custom-acp", crate::host::Screen::Own).unwrap();
+    sessions.setup.set("agent", "custom", crate::host::Screen::Own).unwrap();
+    sessions
+        .setup
+        .keep_options(
+            "my-custom-acp",
+            &[AgentOption {
+                id: "model".into(),
+                name: "Model".into(),
+                about: String::new(),
+                category: "model".into(),
+                current: "alpha".into(),
+                chosen: String::new(),
+                choices: vec![
+                    OptionChoice { value: "alpha".into(), name: "Alpha".into(), about: String::new() },
+                    OptionChoice { value: "beta".into(), name: "Beta".into(), about: String::new() },
+                ],
+            }],
+        )
+        .unwrap();
+
+    let sid = sessions
+        .plugin_wake_create(
+            "discord",
+            &PluginSessionCreate {
+                prompt: "Run on custom agent",
+                folders: &[],
+                agent: None,
+                model: Some("Beta"),
+                effort: None,
+                strict_model: true,
+                origin_meta: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(sessions.store().preferred(&sid).unwrap(), vec![Chosen { id: "model".into(), value: "beta".into() }]);
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
 async fn plugin_held_messages_preserve_origin_meta_clean_preview_and_fork_strips_plugin_origin() {
     let home = std::env::temp_dir().join(format!("icebow-plugin-origin-meta-fork-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);

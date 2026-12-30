@@ -2954,6 +2954,10 @@
         "listen_enabled": {
           "description": "Connect to the Discord Gateway to reply automatically to @mentions, DMs, and bound threads.",
           "label": "Listen for incoming messages"
+        },
+        "reply_model": {
+          "description": "Optional agent, model, and effort used for new Discord-triggered sessions. Start a message with [agent/model] to override for that session (or switch model in a thread).",
+          "label": "Agent & model"
         }
       },
       "description": "List Discord servers and channels, read and post messages, and reply instantly to @mentions and DMs over Discord Gateway.",
@@ -3105,6 +3109,10 @@
         "listen_enabled": {
           "description": "Connect via Slack Socket Mode to reply automatically to @mentions, DMs, and bound threads.",
           "label": "Listen for incoming messages"
+        },
+        "reply_model": {
+          "description": "Optional agent, model, and effort used for new Slack-triggered sessions. Start a message with [agent/model] to override for that session (or switch model in a thread).",
+          "label": "Agent & model"
         }
       },
       "description": "List Slack channels, read and search messages, post updates, and reply instantly to @mentions and DMs via Socket Mode.",

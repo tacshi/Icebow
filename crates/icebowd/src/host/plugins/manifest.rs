@@ -920,6 +920,16 @@ impl PluginManifest {
             if field.kind == PluginConfigKind::Select && field.options.is_empty() {
                 bail!("Plugin `{}` select config `{}` requires at least one option.", self.id, field.key);
             }
+            if field.kind == PluginConfigKind::AgentModel
+                && !field.default_value.is_null()
+                && icebow_proto::PluginAgentModel::from_value(&field.default_value).is_none()
+            {
+                bail!(
+                    "Plugin `{}` agent_model config `{}` default_value must be null or an object with string `agent`/`model`/`effort`.",
+                    self.id,
+                    field.key
+                );
+            }
         }
         let mut seen_secrets = BTreeSet::new();
         for sec in &self.secrets {

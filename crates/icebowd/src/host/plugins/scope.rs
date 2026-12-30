@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    CanvasScope, HapticTarget, PluginConfigField, PluginConfigKind, PluginDockBadge, PluginScorecard,
+    CanvasScope, HapticTarget, PluginAgentModel, PluginConfigField, PluginConfigKind, PluginDockBadge, PluginScorecard,
     PluginToolApproval, PluginToolSpec, PluginToolSummary, encode_plugin_tool_name, valid_plugin_tool_name,
 };
 use serde_json::{Value, json};
@@ -654,7 +654,7 @@ impl PluginStorage {
         out
     }
 
-    pub(super) fn set_config_value(&self, schema: &[PluginConfigField], key: &str, value: Value) -> Result<()> {
+    pub(super) fn set_config_value(&self, schema: &[PluginConfigField], key: &str, value: Value) -> Result<Value> {
         let key = key.trim();
         let Some(field) = schema.iter().find(|f| f.key == key) else {
             bail!("Unknown config key `{key}`.");
@@ -665,7 +665,7 @@ impl PluginStorage {
         if normalized.is_null() {
             next.remove(key);
         } else {
-            next.insert(key.to_owned(), normalized);
+            next.insert(key.to_owned(), normalized.clone());
         }
         let body = serde_json::to_string_pretty(&next)?;
         let dst = self.dir.join(CONFIG_FILE);
@@ -673,7 +673,7 @@ impl PluginStorage {
         std::fs::write(&tmp, format!("{body}\n")).with_context(|| format!("could not write {}", tmp.display()))?;
         std::fs::rename(&tmp, &dst).with_context(|| format!("could not replace {}", dst.display()))?;
         *guard = next;
-        Ok(())
+        Ok(normalized)
     }
 
     pub(super) fn project_configs(&self) -> BTreeMap<String, BTreeMap<String, Value>> {
@@ -698,7 +698,9 @@ impl PluginStorage {
             };
             let normalized = validate_config_value(field, raw_val)?;
             let cleared = normalized.is_null()
-                || (field.kind == PluginConfigKind::String && normalized.as_str().is_some_and(|s| s.trim().is_empty()));
+                || (field.kind == PluginConfigKind::String && normalized.as_str().is_some_and(|s| s.trim().is_empty()))
+                || (field.kind == PluginConfigKind::AgentModel
+                    && normalized.as_object().is_some_and(|map| map.is_empty()));
             if cleared {
                 updates.push((key.to_owned(), None));
             } else {
@@ -860,6 +862,9 @@ pub(super) fn worktree_main_repo_root(folder: &Path) -> Option<PathBuf> {
 }
 
 fn default_for_field(field: &PluginConfigField) -> Value {
+    if field.kind == PluginConfigKind::AgentModel {
+        return PluginAgentModel::from_value(&field.default_value).unwrap_or_default().to_value();
+    }
     if !field.default_value.is_null() {
         return field.default_value.clone();
     }
@@ -867,6 +872,7 @@ fn default_for_field(field: &PluginConfigField) -> Value {
         PluginConfigKind::Boolean => Value::Bool(false),
         PluginConfigKind::String | PluginConfigKind::Unknown => Value::String(String::new()),
         PluginConfigKind::Select => Value::String(field.options.first().map(|o| o.value.clone()).unwrap_or_default()),
+        PluginConfigKind::AgentModel => json!({}),
     }
 }
 
@@ -896,6 +902,25 @@ fn validate_config_value(field: &PluginConfigField, value: Value) -> Result<Valu
                 bail!("Config `{}` value `{chosen}` is not a valid option.", field.key);
             }
             Ok(Value::String(chosen.to_owned()))
+        }
+        PluginConfigKind::AgentModel => {
+            let Some(map) = value.as_object() else {
+                bail!("Config `{}` expects an object with optional `agent`, `model`, and `effort` strings.", field.key);
+            };
+            for (k, v) in map {
+                if !matches!(k.as_str(), "agent" | "model" | "effort") {
+                    bail!("Config `{}` has unsupported field `{k}`.", field.key);
+                }
+                match v {
+                    Value::Null => {}
+                    Value::String(s) if s.len() <= 256 => {}
+                    Value::String(_) => bail!("Config `{}` field `{k}` exceeds 256 characters.", field.key),
+                    _ => bail!("Config `{}` field `{k}` expects a string.", field.key),
+                }
+            }
+            let parsed = PluginAgentModel::from_value(&value)
+                .ok_or_else(|| anyhow::anyhow!("Config `{}` is not a valid agent/model selection.", field.key))?;
+            Ok(parsed.to_value())
         }
         PluginConfigKind::Unknown => bail!("Config `{}` uses an unsupported field kind.", field.key),
     }
@@ -1042,6 +1067,49 @@ mod tests {
             )
             .unwrap();
         assert!(!after_clear_all.contains_key(r"C:\Users\Rocky\Icebow"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn agent_model_config_validates_normalizes_and_clears_on_auto() {
+        let tmp = std::env::temp_dir().join(format!("icebow-agent-model-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let schema = vec![PluginConfigField {
+            key: "reply_model".into(),
+            label: "Agent & model".into(),
+            description: String::new(),
+            kind: PluginConfigKind::AgentModel,
+            default_value: json!({}),
+            options: Vec::new(),
+            per_computer: false,
+        }];
+
+        let storage = PluginStorage::open(&tmp, "discord").unwrap();
+        assert_eq!(storage.resolved_config(&schema)["reply_model"], json!({}));
+
+        let saved = storage
+            .set_config_value(
+                &schema,
+                "reply_model",
+                json!({ "agent": " claude-agent-acp ", "model": " claude-sonnet-4-6 ", "effort": " high " }),
+            )
+            .unwrap();
+        assert_eq!(saved, json!({ "agent": "claude-agent-acp", "model": "claude-sonnet-4-6", "effort": "high" }));
+        assert_eq!(storage.resolved_config(&schema)["reply_model"], saved);
+
+        // Setting agent to `auto` or empty clears model & effort cleanly.
+        let cleared = storage
+            .set_config_value(&schema, "reply_model", json!({ "agent": "auto", "model": "opus", "effort": "high" }))
+            .unwrap();
+        assert_eq!(cleared, json!({}));
+
+        // Unknown fields and wrong value types are rejected.
+        assert!(storage.set_config_value(&schema, "reply_model", json!({ "agent": "agy", "extra": "x" })).is_err());
+        assert!(storage.set_config_value(&schema, "reply_model", json!({ "agent": 123 })).is_err());
+        assert!(storage.set_config_value(&schema, "reply_model", json!("claude")).is_err());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

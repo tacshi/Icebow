@@ -1,4 +1,5 @@
 mod built_in;
+mod chat_models;
 mod connected;
 mod forge;
 mod haptics;
@@ -18,6 +19,30 @@ use super::{
 };
 use crate::host::shared::Shared;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RecordedCreateOptions {
+    pub(super) agent: Option<String>,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) strict_model: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RecordedSendOptions {
+    pub(super) session: SessionId,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) strict_model: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RecordedModelSwitch {
+    pub(super) session: SessionId,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) reset: bool,
+}
+
 #[derive(Default)]
 pub(super) struct FakeBridge {
     pub(super) canvases: Mutex<HashMap<(CanvasScope, String, String), Canvas>>,
@@ -26,9 +51,13 @@ pub(super) struct FakeBridge {
     pub(super) question_replies: Mutex<Vec<(String, String, String)>>,
     pub(super) answer_questions: Mutex<bool>,
     pub(super) created_folders: Mutex<HashMap<SessionId, Vec<String>>>,
+    pub(super) created_options: Mutex<HashMap<SessionId, RecordedCreateOptions>>,
+    pub(super) sent_options: Mutex<Vec<RecordedSendOptions>>,
+    pub(super) model_switches: Mutex<Vec<RecordedModelSwitch>>,
     pub(super) create_delay_ms: Mutex<u64>,
     pub(super) session_projects: Mutex<HashMap<SessionId, Vec<Value>>>,
     pub(super) host_projects: Mutex<Vec<Value>>,
+    pub(super) host_agents: Mutex<Option<Value>>,
     pub(super) cards: Mutex<Vec<(SessionId, icebow_proto::Item)>>,
     pub(super) links: Mutex<Vec<(SessionId, PluginLink)>>,
     pub(super) wakes: Mutex<Vec<(String, String, String)>>,
@@ -109,14 +138,38 @@ impl HostBridge for FakeBridge {
     }
 
     fn session_get(&self, session: &SessionId) -> Result<Option<icebow_proto::SessionSummary>> {
-        if !self.created_folders.lock().unwrap().contains_key(session) {
+        let Some(folders) = self.created_folders.lock().unwrap().get(session).cloned() else {
             return Ok(None);
-        }
+        };
+        let host_projects = self.host_projects.lock().unwrap().clone();
+        let project_names: Vec<String> = folders
+            .iter()
+            .filter_map(|path| {
+                host_projects
+                    .iter()
+                    .find(|p| p["path"].as_str() == Some(path.as_str()))
+                    .and_then(|p| p["name"].as_str())
+                    .map(str::to_owned)
+            })
+            .collect();
+        let agent = self
+            .created_options
+            .lock()
+            .unwrap()
+            .get(session)
+            .and_then(|o| o.agent.clone())
+            .or_else(|| {
+                self.host_agents.lock().unwrap().as_ref().and_then(|v| v["default_agent"].as_str()).map(str::to_owned)
+            })
+            .unwrap_or_default();
         let summary: icebow_proto::SessionSummary = serde_json::from_value(json!({
             "id": session.0,
             "title": "",
+            "projects": project_names,
+            "project_paths": folders,
             "state": icebow_proto::SessionState::Done,
             "says": "",
+            "agent": agent,
         }))?;
         Ok(Some(summary))
     }
@@ -138,6 +191,10 @@ impl HostBridge for FakeBridge {
 
     fn all_projects(&self) -> Vec<Value> {
         self.host_projects.lock().unwrap().clone()
+    }
+
+    fn all_agents(&self) -> Value {
+        self.host_agents.lock().unwrap().clone().unwrap_or_else(|| json!({ "default_agent": "", "agents": [] }))
     }
 
     fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>, meta: Option<&Value>) -> Result<()> {
@@ -174,36 +231,77 @@ impl HostBridge for FakeBridge {
         Ok(())
     }
 
-    fn session_create(
-        &self,
-        plugin: &str,
-        prompt: &str,
-        folders: &[String],
-        _agent: Option<&str>,
-        origin_meta: Option<&Value>,
-    ) -> Result<SessionId> {
+    fn session_create(&self, plugin: &str, req: &PluginSessionCreate<'_>) -> Result<SessionId> {
         let delay = *self.create_delay_ms.lock().unwrap();
         if delay > 0 {
             std::thread::sleep(Duration::from_millis(delay));
         }
         let mut wakes = self.wakes.lock().unwrap();
         let id = format!("w{}", wakes.len() + 100);
-        wakes.push((plugin.to_owned(), id.clone(), prompt.to_owned()));
-        self.wake_metas.lock().unwrap().push((plugin.to_owned(), id.clone(), origin_meta.cloned()));
-        self.created_folders.lock().unwrap().insert(SessionId(id.clone()), folders.to_vec());
-        Ok(SessionId(id))
+        wakes.push((plugin.to_owned(), id.clone(), req.prompt.to_owned()));
+        self.wake_metas.lock().unwrap().push((plugin.to_owned(), id.clone(), req.origin_meta.cloned()));
+        let sid = SessionId(id);
+        self.created_folders.lock().unwrap().insert(sid.clone(), req.folders.to_vec());
+        self.created_options.lock().unwrap().insert(
+            sid.clone(),
+            RecordedCreateOptions {
+                agent: req.agent.map(str::to_owned),
+                model: req.model.map(str::to_owned),
+                effort: req.effort.map(str::to_owned),
+                strict_model: req.strict_model,
+            },
+        );
+        Ok(sid)
     }
 
-    fn session_send(
-        &self,
-        plugin: &str,
-        session: &SessionId,
-        prompt: &str,
-        origin_meta: Option<&Value>,
-    ) -> Result<SessionId> {
-        self.wakes.lock().unwrap().push((plugin.to_owned(), session.0.clone(), prompt.to_owned()));
-        self.wake_metas.lock().unwrap().push((plugin.to_owned(), session.0.clone(), origin_meta.cloned()));
+    fn session_send(&self, plugin: &str, session: &SessionId, req: &PluginSessionSend<'_>) -> Result<SessionId> {
+        self.wakes.lock().unwrap().push((plugin.to_owned(), session.0.clone(), req.prompt.to_owned()));
+        self.wake_metas.lock().unwrap().push((plugin.to_owned(), session.0.clone(), req.origin_meta.cloned()));
+        self.sent_options.lock().unwrap().push(RecordedSendOptions {
+            session: session.clone(),
+            model: req.model.map(str::to_owned),
+            effort: req.effort.map(str::to_owned),
+            strict_model: req.strict_model,
+        });
         Ok(session.clone())
+    }
+
+    fn session_set_model(&self, _plugin: &str, session: &SessionId, req: &PluginSessionSetModel<'_>) -> Result<Value> {
+        self.model_switches.lock().unwrap().push(RecordedModelSwitch {
+            session: session.clone(),
+            model: req.model.map(str::to_owned),
+            effort: req.effort.map(str::to_owned),
+            reset: req.reset,
+        });
+        let agent_id =
+            self.created_options.lock().unwrap().get(session).and_then(|o| o.agent.clone()).unwrap_or_default();
+        let catalog = self.all_agents();
+        let agent_obj = catalog["agents"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|a| a["id"].as_str() == Some(agent_id.as_str())));
+        let agent_name = agent_obj.and_then(|a| a["name"].as_str()).unwrap_or(&agent_id).to_owned();
+        let find_name = |key: &str, wanted: Option<&str>| -> String {
+            let Some(w) = wanted else { return String::new() };
+            agent_obj
+                .and_then(|a| a[key].as_array())
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|c| {
+                            c["value"].as_str() == Some(w)
+                                || c["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(w))
+                        })
+                        .and_then(|c| c["name"].as_str())
+                })
+                .unwrap_or(w)
+                .to_owned()
+        };
+        Ok(json!({
+            "session": session.0,
+            "agent": agent_name,
+            "reset": req.reset,
+            "model": find_name("models", req.model),
+            "effort": find_name("efforts", req.effort),
+        }))
     }
 
     fn session_reply_question(&self, plugin: &str, session: &SessionId, text: &str) -> Result<bool> {
@@ -1825,6 +1923,7 @@ rl.on('line', async (line) => {
       for (const [m, p] of [
         ['sessions.create', { prompt: 'loop!' }],
         ['sessions.send', { session: msg.params.session, prompt: 'loop!' }],
+        ['sessions.set_model', { session: msg.params.session, model: 'opus' }],
         ['sessions.reply_question', { session: msg.params.session, text: '1' }],
       ]) {
         try {

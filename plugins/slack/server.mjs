@@ -1,15 +1,19 @@
 import {
+  buildSessionCreateArgs,
   chunkMessage,
   createBridgeStore,
   createKeyedQueue,
   createSerialLock,
   formatApprovalNotice,
   formatQuestionNotice,
+  formatThreadModelSwitch,
+  getLiveSession,
   hostCall,
   isSessionLive,
-  resolveExplicitProject,
+  resolveChatFollowup,
+  resolveChatNewSession,
+  resolveExplicitProjectWithModel,
   resolveHookTarget,
-  resolveProjectAndPrompt,
   resolveTurnReplyText,
   serve,
 } from './sdk.mjs';
@@ -30,6 +34,7 @@ let config = {
   allowed_user_ids: '',
   allowed_channels: '',
   default_project: '',
+  reply_model: {},
 };
 const bridge = createBridgeStore({
   targetMapKey: 'byThread',
@@ -182,8 +187,12 @@ async function flushQueuedMessages(key) {
   await bridge.ensureLoaded();
   const existing = bridge.bindings.byThread[key];
   let sessionId = existing?.sessionId || '';
-  if (sessionId && !(await isSessionLive(sessionId))) {
-    sessionId = '';
+  let sessionSummary = null;
+  if (sessionId) {
+    sessionSummary = await getLiveSession(sessionId);
+    if (!sessionSummary) {
+      sessionId = '';
+    }
   }
 
   const originMeta = {
@@ -193,19 +202,21 @@ async function flushQueuedMessages(key) {
 
   try {
     if (sessionId && existing?.isMain) {
-      const explicit = await resolveExplicitProject(promptText);
-      if (explicit && explicit.prompt) {
-        const created = await hostCall('sessions.create', {
-          prompt: explicit.prompt,
-          folders: explicit.folders,
-          origin_meta: originMeta,
-        });
-        const sideSessionId = created?.session || '';
-        if (sideSessionId) {
-          bridge.bind(key, sideSessionId, originMeta, { isMain: false });
-          await bridge.save();
+      const explicit = await resolveExplicitProjectWithModel(promptText, config);
+      if (explicit) {
+        if (explicit.error) {
+          void postReply(item.channel, item.threadTs, explicit.error);
+          return;
         }
-        return;
+        if (explicit.prompt) {
+          const created = await hostCall('sessions.create', buildSessionCreateArgs(explicit, originMeta));
+          const sideSessionId = created?.session || '';
+          if (sideSessionId) {
+            bridge.bind(key, sideSessionId, originMeta, { isMain: false });
+            await bridge.save();
+          }
+          return;
+        }
       }
     }
 
@@ -220,18 +231,45 @@ async function flushQueuedMessages(key) {
           return;
         }
       }
-      await hostCall('sessions.send', { session: sessionId, prompt: promptText, origin_meta: originMeta });
+      const followup = await resolveChatFollowup(promptText, sessionSummary);
+      if (followup.error) {
+        void postReply(item.channel, item.threadTs, followup.error);
+        return;
+      }
+      if (followup.switchOnly) {
+        const switchArgs = { session: sessionId };
+        if (followup.reset) switchArgs.reset = true;
+        if (followup.model) switchArgs.model = followup.model;
+        if (followup.effort) switchArgs.effort = followup.effort;
+        const switched = await hostCall('sessions.set_model', switchArgs);
+        void postReply(item.channel, item.threadTs, formatThreadModelSwitch(switched));
+        return;
+      }
+      if (!followup.prompt) return;
+      if (followup.reset) {
+        await hostCall('sessions.set_model', { session: sessionId, reset: true });
+      }
+      const sendArgs = { session: sessionId, prompt: followup.prompt, origin_meta: originMeta };
+      if (followup.model) sendArgs.model = followup.model;
+      if (followup.effort) sendArgs.effort = followup.effort;
+      if (followup.model || followup.effort) sendArgs.strict_model = true;
+      await hostCall('sessions.send', sendArgs);
       bridge.bind(key, sessionId, originMeta, { isMain: Boolean(existing?.isMain) });
       await bridge.save();
       return;
     }
 
-    const { prompt, folders } = await resolveProjectAndPrompt(promptText, config.default_project);
-    if (!prompt) return;
+    const resolved = await resolveChatNewSession(promptText, config);
+    if (resolved.error) {
+      void postReply(item.channel, item.threadTs, resolved.error);
+      return;
+    }
+    if (!resolved.prompt) return;
 
-    // Muse-style hybrid: general chats (no project targeted) share one persistent Slack main
-    // session; `[project]` or `default_project` tasks get their own isolated project session.
-    if (folders.length === 0) {
+    // Muse-style hybrid: general chats (no project targeted and no per-message model override)
+    // share one persistent Slack main session; `[project]`, `default_project`, or explicit
+    // `[agent/model]` tasks get their own isolated session.
+    if (resolved.folders.length === 0 && !resolved.hasModelOverride) {
       await withMainSessionLock(async () => {
         let mainId = bridge.bindings.mainSessionId || '';
         if (mainId && !(await isSessionLive(mainId, { requireNoProject: true }))) {
@@ -240,7 +278,7 @@ async function flushQueuedMessages(key) {
         }
         if (mainId) {
           if (bridge.hasOpenQuestion(mainId, key)) {
-            const replyResult = await bridge.tryReplyOpenQuestion(mainId, key, prompt);
+            const replyResult = await bridge.tryReplyOpenQuestion(mainId, key, resolved.prompt);
             if (replyResult.error) {
               void postReply(item.channel, item.threadTs, replyResult.error);
               return;
@@ -249,9 +287,9 @@ async function flushQueuedMessages(key) {
               return;
             }
           }
-          await hostCall('sessions.send', { session: mainId, prompt, origin_meta: originMeta });
+          await hostCall('sessions.send', { session: mainId, prompt: resolved.prompt, origin_meta: originMeta });
         } else {
-          const created = await hostCall('sessions.create', { prompt, folders: [], origin_meta: originMeta });
+          const created = await hostCall('sessions.create', buildSessionCreateArgs(resolved, originMeta));
           mainId = created?.session || '';
           if (mainId) {
             bridge.bindings.mainSessionId = mainId;
@@ -265,7 +303,7 @@ async function flushQueuedMessages(key) {
       return;
     }
 
-    const created = await hostCall('sessions.create', { prompt, folders, origin_meta: originMeta });
+    const created = await hostCall('sessions.create', buildSessionCreateArgs(resolved, originMeta));
     sessionId = created?.session || '';
     if (sessionId) {
       bridge.bind(key, sessionId, originMeta, { isMain: false });

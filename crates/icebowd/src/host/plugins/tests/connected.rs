@@ -184,7 +184,7 @@ async fn atlassian_keys_reach_data_center_under_its_path_and_a_cloud_site_withou
 
 /// Spawns a single-connection mock WebSocket server that runs `driver` over the accepted stream,
 /// returning its `ws://127.0.0.1:<port>` URL.
-async fn spawn_mock_ws<F, Fut>(driver: F) -> String
+pub(super) async fn spawn_mock_ws<F, Fut>(driver: F) -> String
 where
     F: FnOnce(tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
@@ -465,7 +465,7 @@ async fn slack_socket_mode_bridge_acks_dedupes_wakes_and_relays_thread_replies()
 
 /// Polls `seen` until at least `want` POST requests to `path` arrive (since hooks ACK immediately
 /// and send replies asynchronously), returning their bodies.
-async fn wait_for_posts(seen: &SeenRequests, path: &str, want: usize) -> Vec<String> {
+pub(super) async fn wait_for_posts(seen: &SeenRequests, path: &str, want: usize) -> Vec<String> {
     for _ in 0..60 {
         let found: Vec<String> = seen
             .lock()
@@ -482,12 +482,16 @@ async fn wait_for_posts(seen: &SeenRequests, path: &str, want: usize) -> Vec<Str
     seen.lock().unwrap().iter().filter(|(m, p, _)| m == "POST" && p == path).map(|(_, _, body)| body.clone()).collect()
 }
 
-type ScriptedRoute = (String, String, u16, String);
-type ScriptedResponses = Arc<Mutex<std::collections::VecDeque<ScriptedRoute>>>;
+pub(super) type ScriptedRoute = (String, String, u16, String);
+pub(super) type ScriptedResponses = Arc<Mutex<std::collections::VecDeque<ScriptedRoute>>>;
 
 /// Mock HTTP server that supports scripted one-shot responses (e.g. HTTP 429) in front of steady
 /// fallback routes.
-async fn spawn_scripted_http(scripted: ScriptedResponses, fallback: Vec<ScriptedRoute>, seen: SeenRequests) -> String {
+pub(super) async fn spawn_scripted_http(
+    scripted: ScriptedResponses,
+    fallback: Vec<ScriptedRoute>,
+    seen: SeenRequests,
+) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

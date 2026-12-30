@@ -2954,6 +2954,10 @@
         "listen_enabled": {
           "description": "连接到 Discord Gateway，自动回复 @提及、私信和已绑定的子区。",
           "label": "监听传入消息"
+        },
+        "reply_model": {
+          "description": "由 Discord 触发的新会话默认使用的智能体、模型和推理强度（可选）。在消息开头使用 [agent/model] 可为该会话覆盖设置（或在子区中切换模型）。",
+          "label": "智能体与模型"
         }
       },
       "description": "列出 Discord 服务器与频道、读取和发送消息，并通过 Discord Gateway 即时回复 @提及与私信。",
@@ -3105,6 +3109,10 @@
         "listen_enabled": {
           "description": "通过 Slack Socket Mode 连接，自动回复 @提及、私信和已绑定的话题串。",
           "label": "监听传入消息"
+        },
+        "reply_model": {
+          "description": "由 Slack 触发的新会话默认使用的智能体、模型和推理强度（可选）。在消息开头使用 [agent/model] 可为该会话覆盖设置（或在话题串中切换模型）。",
+          "label": "智能体与模型"
         }
       },
       "description": "列出 Slack 频道、读取与搜索消息、发送更新，并通过 Socket Mode 即时回复 @提及与私信。",
