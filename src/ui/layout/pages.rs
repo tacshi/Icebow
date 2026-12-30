@@ -113,9 +113,15 @@ impl PageBar {
         Self { animation: Some(animation), ..self }
     }
 
-    fn over(self, page: NavPage, page_width: Signal<f32>) -> NavPage {
+    /// This bar over `page`, on `ground`.
+    fn over(
+        self,
+        page: NavPage,
+        ground: impl Fn() -> AdaptiveColor + Copy + 'static,
+        page_width: Signal<f32>,
+    ) -> NavPage {
         let Self { title, title_view, title_align, lead, trail, animation } = self;
-        let (squeezed, ground) = (squeezed(), tokens::page());
+        let squeezed = squeezed();
         let lead_for_budget = lead.clone();
         let trail_for_budget = trail.clone();
         let budget = computed(move || {
@@ -203,24 +209,28 @@ pub fn stacked<M>(
     on_back: impl Fn() + 'static,
     content: impl IntoChild<M>,
 ) -> NavPage {
-    stacked_in(view().flex_1().min_h(px(0.0)).bg(tokens::page()).child(content), key, bar, on_back)
+    let content = view().flex_1().min_h(px(0.0)).bg(tokens::page()).child(content);
+    stacked_in(nav_page(), content, key, bar, tokens::page(), on_back)
 }
 
-/// A page of the app itself, [`stacked`]: the picture chosen is behind what it holds. Each has its
-/// own, so none shows through another as they move.
+/// A page of the app itself, [`stacked`]: the picture chosen is behind what it holds and behind its
+/// bar. Each has its own, so none shows through another as they move.
 pub fn stacked_over_picture<M>(
     key: impl Into<SharedString>,
     bar: Option<PageBar>,
     on_back: impl Fn() + 'static,
     content: impl IntoChild<M>,
 ) -> NavPage {
-    stacked_in(tokens::pictured(view().flex_1().min_h(px(0.0))).child(content), key, bar, on_back)
+    let content = view().flex_1().min_h(px(0.0)).child(content);
+    stacked_in(nav_page().child(tokens::page_ground()), content, key, bar, tokens::bar_ground, on_back)
 }
 
 fn stacked_in(
+    page: NavPage,
     content: View,
     key: impl Into<SharedString>,
     bar: Option<PageBar>,
+    bar_ground: impl Fn() -> AdaptiveColor + Copy + 'static,
     on_back: impl Fn() + 'static,
 ) -> NavPage {
     let page_width = signal(0.0_f32);
@@ -240,9 +250,9 @@ fn stacked_in(
     } else {
         content
     };
-    let page = nav_page().key(key).pop_on_back(!is_desktop()).on_dismiss(on_back).child(content);
+    let page = page.key(key).pop_on_back(!is_desktop()).on_dismiss(on_back).child(content);
     match bar {
-        Some(bar) => bar.over(page, page_width),
+        Some(bar) => bar.over(page, bar_ground, page_width),
         None => page.header_visible(false),
     }
 }

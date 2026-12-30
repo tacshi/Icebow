@@ -13,6 +13,9 @@ const SIDEBAR: f32 = 0.5;
 /// How much of the page's colour is over the picture in the side panel, on top of the veil: what is
 /// read there is long and small.
 const PANEL: f32 = 0.5;
+/// How much of the page's colour is on the system's bar over a picture: the least a screen can show.
+/// A bar of no colour at all would be given the system's own.
+const BAR: f32 = 0.004;
 /// The contrast words keep over a picture in the colours chosen for high contrast (WCAG AAA).
 const HIGH: f32 = 7.0;
 /// The colours of code, light and dark, by their names in a theme.
@@ -37,6 +40,12 @@ pub(crate) fn ground() -> AdaptiveColor {
     if there() { theme().background.opacity(0.0) } else { theme().background }
 }
 
+/// The system's bar over a page with [`page_ground`] behind it: the page's colour, or hardly any over
+/// a picture, which is behind the bar too.
+pub(crate) fn bar_ground() -> AdaptiveColor {
+    if there() { theme().background.opacity(BAR) } else { theme().background }
+}
+
 /// The page's colour over what is blurred behind a bar, `share` of it. Over a picture the veil has
 /// done most of that already: as much again would leave a plain band across it.
 pub(crate) fn blur_tint(share: f32) -> AdaptiveColor {
@@ -59,6 +68,13 @@ pub(crate) fn sidebar_ground() -> AdaptiveColor {
 /// `page` with the app's ground behind what it holds: the page's colour, and the picture chosen.
 pub(crate) fn pictured(page: View) -> View {
     over_picture(page.relative(), "backdrop", || view().absolute().inset_0(), 0.0)
+}
+
+/// The same ground, to lie behind what a page of a stack holds: it is as large as the whole page, up
+/// to the top of the screen, where what the page holds starts below the system's bar.
+pub(crate) fn page_ground() -> View {
+    let whole = view().absolute().inset_0().pointer_events(PointerEvents::None);
+    over_picture(whole, "page-backdrop", || view().absolute().inset_0(), 0.0)
 }
 
 /// The side panel, `panel`, with the same behind it. It ends where the window does, right and below,

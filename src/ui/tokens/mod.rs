@@ -5,7 +5,9 @@ use crate::prefs::{Palette, chosen_backdrop, chosen_palette, system_accent_enabl
 
 mod backdrop;
 mod palettes;
-pub(crate) use backdrop::{blur_tint, faint_line, ground, pictured, pictured_panel, sidebar_ground};
+pub(crate) use backdrop::{
+    bar_ground, blur_tint, faint_line, ground, page_ground, pictured, pictured_panel, sidebar_ground,
+};
 pub(crate) use palettes::palette_picture;
 
 /// On an iPhone or an iPad Icebow takes iOS's own colours: its whites, blacks
