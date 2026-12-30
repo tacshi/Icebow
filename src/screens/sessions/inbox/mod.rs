@@ -45,7 +45,8 @@ use crate::{
     timeline::brief,
     ui::{
         Act, Face, Icon, NestedSessionRow, Origin, RowExtras, RowSwipes, STRONG, SessionFold, SessionRow, SettlesWith,
-        Size, SwipeAct, SwipeTone, Tone, Type, Variant, button, fold, group, icon, label, mono, nested_tree, offering,
+        Size, SwipeAct, SwipeTone, Tone, Type, Variant, button, fold, group, grouped_rows, icon, label, mono,
+        nested_tree, offering,
     },
 };
 
@@ -307,7 +308,11 @@ fn build_inbox(
         move || all_threads.with(|all| all.iter().filter(|t| t.bucket == bucket).cloned().collect::<Vec<_>>())
     };
     let thread_rows = move |bucket: InboxBucket, in_pinned: bool| {
-        each(threads_in(bucket), SessionThread::key, threaded_row(desk, rex_open, open_row, in_pinned, nav))
+        grouped_rows(each(
+            threads_in(bucket),
+            SessionThread::key,
+            threaded_row(desk, rex_open, open_row, in_pinned, nav),
+        ))
     };
     let bucket_count =
         move |bucket: InboxBucket| move || all_threads.with(|all| all.iter().filter(|t| t.bucket == bucket).count());
@@ -345,7 +350,8 @@ fn build_inbox(
         });
         let more_cond = Rc::clone(&more);
         let more_label = Rc::clone(&more);
-        view().child(each(items, SessionThread::key, threaded_row(desk, rex_open, open_row, false, nav))).child(when(
+        let rows = grouped_rows(each(items, SessionThread::key, threaded_row(desk, rex_open, open_row, false, nav)));
+        view().child(rows).child(when(
             move || more_cond().is_some(),
             move || {
                 let more_label = Rc::clone(&more_label);
@@ -618,8 +624,11 @@ fn build_inbox(
             if on_rex_tab.get() {
                 let show_host = multi_rex_servers.get();
                 untracked(|| {
-                    let rex_rows =
-                        each(move || found_rex.get().unwrap_or_default(), ListedRex::key, rex_row(show_host));
+                    let rex_rows = grouped_rows(each(
+                        move || found_rex.get().unwrap_or_default(),
+                        ListedRex::key,
+                        rex_row(show_host),
+                    ));
                     group(
                         Tr("sessions.group.found"),
                         Tone::Neutral,
@@ -631,11 +640,11 @@ fn build_inbox(
                 })
             } else {
                 untracked(|| {
-                    let session_rows = each(
+                    let session_rows = grouped_rows(each(
                         move || found.get().unwrap_or_default(),
                         Listed::key,
                         found_row(listed_row(desk, rex_open, open_row, false, nav, all_threads)),
-                    );
+                    ));
                     group(
                         Tr("sessions.group.found"),
                         Tone::Neutral,

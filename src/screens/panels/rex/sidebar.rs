@@ -26,7 +26,7 @@ use crate::{
         Act, Icon, Ink, NavFocusable, RexIconBadge, RexTabFace, RexTabTone, RowSwipes, STRONG, SwipeAct, SwipeTone,
         Type, animate_popover, fingers, frosted_interactive, icon, ink, label, offering, panes, press_scale, pressable,
         rex_empty_row, rex_row_button, rex_row_menu, rex_server_header, rex_session_caption, rex_session_header,
-        rex_tab_row, rex_tab_tree, small_icon_button, touch_target,
+        rex_tab_row, rex_tab_tree, row_card, small_icon_button, touch_target,
     },
 };
 
@@ -963,7 +963,7 @@ pub(in crate::screens) fn sidebar_server_block(
         },
     );
 
-    view().w_full().gap_0p5().child(header).child(view().w_full().child(sessions_list)).child(empty_server)
+    view().w_full().gap_0p5().child(header).child(row_card(sessions_list).w_full()).child(empty_server)
 }
 
 /// Renders one Rex session: a single row when it has one tab, else its own row with the tabs folded
