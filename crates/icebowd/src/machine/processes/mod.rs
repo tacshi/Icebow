@@ -61,6 +61,11 @@ impl Process {
         system::launch(self.id)
     }
 
+    /// The folder it is in now, unless the process ended and its id went to another.
+    pub(crate) fn folder(&self) -> Option<PathBuf> {
+        if self.is_running() { system::folder(self.id) } else { None }
+    }
+
     pub(crate) fn is_running(&self) -> bool {
         system::entry(self.id).is_some_and(|now| now.started == self.started && !now.ended)
     }
@@ -77,7 +82,7 @@ impl Process {
 
 #[cfg(target_os = "macos")]
 mod system {
-    use std::{ffi::OsString, os::unix::ffi::OsStringExt, ptr::null_mut};
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt, path::PathBuf, ptr::null_mut};
 
     use super::{Entry, Launch};
 
@@ -122,6 +127,18 @@ mod system {
         })
     }
 
+    pub(super) fn folder(id: i32) -> Option<PathBuf> {
+        let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+        let size = size_of::<libc::proc_vnodepathinfo>() as i32;
+        let info_at = std::ptr::from_mut(&mut info).cast();
+        if unsafe { libc::proc_pidinfo(id, libc::PROC_PIDVNODEPATHINFO, 0, info_at, size) } != size {
+            return None;
+        }
+        let path = info.pvi_cdir.vip_path.as_flattened().iter().map(|letter| letter.cast_unsigned());
+        let path: Vec<u8> = path.take_while(|byte| *byte != 0).collect();
+        (!path.is_empty()).then(|| OsString::from_vec(path).into())
+    }
+
     pub(super) fn launch(id: i32) -> Option<Launch> {
         let mut most = 0_i32;
         let mut size = size_of::<i32>();
@@ -157,7 +174,11 @@ mod system {
 
 #[cfg(target_os = "linux")]
 mod system {
-    use std::{fs, os::unix::fs::MetadataExt};
+    use std::{
+        fs,
+        os::unix::{ffi::OsStrExt, fs::MetadataExt},
+        path::PathBuf,
+    };
 
     use super::{Entry, Launch};
 
@@ -180,6 +201,13 @@ mod system {
         })
     }
 
+    pub(super) fn folder(id: i32) -> Option<PathBuf> {
+        let folder = fs::read_link(format!("/proc/{id}/cwd")).ok()?;
+        // Linux marks a folder deleted since so, which one that is there may be called too.
+        let deleted = folder.as_os_str().as_bytes().ends_with(b" (deleted)") && !folder.exists();
+        (!deleted).then_some(folder)
+    }
+
     pub(super) fn launch(id: i32) -> Option<Launch> {
         let words = |of: &str| -> Option<Vec<Vec<u8>>> {
             let raw = fs::read(format!("/proc/{id}/{of}")).ok()?;
@@ -196,6 +224,8 @@ mod system {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod system {
+    use std::path::PathBuf;
+
     use super::{Entry, Launch};
 
     pub(super) fn ids() -> Vec<i32> {
@@ -203,6 +233,10 @@ mod system {
     }
 
     pub(super) fn entry(_id: i32) -> Option<Entry> {
+        None
+    }
+
+    pub(super) fn folder(_id: i32) -> Option<PathBuf> {
         None
     }
 
@@ -221,6 +255,7 @@ mod tests {
         let id = i32::try_from(std::process::id()).unwrap();
         let own = Process::of(id).unwrap();
         assert!(own.is_running());
+        assert_eq!(own.folder(), std::env::current_dir().unwrap().canonicalize().ok());
         assert!(Process::all().contains(&own));
         let launch = own.launch().unwrap();
         assert_eq!(launch.program.file_name(), std::env::current_exe().unwrap().file_name());

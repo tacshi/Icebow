@@ -19,6 +19,11 @@ pub(in crate::screens) fn folder_name(folder: &str) -> String {
     trimmed.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(trimmed).to_owned()
 }
 
+/// The last part of a path, or all of it for the root, which has none.
+pub(in crate::screens) fn short_folder(path: &str) -> String {
+    Some(folder_name(path)).filter(|name| !name.is_empty()).unwrap_or_else(|| path.to_owned())
+}
+
 const COMMAND_SHOWN: usize = 28;
 
 pub(super) fn clipped(command: &str) -> String {
@@ -30,10 +35,12 @@ pub(super) fn clipped(command: &str) -> String {
     }
 }
 
-pub(super) fn tab_base_name_with(shell: Option<&Shell>, waiting: &str) -> String {
+/// What a tab goes by before it is told from others of the same name. `written` writes a path as the
+/// person reads it, with `~` for their home folder.
+fn tab_base_name(shell: Option<&Shell>, waiting: &str, written: impl Fn(&str) -> String) -> String {
     match shell {
         None => waiting.to_owned(),
-        Some(shell) if shell.agent => format!("{} \u{b7} {}", shell.title, folder_name(&shell.folder)),
+        Some(shell) if shell.agent => format!("{} \u{b7} {}", shell.title, short_folder(&written(&shell.folder))),
         Some(Shell { dev_server: Some(server), command, .. }) => {
             let name = clipped(server.display_name(command.as_deref()));
             match server.port {
@@ -43,14 +50,10 @@ pub(super) fn tab_base_name_with(shell: Option<&Shell>, waiting: &str) -> String
         }
         Some(Shell { command: Some(command), .. }) => clipped(command),
         Some(shell) => {
-            let name = folder_name(&shell.folder);
+            let name = short_folder(&written(&shell.folder));
             if name.is_empty() { tr_string("app.terminal_status.shell") } else { name }
         }
     }
-}
-
-fn tab_base_name(shell: Option<&Shell>) -> String {
-    tab_base_name_with(shell, &tr("app.terminal_status.starting"))
 }
 
 fn format_tab_title(base: &str, panes: usize, ended: bool) -> SharedString {
@@ -89,8 +92,8 @@ pub(super) fn disambiguate_titles(entries: &[(Option<SharedString>, String, usiz
         .collect()
 }
 
-pub(super) fn tab_title(shell: Option<&Shell>, panes: usize) -> SharedString {
-    let named = tab_base_name(shell);
+pub(super) fn tab_title(shell: Option<&Shell>, panes: usize, written: impl Fn(&str) -> String) -> SharedString {
+    let named = tab_base_name(shell, &tr("app.terminal_status.starting"), written);
     let ended = shell.is_some_and(|shell| shell.ended.is_some());
     format_tab_title(&named, panes, ended)
 }
@@ -147,7 +150,7 @@ pub(super) fn resolved_titles(host: Host, shells: Shells) -> Vec<SharedString> {
             let custom = shells.label(head.first);
             let has_error = shell.is_none() && shells.pending_error(head.first).is_some();
             let waiting_label = waiting_tab_name(&link, offline_settled, can_fallback_local, has_error);
-            let base = tab_base_name_with(shell.as_ref(), &waiting_label);
+            let base = tab_base_name(shell.as_ref(), &waiting_label, |path| host.written(path).to_string());
             let ended = shell.is_some_and(|s| s.ended.is_some());
             (custom, base, head.panes, ended)
         })

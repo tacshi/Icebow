@@ -3,6 +3,7 @@ mod dev_server;
 pub(crate) mod job;
 mod printed;
 pub(crate) mod run;
+mod whereabouts;
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -26,6 +27,7 @@ pub(crate) use self::job::Tree;
 use self::{
     asks::Asks,
     printed::{printed, printed_tail},
+    whereabouts::Whereabouts,
 };
 
 const KEPT: usize = 256 * 1024;
@@ -110,12 +112,24 @@ struct Process {
     /// Gone once the process ends, which ends that thread.
     input: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
     asks: Mutex<Asks>,
+    /// Where the shell is, for one the person types in: a command stays listed under the folder it
+    /// was run in.
+    whereabouts: Option<Mutex<Whereabouts>>,
     /// The device the person typed into the terminal from last, or opened it from (`None`: this
     /// computer's own screen): what its programs copy goes there.
     used_from: Mutex<Option<DeviceId>>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     tree: Mutex<Option<Tree>>,
+}
+
+/// What came of what a program printed, besides showing it.
+struct Heard {
+    copied: Option<Out>,
+    /// The status it went to (OSC 7501), `Some(None)` back to idle.
+    program_status: Option<Option<ProgramStatus>>,
+    /// The folder the shell went to.
+    folder: Option<PathBuf>,
 }
 
 impl Process {
@@ -125,14 +139,16 @@ impl Process {
     }
 
     /// The program printed `data`: what it asked of its terminal there is answered, what it copied
-    /// goes out for the device it is used from, and any OSC 7501 status shift is reported.
-    fn heard(&self, data: &[u8]) -> (Option<Out>, Option<Option<ProgramStatus>>) {
+    /// goes out for the device it is used from, and any OSC 7501 status shift or move to another
+    /// folder is reported.
+    fn heard(&self, data: &[u8]) -> Heard {
         let asked = held(&self.asks).heard(data);
         if !asked.answers.is_empty() {
             self.write(&asked.answers);
         }
         let copied = asked.copied.map(|text| Out::Copied { text: Arc::from(text), to: held(&self.used_from).clone() });
-        (copied, asked.program_status)
+        let folder = self.whereabouts.as_ref().and_then(|whereabouts| held(whereabouts).moved(asked.folder));
+        Heard { copied, program_status: asked.program_status, folder }
     }
 
     fn resize(&self, size: Cells) -> Result<()> {
@@ -197,25 +213,32 @@ impl Pty {
         self.touched.store(TOUCH.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
     }
 
+    /// Shows what the program printed: whether that changed how the terminal is listed.
     fn show(&self, data: &[u8]) -> bool {
         self.touch();
-        let mut status_changed = false;
-        if let Some((copied, status)) = self.process.as_ref().map(|process| process.heard(data)) {
-            if let Some(copied) = copied {
+        let mut changed = false;
+        if let Some(heard) = self.process.as_ref().map(|process| process.heard(data)) {
+            if let Some(copied) = heard.copied {
                 let _ = self.out.send(copied);
             }
-            if let Some(next_status) = status {
-                let mut shell = held(&self.shell);
-                if shell.program_status != next_status {
-                    shell.program_status = next_status;
-                    status_changed = true;
-                }
+            let mut shell = held(&self.shell);
+            if let Some(status) = heard.program_status
+                && shell.program_status != status
+            {
+                shell.program_status = status;
+                changed = true;
+            }
+            if let Some(folder) = heard.folder
+                && Path::new(&shell.folder) != folder
+            {
+                shell.folder = folder.to_string_lossy().into_owned();
+                changed = true;
             }
         }
         let mut tail = held(&self.tail);
         tail.keep(data);
         let _ = self.out.send(Out::Data(Arc::from(data)));
-        status_changed
+        changed
     }
 }
 
@@ -622,7 +645,10 @@ impl Terminals {
         let mut command = CommandBuilder::new(&shell);
         command.args(given);
         let (command_text, dev_server, report, keep_on_exit, private) = match mode {
-            LaunchMode::Interactive => (None, None, None, false, false),
+            LaunchMode::Interactive => {
+                command.args(whereabouts::arguments());
+                (None, None, None, false, false)
+            }
             LaunchMode::Run(report) => {
                 command.args(only(&report.command));
                 (Some(report.command.clone()), None, Some(report), true, false)
@@ -666,9 +692,12 @@ impl Terminals {
             dev_server,
             program_status: None,
         };
+        let whereabouts =
+            is_interactive_stage_shell(&listed).then(|| Mutex::new(Whereabouts::new(child.process_id(), folder)));
         let process = Process {
             input: Mutex::new(Some(input)),
             asks: Mutex::new(Asks::new(size)),
+            whereabouts,
             used_from: Mutex::new(None),
             master: Mutex::new(Some(pair.master)),
             killer: Mutex::new(child.clone_killer()),
@@ -773,8 +802,8 @@ impl Terminals {
             });
             (pty.clone(), new)
         };
-        let status_changed = pty.show(shown.as_bytes());
-        if new || status_changed {
+        let changed = pty.show(shown.as_bytes());
+        if new || changed {
             self.told();
         }
     }
@@ -1156,6 +1185,48 @@ mod tests {
         terminals.close(&shell.id).unwrap();
         assert!(terminals.list().is_empty());
         assert!(terminals.input(&shell.id, b"x", None).is_ok(), "typing into a closed terminal is ignored");
+    }
+
+    /// A folder of the test's own, gone with it however it ends.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_shell_is_listed_under_the_folder_it_goes_to_and_every_device_hears_of_it() {
+        let scratch = Scratch(std::env::temp_dir().join(format!("icebow-cd-{}", std::process::id())));
+        let project = scratch.0.join("project");
+        std::fs::create_dir_all(project.join("sub folder")).unwrap();
+        // A project opened by a link keeps the link's name.
+        #[cfg(unix)]
+        let project = {
+            let link = scratch.0.join("link");
+            std::os::unix::fs::symlink(&project, &link).unwrap();
+            link
+        };
+        let terminals = Arc::new(Terminals::default());
+        let shell = terminals.open(&project, None, SIZE).unwrap();
+        let mut listing = terminals.listen();
+        // The whole path, as the person's profile may have gone elsewhere first.
+        let within = format!("cd '{}'\r", project.join("sub folder").display());
+        let name = project.file_name().unwrap();
+        for (typed, leaf) in [(within.as_str(), Path::new("sub folder")), ("cd ..\r", Path::new(name))] {
+            terminals.input(&shell.id, typed.as_bytes(), None).unwrap();
+            let until = Instant::now() + Duration::from_secs(30);
+            let mut told = false;
+            while !told && Instant::now() < until {
+                match listing.try_recv() {
+                    Ok(shells) => told = shells.iter().any(|shell| Path::new(&shell.folder).ends_with(leaf)),
+                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                }
+            }
+            assert!(told, "after {typed:?}: {:?}", terminals.list());
+        }
+        terminals.close(&shell.id).unwrap();
     }
 
     #[test]
