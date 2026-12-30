@@ -604,7 +604,7 @@ fn build_inbox(
             )
         },
     ));
-    desk.ask_where_it_was_said();
+    desk.ask_where_it_was_said(move || !on_rex_tab.get());
     let found = computed(move || desk.found());
     let found_rex = computed(move || {
         let query = desk.searching()?;
@@ -1835,5 +1835,7 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
 
 #[cfg(test)]
 mod remote_tests;
+#[cfg(test)]
+mod search_tests;
 #[cfg(test)]
 mod tests;

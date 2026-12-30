@@ -1487,11 +1487,6 @@
       "computer_tools": "コンピューターツール",
       "computer_tools_a_computer_is_asking": "コンピューターツール：コンピューターが要求しています",
       "continue_in_icebow": "Icebow で続ける",
-      "filter_rex": "Rex を絞り込む",
-      "filter_rex_active_only": "Rex を絞り込む、アクティブのみ",
-      "filter_rex_active_only_hiding_empty_sess": "Rex を絞り込む、アクティブのみ、空のセッションを非表示",
-      "filter_rex_hiding_empty_sessions": "Rex を絞り込む、空のセッションを非表示",
-      "hide_empty_sessions": "空のセッションを非表示",
       "hide_the_list_of_sessions": "セッション一覧を隠す",
       "more": "その他",
       "new_rex_session": "新規 Rex セッション",
@@ -3348,10 +3343,6 @@
       "conversation": "会話のみ",
       "files": "会話とファイル",
       "title": "このメッセージまで戻りますか？"
-    },
-    "rex": {
-      "active": "アクティブ",
-      "active_count": "アクティブ (%{count})"
     },
     "search": {
       "no_rex": "一致する Rex セッションはありません",

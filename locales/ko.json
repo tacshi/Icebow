@@ -1487,11 +1487,6 @@
       "computer_tools": "컴퓨터 도구",
       "computer_tools_a_computer_is_asking": "컴퓨터 도구: 컴퓨터가 요청 중",
       "continue_in_icebow": "Icebow에서 계속",
-      "filter_rex": "Rex 필터",
-      "filter_rex_active_only": "Rex 필터, 활성만",
-      "filter_rex_active_only_hiding_empty_sess": "Rex 필터, 활성만, 빈 세션 숨김",
-      "filter_rex_hiding_empty_sessions": "Rex 필터, 빈 세션 숨김",
-      "hide_empty_sessions": "빈 세션 숨기기",
       "hide_the_list_of_sessions": "세션 목록 숨기기",
       "more": "더 보기",
       "new_rex_session": "새 Rex 세션",
@@ -3348,10 +3343,6 @@
       "conversation": "대화만",
       "files": "대화와 파일",
       "title": "이 메시지로 돌아갈까요?"
-    },
-    "rex": {
-      "active": "활성",
-      "active_count": "활성 (%{count})"
     },
     "search": {
       "no_rex": "일치하는 Rex 세션이 없습니다",

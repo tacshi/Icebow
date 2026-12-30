@@ -68,12 +68,13 @@ impl Desk {
         Some(found.into_iter().map(|(_, listed)| listed).collect())
     }
 
-    /// Asks every computer where what is searched for was said, once typing rests.
-    pub(crate) fn ask_where_it_was_said(self) {
+    /// Asks every computer where what is searched for was said, once typing rests, while it is the
+    /// sessions that are searched.
+    pub(crate) fn ask_where_it_was_said(self, sessions: impl Fn() -> bool + 'static) {
         let latest = stored(0_u64);
         effect(move || {
-            let query =
-                self.searching.listed.get().map(|typed| typed.trim().to_owned()).filter(|typed| !typed.is_empty());
+            let typed = self.searching.listed.get().filter(|_| sessions());
+            let query = typed.map(|typed| typed.trim().to_owned()).filter(|typed| !typed.is_empty());
             let hosts = self.hosts();
             let turn = latest.with(|latest| {
                 *latest += 1;

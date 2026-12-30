@@ -22,7 +22,7 @@ use nsh_core::{
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{NavFocusable, focus_ring, hint_on, mobile_hit_slop, sized_icon_button},
+        button::{NavFocusable, focus_ring, hint_on, sized_icon_button},
         icons::{Icon, ToolIcon, icon, icon_of, terminal_badge, tool_badge},
         layout::system_menu,
         motion,
@@ -117,30 +117,30 @@ pub fn rex_filter_button(
         (true, true) => tr("app.widgets_rex.filter_rex_active_hiding_empty"),
     };
 
-    let dot = when(is_filtered, || {
-        view()
-            .test_id("rex-filter-dot")
-            .absolute()
-            .top(px(4.0))
-            .right(px(4.0))
-            .size(px(6.0))
-            .rounded_full()
-            .bg(crate::ui::paint::LIVE)
-            .pointer_events(PointerEvents::None)
-    });
+    // On the corner of the icon, in the middle of a button of `side`.
+    let dot = move |side: f32| {
+        when(is_filtered, move || {
+            view()
+                .test_id("rex-filter-dot")
+                .absolute()
+                .top(px(side / 2.0 - 11.0))
+                .right(px(side / 2.0 - 11.0))
+                .size(px(6.0))
+                .rounded_full()
+                .bg(crate::ui::paint::LIVE)
+                .pointer_events(PointerEvents::None)
+        })
+    };
 
     if !is_desktop() {
-        let trigger = view()
-            .size(px(32.0))
-            .hit_slop(mobile_hit_slop(32.0, room::touch_target()))
+        let side = room::touch_target();
+        let face = view()
+            .size(px(side))
             .relative()
             .items_center()
             .justify_center()
-            .rounded(crate::ui::paint::CORNER_MD)
-            .style_when(is_filtered, |s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
-            .style_when(move || !is_filtered(), |s| s.text_color(crate::ui::paint::MUTED_FG))
             .child(icon(Icon::Filter, 16.0))
-            .child(dot);
+            .child(dot(side));
         return system_menu(
             spoken,
             move || {
@@ -175,9 +175,19 @@ pub fn rex_filter_button(
                 "hide-empty" => on_toggle_empty(),
                 _ => {}
             },
-            trigger,
+            face,
         )
         .test_id("rex-filter-button")
+        .flex_shrink_0()
+        .rounded(crate::ui::paint::CORNER_MD)
+        .text_color(move || if is_filtered() { theme().foreground } else { theme().muted_foreground })
+        .style_when(is_filtered, |s| s.bg(crate::ui::paint::MUTED))
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
+        .focus_visible(focus_ring)
         .into_element();
     }
 
@@ -209,7 +219,7 @@ pub fn rex_filter_button(
             true
         })
         .child(icon(Icon::Filter, 15.0))
-        .child(dot)
+        .child(dot(30.0))
         .child(when(move || !open.get(), move || hint_on(tip, Placement::Bottom)));
 
     let make_row = move |id: &'static str,
