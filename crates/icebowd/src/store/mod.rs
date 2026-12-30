@@ -37,6 +37,7 @@ pub(crate) use github::PrWatchRecord;
 pub(crate) use schedules::NewScheduleRun;
 pub(crate) use team::{
     RemoteMemberRegistration, TaskEdited, TeamInfo, TeamMemberRow, TeamMembership, TeamMut, TeamOp, TeamQuery,
+    posts_at_once,
 };
 
 use schema::SCHEMA;

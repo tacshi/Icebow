@@ -270,7 +270,7 @@ pub(super) fn waiting_state(
             detail: if why.trim().is_empty() {
                 tr_args("app.terminal_status.the_connection_to_computer_was_lost", &[("computer", &computer)])
             } else {
-                why.clone().into()
+                crate::i18n::said(why)
             },
         },
         Link::NoHost => PaneWaitingState::HostDown {

@@ -6,7 +6,10 @@ use std::{io::Read, path::Path};
 
 use common::{eventually, home};
 use icebow_link::Line;
-use icebow_proto::{Answer, Call, Event, Frame, Hello, Reader, Saying, Seq, SessionState, try_encode_wire};
+use icebow_proto::{
+    Answer, Call, Event, Feature, Frame, Hello, Reader, Saying, Seq, SessionId, SessionState, TeamSnapshot,
+    try_encode_wire,
+};
 
 /// A connection to the host, frame by frame.
 struct Raw {
@@ -17,9 +20,13 @@ struct Raw {
 
 impl Raw {
     fn open(home: &Path) -> Self {
+        Self::open_as(home, Hello::ours("test"))
+    }
+
+    fn open_as(home: &Path, hello: Hello) -> Self {
         let line = eventually(|| icebow_link::reach_locally(home).ok());
         let mut raw = Self { line, reader: Reader::default(), next_id: 1 };
-        raw.write(&Frame::Hello(Hello::ours("test")));
+        raw.write(&Frame::Hello(hello));
         assert!(matches!(raw.next(), Frame::Hello(_)));
         raw
     }
@@ -164,4 +171,41 @@ fn disconnecting_mid_send_does_not_create_a_duplicate_session_on_retry() {
     let [Event::Snapshot { sessions, .. }] = events.as_slice() else { panic!("a snapshot") };
     let matching: Vec<_> = sessions.iter().filter(|session| session.title == "Only once mid-send").collect();
     assert_eq!(matching.len(), 1, "mid-send disconnect and retry must not duplicate the session: {matching:?}");
+}
+
+#[test]
+fn a_device_is_told_of_a_team_without_its_posts_and_an_older_one_with_them() {
+    let home = home("reconnect-board");
+    let _host = common::host(&home, 0);
+    let next_team = |raw: &mut Raw| -> TeamSnapshot {
+        loop {
+            if let Frame::Team(team) = raw.next() {
+                return *team;
+            }
+        }
+    };
+
+    let mut first = Raw::open(&home);
+    let started = answered(first.ask(saying("Lead the team", None)).0);
+    let session = SessionId(started["session"].as_str().unwrap().into());
+    let body = "Line\n".repeat(3000);
+    for _ in 0..80 {
+        let post =
+            Call::BoardPost { session: session.clone(), body: body.clone(), from_user: true, author_session: None };
+        answered(first.ask(post).0);
+    }
+
+    let mut device = Raw::open(&home);
+    device.write(&Frame::Req { id: 1, call: Call::Subscribe { cursor: None } });
+    let told = next_team(&mut device);
+    assert_eq!((told.posts.len(), told.newest_post), (0, 80));
+
+    // All of them together are longer than a frame. An older one gets those that fit and stays connected.
+    let older = Hello::ours("test").without(Feature::BoardReads).without(Feature::FrameParts);
+    let mut older = Raw::open_as(&home, older);
+    older.write(&Frame::Req { id: 1, call: Call::Subscribe { cursor: None } });
+    let told = next_team(&mut older);
+    assert!(told.posts.len() > 50 && told.posts.last().unwrap().seq == 80, "{}", told.posts.len());
+    older.next_id = 2;
+    answered(older.ask(Call::Watch { session, cursor: None }).0);
 }

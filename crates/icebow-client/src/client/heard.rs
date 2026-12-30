@@ -171,7 +171,7 @@ impl Keeper {
                 }
             }
             Frame::ResponsePart { .. } | Frame::EventPart { .. } => {
-                return Err("Incomplete event from the host.".into());
+                return Err(super::frames::UNREADABLE.into());
             }
             Frame::Replay { session, finished } => {
                 if !self.shared.is_watched(&session) {

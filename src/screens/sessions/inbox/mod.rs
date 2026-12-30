@@ -1408,7 +1408,6 @@ fn threaded_row(
                         rex_open.close();
                         desk.open_on(&host, &root_id);
                     });
-                    host.team_read(&root_id);
                     desk.stage().open(crate::stage::SurfaceId::team());
                     return;
                 }

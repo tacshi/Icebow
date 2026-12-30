@@ -228,7 +228,7 @@ impl Keeper {
                         }
                         return;
                     }
-                    Asking::RemoveManagedProject(_) | Asking::Answer { .. } | Asking::Other => {}
+                    Asking::RemoveManagedProject(_) | Asking::Answer { .. } | Asking::TeamRead(_) | Asking::Other => {}
                     Asking::Reply(_) => unreachable!(),
                 }
                 if let Some(session) = value.get("session").and_then(|session| session.as_str()) {
@@ -514,6 +514,7 @@ impl Keeper {
                     emit(&self.hear, Update::ManagedProjectFailed { project, why });
                 }
                 Asking::GitAct(session) => emit(&self.hear, Update::GitActed { session, done: Err(why) }),
+                Asking::TeamRead(root) => emit(&self.hear, Update::TeamReadFailed { root, why }),
                 Asking::Answer { session, request } => {
                     emit(&self.hear, Update::AnswerRefused { session, request, why });
                 }

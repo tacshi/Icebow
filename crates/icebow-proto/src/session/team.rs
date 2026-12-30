@@ -10,8 +10,10 @@ use task::TeamTask;
 
 /// Maximum UTF-8 byte length of a single board post body.
 pub const MAX_BOARD_POST_BYTES: usize = 16 * 1024;
-/// Maximum number of recent board posts embedded in a full `TeamSnapshot` (`Frame::Team`).
+/// How many posts reading a board gives at most, and an app keeps of it.
 pub const MAX_BOARD_SNAPSHOT_POSTS: usize = 100;
+/// The `since_post` of a read (`Call::TeamRead`) that needs no posts.
+pub const NO_POSTS: Option<u64> = Some(u64::MAX);
 
 /// A team member's turn that ended, and whether it failed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,7 +130,11 @@ pub struct BoardPost {
     pub at_ms: u64,
 }
 
-/// Full live snapshot of a team and its shared message board (`Frame::Team`).
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// A team as it is now, and posts of its shared message board (`Frame::Team`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamSnapshot {
     pub root: SessionId,
@@ -136,8 +142,15 @@ pub struct TeamSnapshot {
     pub title: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<TeamMember>,
+    /// The posts that were asked for (`Call::TeamRead`). A `Frame::Team` comes without any, as they
+    /// would go out again each time a member gets on, unless the app is older than
+    /// [`Feature::BoardReads`](crate::Feature::BoardReads).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub posts: Vec<BoardPost>,
+    /// The number of the newest post on the board, for who has not read it to see. 0 while the board
+    /// is empty, and from an older Icebow.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub newest_post: u64,
     /// What the team has to do, by number.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<TeamTask>,
@@ -326,6 +339,7 @@ mod tests {
                 body: "@w-root throughput is 9.4 GB/s".into(),
                 at_ms: 43,
             }],
+            newest_post: 1,
             tasks: Vec::new(),
             wakes_paused: false,
             updated_ms: 43,

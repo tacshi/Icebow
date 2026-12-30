@@ -649,7 +649,7 @@ fn board_schema() -> Value {
                     "type": "string",
                     "description": "What to post. `@<session_id>`, `@parent`, `@root` or `@all` wakes them; without one it wakes nobody."
                 },
-                "since": { "type": "integer", "description": "Read only posts after this number." },
+                "since": { "type": "integer", "description": "Read the posts after this number, as many as fit. Without it, the newest." },
                 "task": { "type": "integer", "description": "Number of the one to change." },
                 "title": { "type": "string" },
                 "details": { "type": "string" },

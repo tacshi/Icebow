@@ -6,7 +6,7 @@
 //! windows so the layout stays at two comfortable columns, expands to full workspace on demand,
 //! and degrades to a full-screen sheet on phones and narrow windows.
 
-use std::{path::PathBuf, rc::Rc};
+use std::{collections::BTreeSet, path::PathBuf, rc::Rc};
 
 use icebow_client::ForgeItem;
 use icebow_ground::IN_BROWSER;
@@ -733,7 +733,7 @@ pub(crate) struct Stage {
     folder_file: Signal<Option<String>>,
     opened_preview: Signal<Option<OpenedPreview>>,
     preview_nonce: Stored<u64>,
-    team_board_showing: Signal<Option<SessionId>>,
+    team_board_showing: Signal<Option<(SessionId, BTreeSet<u64>)>>,
     team_board_open_request: Signal<Option<(SessionId, u64, u64)>>,
     team_board_flash: Signal<Option<(SessionId, u64, u64)>>,
     team_board_hovered_post: Signal<Option<(SessionId, u64)>>,
@@ -1868,19 +1868,22 @@ impl Stage {
         });
     }
 
-    /// Records which team's Board tab is currently displayed (no focused member), or `None`.
-    pub(crate) fn set_team_board_showing(&self, root: Option<SessionId>) {
-        if self.team_board_showing.get_untracked() != root {
-            self.team_board_showing.set(root);
+    /// Records which team's Board tab is currently displayed (no focused member) and the posts it
+    /// shows, or `None`.
+    pub(crate) fn set_team_board_showing(&self, showing: Option<(SessionId, BTreeSet<u64>)>) {
+        if self.team_board_showing.with_untracked(|now| *now != showing) {
+            self.team_board_showing.set(showing);
         }
     }
 
-    /// Whether the Team Board for `root` is visible right beside the session timeline in docked
-    /// split view.
-    pub(crate) fn is_team_board_beside(&self, root: &SessionId) -> bool {
+    /// Whether the Team Board for `root` shows post `seq` right beside the session timeline in
+    /// docked split view.
+    pub(crate) fn is_team_post_beside(&self, root: &SessionId, seq: u64) -> bool {
         self.state.with(|s| s.mode == StageMode::Docked && s.is_surface_in_front(&SurfaceId::team()))
             && crate::ui::panes()
-            && self.team_board_showing.with(|showing| showing.as_ref() == Some(root))
+            && self
+                .team_board_showing
+                .with(|showing| showing.as_ref().is_some_and(|(of, posts)| of == root && posts.contains(&seq)))
     }
 
     /// Opens the Team surface to the Board tab for `root` and requests revealing/flashing `seq`.

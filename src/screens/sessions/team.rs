@@ -1034,18 +1034,22 @@ impl Surface for TeamSurface {
             }
         });
         let panel = move |root_host| Panel { desk, root_host, focused, presentation: ctx.presentation };
-        let board_showing_root = computed(move || {
-            if !is_wide(ctx) && ctx.active.get() && tab.get() == TeamTab::Board {
-                team.with(|team| {
-                    let (root_host, snap) = team.as_ref()?;
-                    panel(*root_host).opened().is_none().then(|| snap.root.clone())
-                })
-            } else {
-                None
+        let board_showing = computed(move || {
+            if is_wide(ctx) || !ctx.active.get() || tab.get() != TeamTab::Board {
+                return None;
             }
+            let filter = board_filter.get();
+            team.with(|team| {
+                let (root_host, snap) = team.as_ref()?;
+                if panel(*root_host).opened().is_some() {
+                    return None;
+                }
+                let posts = snap.posts.iter().filter(|post| filter.shows(post)).map(|post| post.seq);
+                Some((snap.root.clone(), posts.collect::<BTreeSet<_>>()))
+            })
         });
         effect(move || {
-            ctx.stage.set_team_board_showing(board_showing_root.get());
+            ctx.stage.set_team_board_showing(board_showing.get());
         });
         cleanup(move || {
             ctx.stage.set_team_board_showing(None);
@@ -1057,7 +1061,7 @@ impl Surface for TeamSurface {
                 let Some((root_host, snap)) = team else {
                     return match setup_target.get() {
                         Some((host, sid)) => Shown::Setup(host, sid),
-                        None => Shown::Loading,
+                        None => Shown::Loading(active_team_target(desk)),
                     };
                 };
                 let member = panel(*root_host)
@@ -1110,15 +1114,7 @@ impl Surface for TeamSurface {
             let shown = shown.get();
             untracked(move || match shown {
                 Shown::Setup(host, root) => setup::render_team_setup(desk, host, root, task_draft, promote_members),
-                Shown::Loading => view()
-                    .flex_1()
-                    .p_4()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        label(Tr("app.sessions_team.loading_team"), Type::Meta).text_color(crate::ui::paint::MUTED_FG),
-                    )
-                    .into_element(),
+                Shown::Loading(target) => loading_team(target).into_element(),
                 Shown::Member(host, fm) => {
                     let feed = opened_feed(desk, host, fm.session.clone(), field, gh, true);
                     let reply = reply_bar(desk, host, fm.session);
@@ -1179,12 +1175,63 @@ impl Surface for TeamSurface {
 #[derive(Clone, PartialEq)]
 enum Shown {
     Setup(Host, SessionId),
-    Loading,
+    Loading(Option<(Host, SessionId)>),
     Member(Host, FocusedMember),
     Unpaired(SessionId),
     Roster(Host, SessionId),
     Board(Host, SessionId),
     Tasks(Host, SessionId),
+}
+
+/// A team that is on its way, or that could not be read.
+fn loading_team(target: Option<(Host, SessionId)>) -> View {
+    let gave_up = {
+        let target = target.clone();
+        computed(move || target.as_ref().is_some_and(|(host, root)| host.gave_up_on_team(root)))
+    };
+    let loading = when(
+        move || !gave_up.get(),
+        || label(Tr("app.sessions_team.loading_team"), Type::Meta).text_color(crate::ui::paint::MUTED_FG),
+    );
+    view()
+        .flex_1()
+        .p_4()
+        .items_center()
+        .justify_center()
+        .child(loading)
+        .children(target.map(|(host, root)| unread_team(host, root)))
+}
+
+/// Says that the team led by `root` could not be read once the app gave up on it, with a button to
+/// try again.
+fn unread_team(host: Host, root: SessionId) -> impl IntoElement {
+    let root = stored(root);
+    when(
+        move || root.with(|root| host.gave_up_on_team(root)),
+        move || {
+            let again = move || root.with(|root| host.read_team_anew(root));
+            view()
+                .p_4()
+                .gap_3()
+                .items_center()
+                .test_id("team-unread")
+                .child(
+                    label(Tr("host.could_not_read_the_team_board"), Type::Meta)
+                        .text_center()
+                        .text_pretty()
+                        .text_color(crate::ui::paint::MUTED_FG),
+                )
+                .child(
+                    button(Variant::Default, Size::Sm, Tr("common.try_again"))
+                        .test_id("team-read-again")
+                        .on_press(again)
+                        .nav_focus_scoped(NavZone::Stage, 3, 0, false, move || {
+                            again();
+                            true
+                        }),
+                )
+        },
+    )
 }
 
 /// The newest snapshot of the team led by `root`, holding the last one while the panel moves on to
@@ -1196,6 +1243,7 @@ fn latest(team: Memo<Option<(Host, TeamSnapshot)>>, root: SessionId) -> impl Fn(
         title: String::new(),
         members: Vec::new(),
         posts: Vec::new(),
+        newest_post: 0,
         tasks: Vec::new(),
         wakes_paused: false,
         updated_ms: 0,
@@ -1223,15 +1271,21 @@ pub(super) fn sync_team(desk: Desk) {
             untracked(|| desk.clear_team_setup());
         }
     });
+    let missing = computed(move || {
+        let (root_host, root_id) = active_team_target(desk)?;
+        Some((root_host, root_host.missing_of_team(&root_id)?))
+    });
+    effect(move || {
+        if let Some((root_host, (call, _))) = missing.get() {
+            untracked(|| root_host.ask(call));
+        }
+    });
     effect(move || {
         let target = active_team_target(desk);
         let wide = crate::ui::panes();
         let just_unfolded = wide && !was_wide.replace(wide);
         untracked(|| match target {
             Some((root_host, root_id)) => {
-                if root_host.team_for(&root_id).is_none() {
-                    root_host.team_read(&root_id);
-                }
                 if !wide {
                     return;
                 }

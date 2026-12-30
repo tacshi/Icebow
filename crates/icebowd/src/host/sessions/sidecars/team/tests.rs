@@ -94,7 +94,7 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
     assert!(limit_err.to_string().contains("Team live session limit reached (2/2)"), "{limit_err:#}");
     let read_val = host
         .answer_on(
-            Call::TeamRead { session: root_id.clone(), since_post: Some(u64::MAX) },
+            Call::TeamRead { session: root_id.clone(), since_post: NO_POSTS },
             Some(&peer_a_dev),
             Screen::Elsewhere,
         )
@@ -574,8 +574,10 @@ async fn a_note_that_comes_while_the_parent_is_given_the_result_stays_unread() {
     errand.given();
     assert_eq!(board_told(&host, &parent, 1).await.len(), 1, "a note wakes nobody");
     let unread = TeamOp::TakeUnread { root: &parent, member_session: &parent };
-    let TeamMut::Unread(unread) = host.shared.store().team_mutate(unread).unwrap() else { panic!("expected Unread") };
-    assert_eq!(unread.iter().map(|post| post.seq).collect::<Vec<_>>(), [note.seq]);
+    let TeamMut::Unread { posts, .. } = host.shared.store().team_mutate(unread).unwrap() else {
+        panic!("expected Unread")
+    };
+    assert_eq!(posts.iter().map(|post| post.seq).collect::<Vec<_>>(), [note.seq]);
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -688,6 +690,55 @@ async fn a_note_on_the_board_does_not_take_the_place_of_the_result() {
     let told = board_told(&host, &parent, 1).await;
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].contains("Halfway there") && told[0].contains("Finished:\nAll of it works."), "{told:?}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn a_long_result_comes_whole() {
+    let (home, host, parent, child) = parent_and_child("whole");
+    ends(&host, &parent, SessionState::Done, "Waiting for the child");
+    let result = format!("{}The last line.", "Checked one more file, and it holds up.\n".repeat(200));
+    answers(&host, &child, &result);
+    ends(&host, &child, SessionState::Done, "Checked");
+    let told = board_told(&host, &parent, 1).await;
+    assert!(told.len() == 1 && told[0].ends_with(&result), "{told:?}");
+    assert_eq!(logged(&host, &parent), [format!("Finished:\n{result}")]);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn results_too_long_for_one_message_come_whole_in_the_next() {
+    let (home, host, parent, child) = parent_and_child("many");
+    ends(&host, &parent, SessionState::Done, "Waiting for the child");
+    let result = |of: usize| format!("Result {of}: {}that was {of}.", "it holds up, ".repeat(1200));
+    for of in 1..=12 {
+        host.sessions.post_to_board(&parent, &child.0, "Child", &result(of)).unwrap();
+    }
+    host.answer_on(post_by(&child, "@parent have a look"), None, Screen::Own).await.unwrap();
+    let told = board_told(&host, &parent, 2).await;
+    assert_eq!(told.len(), 2);
+    assert!(!told[0].contains("have a look") && told[1].ends_with("@parent have a look"));
+    let all = told.concat();
+    assert!((1..=12).all(|of| all.matches(&result(of)).count() == 1));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn what_takes_many_messages_comes_in_one_wake_up_to_the_post_that_wakes() {
+    let (home, host, parent, child) = parent_and_child("notes");
+    ends(&host, &parent, SessionState::Done, "Waiting for the child");
+    let note = |of: usize| format!("Note {of} of the child.");
+    for of in 1..=120 {
+        host.sessions.post_to_board(&parent, &child.0, "Child", &note(of)).unwrap();
+    }
+    host.answer_on(post_by(&child, "@parent have a look"), None, Screen::Own).await.unwrap();
+    let told = board_told(&host, &parent, 3).await;
+    assert_eq!(told.len(), 3);
+    assert!(told[2].ends_with("@parent have a look"));
+    let all = told.concat();
+    assert!((1..=120).all(|of| all.matches(&note(of)).count() == 1));
+    let TeamMut::Wakes(wakes) = host.shared.store().team_mutate(TeamOp::CountWake(&parent)).unwrap() else { panic!() };
+    assert_eq!(wakes, 2, "all of it was one automatic wake, and this is the next");
     let _ = std::fs::remove_dir_all(&home);
 }
 

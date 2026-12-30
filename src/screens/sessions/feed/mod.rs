@@ -1254,18 +1254,16 @@ fn opened_feed_live(
         Some((root_host, meta.root))
     };
     provide_context(TeamBoardCards {
+        // The panel shows the team of the session in Main, which this one may not be.
+        has_board: Rc::new(move || team_root_host().is_some_and(|team| desk.open_session_team_root() == Some(team))),
         board_beside: Rc::new(move |seq| {
             if in_stage {
                 return false;
             }
-            let Some((root_host, root)) = team_root_host() else { return false };
-            if !desk.stage().is_team_board_beside(&root) {
-                return false;
-            }
-            // Older posts aged past the Board's 100-post window fall back to a full standalone card.
-            seq.is_some_and(|seq| {
-                root_host.team_for(&root).is_some_and(|snap| snap.posts.iter().any(|post| post.seq == seq))
-            })
+            // A post the Board does not show, as one it filters out or that aged past its 100-post
+            // window, falls back to a full standalone card.
+            let Some((_, root)) = team_root_host() else { return false };
+            seq.is_some_and(|seq| desk.stage().is_team_post_beside(&root, seq))
         }),
         open_post: Rc::new(move |seq| {
             if let Some((_, root)) = untracked(team_root_host) {

@@ -14,7 +14,7 @@ use icebow_proto::{BoardPost, HostId, SessionId, TeamMember, TeamSnapshot, parse
 use nsh_base::theme;
 use nsh_core::{FadingEdge, prelude::*};
 
-use super::{BOARD_COLUMN, FocusedMember, Panel, member_display_name};
+use super::{BOARD_COLUMN, FocusedMember, Panel, member_display_name, unread_team};
 use crate::{
     i18n::{Tr, tr, tr_args, tr_args_string},
     keybindings::{NavZone, PaneActive},
@@ -49,6 +49,15 @@ pub(super) enum BoardFilter {
     #[default]
     All,
     Mentions,
+}
+
+impl BoardFilter {
+    pub fn shows(self, post: &BoardPost) -> bool {
+        match self {
+            Self::All => true,
+            Self::Mentions => !post.mentions.is_empty(),
+        }
+    }
 }
 
 /// The team's shared board view and interactive composer.
@@ -346,16 +355,7 @@ impl Board {
         let animated_seqs = stored(BTreeSet::<u64>::new());
         let visible_posts = computed(move || {
             let filter = self.filter.get();
-            posts_sig.with(|posts| {
-                posts
-                    .iter()
-                    .filter(|p| match filter {
-                        BoardFilter::All => true,
-                        BoardFilter::Mentions => !p.mentions.is_empty(),
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
+            posts_sig.with(|posts| posts.iter().filter(|post| filter.shows(post)).cloned().collect::<Vec<_>>())
         });
 
         let has_any_posts = computed(move || posts_sig.with(|posts| !posts.is_empty()));
@@ -380,15 +380,20 @@ impl Board {
             },
         );
 
+        let to_read = computed(move || snap().newest_post > 0);
+        let root_host = self.panel.root_host;
+        let unread = unread_team(root_host, root_sig.get_untracked());
         let empty_board = when(
-            move || !has_any_posts.get(),
-            || {
-                view().p_6().items_center().child(
-                    label(Tr("app.sessions_team.team_board_is_empty_turn_reports_mention"), Type::Meta)
-                        .text_pretty()
-                        .text_center()
-                        .text_color(crate::ui::paint::MUTED_FG),
-                )
+            move || !has_any_posts.get() && !root_sig.with(|root| root_host.gave_up_on_team(root)),
+            move || {
+                let says = move || match to_read.get() {
+                    true => tr("app.sessions_team.loading_team"),
+                    false => tr("app.sessions_team.team_board_is_empty_turn_reports_mention"),
+                };
+                view()
+                    .p_6()
+                    .items_center()
+                    .child(label(says, Type::Meta).text_pretty().text_center().text_color(crate::ui::paint::MUTED_FG))
             },
         );
 
@@ -422,7 +427,8 @@ impl Board {
                     .child(toolbar)
                     .child(empty_board)
                     .child(empty_mentions)
-                    .child(view().gap_2p5().style_when(move || visible_empty.get(), |s| s.hidden()).child(cards)),
+                    .child(view().gap_2p5().style_when(move || visible_empty.get(), |s| s.hidden()).child(cards))
+                    .child(unread),
             );
 
         let (composer_overlay, input_ref) =
@@ -453,8 +459,9 @@ impl Board {
         let touch = fingers();
         let tab_h = if touch { 28.0 } else { 22.0 };
         let total_count = computed(move || posts_sig.with(Vec::len));
-        let mention_count =
-            computed(move || posts_sig.with(|posts| posts.iter().filter(|p| !p.mentions.is_empty()).count()));
+        let mention_count = computed(move || {
+            posts_sig.with(|posts| posts.iter().filter(|post| BoardFilter::Mentions.shows(post)).count())
+        });
         let visible_long_seqs = computed(move || {
             self.long_posts.with(|longs| {
                 visible_posts

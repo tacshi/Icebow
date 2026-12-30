@@ -278,6 +278,7 @@ mod tests {
                 title: String::new(),
                 members: vec![member("w-fe"), member("w-be")],
                 posts: Vec::new(),
+                newest_post: 0,
                 tasks: Vec::new(),
                 wakes_paused: false,
                 updated_ms: 0,

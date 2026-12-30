@@ -2,9 +2,11 @@
 
 use std::io::Read;
 
-use icebow_proto::{Frame, Reader};
+use icebow_proto::{Frame, MAX_JOINED_FRAME, Reader};
 
-const MAX_EVENT: usize = 64 * 1024 * 1024;
+/// Why a connection ends over what the host sent, in words that the app knows in each language.
+pub(super) const TOO_LONG: &str = "The host sent more than this app can take at once.";
+pub(super) const UNREADABLE: &str = "The host sent something this app cannot read.";
 
 /// The parts of a frame that a host sent in several, until its last one comes.
 #[derive(Default)]
@@ -49,29 +51,28 @@ impl Parts {
         let Self { response, event } = self;
         match frame {
             Some(Frame::ResponsePart { text, last }) if event.is_empty() => {
-                if response.len().saturating_add(text.len()) > MAX_EVENT {
-                    return Err("A paged response from the host is too large.".into());
+                if response.len().saturating_add(text.len()) > MAX_JOINED_FRAME {
+                    return Err(TOO_LONG.into());
                 }
                 response.push_str(&text);
                 if last {
                     return match serde_json::from_str(&std::mem::take(response)) {
                         Ok(frame @ Frame::Res { .. }) => Ok(Some(frame)),
-                        _ => Err("Invalid paged response from the host.".into()),
+                        _ => Err(UNREADABLE.into()),
                     };
                 }
             }
-            _ if !response.is_empty() => return Err("The host interrupted a paged response.".into()),
+            _ if !response.is_empty() => return Err(UNREADABLE.into()),
             Some(Frame::EventPart { text, last }) => {
-                if event.len().saturating_add(text.len()) > MAX_EVENT {
-                    return Err("A paged event from the host is too large.".into());
+                if event.len().saturating_add(text.len()) > MAX_JOINED_FRAME {
+                    return Err(TOO_LONG.into());
                 }
                 event.push_str(&text);
                 if last {
-                    let event = serde_json::from_str(&std::mem::take(event)).map_err(|e| e.to_string())?;
-                    return Ok(Some(Frame::Event(event)));
+                    return serde_json::from_str(&std::mem::take(event)).map(Some).map_err(|_| UNREADABLE.into());
                 }
             }
-            _ if !event.is_empty() => return Err("The host interrupted a paged event.".into()),
+            _ if !event.is_empty() => return Err(UNREADABLE.into()),
             Some(frame) => return Ok(Some(frame)),
             None => {}
         }
@@ -101,10 +102,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn take_bytes_ignores_unknown_valid_json_and_rejects_malformed_json() {
+    fn take_bytes_joins_parts_ignores_unknown_valid_json_and_rejects_malformed_json() {
         let mut parts = Parts::default();
         assert_eq!(parts.take_bytes(br#"{"unknown_future_frame":true}"#).unwrap(), None);
         assert!(parts.take_bytes(b"not-json").is_err());
+
+        // Any frame can come in parts, not only an event.
+        let bye = Frame::Bye { reason: "Update this app.".into() };
+        let whole = serde_json::to_string(&bye).unwrap();
+        let (first, rest) = whole.split_at(9);
+        let part = |text: &str, last| serde_json::to_vec(&Frame::EventPart { text: text.into(), last }).unwrap();
+        assert_eq!(parts.take_bytes(&part(first, false)).unwrap(), None);
+        assert_eq!(parts.take_bytes(&part(rest, true)).unwrap(), Some(bye));
 
         // Unknown frame arriving mid-paged response still surfaces an interruption error.
         let part = serde_json::to_vec(&Frame::ResponsePart { text: "{".into(), last: false }).unwrap();

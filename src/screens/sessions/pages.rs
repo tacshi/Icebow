@@ -227,7 +227,7 @@ fn nothing(
         Showing::Lost => page_notice(
             tr("app.sessions_pages.the_host_cannot_be_reached"),
             move || match host.link() {
-                Link::Lost(why) => SharedString::from(why),
+                Link::Lost(why) => crate::i18n::said(&why),
                 _ => SharedString::default(),
             },
             when(

@@ -368,7 +368,7 @@ fn jump_reveals_post_repeatedly_and_never_replays_after_remount() {
             let beside_label = move || {
                 SharedString::from(format!(
                     "beside:{} flashed:{:?}",
-                    stage.is_team_board_beside(&root_status),
+                    stage.is_team_post_beside(&root_status, 22),
                     stage.flashed_team_post(&root_status)
                 ))
             };
@@ -432,6 +432,12 @@ fn jump_reveals_post_repeatedly_and_never_replays_after_remount() {
         post_in_board(app.screen()),
         "second jump must keep post #22 in view: post={post_after_second:?} board={board_bounds:?}"
     );
+
+    // A post the Board filters out is not beside its card in the chat, which says it all then.
+    app.press("id:team-board-filter-mentions").unwrap();
+    app.wait_for("text:beside:false flashed:Some(22)").unwrap();
+    app.press("id:team-board-filter-all").unwrap();
+    app.wait_for("text:beside:true flashed:Some(22)").unwrap();
 
     // Remounting TeamSurface (as when closing & reopening Stage) must NOT replay the old jump.
     app.press("id:remount-surface").unwrap();

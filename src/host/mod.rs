@@ -14,12 +14,12 @@ use std::{
 use icebow_client::{Client, ForgeItem, Link, Printed, Said, Step, Update};
 use icebow_link::{Given, Invitation};
 use icebow_proto::{
-    AgentCommand, AgentOffer, AgentOption, AppAct, ArtifactFile, Base, BoardPost, Branches, Branching, Brought,
-    BrowseSort, Call, Canvas, CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId,
-    FileListing, FolderListing, ForgeCliStatus, ForgeRemote, Found, FoundFile, GitHubDetail, GitHubList, HandedFile,
-    HostActivity, HostId, HostSettings, KeptFolder, ManagedProjectStatus, Opener, PasswordAsk, Patched, Permissions,
-    PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState,
-    SessionSummary, SettingNow, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode, TeamSnapshot, TeamTaskEdit,
+    AgentCommand, AgentOffer, AgentOption, AppAct, ArtifactFile, Base, Branches, Branching, Brought, BrowseSort, Call,
+    Canvas, CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FileListing, FolderListing,
+    ForgeCliStatus, ForgeRemote, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity, HostId,
+    HostSettings, KeptFolder, ManagedProjectStatus, Opener, PasswordAsk, Patched, Permissions, PluginSourceItem,
+    PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SettingNow,
+    SharedConfig, ShownFile, SidecarAccess, SidecarContextMode, TeamSnapshot, TeamTaskEdit,
 };
 use nsh_core::{element::create_root, platform::Lifecycle, prelude::*, time::unix_ms};
 
@@ -426,7 +426,7 @@ pub(crate) struct Host {
     forge_repos: Signal<ForgeReposCacheState>,
     managed_statuses: Signal<HashMap<ProjectId, ManagedProjectStatus>>,
     managed_errors: Signal<HashMap<ProjectId, SharedString>>,
-    teams: Signal<HashMap<SessionId, TeamSnapshot>>,
+    teams: Signal<hear::Teams>,
     github: Signal<GitHubCache>,
     /// What each act on a pull request or an issue leads to once it is done.
     after_acts: Stored<HashMap<ForgeItem, AfterAct>>,
@@ -718,7 +718,7 @@ impl Host {
                 forge_repos: signal(ForgeReposCacheState::default()),
                 managed_statuses: signal(HashMap::new()),
                 managed_errors: signal(HashMap::new()),
-                teams: signal(HashMap::new()),
+                teams: signal(hear::Teams::default()),
                 github: signal(GitHubCache::default()),
                 after_acts: stored(HashMap::new()),
                 adding: signal(None),
@@ -1466,7 +1466,22 @@ impl Host {
     }
 
     pub(crate) fn team_for(&self, root: &SessionId) -> Option<TeamSnapshot> {
-        self.teams.with(|all| all.get(root).cloned())
+        self.teams.with(|teams| teams.get(root).cloned())
+    }
+
+    /// What to ask to show the team led by `root`, which the host does not send by itself, and on which
+    /// connection: nothing when it is all here, or while the host cannot be asked.
+    pub(crate) fn missing_of_team(&self, root: &SessionId) -> Option<(Call, u64)> {
+        self.connected().then(|| self.teams.with(|teams| teams.missing(root))).flatten()
+    }
+
+    /// Whether the team led by `root` could not be read, and is not until `read_team_anew`.
+    pub(crate) fn gave_up_on_team(&self, root: &SessionId) -> bool {
+        self.teams.with(|teams| teams.gave_up(root))
+    }
+
+    pub(crate) fn read_team_anew(&self, root: &SessionId) {
+        self.teams.update(|teams| teams.read_anew(root));
     }
 
     pub(crate) fn shared_config(&self) -> Option<SharedConfig> {

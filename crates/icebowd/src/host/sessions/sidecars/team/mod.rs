@@ -22,7 +22,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    Asker, Call, DeviceId, Event, HostId, Item, SessionId, SessionState, SessionSummary, THIS_COMPUTER, Task,
+    Asker, Call, DeviceId, Event, HostId, Item, NO_POSTS, SessionId, SessionState, SessionSummary, THIS_COMPUTER, Task,
     TeamMemberState, TeamSnapshot, TurnReport, session_error::parse_stopped_error,
 };
 use serde_json::{Value, json};
@@ -36,8 +36,6 @@ use crate::{
 
 const PEER_TEAM_TIMEOUT: Duration = Duration::from_secs(30);
 const PEER_SYNC_TIMEOUT: Duration = Duration::from_secs(15);
-/// How much of a turn's answer its report keeps, in characters.
-const REPORT_CHARS: usize = 900;
 
 /// A member's turn that ended, as its own computer reports it.
 #[derive(Clone)]
@@ -108,12 +106,6 @@ impl Speaker {
 }
 
 impl Sessions {
-    fn truncate_summary(text: &str, max_chars: usize) -> String {
-        let trimmed = text.trim();
-        let kept: String = trimmed.chars().take(max_chars).collect();
-        if kept.len() < trimmed.len() { format!("{}…", kept.trim_end()) } else { kept }
-    }
-
     fn query_team_membership(&self, session: &SessionId) -> Result<Option<TeamMembership>> {
         match self.store().team_query(TeamQuery::Membership(session))? {
             TeamInfo::Membership(m) => Ok(m),
@@ -128,7 +120,12 @@ impl Sessions {
         }
     }
 
-    fn query_team_snapshot(&self, session: &SessionId, since_post: Option<u64>) -> Result<Option<TeamSnapshot>> {
+    /// The team of `session` with its newest posts, or the first ones after `since_post`.
+    pub(in crate::host) fn query_team_snapshot(
+        &self,
+        session: &SessionId,
+        since_post: Option<u64>,
+    ) -> Result<Option<TeamSnapshot>> {
         let max_wakes = self.setup.team_max_wakes();
         match self.store().team_query(TeamQuery::Snapshot { session, since_post, max_wakes })? {
             TeamInfo::Snapshot(s) => Ok(s),
@@ -182,7 +179,7 @@ impl Sessions {
             return Ok(());
         };
         let val = self
-            .ask_team_host(&root_host, Call::TeamRead { session: member.root, since_post: Some(u64::MAX) })
+            .ask_team_host(&root_host, Call::TeamRead { session: member.root, since_post: NO_POSTS })
             .await
             .context("Could not reach the team's root computer to verify the team live-session limit.")?;
         Self::enforce_remote_team_live_limit(&val, self.setup.team_max_live())
@@ -196,7 +193,7 @@ impl Sessions {
     }
 
     fn show_team(&self, root: &SessionId) -> Result<()> {
-        if let Some(snap) = self.query_team_snapshot(root, None)? {
+        if let Some(snap) = self.query_team_snapshot(root, NO_POSTS)? {
             self.shared.tell(Change::Team(Box::new(snap)));
         }
         Ok(())
@@ -315,7 +312,7 @@ impl Sessions {
                     self.tell(Change::Shell(ev));
                 }
             }
-            if let Ok(Some(snap)) = self.query_team_snapshot(root, None) {
+            if let Ok(Some(snap)) = self.query_team_snapshot(root, NO_POSTS) {
                 self.tell(Change::Team(Box::new(snap)));
             }
             return;
@@ -578,7 +575,7 @@ impl Sessions {
             self.hand_task(root, parent, child, task);
         }
         let snap = self
-            .query_team_snapshot(root, None)?
+            .query_team_snapshot(root, NO_POSTS)?
             .ok_or_else(|| anyhow::anyhow!("team missing after a member of it was registered"))?;
         self.shared.tell(Change::Team(Box::new(snap.clone())));
         Ok(json!({ "team": snap }))
@@ -615,6 +612,7 @@ impl Sessions {
             title: summary.title,
             members: Vec::new(),
             posts: Vec::new(),
+            newest_post: 0,
             tasks: Vec::new(),
             wakes_paused: false,
             updated_ms: summary.updated_ms,
@@ -751,7 +749,7 @@ impl Sessions {
         let members = self.query_team_members(root)?;
         let Some(member) = members.iter().find(|m| m.session == report.session) else { return Ok(()) };
         let how = if report.failed { "Failed" } else { "Finished" };
-        let body = format!("{how}:\n{}", Self::truncate_summary(&text, REPORT_CHARS));
+        let body = format!("{how}:\n{}", text.trim());
         let parent = parent.and_then(|parent| members.iter().find(|m| m.session == parent));
         let parent = Sleeper {
             root: root.clone(),
@@ -1046,7 +1044,8 @@ impl Sessions {
         }
     }
 
-    pub(in crate::host) fn team_snapshot_for(&self, session: &SessionId) -> Result<Option<TeamSnapshot>> {
+    #[cfg(test)]
+    fn team_snapshot_for(&self, session: &SessionId) -> Result<Option<TeamSnapshot>> {
         self.query_team_snapshot(session, None)
     }
 }

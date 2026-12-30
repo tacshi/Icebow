@@ -59,6 +59,11 @@ pub enum Feature {
     SwitchMidTurn,
     /// The host may ask an app for its own settings (`app.opened`, `app.answer`).
     AppSettings,
+    /// Long frames of every other kind arrive in parts too, as long events do.
+    FrameParts,
+    /// The app reads the board of a team itself (`team.read`), so what it hears of the team comes
+    /// without posts.
+    BoardReads,
 }
 
 impl Feature {
@@ -83,6 +88,8 @@ impl Feature {
             Feature::TeamStart => "team_start",
             Feature::SwitchMidTurn => "switch_mid_turn",
             Feature::AppSettings => "app_settings",
+            Feature::FrameParts => "frame_parts",
+            Feature::BoardReads => "board_reads",
         }
     }
 }
@@ -98,8 +105,15 @@ impl Hello {
     }
 
     pub fn ours(build: impl Into<String>) -> Self {
-        let features =
-            [Feature::EventParts, Feature::ResponseParts, Feature::Branches, Feature::Deflate, Feature::ManagedRepos];
+        let features = [
+            Feature::EventParts,
+            Feature::ResponseParts,
+            Feature::FrameParts,
+            Feature::BoardReads,
+            Feature::Branches,
+            Feature::Deflate,
+            Feature::ManagedRepos,
+        ];
         let features = features.iter().map(|feature| feature.word().to_owned()).collect();
         Self { lowest: 2, highest: 2, build: build.into(), features, name: None, home: None, now_ms: None }
     }

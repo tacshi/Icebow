@@ -23,9 +23,20 @@ use super::{
     },
     past, plugin_mcp, schedules, settings,
 };
+use crate::store::posts_at_once;
 
 fn client_timeout_for_wait(wait_secs: u64) -> Duration {
     Duration::from_secs(wait_secs.saturating_add(30).max(120))
+}
+
+/// Leaves as many posts in `answer`, a board that was read, as an agent may be told of at once: the
+/// first ones after `since_post`, else the newest.
+pub(super) fn leave_posts_at_once(answer: &mut Value, since_post: Option<u64>) {
+    let Some(posts) = answer.pointer_mut("/team/posts").and_then(Value::as_array_mut) else { return };
+    match since_post {
+        Some(_) => posts.truncate(posts_at_once(posts.iter())),
+        None => drop(posts.drain(..posts.len() - posts_at_once(posts.iter().rev()))),
+    }
 }
 
 pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Option<Errand>), String> {
@@ -706,8 +717,10 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             let action = maybe("action").unwrap_or_else(|| "read".to_owned()).to_ascii_lowercase();
             match action.as_str() {
                 "read" => {
-                    let call = Call::TeamRead { session: session.clone(), since_post: given["since"].as_u64() };
-                    let answer = icebow_client::ask_once(home, call)?;
+                    let since_post = given["since"].as_u64();
+                    let mut answer =
+                        icebow_client::ask_once(home, Call::TeamRead { session: session.clone(), since_post })?;
+                    leave_posts_at_once(&mut answer, since_post);
                     Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
                 }
                 "post" => {

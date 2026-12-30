@@ -7,7 +7,7 @@
 //! session inside Stage, or when an older post has aged past the Board's 100-post window, the same
 //! update renders as a clean left-aligned Board Card with structured author attribution, shared
 //! Markdown reading (inline `@mention` chips, session/file chips, Find highlights), and one-tap
-//! `Open Board`.
+//! `Open Board`. Where the session is in no team there is no Board, and the card names none.
 
 use std::rc::Rc;
 
@@ -31,6 +31,9 @@ use crate::{
 /// How Team Board update cards in a session timeline talk to the companion Team Board surface.
 #[derive(Clone)]
 pub struct TeamBoardCards {
+    /// Whether there is a Board to open: a session that started only one other leads no team, though
+    /// what that one reports comes as a board post too.
+    pub has_board: Rc<dyn Fn() -> bool>,
     /// True while this team's Board tab is visible side-by-side in a docked Stage AND still
     /// contains the referenced board post `seq` (older evicted posts fall back to a full card).
     pub board_beside: Rc<dyn Fn(Option<u64>) -> bool>,
@@ -323,9 +326,11 @@ fn scope_pill(label_text: impl IntoReactive<SharedString>, live: bool) -> View {
         )
 }
 
-fn open_board_button(open: Rc<dyn Fn()>, spoken: impl Fn() -> SharedString + 'static) -> impl IntoElement {
+fn open_board_button(
+    open: impl Fn() + Copy + 'static,
+    spoken: impl Fn() -> SharedString + 'static,
+) -> impl IntoElement {
     let scale = motion::press_scale(false);
-    let open_nav = Rc::clone(&open);
     sized_button(Size::Xs)
         .border_1()
         .pr_2()
@@ -337,9 +342,9 @@ fn open_board_button(open: Rc<dyn Fn()>, spoken: impl Fn() -> SharedString + 'st
         .focus_visible(focus_ring)
         .test_id("board-update-open")
         .accessibility_label(move || Some(spoken()))
-        .on_press(move || open())
+        .on_press(open)
         .nav_focus_in_scope(10, 20, false, move || {
-            open_nav();
+            open();
             true
         })
         .child(label(tr("app.sessions_team.open_board"), Type::Meta).font_weight(FontWeight::MEDIUM).number_of_lines(1))
@@ -358,83 +363,12 @@ pub(in crate::ui::session::turn) fn board_update_view(
     acts: View,
     shown: Signal<bool>,
 ) -> impl IntoElement {
-    let cards = stored(use_context::<TeamBoardCards>());
-    let parsed = computed(move || {
-        let said = of();
-        parse_board_update(&said.text, said.from.as_deref()).unwrap_or_else(|| BoardUpdate {
-            entries: vec![BoardEntry {
-                seq: None,
-                author: parse_from_fallback_author(said.from.as_deref()),
-                body: said.text,
-                mentions: Vec::new(),
-            }],
-        })
-    });
-    let latest_seq = move || parsed.with(BoardUpdate::latest_seq);
-    let board_beside = computed(move || {
-        let seq = latest_seq();
-        cards.with(|c| c.as_ref().is_some_and(|c| (c.board_beside)(seq)))
-    });
-    let self_handles = move || cards.with(|c| c.as_ref().map_or_else(Vec::new, |c| (c.self_handles)()));
-    let known_handles = move || {
-        let mut all = cards.with(|c| c.as_ref().map_or_else(Vec::new, |c| (c.known_handles)()));
-        for builtin in BOARD_BUILTIN_HANDLES {
-            if !all.iter().any(|h| h.eq_ignore_ascii_case(builtin)) {
-                all.push(builtin.to_owned());
-            }
-        }
-        all
-    };
-    let is_hovered = move || {
-        let Some(seq) = latest_seq() else { return false };
-        cards.with(|c| c.as_ref().and_then(|c| (c.hovered_post)())) == Some(seq)
-    };
-    let is_flashed = move || {
-        let Some(seq) = latest_seq() else { return false };
-        cards.with(|c| c.as_ref().and_then(|c| (c.flashed_post)())) == Some(seq)
-    };
-    let set_hover = move |enter: bool| {
-        let seq = untracked(latest_seq);
-        cards.with(|c| {
-            if let Some(c) = c.as_ref() {
-                if enter {
-                    if let Some(seq) = seq {
-                        (c.set_hovered_post)(Some(seq));
-                    }
-                } else if seq.is_some() && (c.hovered_post)() == seq {
-                    (c.set_hovered_post)(None);
-                }
-            }
-        });
-    };
-    let jump_to_board = Rc::new(move || {
-        let seq = untracked(latest_seq).unwrap_or(0);
-        cards.with(|c| {
-            if let Some(c) = c.as_ref() {
-                (c.open_post)(seq);
-            }
-        });
-    });
-
+    let shown_update = ShownUpdate::new(of);
     let body = dynamic(move || {
-        let beside = board_beside.get();
-        let jump = Rc::clone(&jump_to_board);
-        untracked(move || {
-            if beside {
-                render_bridge(parsed, self_handles, is_hovered, is_flashed, set_hover, jump).into_element()
-            } else {
-                render_card(
-                    parsed,
-                    self_handles,
-                    known_handles,
-                    is_hovered,
-                    is_flashed,
-                    set_hover,
-                    cards.with(|c| c.is_some()).then_some(jump),
-                    on_ask,
-                )
-                .into_element()
-            }
+        let beside = shown_update.is_beside_board();
+        untracked(move || match beside {
+            true => shown_update.bridge().into_element(),
+            false => shown_update.card(on_ask).into_element(),
         })
     });
 
@@ -449,180 +383,256 @@ pub(in crate::ui::session::turn) fn board_update_view(
         .child(acts)
 }
 
-fn render_bridge(
-    parsed: Memo<BoardUpdate>,
-    self_handles: impl Fn() -> Vec<String> + Copy + 'static,
-    is_hovered: impl Fn() -> bool + Copy + 'static,
-    is_flashed: impl Fn() -> bool + Copy + 'static,
-    set_hover: impl Fn(bool) + Copy + 'static,
-    jump: Rc<dyn Fn()>,
-) -> impl IntoElement {
-    let touch = room::fingers();
-    let jump_nav = Rc::clone(&jump);
-    let seq_ref = move || {
-        let seq = parsed.with(BoardUpdate::seq_label);
-        if seq.is_empty() {
-            tr("app.sessions_team.board")
-        } else {
-            tr_args("app.sessions_team.board_ref", &[("seq", &seq)])
-        }
-    };
-    let author_text = move || {
-        parsed.with(|u| {
-            if u.entries.len() > 1 {
-                tr_args("app.sessions_team.n_posts", &[("n", &u.entries.len())])
-            } else {
-                u.latest().author.display_name()
-            }
-        })
-    };
-    let preview = move || {
-        let mine = self_handles();
-        parsed.with(|u| preview_line(&u.latest().body, &mine))
-    };
-    let is_system = move || parsed.with(BoardUpdate::is_system);
-    let is_user = move || parsed.with(BoardUpdate::is_user_only);
-    let mentions_all = move || parsed.with(BoardUpdate::mentions_all);
-    let spoken = move || SharedString::from(format!("{}, {}, {}", seq_ref(), author_text(), preview()));
-
-    let badge = view()
-        .size(px(20.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.0))
-        .bg(move || {
-            if is_system() {
-                tokens::ink(Ink::AttentionWash)
-            } else if is_user() {
-                tokens::ink(Ink::Selection)
-            } else {
-                tokens::ink(Ink::LiveWash)
-            }
-        })
-        .text_color(move || if is_system() { tokens::ink(Ink::AttentionText) } else { tokens::ink(Ink::Live) })
-        .child(icon_of(move || if is_system() { Icon::Conflict } else { Icon::Comment }, 12.0));
-
-    nsh_base::button()
-        .test_id("board-update-bridge")
-        .w_full()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .px_2p5()
-        .py_1p5()
-        .min_h(px(if touch { room::touch_target() } else { 32.0 }))
-        .rounded(crate::ui::paint::CORNER_MD)
-        .border_1()
-        .bg(move || if is_hovered() { theme().muted } else { theme().card.opacity(0.65) })
-        .border_color(move || {
-            if is_flashed() {
-                tokens::ink(Ink::Live)
-            } else if is_hovered() {
-                tokens::ink(Ink::Live).opacity(0.55)
-            } else {
-                theme().border
-            }
-        })
-        .transition_colors()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .hover(|s| s.bg(crate::ui::paint::MUTED).border_color(|| tokens::ink(Ink::Live).opacity(0.55)))
-        .active(|s| s.bg(crate::ui::paint::MUTED))
-        .focus_visible(focus_ring)
-        .accessibility_label(move || Some(spoken()))
-        .on_mouse_enter(move |_: &MouseEvent| set_hover(true))
-        .on_mouse_leave(move |_: &MouseEvent| set_hover(false))
-        .on_press(move || jump())
-        .nav_focus_in_scope(10, 20, false, move || {
-            jump_nav();
-            true
-        })
-        .child(badge)
-        .child(
-            label(seq_ref, Type::Meta)
-                .font_weight(STRONG)
-                .tabular_nums()
-                .flex_shrink_0()
-                .text_color(crate::ui::paint::FOREGROUND),
-        )
-        .child(
-            label(author_text, Type::Meta)
-                .number_of_lines(1)
-                .flex_shrink_0()
-                .max_w(px(140.0))
-                .text_color(crate::ui::paint::MUTED_FG),
-        )
-        .child(label("\u{00b7}", Type::Meta).flex_shrink_0().text_color(crate::ui::paint::MUTED_FG))
-        .child(
-            label(preview, Type::Meta)
-                .number_of_lines(1)
-                .flex_1()
-                .min_w(px(0.0))
-                .text_color(crate::ui::paint::MUTED_FG),
-        )
-        .child(when(mentions_all, || scope_pill(tr("app.sessions_team.to_all"), true)))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_0p5()
-                .flex_shrink_0()
-                .text_color(crate::ui::paint::LIVE)
-                .child(label(tr("app.sessions_team.jump"), Type::Micro).font_weight(FontWeight::MEDIUM))
-                .child(icon(Icon::External, 11.0)),
-        )
+/// A Team Board update as the timeline shows it, with the Board it may light up on and open.
+#[derive(Clone, Copy)]
+struct ShownUpdate {
+    update: Memo<BoardUpdate>,
+    cards: Stored<Option<TeamBoardCards>>,
+    has_board: Memo<bool>,
+    beside_board: Memo<bool>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_card(
-    parsed: Memo<BoardUpdate>,
-    self_handles: impl Fn() -> Vec<String> + Copy + 'static,
-    known_handles: impl Fn() -> Vec<String> + Copy + 'static,
-    is_hovered: impl Fn() -> bool + Copy + 'static,
-    is_flashed: impl Fn() -> bool + Copy + 'static,
-    set_hover: impl Fn(bool) + Copy + 'static,
-    open_board: Option<Rc<dyn Fn()>>,
-    on_ask: impl Fn(Quote) + Copy + 'static,
-) -> impl IntoElement {
-    let show_all_entries = signal(false);
-    let is_system = move || parsed.with(BoardUpdate::is_system);
-    let is_multi = move || parsed.with(|u| u.entries.len() > 1);
-    let mentions_all = move || parsed.with(BoardUpdate::mentions_all);
-    let title_text = move || {
-        parsed.with(|u| {
-            if u.entries.len() > 1 { tr("app.sessions_team.team_board") } else { u.latest().author.display_name() }
-        })
-    };
-    let member_tag =
-        move || parsed.with(|u| if u.entries.len() == 1 { u.latest().author.member_handle() } else { None });
-    let seq_suffix = move || {
-        let seq = parsed.with(BoardUpdate::seq_label);
+impl ShownUpdate {
+    fn new(of: impl Fn() -> Said + Copy + 'static) -> Self {
+        let cards = stored(use_context::<TeamBoardCards>());
+        let update = computed(move || {
+            let said = of();
+            parse_board_update(&said.text, said.from.as_deref()).unwrap_or_else(|| BoardUpdate {
+                entries: vec![BoardEntry {
+                    seq: None,
+                    author: parse_from_fallback_author(said.from.as_deref()),
+                    body: said.text,
+                    mentions: Vec::new(),
+                }],
+            })
+        });
+        let has_board = computed(move || cards.with(|c| c.as_ref().is_some_and(|c| (c.has_board)())));
+        let beside_board = computed(move || {
+            let holds = |c: &TeamBoardCards| update.with(|u| u.entries.iter().all(|entry| (c.board_beside)(entry.seq)));
+            cards.with(|c| c.as_ref().is_some_and(holds))
+        });
+        Self { update, cards, has_board, beside_board }
+    }
+
+    fn is_beside_board(self) -> bool {
+        self.beside_board.get()
+    }
+
+    fn with_cards<T>(self, read: impl FnOnce(&TeamBoardCards) -> T) -> Option<T> {
+        self.cards.with(|cards| cards.as_ref().map(read))
+    }
+
+    /// Its newest post there is on the Board. Without a Board there is nothing to light up together
+    /// with.
+    fn seq_on_board(self) -> Option<u64> {
+        self.has_board.get().then(|| self.update.with(BoardUpdate::latest_seq)).flatten()
+    }
+
+    fn is_hovered(self) -> bool {
+        self.seq_on_board().is_some_and(|seq| self.with_cards(|c| (c.hovered_post)()).flatten() == Some(seq))
+    }
+
+    fn is_flashed(self) -> bool {
+        self.seq_on_board().is_some_and(|seq| self.with_cards(|c| (c.flashed_post)()).flatten() == Some(seq))
+    }
+
+    fn set_hovered(self, hovered: bool) {
+        let (latest, on_board) = untracked(|| (self.update.with(BoardUpdate::latest_seq), self.seq_on_board()));
+        self.with_cards(|c| {
+            if hovered {
+                if on_board.is_some() {
+                    (c.set_hovered_post)(on_board);
+                }
+            } else if latest.is_some() && (c.hovered_post)() == latest {
+                (c.set_hovered_post)(None);
+            }
+        });
+    }
+
+    fn open_board(self) {
+        let seq = untracked(|| self.update.with(BoardUpdate::latest_seq)).unwrap_or(0);
+        self.with_cards(|c| (c.open_post)(seq));
+    }
+
+    fn known_handles(self) -> Vec<String> {
+        let mut all = self.with_cards(|c| (c.known_handles)()).unwrap_or_default();
+        for builtin in BOARD_BUILTIN_HANDLES {
+            if !all.iter().any(|h| h.eq_ignore_ascii_case(builtin)) {
+                all.push(builtin.to_owned());
+            }
+        }
+        all
+    }
+
+    fn self_handles(self) -> Vec<String> {
+        self.with_cards(|c| (c.self_handles)()).unwrap_or_default()
+    }
+
+    /// `body` of one of its posts, without the mention of the session it is shown in.
+    fn read_here(self, body: &str) -> SharedString {
+        SharedString::from(strip_leading_self_mention(body, &self.self_handles()).to_owned())
+    }
+
+    fn is_system(self) -> bool {
+        self.update.with(BoardUpdate::is_system)
+    }
+
+    fn mentions_all(self) -> bool {
+        self.update.with(BoardUpdate::mentions_all)
+    }
+
+    /// `Board #18`, or just `Board` when its posts have no numbers.
+    fn seq_ref(self) -> SharedString {
+        let seq = self.update.with(BoardUpdate::seq_label);
         if seq.is_empty() {
             tr("app.sessions_team.board")
         } else {
             tr_args("app.sessions_team.board_ref", &[("seq", &seq)])
         }
-    };
-    let updates_badge = move || {
-        let count = parsed.with(|u| u.entries.len());
-        tr_args("app.sessions_team.n_updates", &[("n", &count)])
-    };
+    }
 
-    let open_btn = open_board.map(|open| {
-        let spoken = move || {
-            let seq = parsed.with(BoardUpdate::seq_label);
-            if seq.is_empty() {
-                tr("app.sessions_team.open_board")
-            } else {
-                SharedString::from(tr_args_string("app.sessions_team.open_board_at_seq", &[("seq", &seq)]))
-            }
+    fn border(self) -> AdaptiveColor {
+        if self.is_flashed() {
+            tokens::ink(Ink::Live)
+        } else if self.is_hovered() {
+            tokens::ink(Ink::Live).opacity(0.55)
+        } else {
+            theme().border
+        }
+    }
+
+    fn bridge(self) -> impl IntoElement {
+        let touch = room::fingers();
+        let author_text = move || {
+            self.update.with(|u| {
+                if u.entries.len() > 1 {
+                    tr_args("app.sessions_team.n_posts", &[("n", &u.entries.len())])
+                } else {
+                    u.latest().author.display_name()
+                }
+            })
         };
-        open_board_button(open, spoken)
-    });
+        let preview = move || {
+            let mine = self.self_handles();
+            self.update.with(|u| preview_line(&u.latest().body, &mine))
+        };
+        let is_user = move || self.update.with(BoardUpdate::is_user_only);
+        let spoken = move || SharedString::from(format!("{}, {}, {}", self.seq_ref(), author_text(), preview()));
 
-    let header =
-        view()
+        let badge = view()
+            .size(px(20.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .bg(move || {
+                if self.is_system() {
+                    tokens::ink(Ink::AttentionWash)
+                } else if is_user() {
+                    tokens::ink(Ink::Selection)
+                } else {
+                    tokens::ink(Ink::LiveWash)
+                }
+            })
+            .text_color(move || if self.is_system() { tokens::ink(Ink::AttentionText) } else { tokens::ink(Ink::Live) })
+            .child(icon_of(move || if self.is_system() { Icon::Conflict } else { Icon::Comment }, 12.0));
+
+        nsh_base::button()
+            .test_id("board-update-bridge")
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2p5()
+            .py_1p5()
+            .min_h(px(if touch { room::touch_target() } else { 32.0 }))
+            .rounded(crate::ui::paint::CORNER_MD)
+            .border_1()
+            .bg(move || if self.is_hovered() { theme().muted } else { theme().card.opacity(0.65) })
+            .border_color(move || self.border())
+            .transition_colors()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(crate::ui::paint::MUTED).border_color(|| tokens::ink(Ink::Live).opacity(0.55)))
+            .active(|s| s.bg(crate::ui::paint::MUTED))
+            .focus_visible(focus_ring)
+            .accessibility_label(move || Some(spoken()))
+            .on_mouse_enter(move |_: &MouseEvent| self.set_hovered(true))
+            .on_mouse_leave(move |_: &MouseEvent| self.set_hovered(false))
+            .on_press(move || self.open_board())
+            .nav_focus_in_scope(10, 20, false, move || {
+                self.open_board();
+                true
+            })
+            .child(badge)
+            .child(
+                label(move || self.seq_ref(), Type::Meta)
+                    .font_weight(STRONG)
+                    .tabular_nums()
+                    .flex_shrink_0()
+                    .text_color(crate::ui::paint::FOREGROUND),
+            )
+            .child(
+                label(author_text, Type::Meta)
+                    .number_of_lines(1)
+                    .flex_shrink_0()
+                    .max_w(px(140.0))
+                    .text_color(crate::ui::paint::MUTED_FG),
+            )
+            .child(label("\u{00b7}", Type::Meta).flex_shrink_0().text_color(crate::ui::paint::MUTED_FG))
+            .child(
+                label(preview, Type::Meta)
+                    .number_of_lines(1)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_color(crate::ui::paint::MUTED_FG),
+            )
+            .child(when(move || self.mentions_all(), || scope_pill(tr("app.sessions_team.to_all"), true)))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_0p5()
+                    .flex_shrink_0()
+                    .text_color(crate::ui::paint::LIVE)
+                    .child(label(tr("app.sessions_team.jump"), Type::Micro).font_weight(FontWeight::MEDIUM))
+                    .child(icon(Icon::External, 11.0)),
+            )
+    }
+
+    fn card(self, on_ask: impl Fn(Quote) + Copy + 'static) -> impl IntoElement {
+        let Self { update, has_board, .. } = self;
+        let known_handles = move || self.known_handles();
+        let show_all_entries = signal(false);
+        let is_multi = move || update.with(|u| u.entries.len() > 1);
+        let updates_count = move || {
+            let count = update.with(|u| u.entries.len());
+            tr_args("app.sessions_team.n_updates", &[("n", &count)])
+        };
+        let title_text = move || match (is_multi(), has_board.get()) {
+            (true, true) => tr("app.sessions_team.team_board"),
+            (true, false) => updates_count(),
+            (false, _) => update.with(|u| u.latest().author.display_name()),
+        };
+        let member_tag =
+            move || update.with(|u| if u.entries.len() == 1 { u.latest().author.member_handle() } else { None });
+
+        let open_btn = when(
+            move || has_board.get(),
+            move || {
+                let spoken = move || {
+                    let seq = update.with(BoardUpdate::seq_label);
+                    if seq.is_empty() {
+                        tr("app.sessions_team.open_board")
+                    } else {
+                        SharedString::from(tr_args_string("app.sessions_team.open_board_at_seq", &[("seq", &seq)]))
+                    }
+                };
+                open_board_button(move || self.open_board(), spoken)
+            },
+        );
+
+        let header = view()
             .flex_row()
             .flex_wrap()
             .items_center()
@@ -645,9 +655,12 @@ fn render_card(
                         view()
                             .flex_shrink_0()
                             .text_color(move || {
-                                if is_system() { tokens::ink(Ink::AttentionText) } else { tokens::ink(Ink::Live) }
+                                if self.is_system() { tokens::ink(Ink::AttentionText) } else { tokens::ink(Ink::Live) }
                             })
-                            .child(icon_of(move || if is_system() { Icon::Conflict } else { Icon::Comment }, 13.0)),
+                            .child(icon_of(
+                                move || if self.is_system() { Icon::Conflict } else { Icon::Comment },
+                                13.0,
+                            )),
                     )
                     .child(
                         label(title_text, Type::Meta)
@@ -666,144 +679,147 @@ fn render_card(
                                 .text_color(crate::ui::paint::MUTED_FG)
                         },
                     ))
-                    .child(label("\u{00b7}", Type::Micro).text_color(crate::ui::paint::MUTED_FG))
-                    .child(label(seq_suffix, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG))
-                    .child(when(is_multi, move || scope_pill(updates_badge, false)))
-                    .child(when(mentions_all, || scope_pill(tr("app.sessions_team.to_all"), true))),
+                    .child(when(
+                        move || has_board.get(),
+                        move || {
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1p5()
+                                .text_color(crate::ui::paint::MUTED_FG)
+                                .child(label("\u{00b7}", Type::Micro))
+                                .child(label(move || self.seq_ref(), Type::Micro).tabular_nums())
+                        },
+                    ))
+                    .child(when(move || is_multi() && has_board.get(), move || scope_pill(updates_count, false)))
+                    .child(when(move || self.mentions_all(), || scope_pill(tr("app.sessions_team.to_all"), true))),
             )
             .child(open_btn);
 
-    let body = dynamic(move || {
-        let update = parsed.get();
-        let expanded = show_all_entries.get();
-        untracked(move || {
-            if update.entries.len() <= 1 {
-                let raw_body = update.entries.first().map(|e| e.body.clone()).unwrap_or_default();
-                let cleaned = move || {
-                    let mine = self_handles();
-                    SharedString::from(strip_leading_self_mention(&raw_body, &mine).to_owned())
-                };
-                let cleaned_quote = cleaned.clone();
-                return view()
-                    .px_3()
-                    .py_2p5()
-                    .child(quotable(
-                        brief_text_with_mentions(cleaned, known_handles, Type::Step),
-                        cleaned_quote,
-                        on_ask,
-                    ))
-                    .into_element();
-            }
-
-            const COLLAPSED_TAIL: usize = 3;
-            let total = update.entries.len();
-            let hidden = if !expanded && total > COLLAPSED_TAIL { total - COLLAPSED_TAIL } else { 0 };
-            let visible = &update.entries[hidden..];
-
-            let mut list = view();
-            if hidden > 0 {
-                let hidden_label = if hidden == 1 {
-                    tr("app.sessions_team.show_earlier_board_post_one")
-                } else {
-                    SharedString::from(tr_args_string("app.sessions_team.show_earlier_board_posts", &[("n", &hidden)]))
-                };
-                list = list.child(
-                    nsh_base::button()
-                        .w_full()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
+        let body = dynamic(move || {
+            let now = update.get();
+            let expanded = show_all_entries.get();
+            untracked(move || {
+                if now.entries.len() <= 1 {
+                    let raw_body = now.entries.first().map(|e| e.body.clone()).unwrap_or_default();
+                    let cleaned = move || self.read_here(&raw_body);
+                    let cleaned_quote = cleaned.clone();
+                    return view()
                         .px_3()
-                        .py_1p5()
-                        .border_b(px(1.0))
-                        .border_color(|| theme().border.opacity(0.6))
-                        .text_color(crate::ui::paint::MUTED_FG)
-                        .hover(|s| s.bg(|| theme().muted.opacity(0.45)).text_color(crate::ui::paint::FOREGROUND))
-                        .focus_visible(focus_ring)
-                        .test_id("board-update-show-earlier")
-                        .on_press(move || show_all_entries.set(true))
-                        .nav_focus_in_scope(10, 22, false, move || {
-                            show_all_entries.set(true);
-                            true
-                        })
-                        .child(icon(Icon::ChevronRight, 12.0))
-                        .child(label(hidden_label, Type::Micro)),
-                );
-            }
-
-            for (idx, entry) in visible.iter().enumerate() {
-                let author = entry.author.display_name();
-                let handle = entry.author.member_handle();
-                let seq = entry.seq.map(|n| SharedString::from(format!("#{n}")));
-                let raw_body = entry.body.clone();
-                let cleaned = move || {
-                    let mine = self_handles();
-                    SharedString::from(strip_leading_self_mention(&raw_body, &mine).to_owned())
-                };
-                let cleaned_quote = cleaned.clone();
-                let mut row = view().px_3().py_2().gap_1();
-                if idx > 0 {
-                    row = row.border_t(px(1.0)).border_color(|| theme().border.opacity(0.6));
+                        .py_2p5()
+                        .child(quotable(
+                            brief_text_with_mentions(cleaned, known_handles, Type::Step),
+                            cleaned_quote,
+                            on_ask,
+                        ))
+                        .into_element();
                 }
-                row = row
-                    .child(
-                        view()
+
+                const COLLAPSED_TAIL: usize = 3;
+                let total = now.entries.len();
+                let hidden = if !expanded && total > COLLAPSED_TAIL { total - COLLAPSED_TAIL } else { 0 };
+                let visible = &now.entries[hidden..];
+
+                let mut list = view();
+                if hidden > 0 {
+                    let hidden_label = if hidden == 1 {
+                        tr("app.sessions_team.show_earlier_board_post_one")
+                    } else {
+                        SharedString::from(tr_args_string(
+                            "app.sessions_team.show_earlier_board_posts",
+                            &[("n", &hidden)],
+                        ))
+                    };
+                    list = list.child(
+                        nsh_base::button()
+                            .w_full()
                             .flex_row()
                             .items_center()
                             .gap_1p5()
-                            .child(
-                                label(author, Type::Micro)
-                                    .font_weight(STRONG)
-                                    .number_of_lines(1)
-                                    .flex_shrink(1.0)
-                                    .min_w(px(0.0))
-                                    .text_color(crate::ui::paint::FOREGROUND),
-                            )
-                            .child(handle.map(|h| {
-                                label(h, Type::Micro)
-                                    .number_of_lines(1)
-                                    .flex_shrink(1.0)
-                                    .min_w(px(0.0))
-                                    .text_color(crate::ui::paint::MUTED_FG)
-                            }))
-                            .child(view().flex_1().min_w(px(0.0)))
-                            .child(
-                                seq.map(|s| {
-                                    label(s, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG)
-                                }),
-                            ),
-                    )
-                    .child(quotable(
-                        brief_text_with_mentions(cleaned, known_handles, Type::Meta),
-                        cleaned_quote,
-                        on_ask,
-                    ));
-                list = list.child(row);
-            }
-            list.into_element()
-        })
-    });
+                            .px_3()
+                            .py_1p5()
+                            .border_b(px(1.0))
+                            .border_color(|| theme().border.opacity(0.6))
+                            .text_color(crate::ui::paint::MUTED_FG)
+                            .hover(|s| s.bg(|| theme().muted.opacity(0.45)).text_color(crate::ui::paint::FOREGROUND))
+                            .focus_visible(focus_ring)
+                            .test_id("board-update-show-earlier")
+                            .on_press(move || show_all_entries.set(true))
+                            .nav_focus_in_scope(10, 22, false, move || {
+                                show_all_entries.set(true);
+                                true
+                            })
+                            .child(icon(Icon::ChevronRight, 12.0))
+                            .child(label(hidden_label, Type::Micro)),
+                    );
+                }
 
-    view()
-        .test_id("board-update-card")
-        .w_full()
-        .rounded(crate::ui::paint::CORNER_LG)
-        .overflow_hidden()
-        .bg(crate::ui::paint::CARD)
-        .border_1()
-        .border_color(move || {
-            if is_flashed() {
-                tokens::ink(Ink::Live)
-            } else if is_hovered() {
-                tokens::ink(Ink::Live).opacity(0.55)
-            } else {
-                theme().border
-            }
-        })
-        .on_mouse_enter(move |_: &MouseEvent| set_hover(true))
-        .on_mouse_leave(move |_: &MouseEvent| set_hover(false))
-        .child(header)
-        .child(body)
+                for (idx, entry) in visible.iter().enumerate() {
+                    let author = entry.author.display_name();
+                    let handle = entry.author.member_handle();
+                    let seq = entry.seq.map(|n| SharedString::from(format!("#{n}")));
+                    let raw_body = entry.body.clone();
+                    let cleaned = move || self.read_here(&raw_body);
+                    let cleaned_quote = cleaned.clone();
+                    let mut row = view().px_3().py_2().gap_1();
+                    if idx > 0 {
+                        row = row.border_t(px(1.0)).border_color(|| theme().border.opacity(0.6));
+                    }
+                    row = row
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    label(author, Type::Micro)
+                                        .font_weight(STRONG)
+                                        .number_of_lines(1)
+                                        .flex_shrink(1.0)
+                                        .min_w(px(0.0))
+                                        .text_color(crate::ui::paint::FOREGROUND),
+                                )
+                                .child(handle.map(|h| {
+                                    label(h, Type::Micro)
+                                        .number_of_lines(1)
+                                        .flex_shrink(1.0)
+                                        .min_w(px(0.0))
+                                        .text_color(crate::ui::paint::MUTED_FG)
+                                }))
+                                .child(view().flex_1().min_w(px(0.0)))
+                                .child(when(
+                                    move || has_board.get(),
+                                    move || {
+                                        seq.clone().map(|s| {
+                                            label(s, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG)
+                                        })
+                                    },
+                                )),
+                        )
+                        .child(quotable(
+                            brief_text_with_mentions(cleaned, known_handles, Type::Meta),
+                            cleaned_quote,
+                            on_ask,
+                        ));
+                    list = list.child(row);
+                }
+                list.into_element()
+            })
+        });
+
+        view()
+            .test_id("board-update-card")
+            .w_full()
+            .rounded(crate::ui::paint::CORNER_LG)
+            .overflow_hidden()
+            .bg(crate::ui::paint::CARD)
+            .border_1()
+            .border_color(move || self.border())
+            .on_mouse_enter(move |_: &MouseEvent| self.set_hovered(true))
+            .on_mouse_leave(move |_: &MouseEvent| self.set_hovered(false))
+            .child(header)
+            .child(body)
+    }
 }
 
 #[cfg(test)]
@@ -862,6 +878,48 @@ mod tests {
     }
 
     #[test]
+    fn without_a_board_several_updates_name_each_author_once_and_nothing_lights_up() {
+        #[component]
+        fn BoardlessHarness() -> impl IntoElement {
+            let hovered = signal(None::<u64>);
+            let said = stored(Said {
+                text: "[Team Board Update]\n\n#3 @w-fe (Frontend):\nThe panel is ready.\n\n#4 System:\nWakes paused."
+                    .into(),
+                from: Some("Team Board (@w-fe (Frontend), System)".into()),
+                ..Said::default()
+            });
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                provide_context(TeamBoardCards {
+                    has_board: Rc::new(|| false),
+                    board_beside: Rc::new(|_| false),
+                    open_post: Rc::new(|_| {}),
+                    hovered_post: Rc::new(move || hovered.get()),
+                    set_hovered_post: Rc::new(move |seq| hovered.set(seq)),
+                    flashed_post: Rc::new(|| None),
+                    self_handles: Rc::new(|| vec!["root".into()]),
+                    known_handles: Rc::new(|| vec!["w-fe".into()]),
+                });
+                view()
+                    .p_3()
+                    .child(text(move || SharedString::from(format!("hovered:{:?}", hovered.get()))))
+                    .child(board_update_view(move || said.get(), |_| {}, view(), signal(false)))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<BoardlessHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = ViewportSize::new(Points(540.0), Points(400.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("text:2 updates").unwrap();
+        for once in ["text:Frontend", "text:@w-fe", "text:Host", "text:2 updates"] {
+            assert_eq!(app.screen().count(once).unwrap(), 1, "{once}");
+        }
+        assert_eq!(app.screen().count("text:/Board|#3|#4/").unwrap(), 0);
+        app.hover("id:board-update-card").unwrap();
+        app.wait_for("text:hovered:None").unwrap();
+    }
+
+    #[test]
     fn adaptive_board_update_switches_between_bridge_and_card_and_respects_evicted_posts() {
         #[component]
         fn AdaptiveBoardHarness() -> impl IntoElement {
@@ -877,6 +935,7 @@ mod tests {
             });
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 provide_context(TeamBoardCards {
+                    has_board: Rc::new(|| true),
                     board_beside: Rc::new(move |seq| beside.get() && on_board.get() && seq == Some(18)),
                     open_post: Rc::new(move |seq| jumped.set(seq)),
                     hovered_post: Rc::new(move || hovered.get()),
