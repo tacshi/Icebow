@@ -705,11 +705,39 @@ pub fn check_option(
 
 /// Quiet single-line subtitle for the phone session navigation bar showing where the session
 /// runs (project and branch, with the branch yielding first when space is tight).
+#[cfg(test)]
 pub fn place_subtitle(
     names: impl Fn() -> Vec<SharedString> + Copy + 'static,
     branch: impl Fn() -> Option<SharedString> + Copy + 'static,
 ) -> View {
-    let says = move || place_mark_spoken(None, &names(), branch());
+    place_subtitle_with_schedule(names, || false, branch)
+}
+
+/// Like [`place_subtitle`], with an optional quiet `· [CalendarClock] Scheduled` indicator when
+/// the session is a project-scoped or plugin-owned scheduled run.
+pub fn place_subtitle_with_schedule(
+    names: impl Fn() -> Vec<SharedString> + Copy + 'static,
+    scheduled: impl Fn() -> bool + Copy + 'static,
+    branch: impl Fn() -> Option<SharedString> + Copy + 'static,
+) -> View {
+    let says = move || {
+        let base = place_mark_spoken(None, &names(), branch());
+        if scheduled() {
+            format!("{base}, {}", crate::i18n::tr_string("app.session_row.scheduled")).into()
+        } else {
+            base
+        }
+    };
+    let sched_mark = when(scheduled, move || {
+        view()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap_0p5()
+            .child(label("\u{00b7}", Type::Micro).flex_shrink_0())
+            .child(icon(Icon::CalendarClock, 10.5).flex_shrink_0())
+            .child(label(|| crate::i18n::tr("app.session_row.scheduled"), Type::Micro).number_of_lines(1))
+    });
     let checked_out = when(
         move || branch().is_some(),
         move || {
@@ -746,6 +774,7 @@ pub fn place_subtitle(
                 .min_w(px(0.0))
                 .max_w(px(150.0)),
         )
+        .child(sched_mark)
         .child(checked_out)
 }
 

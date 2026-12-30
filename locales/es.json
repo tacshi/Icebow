@@ -1488,6 +1488,7 @@
       "needs_you": "te necesita",
       "new_reply": "respuesta nueva",
       "open_beside": "abierta al lado",
+      "scheduled": "Programada",
       "settle": "Archivar"
     },
     "sessions_bars": {
@@ -3438,13 +3439,19 @@
       },
       "said": {
         "from_agent": "Del agente de %{from}",
+        "hide_previous_run": "Ocultar resumen de la ejecución anterior",
         "loading_named": "Cargando %{name}",
         "loading_picture": "Cargando imagen",
         "look_picture": "Ver imagen",
+        "previous_run": "Ejecución anterior",
+        "previous_run_ago": "Ejecución anterior · %{ago}",
         "quoted_picture": "Ver la imagen citada",
         "quoted_picture_named": "Ver la imagen citada %{name}",
+        "scheduled": "Programada",
+        "scheduled_open_settings": "Abrir Programación en Ajustes",
         "session": "Sesión",
         "session_on": "Sesión · %{on}",
+        "show_previous_run": "Mostrar resumen de la ejecución anterior",
         "uploading_named": "Subiendo %{name}",
         "uploading_picture": "Subiendo imagen",
         "via_plugin": "vía %{plugin}"

@@ -15,18 +15,37 @@ use crate::{
     i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
     timeline::{PictureLoad, Said, SentFile, SentPicture, is_video},
     ui::{
-        button::{NavFocusable, focus_ring},
-        icons::{Emblem, Icon, emblem_of, icon},
+        button::{NavFocusable, focus_ring, hint_on},
+        icons::{Emblem, Icon, emblem_of, icon, icon_of},
         line::{Along, Fill, Shown, went_along},
         motion,
+        session::row::PluginOrigin,
         status::muted_ring,
         text::{STRONG, Type, label, quoted},
         tokens::{self, Ink},
     },
 };
 
+/// Structured provenance for a session's opening scheduled turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduledTurnInfo {
+    /// Localized schedule cadence (e.g. `"Every 3h"`, `"Daily at 08:30"`), when known.
+    pub cadence: Option<SharedString>,
+    /// Plugin owning the schedule, when a plugin manages it.
+    pub plugin: Option<PluginOrigin>,
+}
+
+/// Timeline context supplying structured schedule provenance and an optional action that opens
+/// Settings → Schedules when pressing the `Scheduled` eyebrow.
+#[derive(Clone)]
+pub struct ScheduledTurnContext {
+    pub info: Rc<dyn Fn() -> Option<ScheduledTurnInfo>>,
+    pub open_settings: Option<Rc<dyn Fn()>>,
+}
+
 pub(super) fn said(
     of: impl Fn() -> Said + Copy + 'static,
+    is_opening: impl Fn() -> bool + Copy + 'static,
     animate_enter: bool,
     on_ask: impl Fn(Quote) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
@@ -36,6 +55,34 @@ pub(super) fn said(
     let raw_words = move || of().text;
     let about = move || of().about;
     let from = move || of().from;
+    let schedule_ctx = use_context::<ScheduledTurnContext>();
+    let schedule_info_ctx = schedule_ctx.clone();
+    let scheduled_info = move || -> Option<ScheduledTurnInfo> {
+        if from().is_some() || !is_opening() {
+            return None;
+        }
+        // When the session screen provides `ScheduledTurnContext`, trust it authoritatively so
+        // forks of scheduled sessions (which drop schedule provenance) do not still show a
+        // `"Scheduled"` eyebrow from copied prompt text.
+        if let Some(ctx) = schedule_info_ctx.as_ref() {
+            return (ctx.info)();
+        }
+        let raw = raw_words();
+        let after_plugin = icebow_proto::clean_plugin_title(&raw);
+        icebow_proto::parse_scheduled_prompt(after_plugin)
+            .has_scaffolding()
+            .then_some(ScheduledTurnInfo { cadence: None, plugin: None })
+    };
+    let prev_run = move || -> Option<(Option<SharedString>, SharedString)> {
+        if from().is_some() || !is_opening() {
+            return None;
+        }
+        let raw = raw_words();
+        let after_plugin = icebow_proto::clean_plugin_title(&raw);
+        icebow_proto::parse_scheduled_prompt(after_plugin).previous_run.map(|prev| {
+            (prev.ago.map(|ago| SharedString::from(ago.to_owned())), SharedString::from(prev.summary.to_owned()))
+        })
+    };
     let plugin_id = move || {
         from().is_none().then(|| {
             let raw = raw_words();
@@ -44,10 +91,15 @@ pub(super) fn said(
     };
     let words = move || {
         let raw = raw_words();
-        if from().is_none()
-            && let Some((_, body)) = icebow_proto::parse_plugin_message(&raw)
-        {
-            return SharedString::from(body.to_owned());
+        if from().is_none() {
+            if is_opening() {
+                let cleaned = icebow_proto::clean_message_text(&raw);
+                if cleaned.len() != raw.len() {
+                    return SharedString::from(cleaned.to_owned());
+                }
+            } else if let Some((_, body)) = icebow_proto::parse_plugin_message(&raw) {
+                return SharedString::from(body.to_owned());
+            }
         }
         raw
     };
@@ -62,7 +114,8 @@ pub(super) fn said(
             .collect::<Vec<_>>()
     };
     let about_keyed = move || about().into_iter().enumerate().collect::<Vec<_>>();
-    let has_bubble = move || !words().trim().is_empty() || !about().is_empty();
+    let prev_run_strip = previous_run_strip(prev_run);
+    let has_bubble = move || !words().trim().is_empty() || !about().is_empty() || prev_run().is_some();
     let raised = Raised::provide();
     let marks = Marks::current();
     let bubble = when(has_bubble, move || {
@@ -85,6 +138,7 @@ pub(super) fn said(
                 |(idx, quote): &(usize, Quote)| (*idx, quote.words.clone()),
                 move |item, _| sent_quote(item, on_ask, on_look),
             ))
+            .child(prev_run_strip.clone())
             .child(when(move || !words().trim().is_empty(), move || in_own_words(words, on_ask)))
     });
     // Without a bubble, what was sent instead of words lights up.
@@ -102,8 +156,9 @@ pub(super) fn said(
             .child(label(Tr("app.host.sending"), Type::Micro).text_color(crate::ui::paint::MUTED_FG))
     });
     let emblems = use_context::<PluginEmblems>();
+    let schedule_eyebrow = scheduled_eyebrow(scheduled_info.clone(), schedule_ctx.and_then(|ctx| ctx.open_settings));
     let plugin_eyebrow = when(
-        move || plugin_id().is_some(),
+        move || plugin_id().is_some() && scheduled_info().is_none(),
         move || {
             let emblems_for_icon = emblems.clone();
             let emblems_for_name = emblems.clone();
@@ -155,6 +210,7 @@ pub(super) fn said(
                 .text_color(crate::ui::paint::MUTED_FG)
             },
         ))
+        .child(schedule_eyebrow)
         .child(plugin_eyebrow)
         .child(sent_pictures(move || of().pictures, on_look, ring))
         .child(
@@ -178,6 +234,248 @@ pub(super) fn said(
         Some(marks) => marks.place(row),
         None => row,
     }
+}
+
+/// Quiet `Scheduled` eyebrow rendered directly above a scheduled session's opening bubble,
+/// mirroring the plugin `via <Plugin>` eyebrow. Clickable to open Settings → Schedules when an
+/// `open_settings` callback is provided.
+fn scheduled_eyebrow(
+    info: impl Fn() -> Option<ScheduledTurnInfo> + Clone + 'static,
+    open_settings: Option<Rc<dyn Fn()>>,
+) -> impl IntoElement {
+    let has_info = info.clone();
+    when(
+        move || has_info().is_some(),
+        move || {
+            let info_for_body = info.clone();
+            let info_for_spoken = info.clone();
+            let spoken = computed(move || {
+                let mut parts = vec![tr_string("sessions.turn.said.scheduled")];
+                if let Some(meta) = info_for_spoken() {
+                    if let Some(plugin) = meta.plugin
+                        && !plugin.name.is_empty()
+                    {
+                        parts.push(plugin.name.to_string());
+                    }
+                    if let Some(cadence) = meta.cadence
+                        && !cadence.is_empty()
+                    {
+                        parts.push(cadence.to_string());
+                    }
+                }
+                SharedString::from(parts.join(" \u{00b7} "))
+            });
+            let inner = move || {
+                let info_plugin = info_for_body.clone();
+                let info_plugin_show = info_for_body.clone();
+                let info_cadence = info_for_body.clone();
+                let info_cadence_show = info_for_body.clone();
+                let plugin_part = when(
+                    move || info_plugin_show().and_then(|m| m.plugin).is_some(),
+                    move || {
+                        let info_emblem = info_plugin.clone();
+                        let info_name = info_plugin.clone();
+                        let emblem = move || {
+                            info_emblem().and_then(|m| m.plugin).map_or(Emblem::Glyph(Icon::Plugin), |p| p.emblem)
+                        };
+                        let name = move || info_name().and_then(|m| m.plugin).map(|p| p.name).unwrap_or_default();
+                        view()
+                            .flex_row()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_1()
+                            .child(label("\u{00b7}", Type::Meta).flex_shrink_0())
+                            .child(emblem_of(emblem, 13.0))
+                            .child(label(name, Type::Meta).number_of_lines(1_u32))
+                    },
+                );
+                let cadence_part = when(
+                    move || info_cadence_show().and_then(|m| m.cadence).is_some_and(|c| !c.is_empty()),
+                    move || {
+                        let info_text = info_cadence.clone();
+                        view()
+                            .flex_row()
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .items_center()
+                            .gap_1()
+                            .child(label("\u{00b7}", Type::Meta).flex_shrink_0())
+                            .child(
+                                label(move || info_text().and_then(|m| m.cadence).unwrap_or_default(), Type::Meta)
+                                    .number_of_lines(1_u32)
+                                    .flex_shrink(1.0)
+                                    .min_w(px(0.0)),
+                            )
+                    },
+                );
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .min_w(px(0.0))
+                    .child(icon(Icon::CalendarClock, 13.5).flex_shrink_0())
+                    .child(label(Tr("sessions.turn.said.scheduled"), Type::Meta).number_of_lines(1_u32).flex_shrink_0())
+                    .child(plugin_part)
+                    .child(cadence_part)
+            };
+            if let Some(open) = open_settings.clone() {
+                let open_press = Rc::clone(&open);
+                let mut btn = nsh_base::button()
+                    .test_id("said-schedule-eyebrow")
+                    .flex_row()
+                    .items_center()
+                    .px_1p5()
+                    .py_0p5()
+                    .max_w(relative(BUBBLE))
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .text_color(crate::ui::paint::MUTED_FG)
+                    .transition_colors()
+                    .duration(motion::INSTANT)
+                    .ease_out()
+                    .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+                    .active(|s| s.bg(crate::ui::paint::BORDER))
+                    .focus_visible(focus_ring)
+                    .accessibility_label(move || {
+                        Some(SharedString::from(format!(
+                            "{}. {}",
+                            spoken.get(),
+                            tr_string("sessions.turn.said.scheduled_open_settings")
+                        )))
+                    })
+                    .on_press(move || open_press())
+                    .child(inner());
+                if is_desktop() {
+                    btn = btn.child(hint_on(Tr("sessions.turn.said.scheduled_open_settings"), Placement::Top));
+                }
+                btn.into_element()
+            } else {
+                view()
+                    .test_id("said-schedule-eyebrow")
+                    .flex_row()
+                    .items_center()
+                    .pr_1()
+                    .max_w(relative(BUBBLE))
+                    .text_color(crate::ui::paint::MUTED_FG)
+                    .accessible(true)
+                    .label(move || spoken.get())
+                    .child(inner())
+                    .into_element()
+            }
+        },
+    )
+}
+
+/// Localizes the English relative age embedded in `[Previous scheduled run (11h ago): ...]`
+/// using Icebow's `app.time.*` catalog so non-English locales never show raw English `11h ago`.
+fn localize_previous_run_ago(raw: &str) -> SharedString {
+    let trimmed = raw.trim();
+    let Some(unit_part) = trimmed.strip_suffix(" ago").map(str::trim) else {
+        return SharedString::from(trimmed.to_owned());
+    };
+    let Some((num_part, unit)) = unit_part.len().checked_sub(1).and_then(|split| {
+        unit_part.is_char_boundary(split).then(|| (&unit_part[..split], unit_part.as_bytes()[split]))
+    }) else {
+        return SharedString::from(trimmed.to_owned());
+    };
+    let Ok(n) = num_part.trim().parse::<u64>() else {
+        return SharedString::from(trimmed.to_owned());
+    };
+    let localized = match unit {
+        b's' => tr_string("app.time.just_now"),
+        b'm' if n == 0 => tr_string("app.time.just_now"),
+        b'm' => tr_args_string("app.time.minutes_ago", &[("n", &n)]),
+        b'h' => tr_args_string("app.time.hours_ago", &[("n", &n)]),
+        b'd' => tr_args_string("app.time.days_ago", &[("n", &n)]),
+        _ => return SharedString::from(trimmed.to_owned()),
+    };
+    SharedString::from(localized)
+}
+
+/// Quiet collapsible strip inside a scheduled opening bubble showing the summary carried forward
+/// from the previous run (`Memory::LastSummary`).
+fn previous_run_strip(
+    prev_run: impl Fn() -> Option<(Option<SharedString>, SharedString)> + Copy + 'static,
+) -> impl IntoElement + Clone {
+    let expanded = signal(false);
+    let render = move || {
+        when(
+            move || prev_run().is_some(),
+            move || {
+                let heading = move || match prev_run().and_then(|(ago, _)| ago) {
+                    Some(ago) => {
+                        let localized = localize_previous_run_ago(&ago);
+                        tr_args("sessions.turn.said.previous_run_ago", &[("ago", &localized)])
+                    }
+                    None => tr("sessions.turn.said.previous_run"),
+                };
+                let summary = move || prev_run().map(|(_, text)| text).unwrap_or_default();
+                let toggle = move || {
+                    motion::glides();
+                    expanded.update(|open| *open = !*open);
+                };
+                let head = view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .text_color(crate::ui::paint::MUTED_FG)
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .items_center()
+                            .gap_1p5()
+                            .child(icon(Icon::History, 12.0).flex_shrink_0())
+                            .child(
+                                label(heading, Type::Micro)
+                                    .font_weight(STRONG)
+                                    .number_of_lines(1_u32)
+                                    .flex_shrink(1.0)
+                                    .min_w(px(0.0)),
+                            ),
+                    )
+                    .child(
+                        icon_of(move || if expanded.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0)
+                            .flex_shrink_0(),
+                    );
+                let body = dynamic(move || {
+                    let text = label(summary, Type::Meta).text_color(crate::ui::paint::MUTED_FG).text_pretty();
+                    if expanded.get() { text.into_element() } else { text.number_of_lines(1_u32).into_element() }
+                });
+                nsh_base::button()
+                    .test_id("said-previous-run")
+                    .w_full()
+                    .items_stretch()
+                    .px_2p5()
+                    .py_1p5()
+                    .gap_1()
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .border_1()
+                    .border_color(|| theme().border.opacity(0.85))
+                    .border_l(px(2.5))
+                    .bg(|| theme().background.opacity(0.45))
+                    .transition_colors()
+                    .duration(motion::INSTANT)
+                    .ease_out()
+                    .hover(|s| s.bg(|| theme().background.opacity(0.72)))
+                    .active(|s| s.bg(|| theme().background.opacity(0.85)))
+                    .focus_visible(focus_ring)
+                    .accessibility_label(move || {
+                        let action = if expanded.get() {
+                            tr_string("sessions.turn.said.hide_previous_run")
+                        } else {
+                            tr_string("sessions.turn.said.show_previous_run")
+                        };
+                        Some(SharedString::from(format!("{}. {}", heading(), action)))
+                    })
+                    .on_press(toggle)
+                    .child(head)
+                    .child(body)
+            },
+        )
+    };
+    view().w_full().child(render())
 }
 
 /// Words the person wrote, in the Line or about a quote: read as Markdown with the line breaks they
@@ -665,7 +963,7 @@ mod tests {
                     _ => None,
                 }));
                 let msg = || Said { text: "[Plugin `discord`]\n\nCan you hear me?".into(), ..Said::default() };
-                view().w(px(480.0)).child(said(msg, false, |_| {}, |_, _| {}, view(), signal(false)))
+                view().w(px(480.0)).child(said(msg, || true, false, |_| {}, |_, _| {}, view(), signal(false)))
             };
             nsh_core::element::desktop::window().id("main").open(true).content(body)
         }
@@ -678,5 +976,123 @@ mod tests {
         app.wait_for("text:/via Discord/").unwrap();
         app.wait_for("text:/Can you hear me\\?/").unwrap();
         assert_eq!(app.screen().count("text:/\\[Plugin/").unwrap(), 0, "raw [Plugin ...] prefix must never render");
+    }
+
+    #[test]
+    fn scheduled_opening_message_renders_eyebrow_collapsible_previous_run_and_strips_check_instruction() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn ScheduledSaidHarness() -> impl IntoElement {
+            let body = || {
+                provide_context(ScheduledTurnContext {
+                    info: Rc::new(|| {
+                        Some(ScheduledTurnInfo { cadence: Some(SharedString::from("Every 3 hours")), plugin: None })
+                    }),
+                    open_settings: None,
+                });
+                let opening = || {
+                    Said {
+                    text: "[Previous scheduled run (11h ago): Only a flaky test failed, already fixed in PR #813.]\n\n\
+                           Find out why main checks failed.\n\n\
+                           [Scheduled check: if everything is clear and needs no attention, call `schedule_status` with `quiet: true` and a one-sentence `summary` before finishing.]"
+                        .into(),
+                    ..Said::default()
+                }
+                };
+                let follow_up = || Said { text: "Also check Windows.".into(), ..Said::default() };
+                view()
+                    .w(px(520.0))
+                    .gap_3()
+                    .child(said(opening, || true, false, |_| {}, |_, _| {}, view(), signal(false)))
+                    .child(said(follow_up, || false, false, |_| {}, |_, _| {}, view(), signal(false)))
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(body)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<ScheduledSaidHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(620.0), Points(420.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:said-schedule-eyebrow").unwrap();
+        app.wait_for("id:said-previous-run").unwrap();
+        app.wait_for("text:/Scheduled/").unwrap();
+        app.wait_for("text:/Every 3 hours/").unwrap();
+        app.wait_for("text:/Previous run · 11 h ago/").unwrap();
+        app.wait_for("text:/Find out why main checks failed\\./").unwrap();
+        app.wait_for("text:/Also check Windows\\./").unwrap();
+        assert_eq!(
+            app.screen().count("id:said-schedule-eyebrow").unwrap(),
+            1,
+            "only the opening turn gets the eyebrow"
+        );
+        assert_eq!(
+            app.screen().count("text:/\\[Previous scheduled run/").unwrap(),
+            0,
+            "raw [Previous scheduled run ...] wire text must never render"
+        );
+        assert_eq!(
+            app.screen().count("text:/\\[Scheduled check:/").unwrap(),
+            0,
+            "raw [Scheduled check: ...] machine instruction must never render"
+        );
+        // Pressing the collapsible strip toggles expanded state cleanly.
+        app.press("id:said-previous-run").unwrap();
+        app.wait_for("label:/Hide previous run summary/").unwrap();
+    }
+
+    #[test]
+    fn previous_run_strip_localizes_relative_age_and_forks_omit_scheduled_eyebrow() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        use crate::i18n::{AppLanguage, apply_language, ensure_registered};
+
+        #[component]
+        fn ForkedLocalizedHarness() -> impl IntoElement {
+            ensure_registered();
+            apply_language(AppLanguage::ZhHans, true);
+            let body = || {
+                // Forked session: `ScheduledTurnContext` reports `None` because the fork dropped
+                // schedule provenance, even though the copied opening message still carries the
+                // bracketed previous-run note and quiet-check instruction.
+                provide_context(ScheduledTurnContext { info: Rc::new(|| None), open_settings: None });
+                let opening = || Said {
+                    text: "[Previous scheduled run (11h ago): Opened a fix in [PR #813]\n\nWindows is still red.]\n\n\
+                               Check main's checks.\n\n\
+                               [Scheduled check: if everything is clear, call `schedule_status` with `quiet: true`.]"
+                        .into(),
+                    ..Said::default()
+                };
+                view().w(px(520.0)).child(said(opening, || true, false, |_| {}, |_, _| {}, view(), signal(false)))
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(body)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<ForkedLocalizedHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(620.0), Points(360.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:said-previous-run").unwrap();
+        app.wait_for("text:/上次运行 · 11 小时前/").unwrap();
+        app.wait_for("text:/Check main's checks\\./").unwrap();
+        assert_eq!(
+            app.screen().count("id:said-schedule-eyebrow").unwrap(),
+            0,
+            "a forked session must not show the Scheduled eyebrow"
+        );
+        assert_eq!(
+            app.screen().count("text:/11h ago/").unwrap(),
+            0,
+            "previous-run age must be localized rather than left in English"
+        );
+        assert_eq!(
+            app.screen().count("text:/Windows is still red\\.\\]/").unwrap(),
+            0,
+            "multi-paragraph previous-run summary with [PR #813] must not leak into the bubble"
+        );
     }
 }

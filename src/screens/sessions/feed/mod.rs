@@ -24,10 +24,11 @@ use crate::{
     timeline::{self, Block, Going, SpawnedCard},
     ui::{
         BOARD_BUILTIN_HANDLES, Emblem, Finding, HandBack, Icon, KeptInputs, LineField, Marks, Mentions, Named,
-        NavFocusable, OpenLink, PluginEmblems, QuotaTone, Quoting, Reading, RoleCardStatus, RoleCards, Size,
-        StartedCards, TeamBoardCards, Unfolded, Variant, Waiting, action_button, bindable, button, following,
-        following_in_stage, history, icon_action_button, known_board_handles, note, offer_card, panes, row,
-        said_by_person, stall_warning_strip, stopped_strip, unfolded, waiting, waiting_list,
+        NavFocusable, OpenLink, PluginEmblems, QuotaTone, Quoting, Reading, RoleCardStatus, RoleCards,
+        ScheduledTurnContext, ScheduledTurnInfo, Size, StartedCards, TeamBoardCards, Unfolded, Variant, Waiting,
+        action_button, bindable, button, following, following_in_stage, history, icon_action_button,
+        known_board_handles, note, offer_card, panes, row, said_by_person, stall_warning_strip, stopped_strip,
+        unfolded, waiting, waiting_list,
     },
 };
 
@@ -1203,6 +1204,16 @@ fn opened_feed_live(
     provide_context(PluginEmblems::new(move |plugin| {
         host.with_plugin(plugin, |p| (Emblem::of_plugin(p), Emblem::plugin_display_name(p)))
     }));
+    provide_context(ScheduledTurnContext {
+        info: Rc::new(move || {
+            let session = of();
+            let origin = crate::screens::schedule_origin(host, &session)?;
+            Some(ScheduledTurnInfo { cadence: origin.cadence, plugin: origin.plugin })
+        }),
+        open_settings: Some(Rc::new(move || {
+            gh.settings().open_schedules();
+        })),
+    });
     provide_context(crate::ui::InlineCanvasRenderer {
         render: Rc::new(move |shown, fallback| {
             crate::screens::canvas::render_timeline_canvas_card(desk, host, id, field, shown, fallback)
@@ -1489,7 +1500,7 @@ fn queued(
         let session = host.session(&id()).map(|session| session.held).unwrap_or_default();
         session
             .into_iter()
-            .map(|held| Waiting { key: held.id.into(), text: said(icebow_proto::clean_plugin_title(&held.text)) })
+            .map(|held| Waiting { key: held.id.into(), text: said(icebow_proto::clean_message_text(&held.text)) })
             .collect::<Vec<_>>()
     };
     when(

@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Result, bail};
 use icebow_proto::{
     Branching, Event, Gate, GateCheck, KeeperState, Memory, Missed, OnMiss, OnOverlap, ProjectId, RunOutcome,
-    RunRecord, Saying, Schedule, SessionId, SessionState, When,
+    RunRecord, Saying, Schedule, SessionId, SessionSchedule, SessionState, When,
 };
 
 use super::preflight::{self, GateOutcome};
@@ -33,10 +33,10 @@ const RECENT_DOTS: usize = 5;
 const MAX_RUN_SUMMARY_CHARS: usize = 500;
 
 fn clip_summary(raw: &str) -> String {
-    let trimmed = raw.trim();
-    match trimmed.char_indices().nth(MAX_RUN_SUMMARY_CHARS) {
-        Some((cut, _)) => format!("{}\u{2026}", trimmed[..cut].trim_end()),
-        None => trimmed.to_owned(),
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    match collapsed.char_indices().nth(MAX_RUN_SUMMARY_CHARS) {
+        Some((cut, _)) => format!("{}\u{2026}", collapsed[..cut].trim_end()),
+        None => collapsed,
     }
 }
 
@@ -428,8 +428,13 @@ impl Schedules {
             ..Saying::default()
         };
         let clean_title = if !schedule.title.trim().is_empty() { schedule.title.trim() } else { schedule.text.trim() };
-        let plugin = schedule.plugin.as_ref().map(|keeper| keeper.plugin.as_str());
-        match self.sessions.send_scheduled(&said, clean_title, plugin) {
+        let schedule_origin = SessionSchedule {
+            id: schedule.id.clone(),
+            title: clean_title.to_owned(),
+            when: Some(schedule.when.clone()),
+            plugin: schedule.plugin.as_ref().map(|keeper| keeper.plugin.clone()),
+        };
+        match self.sessions.send_scheduled(&said, clean_title, &schedule_origin) {
             Ok(sent) => {
                 self.record_run(NewScheduleRun {
                     schedule_id: &schedule.id,
@@ -618,5 +623,21 @@ impl Schedules {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_summary_collapses_multiline_whitespace_and_truncates() {
+        let multi = "  Opened a fix in [PR #813]\n\nWindows   is still red.  ";
+        assert_eq!(clip_summary(multi), "Opened a fix in [PR #813] Windows is still red.");
+
+        let long = "a".repeat(MAX_RUN_SUMMARY_CHARS + 20);
+        let clipped = clip_summary(&long);
+        assert!(clipped.ends_with('\u{2026}'));
+        assert_eq!(clipped.chars().count(), MAX_RUN_SUMMARY_CHARS + 1);
     }
 }

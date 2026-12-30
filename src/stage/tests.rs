@@ -199,6 +199,7 @@ fn make_session(id: &str, settled: bool, archived: bool, links: Vec<GitHubLink>)
         stall_warning: None,
         prepare_failure: None,
         git_work: None,
+        schedule: None,
         project_paths: Vec::new(),
     }
 }

@@ -74,6 +74,8 @@ fn palette_balances_empty_all_view_and_assigns_quick_shortcuts() {
             title: format!("Session {i}"),
             folder: Some("Repo1".into()),
             plugin: None,
+            scheduled: false,
+            schedule_title: String::new(),
             computer: "This Mac".into(),
             state: SessionState::Done,
             archived: false,
@@ -150,6 +152,8 @@ fn palette_lists_and_searches_repos() {
         title: "Bump nsh".into(),
         folder: Some("Icebow".into()),
         plugin: None,
+        scheduled: false,
+        schedule_title: String::new(),
         computer: "This Mac".into(),
         state: SessionState::Done,
         archived: false,
@@ -298,6 +302,8 @@ fn palette_keeps_name_matched_repos_ahead_of_sessions_even_when_title_mentions_r
         title: title.into(),
         folder: Some("Icebow".into()),
         plugin: None,
+        scheduled: false,
+        schedule_title: String::new(),
         computer: "This Mac".into(),
         state: SessionState::Done,
         archived: false,
@@ -413,6 +419,8 @@ fn palette_ranks_pinned_above_working_and_below_waiting() {
         title: format!("Session {id}"),
         folder: Some("Icebow".into()),
         plugin: None,
+        scheduled: false,
+        schedule_title: String::new(),
         computer: "ROCKYPC".into(),
         state,
         archived: false,
@@ -469,6 +477,8 @@ fn palette_commands_mode_lists_all_commands_without_sessions_or_repos() {
             title: "Session reset flicker on new session".into(),
             folder: Some("Icebow".into()),
             plugin: None,
+            scheduled: false,
+            schedule_title: String::new(),
             computer: "ROCKYPC".into(),
             state: SessionState::Waiting,
             archived: false,
@@ -482,6 +492,8 @@ fn palette_commands_mode_lists_all_commands_without_sessions_or_repos() {
             title: "New Session Experience Redesign".into(),
             folder: Some("Icebow".into()),
             plugin: None,
+            scheduled: false,
+            schedule_title: String::new(),
             computer: "ROCKYPC".into(),
             state: SessionState::Done,
             archived: false,
@@ -564,6 +576,8 @@ fn palette_labels_folderless_sessions_as_chat() {
         title: "Quick question".into(),
         folder: None,
         plugin: None,
+        scheduled: false,
+        schedule_title: String::new(),
         computer: "This Mac".into(),
         state: SessionState::Done,
         archived: false,
@@ -598,6 +612,8 @@ fn palette_labels_folderless_sessions_as_chat() {
                 name: "Discord".into(),
                 emblem: Emblem::Glyph(Icon::Plugin),
             }),
+            scheduled: false,
+            schedule_title: String::new(),
             computer: "ROCKYPC".into(),
             state: SessionState::Done,
             archived: false,
@@ -615,6 +631,8 @@ fn palette_labels_folderless_sessions_as_chat() {
                 name: "Discord".into(),
                 emblem: Emblem::Glyph(Icon::Plugin),
             }),
+            scheduled: false,
+            schedule_title: String::new(),
             computer: "ROCKYPC".into(),
             state: SessionState::Done,
             archived: false,
@@ -678,6 +696,8 @@ fn palette_surfaces_blocked_rex_panes_on_empty_query_and_searches_all_live_panes
         title: "Other work".into(),
         folder: Some("Icebow".into()),
         plugin: None,
+        scheduled: false,
+        schedule_title: String::new(),
         computer: "This Mac".into(),
         state: SessionState::Done,
         archived: false,
@@ -992,4 +1012,72 @@ fn palette_browse_cloud_command_and_cloud_first_repos_and_partial_remote_search(
     assert!(!cloud::should_schedule_palette_remote_search(Mode::All, "ac", true, true, ""));
     assert!(cloud::should_schedule_palette_remote_search(Mode::All, "ac", true, false, ""));
     assert!(!cloud::should_schedule_palette_remote_search(Mode::Commands, "ac", true, false, ""));
+}
+
+#[test]
+fn palette_marks_and_searches_scheduled_and_plugin_scheduled_sessions() {
+    let desktop = PalettePlatform::desktop_default();
+    let none = SessionResults::default();
+    let linear =
+        SessionPlugin { id: "linear".into(), name: "Linear".into(), emblem: Emblem::Logo(ProviderLogo::Linear) };
+    let sessions = vec![
+        SessionRow {
+            host_idx: 0,
+            id: SessionId("w-yne8bv".into()),
+            title: "Fix main's checks".into(),
+            folder: Some("Icebow".into()),
+            plugin: None,
+            scheduled: true,
+            schedule_title: "Fix main's checks".into(),
+            computer: "RockyMac".into(),
+            state: SessionState::Running,
+            archived: false,
+            pinned: false,
+            updated_ms: 30,
+            muted: false,
+        },
+        SessionRow {
+            host_idx: 0,
+            id: SessionId("w-7k2p1m".into()),
+            title: "Morning digest".into(),
+            folder: None,
+            plugin: None,
+            scheduled: true,
+            schedule_title: "Morning digest".into(),
+            computer: "RockyMac".into(),
+            state: SessionState::Done,
+            archived: false,
+            pinned: false,
+            updated_ms: 20,
+            muted: false,
+        },
+        SessionRow {
+            host_idx: 0,
+            id: SessionId("w-3m9x1a".into()),
+            title: "Daily issue triage".into(),
+            folder: Some("Icebow".into()),
+            plugin: Some(linear),
+            scheduled: true,
+            schedule_title: "Daily issue triage".into(),
+            computer: "RockyMac".into(),
+            state: SessionState::Done,
+            archived: false,
+            pinned: false,
+            updated_ms: 10,
+            muted: false,
+        },
+    ];
+    let matched =
+        build_entries(Mode::All, "scheduled", &[], &sessions, &[], false, None, false, true, false, &none, desktop);
+    let session_entries: Vec<&Entry> =
+        matched.entries.iter().filter(|e| matches!(e.kind, EntryKind::Session { .. })).collect();
+    assert_eq!(session_entries.len(), 3, "searching 'scheduled' finds every scheduled session");
+    assert_eq!(session_entries[0].subtitle, "Icebow \u{00b7} Scheduled \u{00b7} w-yne8bv \u{00b7} RockyMac");
+    assert_eq!(session_entries[0].emblem, Icon::CalendarClock.into());
+    assert_eq!(session_entries[1].subtitle, "Scheduled \u{00b7} w-7k2p1m \u{00b7} RockyMac");
+    assert_eq!(session_entries[1].emblem, Icon::CalendarClock.into());
+    assert_eq!(
+        session_entries[2].subtitle,
+        "Icebow \u{00b7} Linear \u{00b7} Scheduled \u{00b7} w-3m9x1a \u{00b7} RockyMac"
+    );
 }

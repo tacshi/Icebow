@@ -5,6 +5,7 @@ mod archived;
 mod schedules;
 
 pub(super) use archived::archived;
+pub(in crate::screens) use schedules::says_when;
 pub(super) use schedules::{schedule_line, schedules};
 
 use crate::i18n::tr_string;

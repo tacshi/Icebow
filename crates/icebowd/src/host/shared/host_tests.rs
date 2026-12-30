@@ -618,6 +618,11 @@ async fn scheduled_quiet_runs_and_last_summary_memory() {
     let run2_session = only().session.expect("run 2 session");
     let run2_summary = host.shared.store().summary(&run2_session).unwrap().unwrap();
     assert_eq!(run2_summary.title, "Nightly check", "LastSummary header must not pollute session title");
+    let run2_sched = run2_summary.schedule.as_ref().expect("scheduled session carries structured provenance");
+    assert_eq!(run2_sched.id, kept.id);
+    assert_eq!(run2_sched.title, "Nightly check");
+    assert_eq!(run2_sched.when, Some(kept.when.clone()));
+    assert_eq!(run2_sched.plugin, None);
     let reported = host
         .answer_on(
             Call::ReportScheduleOutcome {

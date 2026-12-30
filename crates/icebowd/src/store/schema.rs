@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use icebow_proto::{SyncedText, options_by_present_names};
+use icebow_proto::{Schedule, SessionSchedule, SyncedText, options_by_present_names};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::team;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 9;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 10;
 
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
@@ -64,7 +64,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     git_work TEXT,
     -- Whether the session's title is already settled (from an accepted agent title, an explicit
     -- title, a follow-up message, or a bound sidecar) so later agent updates do not replace it.
-    title_settled INTEGER NOT NULL DEFAULT 0
+    title_settled INTEGER NOT NULL DEFAULT 0,
+    -- JSON-encoded SessionSchedule when this session was started by a schedule.
+    schedule_meta TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
@@ -504,6 +506,63 @@ fn migrate_agy_options(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Copies historical scheduled-session provenance from `schedule_runs` (enriched from live
+/// `settings['schedule/...']` entries when present) into `sessions.schedule_meta` once so older
+/// scheduled sessions keep their badge even after the schedule is deleted or its runs are pruned.
+fn backfill_schedule_meta(tx: &Transaction<'_>) -> Result<()> {
+    let mut schedules: BTreeMap<String, Schedule> = BTreeMap::new();
+    {
+        let mut stmt = tx.prepare("SELECT key, value FROM settings WHERE substr(key, 1, 9) = 'schedule/'")?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (key, value) = row?;
+            if let Ok(sched) = serde_json::from_str::<Schedule>(&value) {
+                let id = if !sched.id.is_empty() {
+                    sched.id.clone()
+                } else {
+                    key.strip_prefix("schedule/").unwrap_or_default().to_owned()
+                };
+                if !id.is_empty() {
+                    schedules.insert(id, sched);
+                }
+            }
+        }
+    }
+
+    let linked: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT s.id, (
+                 SELECT r.schedule_id FROM schedule_runs r
+                 WHERE r.session_id = COALESCE(s.public_id, 'w' || s.id)
+                 ORDER BY r.id DESC LIMIT 1
+             )
+             FROM sessions s
+             WHERE s.schedule_meta IS NULL
+               AND COALESCE(s.public_id, 'w' || s.id) IN (
+                   SELECT DISTINCT session_id FROM schedule_runs
+                   WHERE session_id IS NOT NULL AND session_id != ''
+               )",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    let mut update = tx.prepare("UPDATE sessions SET schedule_meta = ?1 WHERE id = ?2")?;
+    for (row_id, schedule_id) in linked {
+        let meta = match schedules.get(&schedule_id) {
+            Some(live) => SessionSchedule {
+                id: schedule_id,
+                title: live.title.trim().to_owned(),
+                when: Some(live.when.clone()),
+                plugin: live.plugin.as_ref().map(|keeper| keeper.plugin.clone()),
+            },
+            None => SessionSchedule { id: schedule_id, title: String::new(), when: None, plugin: None },
+        };
+        update.execute(params![serde_json::to_string(&meta)?, row_id])?;
+    }
+    Ok(())
+}
+
 fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
     let pragma = match table {
         "session_github_links" => "PRAGMA table_info(session_github_links)",
@@ -652,6 +711,13 @@ fn migrate(tx: &Transaction<'_>) -> Result<()> {
 
     if version < 9 && !table_has_column(tx, "claims", "label")? {
         tx.execute("ALTER TABLE claims ADD COLUMN label TEXT", [])?;
+    }
+
+    if version < 10 {
+        if !table_has_column(tx, "sessions", "schedule_meta")? {
+            tx.execute("ALTER TABLE sessions ADD COLUMN schedule_meta TEXT", [])?;
+        }
+        backfill_schedule_meta(tx)?;
     }
 
     if version < CURRENT_SCHEMA_VERSION {

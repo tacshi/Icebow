@@ -1557,8 +1557,8 @@ fn insert_forked_session(
     // A user-forked session is an independent local session, not a live bot-bridge thread; strip
     // any leading `[Plugin `<id>`]` wire prefix from its title and opening `asked` metadata so it
     // does not inherit the parent's plugin origin or fold into the bot's sidebar thread.
-    let fork_title = icebow_proto::clean_plugin_title(&raw_title).to_owned();
-    let fork_asked = icebow_proto::clean_plugin_title(raw_asked.as_deref().unwrap_or(&raw_title)).to_owned();
+    let fork_title = icebow_proto::clean_message_text(&raw_title).to_owned();
+    let fork_asked = icebow_proto::clean_message_text(raw_asked.as_deref().unwrap_or(&raw_title)).to_owned();
     let made = tx.execute(
         "INSERT INTO sessions (public_id, title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops,
              created_ms, agent_session, forks, items, attached, title_settled)

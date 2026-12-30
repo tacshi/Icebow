@@ -27,6 +27,7 @@ use paired::{paired_elsewhere, paired_here};
 use permissions::permissions;
 pub(crate) use welcome::{role, step as welcome_step, welcome};
 pub(crate) use workspace::Open;
+pub(in crate::screens) use workspace::says_when as schedule_cadence;
 use workspace::{Aim, archived, per_computer, projects, schedules};
 
 use crate::{
@@ -167,7 +168,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         parts.push(part(
             SCHEDULES,
             "settings.nav.schedules",
-            Icon::Calendar,
+            Icon::CalendarClock,
             workspace,
             "schedules scheduled schedule automation automatic recurring repeat every hour day week cron timer time later",
         ));
@@ -277,6 +278,12 @@ impl Opener {
     pub(crate) fn open_connectors(self) {
         self.aim.set(None);
         self.open.set(Some(CONNECTORS));
+    }
+
+    /// Opens Settings → Schedules.
+    pub(crate) fn open_schedules(self) {
+        self.aim.set(None);
+        self.open.set(Some(SCHEDULES));
     }
 }
 

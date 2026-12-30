@@ -1488,6 +1488,7 @@
       "needs_you": "vous attend",
       "new_reply": "nouvelle réponse",
       "open_beside": "ouverte à côté",
+      "scheduled": "Planifiée",
       "settle": "Clore"
     },
     "sessions_bars": {
@@ -3438,13 +3439,19 @@
       },
       "said": {
         "from_agent": "De l’agent de %{from}",
+        "hide_previous_run": "Masquer le résumé de l’exécution précédente",
         "loading_named": "Chargement de %{name}",
         "loading_picture": "Chargement de l’image",
         "look_picture": "Voir l’image",
+        "previous_run": "Exécution précédente",
+        "previous_run_ago": "Exécution précédente · %{ago}",
         "quoted_picture": "Voir l’image citée",
         "quoted_picture_named": "Voir l’image citée %{name}",
+        "scheduled": "Planifiée",
+        "scheduled_open_settings": "Ouvrir Planification dans Réglages",
         "session": "Session",
         "session_on": "Session · %{on}",
+        "show_previous_run": "Afficher le résumé de l’exécution précédente",
         "uploading_named": "Envoi de %{name}",
         "uploading_picture": "Envoi de l’image",
         "via_plugin": "via %{plugin}"

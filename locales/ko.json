@@ -1488,6 +1488,7 @@
       "needs_you": "확인 필요",
       "new_reply": "새 답장",
       "open_beside": "옆에 열림",
+      "scheduled": "예약됨",
       "settle": "정리"
     },
     "sessions_bars": {
@@ -3438,13 +3439,19 @@
       },
       "said": {
         "from_agent": "%{from}의 에이전트로부터",
+        "hide_previous_run": "이전 실행 요약 숨기기",
         "loading_named": "%{name} 불러오는 중",
         "loading_picture": "사진 불러오는 중",
         "look_picture": "사진 보기",
+        "previous_run": "이전 실행",
+        "previous_run_ago": "이전 실행 · %{ago}",
         "quoted_picture": "인용된 사진 보기",
         "quoted_picture_named": "인용된 사진 %{name} 보기",
+        "scheduled": "예약됨",
+        "scheduled_open_settings": "설정에서 예약 열기",
         "session": "세션",
         "session_on": "세션 · %{on}",
+        "show_previous_run": "이전 실행 요약 보기",
         "uploading_named": "%{name} 업로드 중",
         "uploading_picture": "사진 업로드 중",
         "via_plugin": "%{plugin}에서"

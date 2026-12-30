@@ -1488,6 +1488,7 @@
       "needs_you": "需要你处理",
       "new_reply": "新回复",
       "open_beside": "已在旁侧打开",
+      "scheduled": "定时任务",
       "settle": "完结"
     },
     "sessions_bars": {
@@ -3438,13 +3439,19 @@
       },
       "said": {
         "from_agent": "来自 %{from} 的智能体",
+        "hide_previous_run": "收起上次运行摘要",
         "loading_named": "正在加载 %{name}",
         "loading_picture": "正在加载图片",
         "look_picture": "查看图片",
+        "previous_run": "上次运行",
+        "previous_run_ago": "上次运行 · %{ago}",
         "quoted_picture": "查看引用的图片",
         "quoted_picture_named": "查看引用的图片 %{name}",
+        "scheduled": "定时任务",
+        "scheduled_open_settings": "在设置中打开定时任务",
         "session": "会话",
         "session_on": "会话 · %{on}",
+        "show_previous_run": "展开上次运行摘要",
         "uploading_named": "正在上传 %{name}",
         "uploading_picture": "正在上传图片",
         "via_plugin": "来自 %{plugin}"

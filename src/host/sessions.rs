@@ -41,6 +41,7 @@ pub(super) fn session_timeline_inputs_changed(prev: Option<&SessionSummary>, nex
                 || a.since_ms != b.since_ms
                 || a.attached.as_ref().map_or(0, |at| at.files) != b.attached.as_ref().map_or(0, |at| at.files)
                 || a.forks != b.forks
+                || a.schedule != b.schedule
                 || a.asked.as_deref().unwrap_or(&a.title) != b.asked.as_deref().unwrap_or(&b.title)
         }
     }
@@ -111,6 +112,7 @@ pub(super) fn is_streaming_only_summary_change(prev: &SessionSummary, next: &Ses
         stall_warning,
         prepare_failure,
         git_work,
+        schedule,
     } = prev;
     if *updated_ms != next.updated_ms && (*state != SessionState::Running || *archived || *settled) {
         return false;
@@ -151,6 +153,7 @@ pub(super) fn is_streaming_only_summary_change(prev: &SessionSummary, next: &Ses
         && *stall_warning == next.stall_warning
         && *prepare_failure == next.prepare_failure
         && *git_work == next.git_work
+        && *schedule == next.schedule
 }
 
 /// Returns whether a [`SessionSummary`] diff can affect sidecar activity, badges, or pane cleanup.
@@ -748,6 +751,7 @@ mod read_only_block_tests {
             stall_warning: None,
             prepare_failure: None,
             git_work: None,
+            schedule: None,
             project_paths: Vec::new(),
         }
     }

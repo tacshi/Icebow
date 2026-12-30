@@ -1095,6 +1095,7 @@ fn sessions_page_places_archived_below_import_and_shows_clear_action() -> Result
             team: None,
             prepare_failure: None,
             git_work: None,
+            schedule: None,
             forks: false,
         }]));
         let dir_to_clean = root;

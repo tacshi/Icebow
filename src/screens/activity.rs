@@ -51,7 +51,9 @@ struct ActivityItem {
     id_label: String,
     title: String,
     folder: String,
+    scheduled_in_place: bool,
     plugin_search: String,
+    schedule_search: String,
     computer: SharedString,
     kind: Kind,
     updated_ms: u64,
@@ -116,16 +118,24 @@ fn collect_activity(desk: Desk, rex_open: rex::Open) -> Vec<ActivityItem> {
             let settled = session.settled && !sc.is_some_and(SidecarActivity::is_active);
             let kind = classify(effective_state, settled, session.archived)?;
             let origin = crate::screens::plugin_origin(host, &session);
+            let sched = crate::screens::schedule_origin(host, &session);
             let plugin_search = match (icebow_proto::session_plugin_origin(&session), origin.as_ref()) {
                 (Some(id), Some(o)) => format!("{id} {}", o.name),
                 (Some(id), None) => format!("{id} {}", icebow_proto::plugin_short_name(id)),
+                (None, Some(o)) => o.name.to_string(),
                 _ => String::new(),
             };
+            let sched_label = tr_string("app.session_row.scheduled");
+            let schedule_search =
+                sched.as_ref().map(|s| format!("scheduled schedule {sched_label} {}", s.title)).unwrap_or_default();
+            let has_folder_or_plugin = !session.projects.is_empty() || origin.is_some();
+            let scheduled_in_place = sched.is_some() && has_folder_or_plugin;
             let folder = session
                 .projects
                 .first()
                 .cloned()
                 .or_else(|| origin.map(|o| o.name.to_string()))
+                .or_else(|| sched.is_some().then_some(sched_label))
                 .unwrap_or_else(|| tr_string("app.screens_activity.chat"));
             let title = session.display_title().to_owned();
             let id_label = session.id.0.clone();
@@ -135,7 +145,9 @@ fn collect_activity(desk: Desk, rex_open: rex::Open) -> Vec<ActivityItem> {
                 id_label,
                 title,
                 folder,
+                scheduled_in_place,
                 plugin_search,
+                schedule_search,
                 computer: host.computer_name(),
                 kind,
                 updated_ms: session.updated_ms,
@@ -159,7 +171,9 @@ fn collect_activity(desk: Desk, rex_open: rex::Open) -> Vec<ActivityItem> {
                 id_label,
                 title,
                 folder,
+                scheduled_in_place: false,
                 plugin_search: String::new(),
+                schedule_search: String::new(),
                 computer,
                 kind,
                 updated_ms: 0,
@@ -179,6 +193,7 @@ fn matches_filter(item: &ActivityItem, filter: &str) -> bool {
         item.title.to_lowercase().contains(token)
             || item.folder.to_lowercase().contains(token)
             || item.plugin_search.to_lowercase().contains(token)
+            || item.schedule_search.to_lowercase().contains(token)
             || item.id_label.to_lowercase().contains(token)
             || item.computer.to_lowercase().contains(token)
             || item.kind.text().to_lowercase().contains(token)
@@ -346,14 +361,15 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                                 };
                                 let place = match &item.target {
                                     ActivityTarget::Session(_) => {
-                                        if several {
-                                            format!(
-                                                "{} \u{00b7} {} \u{00b7} {}",
-                                                item.folder, item.id_label, item.computer
-                                            )
-                                        } else {
-                                            format!("{} \u{00b7} {}", item.folder, item.id_label)
+                                        let mut parts = vec![item.folder.clone()];
+                                        if item.scheduled_in_place {
+                                            parts.push(tr_string("app.session_row.scheduled"));
                                         }
+                                        parts.push(item.id_label.clone());
+                                        if several {
+                                            parts.push(item.computer.to_string());
+                                        }
+                                        parts.join(" \u{00b7} ")
                                     }
                                     ActivityTarget::Rex(_) => item.folder.clone(),
                                 };
