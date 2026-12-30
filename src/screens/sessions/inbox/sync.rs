@@ -28,9 +28,38 @@ const SEARCH_SYNC_CAP: usize = 16;
 /// 6. Visible Done sessions
 /// 7. Visible Settled sessions (only when the Settled fold is expanded and not searching)
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(super) fn visible_sessions_to_sync<K: Clone + Eq + Hash>(
     sessions: &[(K, &SessionSummary)],
     sidecars: &HashMap<(K, SessionId), SidecarActivity>,
+    open_ids: &[(K, SessionId)],
+    settled_visible: bool,
+    show_all_done: bool,
+    show_all_settled: bool,
+    found: Option<&[(K, SessionId)]>,
+    per_host_cap: usize,
+) -> Vec<(K, SessionId)> {
+    visible_sessions_to_sync_with(
+        sessions,
+        |host, id| {
+            if sidecars.is_empty() {
+                return None;
+            }
+            sidecars.get(&(host.clone(), id.clone()))
+        },
+        open_ids,
+        settled_visible,
+        show_all_done,
+        show_all_settled,
+        found,
+        per_host_cap,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn visible_sessions_to_sync_with<'a, K: Clone + Eq + Hash>(
+    sessions: &[(K, &SessionSummary)],
+    sidecar_of: impl Fn(&K, &SessionId) -> Option<&'a SidecarActivity>,
     open_ids: &[(K, SessionId)],
     settled_visible: bool,
     show_all_done: bool,
@@ -73,8 +102,7 @@ pub(super) fn visible_sessions_to_sync<K: Clone + Eq + Hash>(
     for (host, session) in sessions {
         if session.role.is_none()
             && !session.archived
-            && (needs_you(session)
-                || sidecars.get(&(host.clone(), session.id.clone())).is_some_and(SidecarActivity::has_waiting))
+            && (needs_you(session) || sidecar_of(host, &session.id).is_some_and(SidecarActivity::has_waiting))
         {
             push(host, &session.id);
         }
@@ -92,7 +120,7 @@ pub(super) fn visible_sessions_to_sync<K: Clone + Eq + Hash>(
             if session.role.is_some() || session.archived || session.pinned {
                 return None;
             }
-            let sc = sidecars.get(&(host.clone(), session.id.clone()));
+            let sc = sidecar_of(host, &session.id);
             let promoted_working = sc.is_some_and(SidecarActivity::has_working);
             if in_working(session) || promoted_working {
                 let begun_ms = if in_working(session) {

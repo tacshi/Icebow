@@ -1,11 +1,12 @@
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::OnceLock,
 };
 
 use icebow_proto::{
-    HostId, SessionId, SessionState,
+    HostId, SessionId, SessionState, SessionSummary,
     notice::{self, News, Notice, Seen},
 };
 use nsh_core::{
@@ -16,7 +17,7 @@ use nsh_core::{
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::{
-    desk::{Desk, Listed},
+    desk::{Desk, order::HostIndex},
     host::Host,
 };
 
@@ -222,8 +223,7 @@ fn heard() -> (UnboundedSender<Heard>, UnboundedReceiver<Heard>) {
     tokio::sync::mpsc::unbounded_channel()
 }
 
-fn answers(listed: &Listed, asked: notice::Answers) -> Answers {
-    let (home, session) = listed.key();
+fn answers(home: PathBuf, session: SessionId, asked: notice::Answers) -> Answers {
     Answers { home, session, request: asked.request, allow: asked.allow, deny: asked.deny }
 }
 
@@ -256,12 +256,11 @@ fn act(desk: Desk, heard: Heard, reveal: impl Fn()) {
     }
 }
 
-fn shown(notice: Notice, listed: &Listed) -> Notification {
-    Notification::new(named(listed), notice.title, notice.body)
+fn shown(notice: Notice, home: &std::path::Path, session: &SessionId) -> Notification {
+    Notification::new(named(home, session), notice.title, notice.body)
 }
 
-fn named(listed: &Listed) -> String {
-    let (home, session) = listed.key();
+fn named(home: &std::path::Path, session: &SessionId) -> String {
     format!("session:{}:{}", session.0, home.display())
 }
 
@@ -411,47 +410,55 @@ fn push_here(desk: Desk) {
     });
 }
 
-type SessionKey = (PathBuf, SessionId);
+type IndexedKey<'a> = (usize, &'a str);
 
-fn parent_key(listed: &Listed, hosts: &[Host]) -> Option<SessionKey> {
-    if let Some(role) = &listed.session.role {
-        return crate::desk::order::resolve_sidecar_parent(&listed.key(), role, hosts);
+fn resolve_parent_indexed<'a>(
+    host_idx: usize,
+    session: &'a SessionSummary,
+    index: &HostIndex,
+) -> Option<IndexedKey<'a>> {
+    if let Some(role) = &session.role {
+        let parent_host = index.resolve_sidecar_host(host_idx, role)?;
+        return Some((parent_host, role.parent.0.as_str()));
     }
-    let asker = listed.session.from.as_ref()?;
-    let on = asker.on.trim();
-    if on.is_empty() {
-        return Some((listed.host.place().home().clone(), asker.session.clone()));
-    }
-    let host = hosts.iter().find(|host| host.answers_to(on))?;
-    Some((host.place().home().clone(), asker.session.clone()))
+    let asker = session.from.as_ref()?;
+    let parent_host = index.resolve_asker_host(host_idx, asker)?;
+    Some((parent_host, asker.session.0.as_str()))
 }
 
-fn sessions_with_running_children(
-    sessions: &[Listed],
-    hosts: &[Host],
-) -> (HashMap<SessionKey, SessionKey>, HashSet<SessionKey>) {
+fn sessions_with_running_children<'a>(
+    slices: &[(Host, &'a [SessionSummary])],
+    index: &HostIndex,
+) -> (HashMap<IndexedKey<'a>, IndexedKey<'a>>, HashSet<IndexedKey<'a>>) {
     let mut parents = HashMap::new();
-    for listed in sessions {
-        if let Some(parent) = parent_key(listed, hosts) {
-            parents.insert(listed.key(), parent);
+    for (host_idx, (_, sessions)) in slices.iter().enumerate() {
+        for session in *sessions {
+            if let Some(parent) = resolve_parent_indexed(host_idx, session, index) {
+                parents.insert((host_idx, session.id.0.as_str()), parent);
+            }
         }
     }
     let mut busy_parents = HashSet::new();
-    for listed in sessions {
-        let active = !listed.session.archived
-            && (matches!(listed.session.state, SessionState::Running | SessionState::Waiting)
-                || listed.session.retrying()
-                || notice::has_background_jobs(&listed.session));
-        if !active {
-            continue;
-        }
-        let mut cursor = listed.key();
-        for _ in 0..32 {
-            let Some(parent) = parents.get(&cursor).cloned() else { break };
-            if !busy_parents.insert(parent.clone()) {
-                break;
+    if parents.is_empty() {
+        return (parents, busy_parents);
+    }
+    for (host_idx, (_, sessions)) in slices.iter().enumerate() {
+        for session in *sessions {
+            let active = !session.archived
+                && (matches!(session.state, SessionState::Running | SessionState::Waiting)
+                    || session.retrying()
+                    || notice::has_background_jobs(session));
+            if !active {
+                continue;
             }
-            cursor = parent;
+            let mut cursor = (host_idx, session.id.0.as_str());
+            for _ in 0..32 {
+                let Some(&parent) = parents.get(&cursor) else { break };
+                if !busy_parents.insert(parent) {
+                    break;
+                }
+                cursor = parent;
+            }
         }
     }
     (parents, busy_parents)
@@ -478,114 +485,167 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
             show_notification(notice).await;
         }
     });
-    let seen = stored(Seen::<(PathBuf, SessionId)>::default());
+    let host_ids = stored(HashMap::<PathBuf, u32>::new());
+    let seen = stored(Seen::<(u32, SessionId)>::default());
     let missed = stored(0_u32);
+    let last_badge = stored(Cell::new(None::<u32>));
     let held_done = stored(HashMap::<(PathBuf, SessionId), u64>::new());
     let next_hold = stored(0_u64);
     let prefs = desk.prefs();
     let show_sessions = show_tx.clone();
+    let publish_badge = move |count: u32| {
+        if last_badge.with(|cell| cell.replace(Some(count)) != Some(count)) {
+            set_badge(count);
+        }
+    };
     effect(move || {
-        let sessions = desk.sessions();
+        let hosts = desk.hosts();
         let away = lifecycle() != Lifecycle::Active;
         let notifying = untracked(|| prefs.notifications());
-        let (parents, busy_parents) = untracked(|| {
-            let hosts = desk.hosts();
-            sessions_with_running_children(&sessions, &hosts)
-        });
-        let heard: Vec<(News, Notice, &Listed)> = seen.with(|seen| {
-            sessions
-                .iter()
-                .filter_map(|listed| {
-                    let key = listed.key();
-                    let parent = parents.get(&key).cloned();
-                    let (news, notice) =
-                        seen.heard_with(key.clone(), &listed.session, parent, busy_parents.contains(&key))?;
-                    Some((news, notice, listed))
-                })
-                .collect()
-        });
-        if !away {
-            missed.replace(0);
-            held_done.with(|held| held.clear());
-        } else {
-            held_done.with(|held| {
-                held.retain(|key, _| {
-                    !busy_parents.contains(key)
-                        && sessions.iter().find(|listed| listed.key() == *key).is_some_and(|listed| {
-                            !desk.is_muted(&listed.host, &listed.session.id)
-                                && !notice::cancel_held_done(&listed.session)
+        crate::host::with_all_sessions_structural(&hosts, |slices| {
+            let (host_index, host_num_ids, parents, busy_parents) = untracked(|| {
+                let slice_hosts: Vec<Host> = slices.iter().map(|(h, _)| *h).collect();
+                let index = HostIndex::new(&slice_hosts);
+                let num_ids: Vec<u32> = host_ids.with(|map| {
+                    (0..slice_hosts.len())
+                        .map(|i| {
+                            let home = index.home(i);
+                            if let Some(&id) = map.get(home) {
+                                id
+                            } else {
+                                let next = map.len() as u32;
+                                map.insert(home.to_path_buf(), next);
+                                next
+                            }
                         })
+                        .collect()
                 });
+                let (parents, busy_parents) = sessions_with_running_children(slices, &index);
+                (index, num_ids, parents, busy_parents)
             });
-        }
-        for (news, notice, listed) in heard.into_iter().filter(|_| away) {
-            let key = listed.key();
-            held_done.with(|held| {
-                held.remove(&key);
+
+            let mut heard: Vec<(News, Notice, usize, &SessionSummary)> = Vec::new();
+            let mut needing = 0_u32;
+            seen.with(|seen| {
+                for (host_idx, (host, sessions)) in slices.iter().enumerate() {
+                    let host_num = host_num_ids[host_idx];
+                    for session in *sessions {
+                        if session.state == SessionState::Waiting && !desk.is_muted(host, &session.id) {
+                            needing += 1;
+                        }
+                        let idx_key = (host_idx, session.id.0.as_str());
+                        let seen_key = (host_num, session.id.clone());
+                        let parent_seen = parents
+                            .get(&idx_key)
+                            .map(|&(p_idx, p_sid)| (host_num_ids[p_idx], SessionId(p_sid.to_owned())));
+                        if let Some((news, notice)) = seen.heard_with_ref(
+                            &seen_key,
+                            session,
+                            parent_seen.as_ref(),
+                            busy_parents.contains(&idx_key),
+                        ) && away
+                        {
+                            heard.push((news, notice, host_idx, session));
+                        }
+                    }
+                }
             });
-            if desk.is_muted(&listed.host, &listed.session.id) {
-                continue;
-            }
-            if news == News::Done && notice::should_hold_done(&listed.session) {
-                let token = next_hold.with(|n| {
-                    *n = n.wrapping_add(1);
-                    *n
-                });
+
+            if !away {
+                missed.replace(0);
                 held_done.with(|held| {
-                    held.insert(key.clone(), token);
+                    if !held.is_empty() {
+                        held.clear();
+                    }
                 });
-                let notification = shown(notice, listed);
-                let host = listed.host;
-                let session_id = listed.session.id.clone();
-                let show_held = show_sessions.clone();
-                spawn(async move {
-                    timer(notice::DONE_HOLD).await;
-                    let still_held = held_done.with(|held| {
-                        if held.get(&key).copied() == Some(token) {
-                            held.remove(&key);
-                            true
-                        } else {
-                            false
+            } else {
+                held_done.with(|held| {
+                    if !held.is_empty() {
+                        held.retain(|key, _| {
+                            let Some(h_idx) = host_index.index_of_home(&key.0) else {
+                                return false;
+                            };
+                            if busy_parents.contains(&(h_idx, key.1.0.as_str())) {
+                                return false;
+                            }
+                            let (host, sessions) = slices[h_idx];
+                            sessions.iter().find(|s| s.id == key.1).is_some_and(|session| {
+                                !desk.is_muted(&host, &session.id) && !notice::cancel_held_done(session)
+                            })
+                        });
+                    }
+                });
+            }
+
+            for (news, notice, host_idx, session) in heard {
+                let host = host_index.host(host_idx);
+                let home = host_index.home_buf(host_idx);
+                let key = (home.clone(), session.id.clone());
+                held_done.with(|held| {
+                    held.remove(&key);
+                });
+                if desk.is_muted(&host, &session.id) {
+                    continue;
+                }
+                if news == News::Done && notice::should_hold_done(session) {
+                    let token = next_hold.with(|n| {
+                        *n = n.wrapping_add(1);
+                        *n
+                    });
+                    held_done.with(|held| {
+                        held.insert(key.clone(), token);
+                    });
+                    let notification = shown(notice, &home, &session.id);
+                    let session_id = session.id.clone();
+                    let show_held = show_sessions.clone();
+                    spawn(async move {
+                        timer(notice::DONE_HOLD).await;
+                        let still_held = held_done.with(|held| {
+                            if held.get(&key).copied() == Some(token) {
+                                held.remove(&key);
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if !still_held || untracked(|| lifecycle() == Lifecycle::Active) {
+                            return;
+                        }
+                        if untracked(|| desk.is_muted(&host, &session_id)) {
+                            return;
+                        }
+                        missed.with(|m| *m += 1);
+                        let needing = untracked(|| {
+                            let hosts = desk.hosts();
+                            crate::host::with_all_sessions_structural(&hosts, |slices| {
+                                slices
+                                    .iter()
+                                    .map(|(h, list)| {
+                                        list.iter()
+                                            .filter(|s| s.state == SessionState::Waiting && !desk.is_muted(h, &s.id))
+                                            .count() as u32
+                                    })
+                                    .sum::<u32>()
+                            })
+                        });
+                        publish_badge(needing + missed.get());
+                        if untracked(|| prefs.notifications() && !host.pushes()) {
+                            show(notification, None, &show_held);
                         }
                     });
-                    if !still_held || untracked(|| lifecycle() == Lifecycle::Active) {
-                        return;
-                    }
-                    if untracked(|| desk.is_muted(&host, &session_id)) {
-                        return;
-                    }
-                    missed.with(|m| *m += 1);
-                    let needing = untracked(|| {
-                        desk.sessions()
-                            .iter()
-                            .filter(|l| {
-                                !desk.is_muted(&l.host, &l.session.id) && l.session.state == SessionState::Waiting
-                            })
-                            .count() as u32
-                    });
-                    set_badge(needing + missed.get());
-                    if untracked(|| prefs.notifications() && !host.pushes()) {
-                        show(notification, None, &show_held);
-                    }
-                });
-                continue;
+                    continue;
+                }
+                if news != News::NeedsYou {
+                    missed.with(|missed| *missed += 1);
+                }
+                if !notifying || untracked(|| host.pushes()) {
+                    continue;
+                }
+                let answers = notice.answers.clone().map(|asked| answers(home.clone(), session.id.clone(), asked));
+                show(shown(notice, &home, &session.id), answers, &show_sessions);
             }
-            if news != News::NeedsYou {
-                missed.with(|missed| *missed += 1);
-            }
-            if !notifying || untracked(|| listed.host.pushes()) {
-                continue;
-            }
-            let answers = notice.answers.clone().map(|asked| answers(listed, asked));
-            show(shown(notice, listed), answers, &show_sessions);
-        }
-        let needing = sessions
-            .iter()
-            .filter(|listed| {
-                !desk.is_muted(&listed.host, &listed.session.id) && listed.session.state == SessionState::Waiting
-            })
-            .count() as u32;
-        set_badge(needing + missed.get());
+            publish_badge(needing + missed.get());
+        });
     });
     let asked = stored(HashMap::<PathBuf, bool>::new());
     effect(move || {

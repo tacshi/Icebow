@@ -4,8 +4,9 @@ Copyright 2026 The Icebow authors
 Licensed under the Apache License, Version 2.0 (LICENSE).
 
 The crates in patches/ are changed copies of crates by other authors, under their own licences:
-ghostty-vt and ghostty-vt-sys (with Ghostty, MIT), nsh-base, nsh-platform-apple, nsh-platform-ios
-and nsh-system-controls (Apache License 2.0). This repository's history has each change.
+ghostty-vt and ghostty-vt-sys (with Ghostty, MIT), nsh-base, nsh-engine, nsh-platform-apple,
+nsh-platform-ios, nsh-platform-macos and nsh-system-controls (Apache License 2.0). This
+repository's history has each change.
 
 The fonts in assets/fonts are under the SIL Open Font License 1.1.
 THIRD-PARTY-NOTICES.txt lists the libraries in Icebow's programs and their licences.

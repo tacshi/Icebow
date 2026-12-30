@@ -180,7 +180,8 @@ pub trait Tree {
 pub struct Sights<N> {
     known: FxHashMap<usize, Sight>,
     /// The chain being resolved (kept for its allocation).
-    chain: Vec<N>,
+    // Local patch for https://github.com/longbridge/nsh/issues/9076
+    chain: Vec<(usize, N)>,
 }
 
 impl<N> Default for Sights<N> {
@@ -249,27 +250,37 @@ impl<N> Sights<N> {
     /// first ancestor already resolved in this pass (or the first hidden
     /// one: nothing under it shows), then resolves the views it passed,
     /// outermost first.
+    // Local patch for https://github.com/longbridge/nsh/issues/9076
     fn sight<T: Tree<Node = N>>(&mut self, tree: &T, node: N) -> Sight {
+        let first_key = tree.key(&node);
+        if let Some(&sight) = self.known.get(&first_key) {
+            return sight;
+        }
         let mut chain = std::mem::take(&mut self.chain);
         let mut at = node;
+        let mut at_key = first_key;
         let mut outer = loop {
-            if let Some(&sight) = self.known.get(&tree.key(&at)) {
-                break sight;
-            }
             let parent = tree.parent(&at);
             let shown = match parent {
                 Some(_) => !tree.hidden(&at),
                 None => tree.top_shown(&at),
             };
-            chain.push(at);
+            chain.push((at_key, at));
             match parent {
                 _ if !shown => break Sight::Hidden,
-                Some(p) => at = p,
+                Some(p) => {
+                    let key = tree.key(&p);
+                    if let Some(&sight) = self.known.get(&key) {
+                        break sight;
+                    }
+                    at = p;
+                    at_key = key;
+                }
                 // The top's own clip (the root's) is applied below.
                 None => break Sight::All,
             }
         };
-        while let Some(view) = chain.pop() {
+        while let Some((key, view)) = chain.pop() {
             if outer != Sight::Hidden {
                 let (origin, zoom, clips) = tree.content(&view);
                 outer = inner(
@@ -280,7 +291,7 @@ impl<N> Sights<N> {
                     tree.transform(&view),
                 );
             }
-            self.known.insert(tree.key(&view), outer);
+            self.known.insert(key, outer);
         }
         self.chain = chain;
         outer

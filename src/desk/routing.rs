@@ -469,13 +469,15 @@ impl Desk {
         let candidates = hosts
             .iter()
             .map(|h| {
-                let settings = h.settings();
-                let failover_order = if shared_order.updated_ms > 0 {
-                    shared_order.items.clone()
-                } else {
-                    settings.as_ref().map(|s| s.failover_order.clone()).unwrap_or_default()
-                };
-                let mut agents = settings.map(|s| s.agents).unwrap_or_default();
+                let (failover_order, mut agents) = h.with_settings(|settings| {
+                    let failover_order = if shared_order.updated_ms > 0 {
+                        shared_order.items.clone()
+                    } else {
+                        settings.map(|s| s.failover_order.clone()).unwrap_or_default()
+                    };
+                    let agents = settings.map(|s| s.agents.clone()).unwrap_or_default();
+                    (failover_order, agents)
+                });
                 for agent in &mut agents {
                     if let Some(entry) = shared_access.get(&agent.id).filter(|v| v.updated_ms > 0)
                         && let Some(access) = AgentTeamAccess::parse(&entry.text)
@@ -484,7 +486,7 @@ impl Desk {
                     }
                 }
                 CandidateHost {
-                    home: h.place().home().clone(),
+                    home: h.with_home(Path::to_path_buf),
                     name: h.computer_name(),
                     is_own: own_home.as_ref() == Some(h.place().home()),
                     connected: h.connected(),
@@ -529,7 +531,7 @@ impl Desk {
                 is_own: own_home.as_ref() == Some(h.place().home()),
                 connected: h.connected(),
                 agents: quota::by_current_clock(
-                    h.settings().map(|s| s.agents).unwrap_or_default(),
+                    h.with_settings(|s| s.map(|s| s.agents.clone()).unwrap_or_default()),
                     h.clock().ahead_of(current.clock()),
                 ),
             })

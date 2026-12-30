@@ -374,6 +374,7 @@ const OFFLINE_SETTLE_DELAY: Duration = Duration::from_secs(10);
 const RECONNECT_QUIET: Duration = Duration::from_secs(4);
 
 pub(crate) type RoleInvocation = (SessionId, SessionId, Option<HostId>, String, u64);
+type StepsSignalMap = HashMap<SessionId, Signal<Option<Arc<Vec<Step>>>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AddProjectIntent {
@@ -394,8 +395,13 @@ pub(crate) struct Host {
     cache_enabled: bool,
     cache_dirty: Stored<bool>,
     cache_gen: Stored<Arc<AtomicU64>>,
+    step_json_cache: Stored<Arc<cache::StepJsonCache>>,
     transport: Signal<Option<icebow_client::Transport>>,
     sessions: Signal<Vec<SessionSummary>>,
+    /// Incremented only on membership, ordering, or non-streaming summary metadata changes.
+    sessions_structure_rev: Signal<u64>,
+    /// Incremented only on membership, sidecar (`role.is_some()`), or archived changes.
+    sidecars_rev: Signal<u64>,
     session_by_id: Stored<HashMap<SessionId, Signal<Option<SessionSummary>>>>,
     session_ids: Signal<HashSet<SessionId>>,
     sessions_heard: Signal<bool>,
@@ -445,7 +451,7 @@ pub(crate) struct Host {
     found: Signal<Option<Found>>,
     found_query: Stored<Option<String>>,
     patched: Signal<Option<Patched>>,
-    steps: Stored<HashMap<SessionId, Signal<Option<Vec<Step>>>>>,
+    steps: Stored<StepsSignalMap>,
     fleeting: Stored<HashMap<SessionId, Signal<Fleeting>>>,
     timeline_rev: Stored<HashMap<SessionId, Signal<u64>>>,
     sent_along: Signal<HashMap<SessionId, timeline::Attached>>,
@@ -624,8 +630,8 @@ impl Host {
                 .or_else(|| paired_now.then(|| icebow_link::host_name(place.home())).flatten())
                 .map(SharedString::from);
             let initial_session_ids: HashSet<SessionId> = initial_sessions.iter().map(|s| s.id.clone()).collect();
-            let initial_steps: HashMap<SessionId, Signal<Option<Vec<Step>>>> =
-                initial_steps_map.into_iter().map(|(id, steps)| (id, signal(Some(steps)))).collect();
+            let initial_steps: HashMap<SessionId, Signal<Option<Arc<Vec<Step>>>>> =
+                initial_steps_map.into_iter().map(|(id, steps)| (id, signal(Some(Arc::new(steps))))).collect();
             let initial_chosen: Vec<ProjectId> = initial_projects
                 .iter()
                 .max_by_key(|project| {
@@ -666,8 +672,11 @@ impl Host {
                 cache_enabled,
                 cache_dirty: stored(false),
                 cache_gen: stored(Arc::new(AtomicU64::new(0))),
+                step_json_cache: stored(Arc::new(cache::StepJsonCache::default())),
                 transport: signal(None),
                 sessions: signal(initial_sessions),
+                sessions_structure_rev: signal(0),
+                sidecars_rev: signal(0),
                 session_by_id: stored(HashMap::new()),
                 session_ids: signal(initial_session_ids),
                 sessions_heard: signal(false),
@@ -807,11 +816,35 @@ impl Host {
 
     fn spawn_update_loop(self, mut updates: tokio::sync::mpsc::UnboundedReceiver<Update>) {
         spawn(async move {
-            while let Some(update) = updates.recv().await {
+            const MAX_COALESCE_BATCH: usize = 64;
+            let mut pending = Vec::with_capacity(16);
+            while let Some(first) = updates.recv().await {
                 if self.ended.get_untracked() {
                     break;
                 }
-                self.hear(update);
+                pending.clear();
+                pending.push(first);
+                while pending.len() < MAX_COALESCE_BATCH {
+                    match updates.try_recv() {
+                        Ok(next) => pending.push(next),
+                        Err(_) => break,
+                    }
+                }
+                if pending.len() == 1 {
+                    if let Some(update) = pending.pop() {
+                        self.hear(update);
+                    }
+                } else {
+                    let coalesced = hear::coalesce_updates(std::mem::take(&mut pending));
+                    batch(|| {
+                        for update in coalesced {
+                            if self.ended.get_untracked() {
+                                break;
+                            }
+                            self.hear(update);
+                        }
+                    });
+                }
             }
         });
     }
@@ -836,6 +869,14 @@ impl Host {
 
     pub(crate) fn place(&self) -> Place {
         self.place.get()
+    }
+
+    pub(crate) fn with_home<R>(&self, f: impl FnOnce(&Path) -> R) -> R {
+        self.place.with(|place| f(place.home().as_path()))
+    }
+
+    pub(crate) fn home_eq(&self, path: &Path) -> bool {
+        self.place.with(|place| place.home().as_path() == path)
     }
 
     pub(crate) fn screen(&self) -> Option<DeviceId> {
@@ -915,28 +956,29 @@ impl Host {
         let projects = self.projects.get_untracked();
         let open_session = self.open.get_untracked();
         let trimmed = cache::trim_sessions_default(sessions, open_session.as_ref());
-        let steps: HashMap<SessionId, Vec<Step>> = self.steps.with(|all| {
+        // Clone only the `Arc` handles on the UI thread (O(1) per timeline, zero deep copy).
+        let steps: HashMap<SessionId, Arc<Vec<Step>>> = self.steps.with(|all| {
             trimmed
                 .iter()
                 .filter_map(|s| {
                     let sig = all.get(&s.id)?;
-                    let list = sig.with_untracked(|steps| steps.clone())?;
+                    let list = sig.with_untracked(|steps| steps.as_ref().map(Arc::clone))?;
                     Some((s.id.clone(), list))
                 })
                 .collect()
         });
         let guard = self.cache_gen.with(|g| Arc::clone(g));
+        let step_cache = self.step_json_cache.with(|c| Arc::clone(c));
         self.task(async move {
             let _ = off_thread(move || {
                 if guard.load(Ordering::Acquire) != write_gen {
                     return;
                 }
-                let host_id = icebow_link::host_of(&home);
-                if host_id.is_none() {
-                    return;
-                }
-                let Some(snap) = cache::build_snapshot_if_current(
-                    host_id,
+                let Some(host_id) = icebow_link::host_of(&home) else { return };
+                cache::build_and_save_if_current(
+                    &step_cache,
+                    &home,
+                    Some(host_id),
                     host_name,
                     trimmed,
                     projects,
@@ -944,10 +986,7 @@ impl Host {
                     steps,
                     &guard,
                     write_gen,
-                ) else {
-                    return;
-                };
-                cache::save_if_current(&home, &snap, &guard, write_gen);
+                );
             })
             .await;
         });
@@ -956,13 +995,17 @@ impl Host {
     fn clear_cache(self) {
         self.cache_dirty.replace(false);
         self.cache_gen.with(|g| g.fetch_add(1, Ordering::AcqRel));
+        self.step_json_cache.with(|c| c.clear());
         if self.elsewhere {
             cache::clear(self.place().home());
         }
     }
 
     fn forget_sessions_and_drafts(&self) {
+        self.step_json_cache.with(|c| c.clear());
         self.sessions.set(Vec::new());
+        self.sessions_structure_rev.update(|v| *v = v.wrapping_add(1));
+        self.sidecars_rev.update(|v| *v = v.wrapping_add(1));
         self.sync_session_signals(&[]);
         self.drop_session_signals(|_| false);
         self.sessions_heard.set(false);
@@ -1664,7 +1707,13 @@ impl Host {
                     *s
                 });
                 let role_steps_before = self.steps_signal(parent).with_untracked(|steps| {
-                    steps.as_deref().unwrap_or_default().iter().filter(|s| s.by == icebow_client::By::Role).count()
+                    steps
+                        .as_deref()
+                        .map(Vec::as_slice)
+                        .unwrap_or_default()
+                        .iter()
+                        .filter(|s| s.by == icebow_client::By::Role)
+                        .count()
                 });
                 let entry = PendingRole {
                     seq,
@@ -1874,6 +1923,12 @@ impl Host {
         self.settings.get()
     }
 
+    /// Reads the host's latest settings by reference without cloning the entire [`HostSettings`]
+    /// tree (agents, slash commands, Tailscale metadata, etc.).
+    pub(crate) fn with_settings<R>(&self, f: impl FnOnce(Option<&HostSettings>) -> R) -> R {
+        self.settings.with(|settings| f(settings.as_ref()))
+    }
+
     pub(crate) fn look_settings(&self) {
         self.ask(Call::Settings {});
     }
@@ -1932,6 +1987,7 @@ mod rex;
 pub(crate) use rex::{RexServerIdentity, RexSizeMismatch, is_local_rex_endpoint, layout_resize_split};
 mod send;
 mod sessions;
+pub(crate) use sessions::{with_all_sessions, with_all_sessions_sidecars, with_all_sessions_structural};
 mod tunnels;
 mod types;
 use self::pending::{PendingFollowUp, PendingFollowUpMessage, PendingRole, PendingSidecarMessage, PendingStart};

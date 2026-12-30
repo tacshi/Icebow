@@ -22,7 +22,7 @@ name = "Icebow"
 path = "src/main.rs"
 
 [workspace]
-exclude = ["patches/ghostty-vt", "patches/ghostty-vt-sys", "patches/nsh-base", "patches/nsh-platform-apple", "patches/nsh-platform-ios", "patches/nsh-system-controls", "patches/sherpa-onnx-sys"]
+exclude = ["patches/ghostty-vt", "patches/ghostty-vt-sys", "patches/nsh-base", "patches/nsh-engine", "patches/nsh-platform-apple", "patches/nsh-platform-ios", "patches/nsh-platform-macos", "patches/nsh-system-controls", "patches/sherpa-onnx-sys"]
 members = [
     "crates/icebow-proto",
     "crates/icebow-link",

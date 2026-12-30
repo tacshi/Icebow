@@ -283,22 +283,39 @@ pub(crate) struct ThreadSpec<K> {
 /// - They come as they are listed: bucket by bucket, under Working by when their work began, the
 ///   newest first, and elsewhere in the order given.
 /// - Children with archived or offline parents remain top-level roots.
-pub(crate) fn group_session_threads<K, F, P>(
-    items: &[(K, &SessionSummary)],
+pub(crate) fn group_session_threads<'a, K, F, P>(
+    items: &[(K, &'a SessionSummary)],
     sidecars: &HashMap<K, SidecarActivity>,
     resolve_parent: F,
     plugin_group: P,
 ) -> Vec<ThreadSpec<K>>
 where
     K: Clone + Eq + Hash,
-    F: Fn(&K, &Asker) -> Option<K>,
-    P: Fn(&K, &SessionSummary) -> Option<String>,
+    F: Fn(&K, &'a Asker) -> Option<K>,
+    P: Fn(&K, &'a SessionSummary) -> Option<String>,
 {
-    let visible: Vec<(K, &SessionSummary, InboxBucket)> = items
+    group_session_threads_with(items, |k| sidecars.get(k), resolve_parent, plugin_group)
+}
+
+/// Like [`group_session_threads`], but accepts a sidecar lookup closure so callers can key
+/// sessions by lightweight `(host_idx, &str)` tuples without cloning `PathBuf` or `SessionId`.
+pub(crate) fn group_session_threads_with<'a, 'b, K, S, F, P>(
+    items: &[(K, &'a SessionSummary)],
+    sidecar_of: S,
+    resolve_parent: F,
+    plugin_group: P,
+) -> Vec<ThreadSpec<K>>
+where
+    K: Clone + Eq + Hash,
+    S: Fn(&K) -> Option<&'b SidecarActivity>,
+    F: Fn(&K, &'a Asker) -> Option<K>,
+    P: Fn(&K, &'a SessionSummary) -> Option<String>,
+{
+    let visible: Vec<(K, &'a SessionSummary, InboxBucket)> = items
         .iter()
         .filter_map(|(key, session)| {
             let mut bucket = own_bucket(session)?;
-            if let Some(promoted) = sidecars.get(key).and_then(SidecarActivity::promoted_bucket) {
+            if let Some(promoted) = sidecar_of(key).and_then(SidecarActivity::promoted_bucket) {
                 bucket = bucket.min(promoted);
             }
             Some((key.clone(), *session, bucket))
@@ -394,7 +411,7 @@ where
         children_by_root.entry(root_idx).or_default().extend(extra_children);
     }
 
-    let activity = |i: usize| sidecars.get(&visible[i].0);
+    let activity = |i: usize| sidecar_of(&visible[i].0);
     let standing = |root: usize, kids: &[(usize, Option<String>)]| {
         let root_session = visible[root].1;
         let mut can_finish = !root_session.archived
@@ -495,6 +512,85 @@ pub(crate) fn resolve_bot_plugin_group(key: &SessionKey, session: &SessionSummar
     let plugin_id = icebow_proto::session_plugin_origin(session)?;
     let host = hosts.iter().find(|h| *h.place().home() == key.0)?;
     is_bot_chat_plugin(*host, plugin_id).then(|| format!("{}\0{}", key.0.display(), plugin_id.to_ascii_lowercase()))
+}
+
+/// Precomputed host metadata table for a single pass over sessions, avoiding repeated per-session
+/// `Host::answers_to`, `Host::place`, and `Host::stable_host_id` reactive reads and clones.
+pub(crate) struct HostIndex {
+    entries: Vec<HostIndexEntry>,
+}
+
+struct HostIndexEntry {
+    host: Host,
+    home: PathBuf,
+    computer_name: String,
+    called: String,
+    stable_host_id: Option<icebow_proto::HostId>,
+}
+
+fn names_match(candidate: &str, query: &str) -> bool {
+    if candidate.is_empty() {
+        return false;
+    }
+    if candidate.is_ascii() && query.is_ascii() {
+        candidate.eq_ignore_ascii_case(query)
+    } else {
+        candidate.to_lowercase() == query.to_lowercase()
+    }
+}
+
+impl HostIndex {
+    pub(crate) fn new(hosts: &[Host]) -> Self {
+        let entries = hosts
+            .iter()
+            .map(|&host| HostIndexEntry {
+                host,
+                home: host.with_home(std::path::Path::to_path_buf),
+                computer_name: host.computer_name().trim().to_owned(),
+                called: host.called().trim().to_owned(),
+                stable_host_id: host.stable_host_id(),
+            })
+            .collect();
+        Self { entries }
+    }
+
+    pub(crate) fn host(&self, idx: usize) -> Host {
+        self.entries[idx].host
+    }
+
+    pub(crate) fn home(&self, idx: usize) -> &std::path::Path {
+        self.entries[idx].home.as_path()
+    }
+
+    pub(crate) fn home_buf(&self, idx: usize) -> PathBuf {
+        self.entries[idx].home.clone()
+    }
+
+    pub(crate) fn index_of_home(&self, home: &std::path::Path) -> Option<usize> {
+        self.entries.iter().position(|entry| entry.home.as_path() == home)
+    }
+
+    pub(crate) fn resolve_asker_host(&self, child_host_idx: usize, asker: &Asker) -> Option<usize> {
+        let on = asker.on.trim();
+        if on.is_empty() {
+            return Some(child_host_idx);
+        }
+        self.entries.iter().position(|entry| names_match(&entry.computer_name, on) || names_match(&entry.called, on))
+    }
+
+    pub(crate) fn resolve_sidecar_host(&self, child_host_idx: usize, sidecar: &SessionSidecar) -> Option<usize> {
+        match sidecar.parent_host.as_ref() {
+            Some(host_id) => self.entries.iter().position(|entry| entry.stable_host_id.as_ref() == Some(host_id)),
+            None => Some(child_host_idx),
+        }
+    }
+
+    pub(crate) fn resolve_bot_plugin_group(&self, host_idx: usize, session: &SessionSummary) -> Option<String> {
+        let plugin_id = icebow_proto::session_plugin_origin(session)?;
+        let entry = &self.entries[host_idx];
+        is_bot_chat_plugin(entry.host, plugin_id)
+            .then(|| format!("{}\0{}", entry.home.display(), plugin_id.to_ascii_lowercase()))
+    }
 }
 
 pub(crate) fn resolve_asker_parent(child_key: &SessionKey, asker: &Asker, hosts: &[Host]) -> Option<SessionKey> {

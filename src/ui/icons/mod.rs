@@ -4,8 +4,43 @@ mod files;
 mod providers;
 mod tools;
 
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    hash::{BuildHasherDefault, Hasher},
+};
+
 use nsh_base::theme;
 use nsh_core::prelude::*;
+
+#[derive(Default)]
+struct FastIconHasher(u64);
+
+impl Hasher for FastIconHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    fn write_u8(&mut self, i: u8) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+}
+
+type IconCache = HashMap<Icon, SharedString, BuildHasherDefault<FastIconHasher>>;
 
 pub use self::emblem::{Emblem, emblem_of};
 use self::files::FileIcon;
@@ -13,7 +48,7 @@ pub use self::providers::ProviderLogo;
 pub use self::tools::{ToolIcon, is_shell_command, looks_like_shell_prompt_title};
 use super::tokens::{paint, tile_radius};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
     Terminal,
     TerminalFailed,
@@ -663,8 +698,18 @@ impl Icon {
         }
     }
 
-    fn source(self) -> String {
-        svg_source(self.body())
+    fn source(self) -> SharedString {
+        thread_local! {
+            static CACHE: RefCell<IconCache> = RefCell::new(IconCache::default());
+        }
+        CACHE.with(|cache| {
+            if let Some(cached) = cache.borrow().get(&self) {
+                return cached.clone();
+            }
+            let built = SharedString::from(svg_source(self.body()));
+            cache.borrow_mut().insert(self, built.clone());
+            built
+        })
     }
 
     /// The glyph as an iOS bar button shows it in place of an SF Symbol, for a button SF Symbols
@@ -678,20 +723,30 @@ impl Icon {
 }
 
 pub(super) fn data_url(markup: &str) -> String {
-    let mut url = String::from("data:image/svg+xml,");
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut url = String::with_capacity(19 + markup.len() + markup.len() / 2);
+    url.push_str("data:image/svg+xml,");
     for byte in markup.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => url.push(byte as char),
-            _ => url.push_str(&format!("%{byte:02X}")),
+            _ => {
+                url.push('%');
+                url.push(HEX[(byte >> 4) as usize] as char);
+                url.push(HEX[(byte & 0x0F) as usize] as char);
+            }
         }
     }
     url
 }
 
 pub(crate) fn svg_source(body: &str) -> String {
-    data_url(&format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"#,
-    ))
+    const PREFIX: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">"#;
+    const SUFFIX: &str = "</svg>";
+    let mut markup = String::with_capacity(PREFIX.len() + body.len() + SUFFIX.len());
+    markup.push_str(PREFIX);
+    markup.push_str(body);
+    markup.push_str(SUFFIX);
+    data_url(&markup)
 }
 
 pub fn icon(icon: Icon, size: f32) -> Svg {
@@ -716,8 +771,22 @@ fn crossed_body(icon: Icon) -> String {
     )
 }
 
+fn crossed_source(icon: Icon) -> SharedString {
+    thread_local! {
+        static CACHE: RefCell<IconCache> = RefCell::new(IconCache::default());
+    }
+    CACHE.with(|cache| {
+        if let Some(cached) = cache.borrow().get(&icon) {
+            return cached.clone();
+        }
+        let built = SharedString::from(svg_source(&crossed_body(icon)));
+        cache.borrow_mut().insert(icon, built.clone());
+        built
+    })
+}
+
 pub fn crossed_icon(icon: Icon, size: f32) -> Svg {
-    svg(svg_source(&crossed_body(icon))).size(px(size)).flex_shrink_0()
+    svg(crossed_source(icon)).size(px(size)).flex_shrink_0()
 }
 
 pub(crate) fn svg_layer(body: &'static str, size: f32) -> Svg {
@@ -1143,5 +1212,15 @@ mod tests {
         assert_eq!(ToolIcon::detect(Some("docker"), &[], None, None, None), Some(ToolIcon::Docker));
         assert_eq!(ToolIcon::detect(Some("nvim"), &[], None, None, None), Some(ToolIcon::Neovim));
         assert_eq!(ToolIcon::detect(Some("python3.12"), &[], None, None, None), Some(ToolIcon::Python));
+    }
+
+    #[test]
+    fn cached_icon_source_matches_fresh_svg_data_url() {
+        let first = Icon::of_file("src/main.rs").source();
+        let second = Icon::of_file("src/main.rs").source();
+        assert_eq!(first, second);
+        assert_eq!(first.as_ref(), svg_source(Icon::of_file("src/main.rs").body()));
+        let decoded = url_decode_svg(&first);
+        assert!(decoded.starts_with("<svg ") && decoded.ends_with("</svg>"));
     }
 }

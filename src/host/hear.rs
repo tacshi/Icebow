@@ -599,13 +599,28 @@ impl Host {
         sessions.iter().any(|s| s.id == *id)
     }
 
-    fn prune_session_caches(&self, sessions: &[SessionSummary]) {
+    fn prune_session_caches(&self, sessions: &[SessionSummary], same_ids: bool) {
+        let any_fleeting =
+            self.fleeting.with(|all| all.values().any(|sig| sig.with_untracked(|told| *told != Fleeting::default())));
+        if any_fleeting {
+            let running: std::collections::HashSet<&SessionId> =
+                sessions.iter().filter(|s| s.state == SessionState::Running).map(|s| &s.id).collect();
+            self.hush(|id| !running.contains(id));
+        }
+        if same_ids {
+            return;
+        }
         let open_now = self.open.get_untracked();
         let known: std::collections::HashSet<&SessionId> = sessions.iter().map(|s| &s.id).collect();
-        let running: std::collections::HashSet<&SessionId> =
-            sessions.iter().filter(|s| s.state == SessionState::Running).map(|s| &s.id).collect();
-        self.hush(|id| !running.contains(id));
-        self.drop_session_signals(|id| known.contains(id) || open_now.as_ref() == Some(id));
+        let any_signal_gone = self
+            .session_by_id
+            .with(|all| all.keys().any(|id| !known.contains(id) && open_now.as_ref() != Some(id)))
+            || self.steps.with(|all| all.keys().any(|id| !known.contains(id) && open_now.as_ref() != Some(id)))
+            || self.fleeting.with(|all| all.keys().any(|id| !known.contains(id) && open_now.as_ref() != Some(id)))
+            || self.timeline_rev.with(|all| all.keys().any(|id| !known.contains(id) && open_now.as_ref() != Some(id)));
+        if any_signal_gone {
+            self.drop_session_signals(|id| known.contains(id) || open_now.as_ref() == Some(id));
+        }
         let removed_along: Vec<SessionId> =
             self.sent_along.with_untracked(|all| all.keys().filter(|id| !known.contains(*id)).cloned().collect());
         if !removed_along.is_empty() {
@@ -648,6 +663,38 @@ impl Host {
     }
 
     fn hear_sessions(&self, sessions: Vec<SessionSummary>) {
+        // Single pass over `prev` and `sessions`: skip identical snapshots immediately, and when
+        // session IDs stayed in identical order (the common streaming case), collect only the
+        // indices whose summary actually changed so `sync_session_signals` and `prune_session_caches`
+        // avoid rebuilding full HashMaps/HashSets.
+        let changed_in_place: Option<Vec<usize>> = if self.sessions_heard.get_untracked() {
+            self.sessions.with_untracked(|prev| {
+                if prev.len() != sessions.len() {
+                    return None;
+                }
+                let mut changed = Vec::new();
+                for (idx, (a, b)) in prev.iter().zip(sessions.iter()).enumerate() {
+                    if a.id != b.id {
+                        return None;
+                    }
+                    if a != b {
+                        changed.push(idx);
+                    }
+                }
+                Some(changed)
+            })
+        } else {
+            None
+        };
+        if let Some(changed) = &changed_in_place
+            && changed.is_empty()
+        {
+            if self.connected() && self.flush_drafts_after_snapshot.replace(false) {
+                self.flush_dirty_drafts();
+            }
+            return;
+        }
+        let same_ids = changed_in_place.is_some();
         // Relative timestamps in the UI are minute-level and `spawn_clock_loop` ticks every 20s.
         // Avoid notifying every session row on rapid sub-second session bursts.
         const NOW_MS_MIN_STEP: f64 = 5_000.0;
@@ -663,11 +710,12 @@ impl Host {
             let next = sessions.iter().find(|s| s.id == *open_id).map(sig);
             next.is_some() && prev != next
         });
-        let close_cleared_archived = self.open.get_untracked().is_some_and(|open_id| {
-            self.sessions.with_untracked(|prev| prev.iter().any(|s| s.id == open_id && s.archived))
-                && !sessions.iter().any(|s| s.id == open_id)
-        });
-        self.prune_session_caches(&sessions);
+        let close_cleared_archived = !same_ids
+            && self.open.get_untracked().is_some_and(|open_id| {
+                self.sessions.with_untracked(|prev| prev.iter().any(|s| s.id == open_id && s.archived))
+                    && !sessions.iter().any(|s| s.id == open_id)
+            });
+        self.prune_session_caches(&sessions, same_ids);
         let started_known = self.starting.with_untracked(|starting| {
             starting
                 .as_ref()
@@ -695,8 +743,29 @@ impl Host {
             }
             self.answering.keep_asked(&sessions);
             self.drafts.apply_remote(self.place().home(), &sessions);
-            self.sync_session_signals(&sessions);
+            let (structure_changed, sidecars_changed) = match &changed_in_place {
+                Some(changed) => self.sessions.with_untracked(|prev| {
+                    let structure = changed
+                        .iter()
+                        .any(|&idx| !sessions::is_streaming_only_summary_change(&prev[idx], &sessions[idx]));
+                    let sidecars =
+                        changed.iter().any(|&idx| sessions::is_sidecar_relevant_change(&prev[idx], &sessions[idx]));
+                    (structure, sidecars)
+                }),
+                None => (true, true),
+            };
+            if let Some(changed) = &changed_in_place {
+                self.sync_changed_session_signals(&sessions, changed);
+            } else {
+                self.sync_session_signals(&sessions);
+            }
             self.sessions.set(sessions);
+            if structure_changed {
+                self.sessions_structure_rev.update(|v| *v = v.wrapping_add(1));
+            }
+            if sidecars_changed {
+                self.sidecars_rev.update(|v| *v = v.wrapping_add(1));
+            }
             self.sessions_heard.set(true);
         });
         self.mark_cache_dirty();
@@ -712,10 +781,13 @@ impl Host {
     }
 
     fn hear_steps(&self, session: SessionId, steps: Vec<Step>) {
+        let steps_sig = self.steps_signal(&session);
+        if steps_sig.with_untracked(|prev| prev.as_deref().is_some_and(|cur| *cur == steps)) {
+            return;
+        }
         batch(|| {
-            let steps_sig = self.steps_signal(&session);
             let clear_saying = steps_sig.with_untracked(|prev| {
-                let prev_len = prev.as_ref().map_or(0, Vec::len);
+                let prev_len = prev.as_deref().map_or(0, Vec::len);
                 should_clear_saying_on_steps(prev_len, &steps)
             });
             if clear_saying
@@ -754,7 +826,7 @@ impl Host {
                     }
                 });
             }
-            steps_sig.set(Some(steps));
+            steps_sig.set(Some(Arc::new(steps)));
             self.bump_timeline_rev(&session);
         });
         self.mark_cache_dirty();
@@ -1663,4 +1735,66 @@ impl Host {
         }
         self.say(why);
     }
+}
+
+/// Collapses superseded snapshot updates within a drained batch while preserving causal ordering
+/// across connection and session-start barriers (`Link`, `Started`).
+pub(super) fn coalesce_updates(updates: Vec<Update>) -> Vec<Update> {
+    if updates.len() <= 1 {
+        return updates;
+    }
+    let mut keep = vec![true; updates.len()];
+    let mut seen_sessions = false;
+    let mut seen_projects = false;
+    let mut seen_settings = false;
+    let mut seen_activity = false;
+    let mut seen_steps: HashSet<&SessionId> = HashSet::new();
+    let mut seen_saying: HashSet<&SessionId> = HashSet::new();
+    let mut seen_busy: HashSet<&SessionId> = HashSet::new();
+    for (idx, update) in updates.iter().enumerate().rev() {
+        match update {
+            Update::Link(_) | Update::Started { .. } => {
+                seen_sessions = false;
+                seen_projects = false;
+                seen_settings = false;
+                seen_activity = false;
+                seen_steps.clear();
+                seen_saying.clear();
+                seen_busy.clear();
+            }
+            Update::Sessions(_) => {
+                if seen_sessions {
+                    keep[idx] = false;
+                } else {
+                    seen_sessions = true;
+                }
+            }
+            Update::Projects(_) => {
+                if seen_projects {
+                    keep[idx] = false;
+                } else {
+                    seen_projects = true;
+                }
+            }
+            Update::Settings(_) => {
+                if seen_settings {
+                    keep[idx] = false;
+                } else {
+                    seen_settings = true;
+                }
+            }
+            Update::Activity(_) => {
+                if seen_activity {
+                    keep[idx] = false;
+                } else {
+                    seen_activity = true;
+                }
+            }
+            Update::Steps { session, .. } if !seen_steps.insert(session) => keep[idx] = false,
+            Update::Saying { session, .. } if !seen_saying.insert(session) => keep[idx] = false,
+            Update::Busy { session, .. } if !seen_busy.insert(session) => keep[idx] = false,
+            _ => {}
+        }
+    }
+    updates.into_iter().zip(keep).filter_map(|(update, keep)| keep.then_some(update)).collect()
 }

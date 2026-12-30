@@ -2,8 +2,10 @@
 ghostty-vt = { path = "patches/ghostty-vt" }
 ghostty-vt-sys = { path = "patches/ghostty-vt-sys" }
 nsh-base = { path = "patches/nsh-base" }
+nsh-engine = { path = "patches/nsh-engine" }
 nsh-platform-apple = { path = "patches/nsh-platform-apple" }
 nsh-platform-ios = { path = "patches/nsh-platform-ios" }
+nsh-platform-macos = { path = "patches/nsh-platform-macos" }
 nsh-system-controls = { path = "patches/nsh-system-controls" }
 sherpa-onnx-sys = { path = "patches/sherpa-onnx-sys" }
 

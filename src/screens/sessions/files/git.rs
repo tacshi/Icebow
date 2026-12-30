@@ -59,7 +59,7 @@ pub(super) fn panel(
     picked: impl Fn() -> Option<(u32, String)> + Copy + 'static,
 ) -> View {
     let session = stored(session);
-    let known = move || session.with(|id| host.with_sessions(|all| all.iter().find(|known| known.id == *id).cloned()));
+    let known = move || session.with(|id| host.session(id));
     // Looked at again each time the agent rests, or what is told of its work changes.
     let stands = computed(move || known().map(|known| (known.state, known.changes, known.git_work)));
     effect(move || {

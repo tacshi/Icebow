@@ -131,17 +131,25 @@ impl Host {
     /// What words call this computer: its name in Settings (else the device's) when it is this one,
     /// the name it gave when it was paired when it is another.
     pub(crate) fn called(&self) -> SharedString {
-        let own = || self.settings().map(|settings| settings.name).filter(|name| !name.is_empty());
-        match self.elsewhere {
-            true => self.host_name().unwrap_or_else(|| tr("app.host_send.another_computer")),
-            false => own().unwrap_or_else(device_name).into(),
+        if self.elsewhere {
+            return self.host_name().unwrap_or_else(|| tr("app.host_send.another_computer"));
         }
+        let own = self.settings.with(|settings| {
+            settings.as_ref().filter(|s| !s.name.is_empty()).map(|s| SharedString::from(s.name.clone()))
+        });
+        own.unwrap_or_else(|| SharedString::from(device_name()))
     }
 
     /// Whether words that name computer `name` name this one, by either of its names.
     pub(crate) fn answers_to(&self, name: &str) -> bool {
-        let name = name.to_lowercase();
-        [self.computer_name(), self.called()].iter().any(|own| own.to_lowercase() == name)
+        let matches_name = |own: &str| {
+            if name.is_ascii() && own.is_ascii() {
+                own.eq_ignore_ascii_case(name)
+            } else {
+                own.to_lowercase() == name.to_lowercase()
+            }
+        };
+        matches_name(self.computer_name().as_ref()) || matches_name(self.called().as_ref())
     }
 
     pub(crate) fn key(&self) -> SharedString {
@@ -1436,8 +1444,14 @@ impl Host {
     }
 
     pub(crate) fn agents(&self) -> Vec<AgentOffer> {
-        let all = self.settings().map(|settings| settings.agents).unwrap_or_default();
-        all.into_iter().filter(|agent| agent.found && !agent.disabled).collect()
+        self.settings.with(|settings| {
+            settings
+                .as_ref()
+                .map(|settings| {
+                    settings.agents.iter().filter(|agent| agent.found && !agent.disabled).cloned().collect()
+                })
+                .unwrap_or_default()
+        })
     }
 
     pub(crate) fn next_agent(&self) -> Option<String> {
@@ -1588,26 +1602,32 @@ impl Host {
     }
 
     pub(crate) fn agent_options(&self) -> Vec<AgentOption> {
-        let Some(settings) = self.settings() else { return Vec::new() };
         let open = self.open_session();
         let chosen = if open.is_none() { self.agent.get() } else { None };
-        options_for_agent(&settings, open.as_ref().map(|session| session.agent.as_str()), chosen.as_deref())
+        self.settings.with(|settings| {
+            let Some(settings) = settings.as_ref() else { return Vec::new() };
+            options_for_agent(settings, open.as_ref().map(|session| session.agent.as_str()), chosen.as_deref())
+        })
     }
 
     /// What the agent working on `session` offers to choose, such as its model.
     pub(crate) fn options_of(&self, session: &SessionSummary) -> Vec<AgentOption> {
-        self.settings().map(|all| options_for_agent(&all, Some(&session.agent), None)).unwrap_or_default()
+        self.settings.with(|settings| {
+            settings.as_ref().map(|all| options_for_agent(all, Some(&session.agent), None)).unwrap_or_default()
+        })
     }
 
     pub(crate) fn agent_commands(&self) -> Vec<AgentCommand> {
-        let mut base = self
-            .settings()
-            .map(|settings| {
-                let open = self.open_session();
-                let chosen = if open.is_none() { self.agent.get() } else { None };
-                commands_for_agent(&settings, open.as_ref().map(|session| session.agent.as_str()), chosen.as_deref())
-            })
-            .unwrap_or_default();
+        let open = self.open_session();
+        let chosen = if open.is_none() { self.agent.get() } else { None };
+        let mut base = self.settings.with(|settings| {
+            settings
+                .as_ref()
+                .map(|settings| {
+                    commands_for_agent(settings, open.as_ref().map(|session| session.agent.as_str()), chosen.as_deref())
+                })
+                .unwrap_or_default()
+        });
         for plugin in self.enabled_plugins() {
             let pname = plugin_name(&plugin.id, &plugin.name);
             for cmd in plugin.commands {
@@ -1698,24 +1718,7 @@ impl Host {
             self.say(tr("common.host_did_not_hear"));
             return false;
         }
-        if self.sessions.with_untracked(|all| {
-            all.iter().any(|s| s.id == *session && s.pr_watch.as_ref().is_some_and(|w| w.pending_offer.is_some()))
-        }) {
-            batch(|| {
-                self.sessions.update(|all| {
-                    if let Some(summary) = all.iter_mut().find(|s| s.id == *session)
-                        && let Some(watch) = summary.pr_watch.as_mut()
-                    {
-                        watch.pending_offer = None;
-                    }
-                });
-                let updated = self.sessions.with_untracked(|all| all.iter().find(|s| s.id == *session).cloned());
-                if let Some(sig) = self.session_by_id.with(|all| all.get(session).copied()) {
-                    sig.set(updated);
-                }
-                self.bump_timeline_rev(session);
-            });
-        }
+        self.clear_pr_offer_optimistically(session);
         true
     }
 

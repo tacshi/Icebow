@@ -21,6 +21,23 @@ impl Desk {
         self.thread_folds.with(|folds| folds.get(root).copied()).unwrap_or_else(|| children.any(wanted))
     }
 
+    /// Lightweight variant of [`Self::is_unfolded`] using precomputed `any_child_active` so callers
+    /// do not need to retain full cloned [`Listed`] summaries on each sidebar thread.
+    pub(crate) fn is_unfolded_light<'a>(
+        &self,
+        root: &SessionKey,
+        any_child_active: bool,
+        children: impl IntoIterator<Item = (crate::host::Host, &'a icebow_proto::SessionId)>,
+    ) -> bool {
+        let mut children = children.into_iter().peekable();
+        if children.peek().is_none() {
+            return false;
+        }
+        self.thread_folds.with(|folds| folds.get(root).copied()).unwrap_or_else(|| {
+            any_child_active || children.any(|(host, id)| self.is_open(&host, id) || self.stage.is_beside(&host, id))
+        })
+    }
+
     /// Unfolds the row of `root`, or folds it, and keeps it so.
     pub(crate) fn set_unfolded(&self, root: SessionKey, unfolded: bool) {
         self.thread_folds.update(|folds| {

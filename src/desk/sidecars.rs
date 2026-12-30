@@ -209,6 +209,13 @@ impl SidecarActivityTracker {
     pub(crate) fn is_unread(&self, key: &SessionKey) -> bool {
         self.entries.get(key).is_some_and(|entry| entry.unread)
     }
+
+    pub(crate) fn is_unread_parts(&self, home: &std::path::Path, id: &SessionId) -> bool {
+        if self.entries.is_empty() {
+            return false;
+        }
+        self.entries.iter().any(|((k_home, k_id), entry)| entry.unread && k_id == id && k_home.as_path() == home)
+    }
 }
 
 /// Summary status for the subtle sidecar activity indicator on a parent session row.

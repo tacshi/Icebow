@@ -370,8 +370,7 @@ impl Keeper {
                 Happened::Came(Some(Came::Open)) => continue,
                 Happened::Came(Some(Came::Text(text))) => {
                     watched.heard(wall_now_ms());
-                    let Ok(value) = serde_json::from_str(&text) else { continue };
-                    if let Some(frame) = parts.take(value)? {
+                    if let Some(frame) = parts.take_text(&text)? {
                         self.take(frame)?;
                     }
                     continue;

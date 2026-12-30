@@ -1,6 +1,6 @@
 //! Thread grouping, standing, and batch settle/archive actions for sidebar inbox rows.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{cmp::Reverse, collections::HashMap, path::PathBuf, rc::Rc};
 
 use icebow_proto::{Call, SessionId, SessionSummary};
 use nsh_core::prelude::*;
@@ -8,10 +8,10 @@ use nsh_core::prelude::*;
 use super::gone;
 use crate::{
     desk::{
-        Desk, Listed,
+        Desk,
         order::{
-            InboxBucket, SessionKey, SidecarActivity, ThreadSpec, at_work, ended, group_session_threads, led_team,
-            needs_you, resolve_asker_parent, resolve_bot_plugin_group, resting, team_inbox_summary,
+            HostIndex, InboxBucket, SessionKey, SidecarActivity, ThreadSpec, at_work, ended,
+            group_session_threads_with, led_team, needs_you, resting, team_inbox_summary,
         },
     },
     host::Host,
@@ -19,98 +19,62 @@ use crate::{
     ui::SessionFoldTone,
 };
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct NestedChild {
-    pub(super) listed: Listed,
-    pub(super) sidecars: SidecarActivity,
+    pub(super) host: Host,
+    pub(super) home: PathBuf,
+    pub(super) id: SessionId,
     pub(super) via_parent: Option<SharedString>,
 }
 
-#[derive(Clone, PartialEq)]
+impl NestedChild {
+    pub(super) fn key(&self) -> SessionKey {
+        (self.home.clone(), self.id.clone())
+    }
+}
+
+/// Lightweight structural representation of a sidebar thread. Intentionally excludes volatile
+/// streaming fields (`says`, `updated_ms`, `turns`, etc.) so `all_threads`'s `Memo` stays equal
+/// across streaming ticks and avoids re-diffing the inbox lists and rows.
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct SessionThread {
-    pub(super) root: Listed,
+    pub(super) host: Host,
+    pub(super) home: PathBuf,
+    pub(super) id: SessionId,
     pub(super) bucket: InboxBucket,
     pub(super) can_settle: bool,
+    pub(super) can_archive: bool,
     pub(super) plugin_grouped: bool,
-    pub(super) sidecars: SidecarActivity,
+    pub(super) fold_count: usize,
+    pub(super) fold_tone: SessionFoldTone,
+    pub(super) promoted_summary: Option<(SharedString, SessionFoldTone)>,
+    pub(super) any_child_active: bool,
     pub(super) children: Vec<NestedChild>,
 }
 
 impl SessionThread {
     pub(super) fn key(&self) -> SessionKey {
-        self.root.key()
+        (self.home.clone(), self.id.clone())
     }
 
-    /// How many sessions the row unfolds to list. A team with none to list here, its members archived
-    /// or on computers this one is not paired with, counts them all, and opens the Team panel instead.
     pub(super) fn fold_count(&self) -> usize {
-        if self.children.is_empty() {
-            return led_team(&self.root.session).map_or(0, |team| team.total_members as usize);
-        }
-        self.children.len()
+        self.fold_count
     }
 
     pub(super) fn fold_tone(&self) -> SessionFoldTone {
-        if let Some(team) = led_team(&self.root.session) {
-            if team.needs_you > 0 {
-                return SessionFoldTone::Attention;
-            }
-            if team.working > 0 {
-                return SessionFoldTone::Live;
-            }
-        }
-        if self.children.iter().any(|c| needs_you(&c.listed.session) || c.sidecars.has_waiting()) {
-            SessionFoldTone::Attention
-        } else if self.children.iter().any(|c| at_work(&c.listed.session) || c.sidecars.has_working()) {
-            SessionFoldTone::Live
-        } else {
-            SessionFoldTone::Neutral
-        }
+        self.fold_tone
     }
 
     pub(super) fn promoted_summary(&self) -> Option<(SharedString, SessionFoldTone)> {
-        let team_summary = led_team(&self.root.session).and_then(team_inbox_summary);
-        if let Some((text, true, _)) = team_summary {
-            return Some((SharedString::from(text), SessionFoldTone::Attention));
-        }
-        if !needs_you(&self.root.session) && self.sidecars.has_waiting() {
-            return None;
-        }
-        if let Some((text, _, true)) = team_summary {
-            return Some((SharedString::from(text), SessionFoldTone::Live));
-        }
-        if resting(&self.root.session) {
-            let waiting =
-                self.children.iter().filter(|c| needs_you(&c.listed.session) || c.sidecars.has_waiting()).count();
-            if waiting > 0 {
-                return Some((
-                    tr_args("sessions.status.waiting_count", &[("count", &waiting)]),
-                    SessionFoldTone::Attention,
-                ));
-            }
-            if self.sidecars.has_working() {
-                return None;
-            }
-            let working =
-                self.children.iter().filter(|c| at_work(&c.listed.session) || c.sidecars.has_working()).count();
-            if working > 0 {
-                return Some((tr_args("sessions.status.working_count", &[("count", &working)]), SessionFoldTone::Live));
-            }
-        }
-        if let Some((text, _, _)) = team_summary {
-            return Some((SharedString::from(text), SessionFoldTone::Neutral));
-        }
-        None
+        self.promoted_summary.clone()
     }
 
-    pub(super) fn row_standing(&self, desk: Desk) -> RowStanding {
-        let can_archive = if self.plugin_grouped && !self.children.is_empty() {
-            session_can_archive(desk, self.root.host, &self.root.session)
-                && self.children.iter().all(|c| session_can_archive(desk, c.listed.host, &c.listed.session))
-        } else {
-            session_can_archive(desk, self.root.host, &self.root.session)
-        };
-        RowStanding { can_settle: self.can_settle, can_archive, keep_prominent: self.bucket != InboxBucket::Settled }
+    pub(super) fn row_standing(&self) -> RowStanding {
+        RowStanding {
+            can_settle: self.can_settle,
+            can_archive: self.can_archive,
+            keep_prominent: self.bucket != InboxBucket::Settled,
+        }
     }
 
     pub(super) fn can_settle(&self) -> bool {
@@ -118,51 +82,235 @@ impl SessionThread {
     }
 
     pub(super) fn settle(&self) {
-        send_settle_targets(unsettled_member_targets(
-            (self.root.host, &self.root.session.id, self.root.session.settled),
-            self.children.iter().map(|c| (c.listed.host, &c.listed.session.id, c.listed.session.settled)),
-        ));
+        let root_settled = untracked(|| self.host.session(&self.id)).is_some_and(|s| s.settled);
+        let child_states: Vec<(Host, &SessionId, bool)> = self
+            .children
+            .iter()
+            .map(|c| {
+                let settled = untracked(|| c.host.session(&c.id)).is_some_and(|s| s.settled);
+                (c.host, &c.id, settled)
+            })
+            .collect();
+        send_settle_targets(unsettled_member_targets((self.host, &self.id, root_settled), child_states));
     }
 
     pub(super) fn archive(&self) {
         if self.plugin_grouped && !self.children.is_empty() {
             for child in &self.children {
-                if !child.listed.session.archived {
-                    child
-                        .listed
-                        .host
-                        .command(Call::Archive { session: child.listed.session.id.clone(), archived: true });
+                if untracked(|| child.host.session(&child.id)).is_some_and(|s| !s.archived) {
+                    child.host.command(Call::Archive { session: child.id.clone(), archived: true });
                 }
             }
         }
-        if !self.root.session.archived {
-            self.root.host.command(Call::Archive { session: self.root.session.id.clone(), archived: true });
+        if untracked(|| self.host.session(&self.id)).is_some_and(|s| !s.archived) {
+            self.host.command(Call::Archive { session: self.id.clone(), archived: true });
         }
     }
 
     pub(super) fn is_unfolded(&self, desk: Desk) -> bool {
-        desk.is_unfolded(&self.key(), self.children.iter().map(|c| &c.listed))
+        desk.is_unfolded_light(&self.key(), self.any_child_active, self.children.iter().map(|c| (c.host, &c.id)))
     }
 
     pub(super) fn contains_open(&self, desk: Desk) -> bool {
-        desk.is_open(&self.root.host, &self.root.session.id)
-            || self.children.iter().any(|c| desk.is_open(&c.listed.host, &c.listed.session.id))
+        desk.is_open(&self.host, &self.id) || self.children.iter().any(|c| desk.is_open(&c.host, &c.id))
     }
 }
 
-pub(super) fn group_inbox_threads<'a>(
-    sessions: &'a [Listed],
-    sidecars: &HashMap<SessionKey, SidecarActivity>,
+fn session_can_archive_with(session: &SessionSummary, has_active_sidecars: bool) -> bool {
+    !session.archived && ended(session) && !(session.role.is_none() && has_active_sidecars)
+}
+
+fn compute_fold_count(root: &SessionSummary, child_count: usize) -> usize {
+    if child_count == 0 {
+        return led_team(root).map_or(0, |team| team.total_members as usize);
+    }
+    child_count
+}
+
+fn compute_fold_tone(
+    root: &SessionSummary,
+    children: &[(&SessionSummary, Option<&SidecarActivity>)],
+) -> SessionFoldTone {
+    if let Some(team) = led_team(root) {
+        if team.needs_you > 0 {
+            return SessionFoldTone::Attention;
+        }
+        if team.working > 0 {
+            return SessionFoldTone::Live;
+        }
+    }
+    if children.iter().any(|(s, sc)| needs_you(s) || sc.is_some_and(SidecarActivity::has_waiting)) {
+        SessionFoldTone::Attention
+    } else if children.iter().any(|(s, sc)| at_work(s) || sc.is_some_and(SidecarActivity::has_working)) {
+        SessionFoldTone::Live
+    } else {
+        SessionFoldTone::Neutral
+    }
+}
+
+fn compute_promoted_summary(
+    root: &SessionSummary,
+    root_sidecars: Option<&SidecarActivity>,
+    children: &[(&SessionSummary, Option<&SidecarActivity>)],
+) -> Option<(SharedString, SessionFoldTone)> {
+    let team_summary = led_team(root).and_then(team_inbox_summary);
+    if let Some((text, true, _)) = team_summary {
+        return Some((SharedString::from(text), SessionFoldTone::Attention));
+    }
+    if !needs_you(root) && root_sidecars.is_some_and(SidecarActivity::has_waiting) {
+        return None;
+    }
+    if let Some((text, _, true)) = team_summary {
+        return Some((SharedString::from(text), SessionFoldTone::Live));
+    }
+    if resting(root) {
+        let waiting =
+            children.iter().filter(|(s, sc)| needs_you(s) || sc.is_some_and(SidecarActivity::has_waiting)).count();
+        if waiting > 0 {
+            return Some((
+                tr_args("sessions.status.waiting_count", &[("count", &waiting)]),
+                SessionFoldTone::Attention,
+            ));
+        }
+        if root_sidecars.is_some_and(SidecarActivity::has_working) {
+            return None;
+        }
+        let working =
+            children.iter().filter(|(s, sc)| at_work(s) || sc.is_some_and(SidecarActivity::has_working)).count();
+        if working > 0 {
+            return Some((tr_args("sessions.status.working_count", &[("count", &working)]), SessionFoldTone::Live));
+        }
+    }
+    if let Some((text, _, _)) = team_summary {
+        return Some((SharedString::from(text), SessionFoldTone::Neutral));
+    }
+    None
+}
+
+fn index_sidecars<'a>(
+    sidecars: &'a HashMap<SessionKey, SidecarActivity>,
+    index: &HostIndex,
+) -> HashMap<(usize, &'a str), &'a SidecarActivity> {
+    if sidecars.is_empty() {
+        return HashMap::new();
+    }
+    let mut map = HashMap::with_capacity(sidecars.len());
+    for ((home, id), activity) in sidecars {
+        if let Some(host_idx) = index.index_of_home(home) {
+            map.insert((host_idx, id.0.as_str()), activity);
+        }
+    }
+    map
+}
+
+type IndexedSessionKey<'a> = (usize, &'a str);
+
+struct GroupedContext<'a> {
+    index: HostIndex,
+    indexed_sidecars: HashMap<IndexedSessionKey<'a>, &'a SidecarActivity>,
+    by_key: HashMap<IndexedSessionKey<'a>, &'a SessionSummary>,
+    specs: Vec<ThreadSpec<IndexedSessionKey<'a>>>,
+}
+
+fn with_grouped_threads<R>(
+    desk: Desk,
     hosts: &[Host],
-) -> Vec<ThreadSpec<SessionKey>> {
-    let pairs: Vec<(SessionKey, &'a SessionSummary)> =
-        sessions.iter().map(|listed| (listed.key(), &listed.session)).collect();
-    group_session_threads(
-        &pairs,
-        sidecars,
-        |child_key, asker| resolve_asker_parent(child_key, asker, hosts),
-        |key, session| resolve_bot_plugin_group(key, session, hosts),
-    )
+    structural_only: bool,
+    f: impl FnOnce(GroupedContext<'_>) -> R,
+) -> R {
+    desk.with_sidecar_activity(|sidecars| {
+        let run = |slices: &[(Host, &[SessionSummary])]| {
+            let slice_hosts: Vec<Host> = slices.iter().map(|(h, _)| *h).collect();
+            let index = HostIndex::new(&slice_hosts);
+            let indexed_sidecars = index_sidecars(sidecars, &index);
+            let total_hint: usize = slices.iter().map(|(_, s)| s.len()).sum();
+            let mut pairs: Vec<(IndexedSessionKey<'_>, &SessionSummary)> = Vec::with_capacity(total_hint);
+            for (host_idx, (_, sessions)) in slices.iter().enumerate() {
+                for session in *sessions {
+                    if session.role.is_none() {
+                        pairs.push(((host_idx, session.id.0.as_str()), session));
+                    }
+                }
+            }
+            pairs.sort_by_key(|(_, session)| Reverse(session.updated_ms));
+            let by_key: HashMap<IndexedSessionKey<'_>, &SessionSummary> =
+                pairs.iter().map(|&(k, session)| (k, session)).collect();
+            let specs = group_session_threads_with(
+                &pairs,
+                |k| indexed_sidecars.get(k).copied(),
+                |&(host_idx, _), asker| {
+                    let parent_host = index.resolve_asker_host(host_idx, asker)?;
+                    Some((parent_host, asker.session.0.as_str()))
+                },
+                |&(host_idx, _), session| index.resolve_bot_plugin_group(host_idx, session),
+            );
+            f(GroupedContext { index, indexed_sidecars, by_key, specs })
+        };
+        if structural_only {
+            crate::host::with_all_sessions_structural(hosts, run)
+        } else {
+            crate::host::with_all_sessions(hosts, run)
+        }
+    })
+}
+
+/// Builds lightweight sidebar threads directly from borrowed host session slices without cloning
+/// any [`SessionSummary`] values.
+pub(super) fn build_inbox_threads(desk: Desk) -> Vec<SessionThread> {
+    let hosts = desk.hosts();
+    with_grouped_threads(desk, &hosts, true, |ctx| {
+        let GroupedContext { index, indexed_sidecars, by_key, specs } = ctx;
+        let mut out = Vec::with_capacity(specs.len());
+        for spec in specs {
+            let Some(&root_session) = by_key.get(&spec.root) else { continue };
+            let root_sc = indexed_sidecars.get(&spec.root).copied();
+            let mut child_meta: Vec<(&SessionSummary, Option<&SidecarActivity>)> =
+                Vec::with_capacity(spec.children.len());
+            let mut children: Vec<NestedChild> = Vec::with_capacity(spec.children.len());
+            for (ck, via) in spec.children {
+                let Some(&child_session) = by_key.get(&ck) else { continue };
+                let child_sc = indexed_sidecars.get(&ck).copied();
+                child_meta.push((child_session, child_sc));
+                children.push(NestedChild {
+                    host: index.host(ck.0),
+                    home: index.home_buf(ck.0),
+                    id: child_session.id.clone(),
+                    via_parent: via.map(SharedString::from),
+                });
+            }
+            let root_can_archive =
+                session_can_archive_with(root_session, root_sc.is_some_and(SidecarActivity::is_active));
+            let can_archive = if spec.plugin_grouped && !children.is_empty() {
+                root_can_archive
+                    && child_meta
+                        .iter()
+                        .all(|(s, sc)| session_can_archive_with(s, sc.is_some_and(SidecarActivity::is_active)))
+            } else {
+                root_can_archive
+            };
+            let any_child_active = child_meta
+                .iter()
+                .any(|(s, sc)| needs_you(s) || at_work(s) || sc.is_some_and(SidecarActivity::is_active));
+            let fold_count = compute_fold_count(root_session, children.len());
+            let fold_tone = compute_fold_tone(root_session, &child_meta);
+            let promoted_summary = compute_promoted_summary(root_session, root_sc, &child_meta);
+            out.push(SessionThread {
+                host: index.host(spec.root.0),
+                home: index.home_buf(spec.root.0),
+                id: root_session.id.clone(),
+                bucket: spec.bucket,
+                can_settle: spec.can_settle,
+                can_archive,
+                plugin_grouped: spec.plugin_grouped,
+                fold_count,
+                fold_tone,
+                promoted_summary,
+                any_child_active,
+                children,
+            });
+        }
+        out
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -211,32 +359,34 @@ pub(super) fn send_settle_targets(targets: Vec<(Host, SessionId)>) {
 }
 
 pub(super) fn thread_standing(desk: Desk, host: Host, id: &SessionId) -> RowStanding {
-    let key = (host.place().home().clone(), id.clone());
-    let sessions = desk.inbox_sessions();
-    let sidecars = desk.sidecar_activity_map();
     let hosts = desk.hosts();
-    if let Some(spec) = group_inbox_threads(&sessions, &sidecars, &hosts).into_iter().find(|s| s.root == key) {
-        let by_key: HashMap<SessionKey, &Listed> = sessions.iter().map(|listed| (listed.key(), listed)).collect();
-        let can_archive = if let Some(root) = by_key.get(&spec.root) {
-            let root_ok = session_can_archive(desk, root.host, &root.session);
+    let found = with_grouped_threads(desk, &hosts, true, |ctx| {
+        let GroupedContext { index, indexed_sidecars, by_key, specs } = ctx;
+        let target_host_idx = host.with_home(|home| index.index_of_home(home))?;
+        let target_key = (target_host_idx, id.0.as_str());
+        let spec = specs.into_iter().find(|s| s.root == target_key)?;
+        let can_archive = if let Some(&root) = by_key.get(&spec.root) {
+            let root_ok =
+                session_can_archive_with(root, indexed_sidecars.get(&spec.root).is_some_and(|sc| sc.is_active()));
             if spec.plugin_grouped && !spec.children.is_empty() {
                 root_ok
-                    && spec
-                        .children
-                        .iter()
-                        .filter_map(|(ck, _)| by_key.get(ck))
-                        .all(|child| session_can_archive(desk, child.host, &child.session))
+                    && spec.children.iter().filter_map(|(ck, _)| by_key.get(ck).map(|&s| (ck, s))).all(|(ck, child)| {
+                        session_can_archive_with(child, indexed_sidecars.get(ck).is_some_and(|sc| sc.is_active()))
+                    })
             } else {
                 root_ok
             }
         } else {
             false
         };
-        return RowStanding {
+        Some(RowStanding {
             can_settle: spec.can_settle,
             can_archive,
             keep_prominent: spec.bucket != InboxBucket::Settled,
-        };
+        })
+    });
+    if let Some(standing) = found {
+        return standing;
     }
     let session = host.session(id).unwrap_or_else(|| gone(id));
     single_row_standing(desk, host, &session)
@@ -248,34 +398,36 @@ pub(super) enum SettlePlan {
 }
 
 pub(super) fn settle_plan(desk: Desk, host: Host, id: &SessionId) -> SettlePlan {
-    let key = (host.place().home().clone(), id.clone());
-    let sessions = untracked(|| desk.inbox_sessions());
-    let sidecars = untracked(|| desk.sidecar_activity_map());
-    let hosts = untracked(|| desk.hosts());
-    let specs = group_inbox_threads(&sessions, &sidecars, &hosts);
-    if let Some(spec) = specs.into_iter().find(|s| s.root == key) {
-        let by_key: HashMap<SessionKey, &Listed> = sessions.iter().map(|listed| (listed.key(), listed)).collect();
-        if let Some(root) = by_key.get(&spec.root).copied()
-            && (!spec.children.is_empty() || led_team(&root.session).is_some())
-        {
-            if !spec.can_settle {
-                if spec.settled || !ended(&root.session) {
-                    return SettlePlan::Commands(vec![(host, id.clone())]);
+    untracked(|| {
+        let hosts = desk.hosts();
+        with_grouped_threads(desk, &hosts, false, |ctx| {
+            let GroupedContext { index, by_key, specs, .. } = ctx;
+            let Some(target_host_idx) = host.with_home(|home| index.index_of_home(home)) else {
+                return SettlePlan::Commands(vec![(host, id.clone())]);
+            };
+            let target_key = (target_host_idx, id.0.as_str());
+            if let Some(spec) = specs.into_iter().find(|s| s.root == target_key)
+                && let Some(&root) = by_key.get(&spec.root)
+                && (!spec.children.is_empty() || led_team(root).is_some())
+            {
+                if !spec.can_settle {
+                    if spec.settled || !ended(root) {
+                        return SettlePlan::Commands(vec![(host, id.clone())]);
+                    }
+                    return SettlePlan::TeamBusy;
                 }
-                return SettlePlan::TeamBusy;
+                let children = spec
+                    .children
+                    .iter()
+                    .filter_map(|(ck, _)| by_key.get(ck).map(|&c| (index.host(ck.0), &c.id, c.settled)));
+                return SettlePlan::Commands(unsettled_member_targets(
+                    (index.host(spec.root.0), &root.id, root.settled),
+                    children,
+                ));
             }
-            let children = spec
-                .children
-                .iter()
-                .filter_map(|(ck, _)| by_key.get(ck).copied())
-                .map(|c| (c.host, &c.session.id, c.session.settled));
-            return SettlePlan::Commands(unsettled_member_targets(
-                (root.host, &root.session.id, root.session.settled),
-                children,
-            ));
-        }
-    }
-    SettlePlan::Commands(vec![(host, id.clone())])
+            SettlePlan::Commands(vec![(host, id.clone())])
+        })
+    })
 }
 
 /// Settles `id` on `host`. When `(host, id)` leads a visible team or folded bot thread, settles
@@ -290,30 +442,48 @@ pub(in crate::screens::sessions) fn settle_session(desk: Desk, host: Host, id: &
 /// Archives `id` on `host`, archiving all folded members together when `(host, id)` anchors a
 /// folded bot-plugin thread.
 pub(super) fn archive_session(desk: Desk, host: Host, id: &SessionId) {
-    let key = (host.place().home().clone(), id.clone());
-    let sessions = untracked(|| desk.inbox_sessions());
-    let sidecars = untracked(|| desk.sidecar_activity_map());
-    let hosts = untracked(|| desk.hosts());
-    if let Some(spec) = group_inbox_threads(&sessions, &sidecars, &hosts).into_iter().find(|s| s.root == key)
-        && spec.plugin_grouped
-        && !spec.children.is_empty()
-    {
-        let by_key: HashMap<SessionKey, &Listed> = sessions.iter().map(|listed| (listed.key(), listed)).collect();
-        let all_archivable = by_key.get(&spec.root).is_some_and(|r| session_can_archive(desk, r.host, &r.session))
-            && spec
+    let plan: Result<Vec<(Host, SessionId)>, ()> = untracked(|| {
+        let hosts = desk.hosts();
+        with_grouped_threads(desk, &hosts, false, |ctx| {
+            let GroupedContext { index, indexed_sidecars, by_key, specs } = ctx;
+            let Some(target_host_idx) = host.with_home(|home| index.index_of_home(home)) else {
+                return Ok(Vec::new());
+            };
+            let target_key = (target_host_idx, id.0.as_str());
+            let Some(spec) = specs.into_iter().find(|s| s.root == target_key) else {
+                return Ok(Vec::new());
+            };
+            if !spec.plugin_grouped || spec.children.is_empty() {
+                return Ok(Vec::new());
+            }
+            let all_archivable =
+                by_key.get(&spec.root).is_some_and(|&r| {
+                    session_can_archive_with(r, indexed_sidecars.get(&spec.root).is_some_and(|sc| sc.is_active()))
+                }) && spec.children.iter().filter_map(|(ck, _)| by_key.get(ck).map(|&c| (ck, c))).all(|(ck, c)| {
+                    session_can_archive_with(c, indexed_sidecars.get(ck).is_some_and(|sc| sc.is_active()))
+                });
+            if !all_archivable {
+                return Err(());
+            }
+            let targets = spec
                 .children
                 .iter()
-                .filter_map(|(ck, _)| by_key.get(ck))
-                .all(|c| session_can_archive(desk, c.host, &c.session));
-        if !all_archivable {
+                .filter_map(|(ck, _)| {
+                    let &c = by_key.get(ck)?;
+                    (!c.archived).then(|| (index.host(ck.0), c.id.clone()))
+                })
+                .collect();
+            Ok(targets)
+        })
+    });
+    match plan {
+        Err(()) => {
             host.say(tr("app.sessions_team.cannot_settle_working"));
             return;
         }
-        for (ck, _) in &spec.children {
-            if let Some(child) = by_key.get(ck)
-                && !child.session.archived
-            {
-                child.host.command(Call::Archive { session: child.session.id.clone(), archived: true });
+        Ok(targets) => {
+            for (child_host, child_id) in targets {
+                child_host.command(Call::Archive { session: child_id, archived: true });
             }
         }
     }

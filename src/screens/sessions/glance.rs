@@ -12,7 +12,9 @@ use std::{
     path::PathBuf,
 };
 
-use icebow_proto::{CiState, Request, SessionId, SessionSidecar, SessionState, SessionSummary};
+#[cfg(test)]
+use icebow_proto::SessionSidecar;
+use icebow_proto::{CiState, Request, SessionId, SessionState, SessionSummary};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -20,7 +22,7 @@ use super::inbox::{acted_on, at_work, face, gone, needs_you, shown_state, when_l
 use crate::{
     desk::{
         BoundSidecar, Desk, begun,
-        order::{SessionKey, SidecarActivity, resolve_sidecar_parent, resting},
+        order::{SessionKey, SidecarActivity, resting},
     },
     host::Host,
     keybindings::{ActionId, NavZone},
@@ -353,14 +355,61 @@ impl Seen<'_> {
 
 /// Runs `with` on the sessions listed on every computer, as Glance sees them.
 fn with_seen<R>(desk: Desk, with: impl FnOnce(&[Seen]) -> R) -> R {
-    let listed = desk.sessions();
     let hosts = desk.hosts();
-    let all: Vec<(SessionKey, &SessionSummary)> = listed.iter().map(|one| (one.key(), &one.session)).collect();
-    with(&seen(&all, &desk.sidecar_activity_map(), |key, role| resolve_sidecar_parent(key, role, &hosts)))
+    desk.with_sidecar_activity(|sidecars| {
+        crate::host::with_all_sessions_structural(&hosts, |slices| {
+            let slice_hosts: Vec<Host> = slices.iter().map(|(h, _)| *h).collect();
+            let index = crate::desk::order::HostIndex::new(&slice_hosts);
+            let total_hint: usize = slices.iter().map(|(_, s)| s.len()).sum();
+            let mut ordered: Vec<(usize, &SessionSummary)> = Vec::with_capacity(total_hint);
+            for (host_idx, (_, sessions)) in slices.iter().enumerate() {
+                for session in *sessions {
+                    ordered.push((host_idx, session));
+                }
+            }
+            ordered.sort_by_key(|(_, s)| std::cmp::Reverse(s.updated_ms));
+            let there: HashSet<(usize, &str)> = ordered
+                .iter()
+                .filter(|(_, session)| session.role.is_none() && !session.archived)
+                .map(|&(host_idx, session)| (host_idx, session.id.0.as_str()))
+                .collect();
+            let indexed_sidecars: HashMap<(usize, &str), &SidecarActivity> = if sidecars.is_empty() {
+                HashMap::new()
+            } else {
+                sidecars
+                    .iter()
+                    .filter_map(|((home, id), act)| {
+                        index.index_of_home(home).map(|host_idx| ((host_idx, id.0.as_str()), act))
+                    })
+                    .collect()
+            };
+            let list: Vec<Seen<'_>> = ordered
+                .into_iter()
+                .filter(|&(host_idx, session)| {
+                    let on_another = session
+                        .role
+                        .as_ref()
+                        .and_then(|role| {
+                            let parent_host = index.resolve_sidecar_host(host_idx, role)?;
+                            Some((parent_host, role.parent.0.as_str()))
+                        })
+                        .is_some_and(|parent| there.contains(&parent));
+                    !on_another
+                })
+                .map(|(host_idx, session)| {
+                    let beside =
+                        indexed_sidecars.get(&(host_idx, session.id.0.as_str())).copied().cloned().unwrap_or_default();
+                    Seen { key: Key::Session(index.home_buf(host_idx), session.id.clone()), session, beside }
+                })
+                .collect();
+            with(&list)
+        })
+    })
 }
 
 /// `all` sessions as Glance sees them: an agent beside another one listed is part of that one, and
 /// stands for itself only when its session is not there to show it.
+#[cfg(test)]
 fn seen<'a>(
     all: &[(SessionKey, &'a SessionSummary)],
     beside: &HashMap<SessionKey, SidecarActivity>,

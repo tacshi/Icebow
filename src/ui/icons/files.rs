@@ -127,10 +127,14 @@ impl FileIcon {
         if name.is_empty() || name == "." || name == ".." {
             return None;
         }
-        let lower = name.to_ascii_lowercase();
+        let lower: std::borrow::Cow<'_, str> = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+            std::borrow::Cow::Owned(name.to_ascii_lowercase())
+        } else {
+            std::borrow::Cow::Borrowed(name)
+        };
 
         // Exact special filenames and prefixes first.
-        match lower.as_str() {
+        match lower.as_ref() {
             "cargo.toml" => return Some(FileIcon::Rust),
             "cargo.lock" | "package-lock.json" | "pnpm-lock.yaml" | "yarn.lock" | "bun.lock" | "bun.lockb"
             | "poetry.lock" | "uv.lock" | "gemfile.lock" | "podfile.lock" | "composer.lock" | "flake.lock"

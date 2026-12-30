@@ -9,7 +9,10 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -66,12 +69,33 @@ pub(super) fn load(home: &Path, expected_host: Option<&HostId>) -> Option<HostCa
     Some(cache)
 }
 
+/// Conservative lower bound on serialized JSON bytes for `steps`, guaranteed `<= actual_json_len`
+/// so obviously oversized timelines can be rejected in microseconds without invoking `serde_json`.
+fn min_timeline_json_bytes(steps: &[Step]) -> usize {
+    // At minimum `[]` plus `"text":"","by":"","at":0,"seq":0` (~34 bytes) per step plus raw
+    // unescaped text/detail string bytes (JSON escaping can only increase length).
+    const MIN_STEP_OVERHEAD: usize = 34;
+    let mut total = 2usize;
+    for step in steps {
+        total = total.saturating_add(MIN_STEP_OVERHEAD).saturating_add(step.text.len());
+        if let Some(detail) = &step.detail {
+            total = total
+                .saturating_add(detail.command.as_deref().map_or(0, str::len))
+                .saturating_add(detail.output.as_deref().map_or(0, str::len))
+                .saturating_add(detail.cwd.as_deref().map_or(0, str::len));
+        }
+    }
+    total
+}
+
 /// Zero-allocation writer that counts serialized JSON bytes and aborts as soon as `limit` is exceeded.
+#[cfg(test)]
 struct BoundedJsonCounter {
     written: usize,
     limit: usize,
 }
 
+#[cfg(test)]
 impl std::io::Write for BoundedJsonCounter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let next = self.written.saturating_add(buf.len());
@@ -87,10 +111,233 @@ impl std::io::Write for BoundedJsonCounter {
     }
 }
 
+/// Bounded JSON serializer that collects serialized bytes up to `limit` and aborts immediately once
+/// exceeded, so kept timelines are serialized only once instead of twice.
+struct BoundedJsonVec {
+    buf: Vec<u8>,
+    limit: usize,
+}
+
+impl std::io::Write for BoundedJsonVec {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let next = self.buf.len().saturating_add(buf.len());
+        if next > self.limit {
+            return Err(std::io::Error::from(std::io::ErrorKind::WriteZero));
+        }
+        self.buf.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 fn json_len_within(steps: &[Step], limit: usize) -> Option<usize> {
+    if min_timeline_json_bytes(steps) > limit {
+        return None;
+    }
     let mut counter = BoundedJsonCounter { written: 0, limit };
     serde_json::to_writer(&mut counter, steps).ok()?;
     Some(counter.written)
+}
+
+enum CachedStepJson {
+    Fits(Arc<[u8]>),
+    /// Known to exceed at least `exceeded_cap` bytes.
+    Exceeds(usize),
+}
+
+type StepJsonEntry = (Weak<Vec<Step>>, CachedStepJson);
+
+/// Per-host cache of pre-serialized step arrays keyed by `Arc<Vec<Step>>` address (verified via
+/// `Weak::upgrade` + `Arc::ptr_eq`), cleared when the host clears or resets its cache.
+#[derive(Default)]
+pub(super) struct StepJsonCache {
+    entries: Mutex<HashMap<usize, StepJsonEntry>>,
+}
+
+impl StepJsonCache {
+    pub(super) fn clear(&self) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.clear();
+        }
+    }
+}
+
+/// Serializes `steps` to JSON if it fits within `limit` bytes, reusing cached bytes for unchanged
+/// immutable `Arc<Vec<Step>>` snapshots across periodic flushes.
+fn serialize_steps_within_cached(cache: &StepJsonCache, steps: &Arc<Vec<Step>>, limit: usize) -> Option<Arc<[u8]>> {
+    if min_timeline_json_bytes(steps) > limit {
+        return None;
+    }
+    let key = Arc::as_ptr(steps) as usize;
+    if let Ok(entries) = cache.entries.lock()
+        && let Some((weak, entry)) = entries.get(&key)
+        && weak.upgrade().is_some_and(|alive| Arc::ptr_eq(&alive, steps))
+    {
+        match entry {
+            CachedStepJson::Fits(bytes) => return (bytes.len() <= limit).then(|| Arc::clone(bytes)),
+            CachedStepJson::Exceeds(exceeded) if limit <= *exceeded => return None,
+            CachedStepJson::Exceeds(_) => {}
+        }
+    }
+    let mut writer = BoundedJsonVec { buf: Vec::with_capacity(min_timeline_json_bytes(steps).min(limit)), limit };
+    let result = match serde_json::to_writer(&mut writer, steps.as_slice()) {
+        Ok(()) => {
+            let bytes: Arc<[u8]> = Arc::from(writer.buf);
+            Some(bytes)
+        }
+        Err(_) => None,
+    };
+    if let Ok(mut entries) = cache.entries.lock() {
+        if entries.len() > 128 {
+            entries.retain(|_, (weak, _)| weak.strong_count() > 0);
+        }
+        let entry = match &result {
+            Some(bytes) => CachedStepJson::Fits(Arc::clone(bytes)),
+            None => CachedStepJson::Exceeds(limit),
+        };
+        entries.insert(key, (Arc::downgrade(steps), entry));
+    }
+    result
+}
+
+#[derive(Serialize)]
+struct HostCacheHeader<'a> {
+    version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_id: Option<&'a HostId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_name: Option<&'a str>,
+    sessions: &'a [SessionSummary],
+    projects: &'a [Project],
+}
+
+/// Selects bounded timelines and encodes the complete [`HostCache`] JSON in a single pass,
+/// reusing cached serialized step slices for unchanged `Arc<Vec<Step>>` snapshots.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn serialize_snapshot_if_current(
+    step_cache: &StepJsonCache,
+    host_id: Option<HostId>,
+    host_name: Option<String>,
+    sessions: Vec<SessionSummary>,
+    projects: Vec<Project>,
+    open_session: Option<&SessionId>,
+    all_steps: HashMap<SessionId, Arc<Vec<Step>>>,
+    guard: &AtomicU64,
+    expected_gen: u64,
+) -> Option<Vec<u8>> {
+    if guard.load(Ordering::Acquire) != expected_gen {
+        return None;
+    }
+    let sessions = trim_sessions(sessions, open_session, MAX_CACHED_SESSIONS);
+    let mut kept_steps: Vec<(SessionId, Arc<[u8]>)> = Vec::new();
+    let mut total_bytes = 0usize;
+    if !all_steps.is_empty() {
+        let mut candidates: Vec<&SessionSummary> = sessions.iter().filter(|s| all_steps.contains_key(&s.id)).collect();
+        candidates.sort_by_key(|s| {
+            let is_open = open_session == Some(&s.id);
+            (!is_open, s.archived, std::cmp::Reverse(s.updated_ms))
+        });
+        for session in candidates {
+            if guard.load(Ordering::Acquire) != expected_gen {
+                return None;
+            }
+            if kept_steps.len() >= MAX_CACHED_TIMELINES {
+                break;
+            }
+            let Some(steps) = all_steps.get(&session.id) else { continue };
+            let remaining = MAX_CACHED_TIMELINES_BYTES.saturating_sub(total_bytes);
+            let cap = MAX_SINGLE_TIMELINE_BYTES.min(remaining);
+            let Some(raw_json) = serialize_steps_within_cached(step_cache, steps, cap) else { continue };
+            total_bytes += raw_json.len();
+            kept_steps.push((session.id.clone(), raw_json));
+        }
+    }
+    if guard.load(Ordering::Acquire) != expected_gen {
+        return None;
+    }
+    let host_name = host_name.filter(|name| !name.trim().is_empty());
+    let header = HostCacheHeader {
+        version: CACHE_VERSION,
+        host_id: host_id.as_ref(),
+        host_name: host_name.as_deref(),
+        sessions: &sessions,
+        projects: &projects,
+    };
+    let mut out = Vec::with_capacity(total_bytes + sessions.len() * 512 + 256);
+    serde_json::to_writer(&mut out, &header).ok()?;
+    if out.pop() != Some(b'}') {
+        return None;
+    }
+    out.extend_from_slice(br#","steps":{"#);
+    for (idx, (id, raw_steps)) in kept_steps.iter().enumerate() {
+        if idx > 0 {
+            out.push(b',');
+        }
+        serde_json::to_writer(&mut out, id).ok()?;
+        out.push(b':');
+        out.extend_from_slice(raw_steps);
+    }
+    out.extend_from_slice(b"}}");
+    Some(out)
+}
+
+/// Builds and atomically persists `<home>/snapshot_cache.json` unless `guard` advances past
+/// `expected_gen`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_and_save_if_current(
+    step_cache: &StepJsonCache,
+    home: &Path,
+    host_id: Option<HostId>,
+    host_name: Option<String>,
+    sessions: Vec<SessionSummary>,
+    projects: Vec<Project>,
+    open_session: Option<&SessionId>,
+    all_steps: HashMap<SessionId, Arc<Vec<Step>>>,
+    guard: &AtomicU64,
+    expected_gen: u64,
+) {
+    if IN_BROWSER || guard.load(Ordering::Acquire) != expected_gen {
+        return;
+    }
+    let Some(bytes) = serialize_snapshot_if_current(
+        step_cache,
+        host_id,
+        host_name,
+        sessions,
+        projects,
+        open_session,
+        all_steps,
+        guard,
+        expected_gen,
+    ) else {
+        return;
+    };
+    write_atomic_if_current(home, &bytes, guard, expected_gen);
+}
+
+fn write_atomic_if_current(home: &Path, bytes: &[u8], guard: &AtomicU64, expected_gen: u64) {
+    if IN_BROWSER || guard.load(Ordering::Acquire) != expected_gen {
+        return;
+    }
+    let _ = std::fs::create_dir_all(home);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = home.join(format!("{CACHE_FILE}.{}.{seq}.tmp", std::process::id()));
+    if std::fs::write(&tmp, bytes).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    if guard.load(Ordering::Acquire) != expected_gen {
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    let target = cache_path(home);
+    if std::fs::rename(&tmp, &target).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 pub(super) fn trim_sessions_default(
@@ -102,6 +349,7 @@ pub(super) fn trim_sessions_default(
 
 /// Builds a bounded [`HostCache`] snapshot by moving kept timelines out of `all_steps` and bailing
 /// early if `guard` advances past `expected_gen`.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_snapshot_if_current(
     host_id: Option<HostId>,
@@ -138,7 +386,7 @@ pub(super) fn build_snapshot_if_current(
 
 /// Builds a bounded [`HostCache`] snapshot prioritizing active/non-archived sessions and the most
 /// recently updated timelines within strict count and serialized byte budgets.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(super) fn build_snapshot(
     host_id: Option<HostId>,
     host_name: Option<String>,
@@ -161,8 +409,8 @@ pub(super) fn build_snapshot(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn build_snapshot_with_limits(
     host_id: Option<HostId>,
     host_name: Option<String>,
@@ -212,7 +460,7 @@ fn trim_sessions(
     sessions.into_iter().enumerate().filter_map(|(idx, session)| keep.contains(&idx).then_some(session)).collect()
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn select_timelines(
     sessions: &[SessionSummary],
     open_session: Option<&SessionId>,
@@ -245,6 +493,7 @@ fn select_timelines(
     kept
 }
 
+#[cfg(test)]
 fn select_timelines_owned(
     sessions: &[SessionSummary],
     open_session: Option<&SessionId>,
@@ -285,30 +534,14 @@ fn select_timelines_owned(
 
 /// Atomically persists `cache` to `<home>/snapshot_cache.json` unless `guard` has advanced past
 /// `expected_gen` (meaning a newer write or a cache clear has superseded this save).
+#[cfg(test)]
 pub(super) fn save_if_current(home: &Path, cache: &HostCache, guard: &AtomicU64, expected_gen: u64) {
     // A page comes from its host, so it is never shown without it.
     if IN_BROWSER || guard.load(Ordering::Acquire) != expected_gen {
         return;
     }
     let Ok(bytes) = serde_json::to_vec(cache) else { return };
-    if guard.load(Ordering::Acquire) != expected_gen {
-        return;
-    }
-    let _ = std::fs::create_dir_all(home);
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = home.join(format!("{CACHE_FILE}.{}.{seq}.tmp", std::process::id()));
-    if std::fs::write(&tmp, bytes).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return;
-    }
-    if guard.load(Ordering::Acquire) != expected_gen {
-        let _ = std::fs::remove_file(&tmp);
-        return;
-    }
-    let target = cache_path(home);
-    if std::fs::rename(&tmp, &target).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    write_atomic_if_current(home, &bytes, guard, expected_gen);
 }
 
 /// Removes any cached snapshot file in `home`.
@@ -564,5 +797,56 @@ mod tests {
         .expect("current generation builds snapshot");
         assert_eq!(snap.steps.len(), 1);
         assert!(snap.steps.contains_key(&SessionId("w1".into())));
+    }
+
+    #[test]
+    fn serialize_snapshot_if_current_round_trips_and_caches_unchanged_timelines() {
+        let home = temp_home("serialize-cached");
+        let host = HostId("c".repeat(64));
+        let guard = AtomicU64::new(7);
+        let kept_steps = Arc::new(vec![step("Kept timeline step", 1), step("Second step", 2)]);
+        let oversized_steps = Arc::new(vec![step(&"x".repeat(MAX_SINGLE_TIMELINE_BYTES + 1024), 1)]);
+        let mut all_steps = HashMap::new();
+        all_steps.insert(SessionId("w1".into()), Arc::clone(&kept_steps));
+        all_steps.insert(SessionId("huge".into()), Arc::clone(&oversized_steps));
+        let sessions = vec![summary("w1", 500, false), summary("huge", 900, false)];
+
+        let step_cache = StepJsonCache::default();
+        build_and_save_if_current(
+            &step_cache,
+            &home,
+            Some(host.clone()),
+            Some("RockyMac".into()),
+            sessions.clone(),
+            vec![project("Icebow")],
+            Some(&SessionId("w1".into())),
+            all_steps.clone(),
+            &guard,
+            7,
+        );
+        let loaded_first = load(&home, Some(&host)).expect("first cached save loads cleanly");
+        assert_eq!(loaded_first.steps.len(), 1);
+        assert_eq!(loaded_first.steps.get(&SessionId("w1".into())), Some(kept_steps.as_ref()));
+        assert!(!loaded_first.steps.contains_key(&SessionId("huge".into())));
+        assert!(!step_cache.entries.lock().unwrap().is_empty());
+
+        // Second flush reuses cached serialized bytes for the same Arc<Vec<Step>> pointer.
+        let bytes_second = serialize_snapshot_if_current(
+            &step_cache,
+            Some(host.clone()),
+            Some("RockyMac".into()),
+            sessions,
+            vec![project("Icebow")],
+            Some(&SessionId("w1".into())),
+            all_steps,
+            &guard,
+            7,
+        )
+        .expect("second serialize succeeds");
+        let decoded_second: HostCache = serde_json::from_slice(&bytes_second).expect("valid HostCache json");
+        assert_eq!(decoded_second, loaded_first);
+        step_cache.clear();
+        assert!(step_cache.entries.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

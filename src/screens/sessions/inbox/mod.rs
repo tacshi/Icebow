@@ -19,11 +19,13 @@ use icebow_proto::{Call, SessionId, SessionState, SessionSummary};
 use nsh_core::prelude::*;
 
 #[cfg(test)]
+use self::sync::visible_sessions_to_sync;
+#[cfg(test)]
 use self::threads::{SettlePlan, settle_plan};
 use self::{
-    sync::{INBOX_PAGE_CAP, visible_sessions_to_sync},
+    sync::{INBOX_PAGE_CAP, visible_sessions_to_sync_with},
     threads::{
-        NestedChild, RowThread, SessionThread, archive_session, group_inbox_threads, session_can_archive,
+        NestedChild, RowThread, SessionThread, archive_session, build_inbox_threads, session_can_archive,
         single_row_standing, thread_standing,
     },
 };
@@ -36,7 +38,7 @@ use crate::desk::order::group_session_threads;
 use crate::{
     desk::{
         Desk, Listed,
-        order::{InboxBucket, SessionKey, SidecarActivity, ended, pick_from_ordered, resting},
+        order::{InboxBucket, SidecarActivity, ended, pick_from_ordered, resting},
     },
     host::Host,
     i18n::{Tr, tr, tr_args},
@@ -250,40 +252,7 @@ fn build_inbox(
     let kb = desk.keybindings();
     let nav = RemoteSidebarNav::new(kb);
     let open_row: Signal<Option<String>> = signal(None);
-    let all_threads = computed(move || {
-        let sessions = desk.inbox_sessions();
-        let sidecars = desk.sidecar_activity_map();
-        let hosts = desk.hosts();
-        let specs = group_inbox_threads(&sessions, &sidecars, &hosts);
-        let mut by_key: HashMap<SessionKey, Listed> = HashMap::with_capacity(sessions.len());
-        for listed in sessions {
-            by_key.entry(listed.key()).or_insert(listed);
-        }
-        specs
-            .into_iter()
-            .filter_map(|spec| {
-                let root = by_key.remove(&spec.root)?;
-                let root_sidecars = sidecars.get(&spec.root).cloned().unwrap_or_default();
-                let children = spec
-                    .children
-                    .into_iter()
-                    .filter_map(|(child_key, via)| {
-                        let listed = by_key.remove(&child_key)?;
-                        let child_sidecars = sidecars.get(&child_key).cloned().unwrap_or_default();
-                        Some(NestedChild { listed, sidecars: child_sidecars, via_parent: via.map(SharedString::from) })
-                    })
-                    .collect();
-                Some(SessionThread {
-                    root,
-                    bucket: spec.bucket,
-                    can_settle: spec.can_settle,
-                    plugin_grouped: spec.plugin_grouped,
-                    sidecars: root_sidecars,
-                    children,
-                })
-            })
-            .collect::<Vec<_>>()
-    });
+    let all_threads = computed(move || build_inbox_threads(desk));
     let on_rex_tab = computed(move || effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex);
     let rex_servers = computed(move || {
         rex::collect_rex_servers(desk)
@@ -711,33 +680,67 @@ fn build_inbox(
         }
     });
     let sync_targets = computed(move || {
-        let all = desk.sessions();
+        let hosts = desk.hosts();
         let settled_visible = desk.settled_open().get() && !looking();
         let found_keys = debounced_found.get();
-        let mut open_ids: Vec<(PathBuf, SessionId)> = desk
-            .hosts()
-            .into_iter()
-            .filter_map(|host| host.open_session().map(|s| (host.place().home().clone(), s.id)))
-            .collect();
-        if let Some((beside_host, beside_id)) = desk.stage().beside() {
-            let entry = (beside_host.place().home().clone(), beside_id);
-            if !open_ids.contains(&entry) {
-                open_ids.push(entry);
-            }
-        }
-        let pairs: Vec<(PathBuf, &SessionSummary)> =
-            all.iter().map(|listed| (listed.host.place().home().clone(), &listed.session)).collect();
-        let sidecars = desk.sidecar_activity_map();
-        visible_sessions_to_sync(
-            &pairs,
-            &sidecars,
-            &open_ids,
-            settled_visible,
-            show_all_done.get(),
-            show_all_settled.get(),
-            found_keys.as_deref(),
-            VISIBLE_SYNC_CAP,
-        )
+        let show_done = show_all_done.get();
+        let show_settled = show_all_settled.get();
+        let beside = desk.stage().beside();
+        desk.with_sidecar_activity(|sidecars| {
+            crate::host::with_all_sessions_structural(&hosts, |slices| {
+                let homes: Vec<PathBuf> =
+                    slices.iter().map(|(h, _)| h.with_home(std::path::Path::to_path_buf)).collect();
+                let host_idx_of = |home: &std::path::Path| homes.iter().position(|h| h.as_path() == home);
+                let mut open_ids: Vec<(usize, SessionId)> = Vec::new();
+                for (idx, (host, _)) in slices.iter().enumerate() {
+                    if let Some(open) = host.open_session() {
+                        open_ids.push((idx, open.id));
+                    }
+                }
+                if let Some((beside_host, beside_id)) = beside
+                    && let Some(idx) = beside_host.with_home(host_idx_of)
+                {
+                    let entry = (idx, beside_id);
+                    if !open_ids.contains(&entry) {
+                        open_ids.push(entry);
+                    }
+                }
+                let found_indexed: Option<Vec<(usize, SessionId)>> = found_keys.as_ref().map(|keys| {
+                    keys.iter()
+                        .filter_map(|(home, id)| host_idx_of(home.as_path()).map(|idx| (idx, id.clone())))
+                        .collect()
+                });
+                let indexed_sidecars: HashMap<(usize, &str), &SidecarActivity> = if sidecars.is_empty() {
+                    HashMap::new()
+                } else {
+                    sidecars
+                        .iter()
+                        .filter_map(|((home, id), act)| {
+                            host_idx_of(home.as_path()).map(|idx| ((idx, id.0.as_str()), act))
+                        })
+                        .collect()
+                };
+                let total_hint: usize = slices.iter().map(|(_, s)| s.len()).sum();
+                let mut pairs: Vec<(usize, &SessionSummary)> = Vec::with_capacity(total_hint);
+                for (idx, (_, sessions)) in slices.iter().enumerate() {
+                    for session in *sessions {
+                        pairs.push((idx, session));
+                    }
+                }
+                pairs.sort_by_key(|(_, s)| std::cmp::Reverse(s.updated_ms));
+                let picked = visible_sessions_to_sync_with(
+                    &pairs,
+                    |&host_idx, id| indexed_sidecars.get(&(host_idx, id.0.as_str())).copied(),
+                    &open_ids,
+                    settled_visible,
+                    show_done,
+                    show_settled,
+                    found_indexed.as_deref(),
+                    VISIBLE_SYNC_CAP,
+                );
+                picked.into_iter().map(|(idx, id)| (homes[idx].clone(), id)).collect::<Vec<(PathBuf, SessionId)>>()
+            })
+        })
     });
     let followed_targets: Stored<HashSet<(PathBuf, SessionId)>> = stored(HashSet::new());
     effect(move || {
@@ -777,39 +780,42 @@ fn build_inbox(
         let pending_session_reveal: Stored<Option<(PathBuf, SessionId)>> = stored(None);
         effect(move || {
             let hosts = desk.hosts();
-            let current_sessions = desk.sessions();
             let mut newly_started: Vec<(PathBuf, SessionId, u64)> = Vec::new();
             for host in &hosts {
                 if let Some((id, seq)) = host.started_session() {
-                    newly_started.push((host.place().home().clone(), id, seq));
+                    newly_started.push((host.with_home(std::path::Path::to_path_buf), id, seq));
                 }
             }
-            untracked(|| {
-                for (home, id, seq) in newly_started {
-                    let is_new = last_started_seq.with(|seen| {
-                        let prev = seen.get(&home).copied();
-                        if prev != Some(seq) {
-                            seen.insert(home.clone(), seq);
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                    if is_new {
-                        pending_session_reveal.with(|p| *p = Some((home, id)));
+            for (home, id, seq) in newly_started {
+                let is_new = last_started_seq.with(|seen| {
+                    let prev = seen.get(&home).copied();
+                    if prev != Some(seq) {
+                        seen.insert(home.clone(), seq);
+                        true
+                    } else {
+                        false
                     }
-                }
-                let ready = pending_session_reveal.with(|p| {
-                    let target = p.as_ref()?;
-                    if current_sessions.iter().any(|l| l.key() == *target) { p.take() } else { None }
                 });
-                if let Some((home, id)) = ready {
-                    let nav_key = NavKey::Session(home, id);
-                    set_timeout(Duration::from_millis(60), move || {
-                        nav.reveal_animated(&nav_key);
-                    });
+                if is_new {
+                    pending_session_reveal.with(|p| *p = Some((home, id)));
+                }
+            }
+            let target = pending_session_reveal.with(|p| p.clone());
+            let ready = target.and_then(|(home, id)| {
+                let host = hosts.iter().find(|h| h.home_eq(&home))?;
+                if host.has_session_id(&id) {
+                    pending_session_reveal.with(|p| *p = None);
+                    Some((home, id))
+                } else {
+                    None
                 }
             });
+            if let Some((home, id)) = ready {
+                let nav_key = NavKey::Session(home, id);
+                set_timeout(Duration::from_millis(60), move || {
+                    nav.reveal_animated(&nav_key);
+                });
+            }
         });
 
         let last_rex_seqs: Stored<HashMap<PathBuf, (u64, u64)>> = stored({
@@ -950,7 +956,7 @@ fn build_inbox(
                     dst.push(NavKey::Session(home, id));
                     if thread.is_unfolded(desk) {
                         for child in thread.children {
-                            let (chome, cid) = child.listed.key();
+                            let (chome, cid) = child.key();
                             dst.push(NavKey::Session(chome, cid));
                         }
                     }
@@ -1120,9 +1126,7 @@ fn build_inbox(
                             desk.set_unfolded(key, false);
                             return true;
                         }
-                    } else if let Some(parent) =
-                        threads.iter().find(|t| t.children.iter().any(|c| c.listed.key() == key))
-                    {
+                    } else if let Some(parent) = threads.iter().find(|t| t.children.iter().any(|c| c.key() == key)) {
                         let (phome, pid) = parent.key();
                         nav.focus(Some(NavKey::Session(phome, pid)));
                         return true;
@@ -1325,7 +1329,7 @@ fn threaded_row(
     move |thread_sig, _| {
         let (home, id, host) = thread_sig.with_untracked(|t| {
             let (home, id) = t.key();
-            (home, id, t.root.host)
+            (home, id, t.host)
         });
         let thread_key = stored((home.clone(), id.clone()));
         let is_expanded = move || thread_sig.with(|thread| thread.is_unfolded(desk));
@@ -1349,7 +1353,7 @@ fn threaded_row(
             }),
         };
         let row_thread = RowThread {
-            standing: Rc::new(move || thread_sig.with(|t| t.row_standing(desk))),
+            standing: Rc::new(move || thread_sig.with(SessionThread::row_standing)),
             on_settle: Rc::new(move || thread_sig.with_untracked(SessionThread::settle)),
             on_archive: Rc::new(move || thread_sig.with_untracked(SessionThread::archive)),
         };
@@ -1358,18 +1362,14 @@ fn threaded_row(
         let parent_wrapped = nav.wrap(NavKey::Session(home, id), parent_el);
         let children = move || thread_sig.with(|t| t.children.clone());
         let child_tree = when(is_expanded, move || {
-            nested_tree(each(
-                children,
-                |c: &NestedChild| c.listed.key(),
-                move |child_sig, _| {
-                    let (chome, cid, chost, via) = child_sig.with_untracked(|c| {
-                        let (chome, cid) = c.listed.key();
-                        (chome, cid, c.listed.host, c.via_parent.clone())
-                    });
-                    let el = nested_child_row(desk, rex_open, chost, cid.clone(), via);
-                    nav.wrap(NavKey::Session(chome, cid), el)
-                },
-            ))
+            nested_tree(each(children, NestedChild::key, move |child_sig, _| {
+                let (chome, cid, chost, via) = child_sig.with_untracked(|c| {
+                    let (chome, cid) = c.key();
+                    (chome, cid, c.host, c.via_parent.clone())
+                });
+                let el = nested_child_row(desk, rex_open, chost, cid.clone(), via);
+                nav.wrap(NavKey::Session(chome, cid), el)
+            }))
         });
         view().child(parent_wrapped).child(child_tree).into_element()
     }
@@ -1544,7 +1544,7 @@ fn listed_row(
                     let key = key.clone();
                     Rc::new(move || {
                         all_threads.with(|all| {
-                            all.iter().find(|t| t.key() == key).map(|t| t.row_standing(desk)).unwrap_or_else(|| {
+                            all.iter().find(|t| t.key() == key).map(SessionThread::row_standing).unwrap_or_else(|| {
                                 let session = host.session(&key.1).unwrap_or_else(|| gone(&key.1));
                                 single_row_standing(desk, host, &session)
                             })
@@ -1623,7 +1623,7 @@ pub(super) fn face(
         let when = sidecar_summary
             .as_deref()
             .map(|text| SharedString::from(text.to_owned()))
-            .unwrap_or_else(|| when_line(&session, host.now_ms()));
+            .unwrap_or_else(|| when_line_lazy(&session, || host.now_ms()));
         let active_sidecars = sidecars.is_active();
         let sidecar = (session.role.is_none() && sidecar_summary.is_none())
             .then(|| {
@@ -1662,15 +1662,16 @@ pub(super) fn face(
 }
 
 /// What a row says of a session's time: how long its turn has run, that it needs the person, or
-/// how long ago it finished.
-pub(super) fn when_line(session: &SessionSummary, now_ms: f64) -> SharedString {
+/// how long ago it finished. Reads `now_ms` lazily so rows whose label does not depend on wall
+/// clock time (`Waiting`, `Retrying`, `In background`, `Paused`) do not subscribe to clock ticks.
+fn when_line_lazy(session: &SessionSummary, now_ms: impl FnOnce() -> f64) -> SharedString {
     match shown_state(session) {
         SessionState::Waiting => tr("sessions.group.needs_you"),
         SessionState::Running if session.retrying() => tr("sessions.status.retrying"),
         SessionState::Running if ended(session) => tr("sessions.status.in_background"),
         SessionState::Running if session.active_stall_warning().is_some() => {
             let warn = session.active_stall_warning().unwrap();
-            let elapsed = brief(now_ms, warn.since_ms);
+            let elapsed = brief(now_ms(), warn.since_ms);
             if elapsed.is_empty() || elapsed == crate::i18n::tr_string("app.time.now") {
                 tr("sessions.status.quiet")
             } else {
@@ -1678,13 +1679,19 @@ pub(super) fn when_line(session: &SessionSummary, now_ms: f64) -> SharedString {
             }
         }
         SessionState::Running if session.since_ms == 0 => SharedString::default(),
-        SessionState::Running => brief(now_ms, session.since_ms).into(),
+        SessionState::Running => brief(now_ms(), session.since_ms).into(),
         SessionState::Stopped if session.paused.is_some() => {
             let name = session.paused.as_ref().map_or("", |paused| paused.name.as_str());
             tr_args("sessions.status.waits_for", &[("name", &name)])
         }
-        SessionState::Done | SessionState::Stopped => brief(now_ms, session.updated_ms).into(),
+        SessionState::Done | SessionState::Stopped => brief(now_ms(), session.updated_ms).into(),
     }
+}
+
+/// What a row says of a session's time: how long its turn has run, that it needs the person, or
+/// how long ago it finished.
+pub(super) fn when_line(session: &SessionSummary, now_ms: f64) -> SharedString {
+    when_line_lazy(session, || now_ms)
 }
 
 pub(super) use crate::timeline::shown_state;
