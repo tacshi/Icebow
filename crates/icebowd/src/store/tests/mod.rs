@@ -3,6 +3,7 @@ use icebow_proto::{CiState, HostId, Task};
 use super::*;
 
 mod naming;
+mod words;
 
 fn said(text: &str) -> (u64, Item) {
     (1, Item::Said { delivery: None, text: text.into(), about: Vec::new(), from: None, files: Vec::new() })
@@ -1858,53 +1859,6 @@ fn what_a_person_takes_away_is_told_without_changing_what_the_turns_did() {
     store.moved_on(&session, 2, 0, Some(("tide-fix".into(), "c1".into()))).unwrap();
     assert_eq!(store.landings(&session).unwrap()[0].head, "c1");
     assert_eq!(after(&store).as_deref(), Some("a2"));
-    let _ = std::fs::remove_dir_all(&folder);
-}
-
-#[test]
-fn words_said_are_found_in_the_latest_message_that_still_stands() {
-    let (folder, mut store) = fresh("said-in");
-    let database = folder.join("state.sqlite");
-    let first = begun(&mut store, "Tide tables").id;
-    let second = begun(&mut store, "Harbour map").id;
-    store.append_any(&first, &Item::Message { text: "The tide turns at noon.".into(), turn: 1 }).unwrap();
-    store
-        .append_any(&first, &Item::Step { text: "Read the tide of the harbour".into(), moment: false, detail: None })
-        .unwrap();
-    store.append_any(&second, &Item::Message { text: "The Tide\nis high, by the moon.".into(), turn: 1 }).unwrap();
-
-    let found = said_in(&database, "tide").unwrap();
-    let sessions: std::collections::BTreeSet<_> = found.iter().map(|one| one.session.0.clone()).collect();
-    assert_eq!((found.len(), sessions.len()), (2, 2), "{found:?}");
-    let high = said_in(&database, "MOON tide").unwrap();
-    assert_eq!(high.len(), 1);
-    assert_eq!((&high[0].session, high[0].excerpt.as_str()), (&second, "The Tide is high, by the moon."));
-    assert!(said_in(&database, "read harbour").unwrap().is_empty(), "what agents did is not searched");
-    assert!(said_in(&database, "  ").unwrap().is_empty());
-
-    // What it was asked first is kept with the session, and what was taken back is no longer there.
-    let more = Item::Said {
-        delivery: None,
-        text: "Add the lighthouse".into(),
-        about: Vec::new(),
-        from: None,
-        files: Vec::new(),
-    };
-    store.append_any(&second, &more).unwrap();
-    let asked = "UPDATE sessions SET asked = 'Chart the shallows' WHERE public_id = ?1";
-    store.db.execute(asked, [&second.0]).unwrap();
-    let begun_so = said_in(&database, "shallows").unwrap();
-    assert_eq!((begun_so.len(), begun_so[0].seq.0, begun_so[0].by_person), (1, 0, true));
-    let lit = said_in(&database, "lighthouse").unwrap();
-    store.append_any(&second, &Item::Rewound { to: lit[0].seq.0 }).unwrap();
-    assert!(said_in(&database, "lighthouse").unwrap().is_empty());
-    assert_eq!(said_in(&database, "moon").unwrap().len(), 1, "what came before it stands");
-    store.db.execute("UPDATE sessions SET role_meta = '{}' WHERE public_id = ?1", [&second.0]).unwrap();
-    for words in ["moon", "shallows"] {
-        assert!(said_in(&database, words).unwrap().is_empty(), "a side session is not listed on its own");
-    }
-
-    drop(store);
     let _ = std::fs::remove_dir_all(&folder);
 }
 

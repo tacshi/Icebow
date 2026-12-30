@@ -88,10 +88,13 @@ impl Shared {
         self.store.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Where the words of `query` were said in the sessions here, read apart from the store.
-    pub(super) async fn said_in(&self, query: String) -> Result<Vec<icebow_proto::SessionMatch>> {
+    /// Reads the database on its own connection and thread, so that a long history holds nothing up.
+    pub(super) async fn read_apart<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&Path) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let database = database(&self.home);
-        tokio::task::spawn_blocking(move || crate::store::said_in(&database, &query)).await?
+        tokio::task::spawn_blocking(move || read(&database)).await?
     }
 
     /// Runs a synchronous SQLite closure on Tokio's blocking thread pool so heavy queries (full

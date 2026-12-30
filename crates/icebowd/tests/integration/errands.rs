@@ -1389,6 +1389,37 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
 }
 
 #[test]
+fn an_agent_looks_back_at_an_earlier_session_without_asking() {
+    let (home, _host, own, updates) = on_its_own("errand-past");
+    let done = |words: &str| {
+        let sessions = sessions_when(&updates, |sessions| {
+            sessions.iter().any(|it| it.title.contains(words) && it.state == SessionState::Done)
+        });
+        sessions.into_iter().find(|it| it.title.contains(words)).unwrap().id
+    };
+    assert!(own.send("Measure the tide in metres", &[], None, None));
+    let earlier = done("metres");
+
+    assert!(own.send(r#"use icebow.past_sessions {"query":"tide measure"}"#, &[], None, None));
+    let found = last_message(&home, &done("query"));
+    assert!(found.contains(&format!("\n{} \"Measure the tide in metres\"", earlier.0)), "{found}");
+
+    let read = serde_json::json!({ "session": earlier.0, "at": 0 });
+    assert!(own.send(&format!("use icebow.past_sessions {read}"), &[], None, None));
+    let read = last_message(&home, &done("\"at\""));
+    assert!(read.contains("at 0, the person:\n> Measure the tide in metres"), "{read}");
+
+    for (given, none) in [
+        (r#"{"failed":"tide"}"#, "No other session in this project has a failed step on record"),
+        (r#"{"file":"src/tide.rs"}"#, "No other session in this project has an edit of `src/tide.rs` on record."),
+    ] {
+        assert!(own.send(&format!("use icebow.past_sessions {given}"), &[], None, None));
+        let told = last_message(&home, &done(&given[2..8]));
+        assert!(told.contains(none), "{told}");
+    }
+}
+
+#[test]
 fn an_agent_changes_schedules_only_as_the_person_allows() {
     let (home, _host, own, updates) = on_its_own("errand-schedules");
     // Also where agents start sessions unasked: a schedule outlives the session that makes it.
