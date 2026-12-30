@@ -50,8 +50,8 @@ use crate::{
     ui::{
         BarRoom, BarTitle, COLUMN, HostGlowInput, Icon, Ink, LineField, NavFocusable, OpenLink, PaneSwipes, QuoteCover,
         STRONG, Top, Type, across, action_tooltip, activity_row, away_mark, bar, bar_room, bar_row, bindable, for_form,
-        frame, frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, panes, pressable,
-        provide_keyboard_accessory, provide_window_status, quick_bind_overlay, resolve_glow, side_list,
+        frame, frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, pane_over_picture, panes,
+        pressable, provide_keyboard_accessory, provide_window_status, quick_bind_overlay, resolve_glow, side_list,
         side_list_with_pull, sidebar_icon_button, small_icon_button, stack, stacked_over_picture, steps_aside, toast,
         toast_over, way_button,
     },
@@ -1232,10 +1232,9 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             move || ways.palette.set(Some(palette::Mode::All)),
         );
         let side = stacked_over_picture("side", Some(bars.side()), || {}, list);
-        let pane = stacked_over_picture(
+        let pane = pane_over_picture(
             "pane",
             Some(bars.pane()),
-            || {},
             glance::over(desk, field, ways.rex, pane(desk, field, ways.gh, ways.rex, composing, open)),
         );
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
