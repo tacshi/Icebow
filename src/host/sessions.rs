@@ -54,13 +54,11 @@ fn has_live_timeline_tasks(session: &SessionSummary) -> bool {
 }
 
 /// Returns whether a [`SessionSummary`] diff touches ONLY volatile streaming/detail fields on a
-/// non-archived, non-settled, non-sidecar, non-plugin session (such as `says`, `turns`,
-/// `changes`, `context_usage`, or `updated_ms` on an already-`Running` session).
+/// non-archived, non-settled, non-sidecar, non-plugin session (`says`, `turns`, `changes`,
+/// `context_usage`, or `updated_ms` on an already-`Running` session).
 ///
-/// Whole-list structural subscribers (`all_threads`, `sync_targets`, `notices`, `glance`, `tray`)
-/// do not read those fields, so skipping `sessions_structure_rev` keeps them completely dormant
-/// during high-frequency agent streaming while per-session `session_by_id` signals still deliver
-/// immediate updates to the affected row and open feed.
+/// Exhaustively destructures [`SessionSummary`] with no `..` wildcard so any new field added in
+/// the future must be classified explicitly instead of silently bypassed.
 pub(super) fn is_streaming_only_summary_change(prev: &SessionSummary, next: &SessionSummary) -> bool {
     if prev.role.is_some()
         || next.role.is_some()
@@ -69,31 +67,90 @@ pub(super) fn is_streaming_only_summary_change(prev: &SessionSummary, next: &Ses
     {
         return false;
     }
-    if prev.updated_ms != next.updated_ms && (prev.state != SessionState::Running || prev.archived || prev.settled) {
+    let SessionSummary {
+        // Volatile streaming fields safe for whole-list structural subscribers to ignore:
+        says: _,
+        turns: _,
+        changes: _,
+        context_usage: _,
+        updated_ms,
+        // Structural, status, grouping, badge, and warning fields that MUST match:
+        id,
+        title,
+        asked,
+        projects,
+        project_paths,
+        state,
+        settled,
+        next: next_hint,
+        request,
+        handed,
+        attached,
+        chosen,
+        held,
+        agent,
+        agents,
+        since_ms,
+        archived,
+        created_ms,
+        tasks,
+        ci,
+        forks,
+        worktree_branch,
+        claims,
+        links,
+        plugin_links,
+        pr_watch,
+        paused,
+        from,
+        role,
+        team,
+        pinned,
+        draft,
+        recovery,
+        stall_warning,
+        prepare_failure,
+        git_work,
+    } = prev;
+    if *updated_ms != next.updated_ms && (*state != SessionState::Running || *archived || *settled) {
         return false;
     }
-    prev.id == next.id
-        && prev.state == next.state
-        && prev.archived == next.archived
-        && prev.settled == next.settled
-        && prev.pinned == next.pinned
-        && prev.from == next.from
-        && prev.team == next.team
-        && prev.request == next.request
-        && prev.tasks == next.tasks
-        && prev.ci == next.ci
-        && prev.pr_watch == next.pr_watch
-        && prev.paused == next.paused
-        && prev.recovery == next.recovery
-        && prev.projects == next.projects
-        && prev.links == next.links
-        && prev.plugin_links == next.plugin_links
-        && prev.since_ms == next.since_ms
-        && prev.created_ms == next.created_ms
-        && prev.title == next.title
-        && prev.asked == next.asked
-        && prev.agent == next.agent
-        && prev.agents == next.agents
+    *id == next.id
+        && *title == next.title
+        && *asked == next.asked
+        && *projects == next.projects
+        && *project_paths == next.project_paths
+        && *state == next.state
+        && *settled == next.settled
+        && *next_hint == next.next
+        && *request == next.request
+        && *handed == next.handed
+        && *attached == next.attached
+        && *chosen == next.chosen
+        && *held == next.held
+        && *agent == next.agent
+        && *agents == next.agents
+        && *since_ms == next.since_ms
+        && *archived == next.archived
+        && *created_ms == next.created_ms
+        && *tasks == next.tasks
+        && *ci == next.ci
+        && *forks == next.forks
+        && *worktree_branch == next.worktree_branch
+        && *claims == next.claims
+        && *links == next.links
+        && *plugin_links == next.plugin_links
+        && *pr_watch == next.pr_watch
+        && *paused == next.paused
+        && *from == next.from
+        && *role == next.role
+        && *team == next.team
+        && *pinned == next.pinned
+        && *draft == next.draft
+        && *recovery == next.recovery
+        && *stall_warning == next.stall_warning
+        && *prepare_failure == next.prepare_failure
+        && *git_work == next.git_work
 }
 
 /// Returns whether a [`SessionSummary`] diff can affect sidecar activity, badges, or pane cleanup.
@@ -195,6 +252,34 @@ impl Host {
     pub(crate) fn with_sessions_sidecars<R>(&self, f: impl FnOnce(&[SessionSummary]) -> R) -> R {
         let _ = self.sidecars_rev.get();
         self.sessions.with_untracked(|sessions| f(sessions))
+    }
+
+    /// Clears a pending PR Watch offer optimistically on `session` and bumps the structural revs
+    /// so Inbox grouping, Glance, and Dock update immediately even when the host reply matches.
+    pub(super) fn clear_pr_offer_optimistically(&self, session: &SessionId) {
+        if self.sessions.with_untracked(|all| {
+            all.iter().any(|s| s.id == *session && s.pr_watch.as_ref().is_some_and(|w| w.pending_offer.is_some()))
+        }) {
+            batch(|| {
+                self.sessions.update(|all| {
+                    if let Some(summary) = all.iter_mut().find(|s| s.id == *session)
+                        && let Some(watch) = summary.pr_watch.as_mut()
+                    {
+                        watch.pending_offer = None;
+                    }
+                });
+                let updated = self.sessions.with_untracked(|all| all.iter().find(|s| s.id == *session).cloned());
+                let is_sidecar = updated.as_ref().is_some_and(|s| s.role.is_some());
+                if let Some(sig) = self.session_by_id.with(|all| all.get(session).copied()) {
+                    sig.set(updated);
+                }
+                self.sessions_structure_rev.update(|v| *v = v.wrapping_add(1));
+                if is_sidecar {
+                    self.sidecars_rev.update(|v| *v = v.wrapping_add(1));
+                }
+                self.bump_timeline_rev(session);
+            });
+        }
     }
 
     pub(super) fn session_signal(&self, session: &SessionId) -> Signal<Option<SessionSummary>> {
@@ -735,10 +820,66 @@ mod read_only_block_tests {
 
             let mut finished = streamed;
             finished.state = SessionState::Done;
-            host.hear_for_test(Update::Sessions(vec![finished, done]));
+            host.hear_for_test(Update::Sessions(vec![finished.clone(), done.clone()]));
             assert_ne!(host.sessions_structure_rev.get_untracked(), struct_before, "state change bumps structure_rev");
             assert_ne!(untracked(|| host.session_timeline_rev(&SessionId("w1".into()))), tl_before, "bumps timeline");
             assert_eq!(host.sidecars_rev.get_untracked(), sidecar_before, "non-sidecar completion skips sidecars_rev");
+
+            // Spec #2: stall_warning changes must bump sessions_structure_rev for Dock and tray.
+            let mut stalled = running.clone();
+            stalled.stall_warning = Some(icebow_proto::StallWarning {
+                since_ms: 1_000,
+                retry_at_ms: 0,
+                step: "Wait for CI".into(),
+                steered: false,
+                checked_in: false,
+                can_nudge: true,
+            });
+            host.hear_for_test(Update::Sessions(vec![running.clone(), done.clone()]));
+            let before_stall = host.sessions_structure_rev.get_untracked();
+            host.hear_for_test(Update::Sessions(vec![stalled, done.clone()]));
+            assert_ne!(
+                host.sessions_structure_rev.get_untracked(),
+                before_stall,
+                "stall_warning change must bump sessions_structure_rev"
+            );
+
+            // Spec #1: dismiss_pr_offer must bump sessions_structure_rev even when the host's
+            // follow-up snapshot matches the optimistically updated local copy.
+            let mut with_offer = done.clone();
+            with_offer.pr_watch = Some(icebow_proto::PrWatchState {
+                number: 825,
+                pending_offer: Some(icebow_proto::PrOffer::ReadyToMerge { pr: 825, head_sha: String::new() }),
+                ..Default::default()
+            });
+            host.hear_for_test(Update::Sessions(vec![running.clone(), with_offer]));
+            let before_dismiss = host.sessions_structure_rev.get_untracked();
+            host.clear_pr_offer_optimistically(&SessionId("w2".into()));
+            assert_ne!(
+                host.sessions_structure_rev.get_untracked(),
+                before_dismiss,
+                "dismiss_pr_offer must bump sessions_structure_rev"
+            );
+            assert!(
+                host.sessions.with_untracked(|all| {
+                    all.iter()
+                        .find(|s| s.id == SessionId("w2".into()))
+                        .and_then(|s| s.pr_watch.as_ref())
+                        .is_some_and(|w| w.pending_offer.is_none())
+                }),
+                "pending_offer must be cleared locally"
+            );
+
+            // Spec #4: unchanged snapshot after reconnect must still clear flush_drafts_after_snapshot.
+            host.hear_for_test(Update::Link(Link::Lost("sleep".into())));
+            host.hear_for_test(Update::Link(Link::Connected));
+            assert!(host.flush_drafts_after_snapshot.get(), "reconnect arms draft flush");
+            let current = host.sessions.get_untracked();
+            host.hear_for_test(Update::Sessions(current));
+            assert!(
+                !host.flush_drafts_after_snapshot.get(),
+                "identical reconnect snapshot must still flush dirty drafts"
+            );
 
             host.end();
             let _ = std::fs::remove_dir_all(&home);

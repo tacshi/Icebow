@@ -34,8 +34,10 @@ COPY crates/icebow-android/Cargo.toml ./crates/icebow-android/Cargo.toml
 COPY patches/ghostty-vt/Cargo.toml ./patches/ghostty-vt/Cargo.toml
 COPY patches/ghostty-vt-sys/Cargo.toml ./patches/ghostty-vt-sys/Cargo.toml
 COPY patches/nsh-base/Cargo.toml ./patches/nsh-base/Cargo.toml
+COPY patches/nsh-engine/Cargo.toml ./patches/nsh-engine/Cargo.toml
 COPY patches/nsh-platform-apple/Cargo.toml ./patches/nsh-platform-apple/Cargo.toml
 COPY patches/nsh-platform-ios/Cargo.toml ./patches/nsh-platform-ios/Cargo.toml
+COPY patches/nsh-platform-macos/Cargo.toml ./patches/nsh-platform-macos/Cargo.toml
 COPY patches/nsh-system-controls/Cargo.toml ./patches/nsh-system-controls/Cargo.toml
 COPY patches/sherpa-onnx-sys/Cargo.toml ./patches/sherpa-onnx-sys/Cargo.toml
 
@@ -51,8 +53,10 @@ RUN mkdir -p src \
         patches/ghostty-vt/src \
         patches/ghostty-vt-sys/src \
         patches/nsh-base/src \
+        patches/nsh-engine/src \
         patches/nsh-platform-apple/src \
         patches/nsh-platform-ios/src \
+        patches/nsh-platform-macos/src \
         patches/nsh-system-controls/src \
         patches/sherpa-onnx-sys/src \
     && touch src/main.rs \
@@ -68,8 +72,10 @@ RUN mkdir -p src \
         patches/ghostty-vt/src/lib.rs \
         patches/ghostty-vt-sys/src/lib.rs \
         patches/nsh-base/src/lib.rs \
+        patches/nsh-engine/src/lib.rs \
         patches/nsh-platform-apple/src/lib.rs \
         patches/nsh-platform-ios/src/lib.rs \
+        patches/nsh-platform-macos/src/lib.rs \
         patches/nsh-system-controls/src/lib.rs \
         patches/sherpa-onnx-sys/src/lib.rs
 

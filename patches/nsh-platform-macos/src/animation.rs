@@ -50,7 +50,8 @@ impl UiAnimation {
 
     /// The drag moved by `(tx, ty)` points since it began.
     pub(crate) fn pan_moved(&mut self, id: u32, tx: f32, ty: f32) {
-        self.animator.pan_moved(id, Point::new(Points(tx), Points(ty)));
+        self.animator
+            .pan_moved(id, Point::new(Points(tx), Points(ty)));
     }
 
     /// Hands `set` the bound native component props that moved, for the
@@ -61,7 +62,10 @@ impl UiAnimation {
         has: impl Fn(u32) -> bool,
         mut set: impl FnMut(u32, &str, nsh_core::animation::AnimatedPropValue),
     ) {
-        self.animator.write_components(|id| has(id).then_some(id), |id, name, value| set(id, name, value));
+        self.animator.write_components(
+            |id| has(id).then_some(id),
+            |id, name, value| set(id, name, value),
+        );
     }
 
     /// Consumes whether any running driver moved a view's transform since the
@@ -72,7 +76,8 @@ impl UiAnimation {
 
     /// Writes every dirty bound property's current value into its view.
     /// Returns whether any view whose animated value changed is an input or
-    /// holds one, whose pad may need to follow (`crate::text_input::sync`).
+    /// holds one (backport from upstream `main` alongside
+    /// https://github.com/longbridge/nsh/issues/9078).
     pub(crate) fn write(&mut self, mounter: &Mounter) -> bool {
         let mut any_moved = false;
         let mut over_inputs = false;
@@ -169,13 +174,19 @@ mod tests {
     fn a_fade_restyles_without_drawing_again() {
         let old = AnimValues::default();
         let faded = values(|v| v.opacity = Some(0.6));
-        assert_eq!(Update::between(&old, &faded), Update::Restyle { redraw: false });
+        assert_eq!(
+            Update::between(&old, &faded),
+            Update::Restyle { redraw: false }
+        );
         let tinted = values(|v| {
             v.opacity = Some(0.6);
             v.background = Some(Color(0xff0000ff));
             v.border_color = Some(Color(0x00ff00ff));
         });
-        assert_eq!(Update::between(&faded, &tinted), Update::Restyle { redraw: false });
+        assert_eq!(
+            Update::between(&faded, &tinted),
+            Update::Restyle { redraw: false }
+        );
         assert_eq!(Update::between(&tinted, &tinted), Update::None);
     }
 
@@ -183,16 +194,25 @@ mod tests {
     fn a_text_color_draws_again() {
         let old = AnimValues::default();
         let recolored = values(|v| v.color = Some(Color(0x336699ff)));
-        assert_eq!(Update::between(&old, &recolored), Update::Restyle { redraw: true });
+        assert_eq!(
+            Update::between(&old, &recolored),
+            Update::Restyle { redraw: true }
+        );
         let moved = values(|v| {
             v.color = Some(Color(0x336699ff));
             v.transform[0] = Some(4.0);
         });
-        assert_eq!(Update::between(&recolored, &moved), Update::Move { redraw: false });
+        assert_eq!(
+            Update::between(&recolored, &moved),
+            Update::Move { redraw: false }
+        );
         let both = values(|v| {
             v.color = Some(Color(0x000000ff));
             v.transform[0] = Some(4.0);
         });
-        assert_eq!(Update::between(&recolored, &both), Update::Move { redraw: true });
+        assert_eq!(
+            Update::between(&recolored, &both),
+            Update::Move { redraw: true }
+        );
     }
 }

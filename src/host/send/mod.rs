@@ -1718,24 +1718,7 @@ impl Host {
             self.say(tr("common.host_did_not_hear"));
             return false;
         }
-        if self.sessions.with_untracked(|all| {
-            all.iter().any(|s| s.id == *session && s.pr_watch.as_ref().is_some_and(|w| w.pending_offer.is_some()))
-        }) {
-            batch(|| {
-                self.sessions.update(|all| {
-                    if let Some(summary) = all.iter_mut().find(|s| s.id == *session)
-                        && let Some(watch) = summary.pr_watch.as_mut()
-                    {
-                        watch.pending_offer = None;
-                    }
-                });
-                let updated = self.sessions.with_untracked(|all| all.iter().find(|s| s.id == *session).cloned());
-                if let Some(sig) = self.session_by_id.with(|all| all.get(session).copied()) {
-                    sig.set(updated);
-                }
-                self.bump_timeline_rev(session);
-            });
-        }
+        self.clear_pr_offer_optimistically(session);
         true
     }
 

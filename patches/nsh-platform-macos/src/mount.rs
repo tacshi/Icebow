@@ -9,7 +9,8 @@ use std::{
 };
 
 use nsh_core::{
-    Command, EventKind, EventPayload, LayoutAnimation, MountItem, NodeId, ROOT_ID, ViewKind, canvas::Damage,
+    Command, EventKind, EventPayload, LayoutAnimation, MountItem, NodeId, ROOT_ID, ViewKind,
+    canvas::Damage,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -27,7 +28,11 @@ pub(crate) struct Mounter {
     /// How the content of a view follows its next frame
     /// (`MountItem::FrameContent`): the view, the mode and the size its
     /// children are laid out at.
-    frame_content: Option<(NodeId, nsh_core::SharedResize, nsh_core::Size<nsh_core::Points>)>,
+    frame_content: Option<(
+        NodeId,
+        nsh_core::SharedResize,
+        nsh_core::Size<nsh_core::Points>,
+    )>,
     /// The surface lays out right to left.
     pub(crate) rtl: bool,
     /// Views whose drawing changed while they could not be seen
@@ -365,8 +370,14 @@ impl Mounter {
         sights.clear();
         planned.clear();
         let any_popup = crate::popup::any_open();
-        let tree = MounterViews { views: &self.views, any_popup };
-        let planned_tree = MounterPlanned { views: &self.views, any_popup };
+        let tree = MounterViews {
+            views: &self.views,
+            any_popup,
+        };
+        let planned_tree = MounterPlanned {
+            views: &self.views,
+            any_popup,
+        };
         let shown: Vec<NshView> = unplaced
             .extract_if(.., |v| {
                 let id = v.id();
@@ -412,7 +423,11 @@ impl Mounter {
     pub(crate) fn begin_batch(&mut self, items: &[MountItem]) {
         self.batching.set(true);
         crate::view::begin_bare_leaves();
-        self.selection_dirty.set(items.iter().any(|item| !item_keeps_selection_geometry(item)));
+        self.selection_dirty.set(
+            items
+                .iter()
+                .any(|item| !item_keeps_selection_geometry(item)),
+        );
         // The cells of the batch (#2066): their role comes after their
         // `Insert`, as the mount is bottom-up.
         crate::view::CELL_IDS.with_borrow_mut(|ids| {
@@ -432,7 +447,10 @@ impl Mounter {
             let mut texts = rustc_hash::FxHashSet::default();
             for item in items {
                 let (id, view) = match item {
-                    MountItem::Create { id, kind: ViewKind::Text } => {
+                    MountItem::Create {
+                        id,
+                        kind: ViewKind::Text,
+                    } => {
                         texts.insert(*id);
                         continue;
                     }
@@ -466,10 +484,11 @@ impl Mounter {
             }
         });
         self.deleting.clear();
-        self.deleting.extend(items.iter().filter_map(|item| match item {
-            MountItem::Delete { id } => Some(*id),
-            _ => None,
-        }));
+        self.deleting
+            .extend(items.iter().filter_map(|item| match item {
+                MountItem::Delete { id } => Some(*id),
+                _ => None,
+            }));
     }
 
     /// Shows the texts `rasters` painted again out of sparse atlases
@@ -552,7 +571,10 @@ impl Mounter {
         let lent = surface.lent_views.replace(Some(views));
         debug_assert!(lent.is_none(), "views lent twice");
         f();
-        self.views = surface.lent_views.take().expect("the views lent to the surface");
+        self.views = surface
+            .lent_views
+            .take()
+            .expect("the views lent to the surface");
     }
 
     fn get(&self, id: NodeId) -> Option<&NshView> {
@@ -589,7 +611,9 @@ impl Mounter {
         }
         match item {
             MountItem::Create { id, kind } => {
-                let spare = (*kind == ViewKind::Text).then(|| self.released.spare.borrow_mut().pop()).flatten();
+                let spare = (*kind == ViewKind::Text)
+                    .then(|| self.released.spare.borrow_mut().pop())
+                    .flatten();
                 let view = match spare {
                     Some(view) => view.reused(*id),
                     None => NshView::mounted(surface.mtm, *id, *kind),
@@ -604,7 +628,9 @@ impl Mounter {
                     ViewKind::Input => crate::text_input::create(surface, &view),
                     ViewKind::Canvas => crate::canvas::create(&view),
                     ViewKind::Image => crate::image::create(&view),
-                    ViewKind::WebView | ViewKind::Video | ViewKind::Native => crate::native::create(surface, &view),
+                    ViewKind::WebView | ViewKind::Video | ViewKind::Native => {
+                        crate::native::create(surface, &view)
+                    }
                     _ => {}
                 }
                 self.views.insert(*id, view);
@@ -614,7 +640,11 @@ impl Mounter {
                     crate::input::track_states(surface, view, *states);
                 }
             }
-            MountItem::Insert { parent, child, before } => {
+            MountItem::Insert {
+                parent,
+                child,
+                before,
+            } => {
                 let parent_id = *parent;
                 if !self.removed.is_empty() {
                     self.removed.remove(child);
@@ -635,10 +665,13 @@ impl Mounter {
                     }
                     _ => {}
                 }
-                let before =
-                    before.and_then(|b| self.views.get(&b)).filter(|b| b.parent_view().as_ref() == Some(parent));
+                let before = before
+                    .and_then(|b| self.views.get(&b))
+                    .filter(|b| b.parent_view().as_ref() == Some(parent));
                 // A move within the parent keeps the focus it holds.
-                if child.parent_view().as_ref() == Some(parent) && child.restack_focused(parent, before) {
+                if child.parent_view().as_ref() == Some(parent)
+                    && child.restack_focused(parent, before)
+                {
                     return;
                 }
                 if child.has_parent() && !child.detach_for_same_window_insert(parent) {
@@ -654,7 +687,8 @@ impl Mounter {
                 if parent.kind() == ViewKind::Stack {
                     crate::navigation::stack_changed(surface, parent, Some(child));
                 }
-                let mark_sticky = parent.kind() == ViewKind::Scroll && crate::scroll::has_sticky(parent);
+                let mark_sticky =
+                    parent.kind() == ViewKind::Scroll && crate::scroll::has_sticky(parent);
                 if mark_sticky {
                     self.dirty_sticky.insert(parent_id);
                 }
@@ -675,10 +709,12 @@ impl Mounter {
                 crate::file_drop::deleted(surface, *id);
                 crate::input::deleted(surface, *id);
                 if let Some(view) = self.views.remove(id) {
+                    // Local patch for https://github.com/longbridge/nsh/issues/9076
                     if view.is_stale() {
                         crate::sight::moved();
                     }
                     crate::access::deleted(&view);
+                    // Local patch for https://github.com/longbridge/nsh/issues/9078
                     crate::text_input::deleted(surface, &view);
                     crate::native::deleted(surface, &view);
                     crate::shader::deleted(surface, &view);
@@ -691,7 +727,9 @@ impl Mounter {
                     // in the window. A modal or a header item is shown
                     // elsewhere and its detach takes it down.
                     let inside = !matches!(view.kind(), ViewKind::Modal | ViewKind::HeaderItem)
-                        && view.parent_view().is_some_and(|p| self.deleting.contains(&p.id()));
+                        && view
+                            .parent_view()
+                            .is_some_and(|p| self.deleting.contains(&p.id()));
                     // Inside, it leaves with its root.
                     if !inside && let Some(focused) = crate::input::removed(surface, &view) {
                         self.unfocused.borrow_mut().push((focused, false));
@@ -699,7 +737,11 @@ impl Mounter {
                     if inside {
                         // Its running layout animation ends with it.
                         crate::transition::deleted(&view);
-                    } else if !crate::transition::removing(surface, &view, self.layout_animation.as_ref()) {
+                    } else if !crate::transition::removing(
+                        surface,
+                        &view,
+                        self.layout_animation.as_ref(),
+                    ) {
                         // No removal animation, which detaches the view
                         // when it ends.
                         crate::transition::deleted(&view);
@@ -719,7 +761,10 @@ impl Mounter {
             }
             MountItem::Frame { id, frame } => {
                 // What `FrameContent` said holds for this frame alone.
-                let content = self.frame_content.take_if(|(v, ..)| v == id).map(|(_, resize, size)| (resize, size));
+                let content = self
+                    .frame_content
+                    .take_if(|(v, ..)| v == id)
+                    .map(|(_, resize, size)| (resize, size));
                 let Some(view) = self.get(*id) else { return };
                 // The root and a window's root fill their window: the
                 // platform reports their size (`set_root_size`), and the
@@ -763,7 +808,13 @@ impl Mounter {
                 } else {
                     view.moved();
                 }
-                crate::transition::frame_changed(surface, view, old, self.layout_animation.as_ref(), content);
+                crate::transition::frame_changed(
+                    surface,
+                    view,
+                    old,
+                    self.layout_animation.as_ref(),
+                    content,
+                );
                 // A scroll area's bar reads its position against the
                 // viewport.
                 if old.size != frame.size {
@@ -786,9 +837,12 @@ impl Mounter {
             MountItem::ViewStyle { id, style } => {
                 let Some(view) = self.get(*id) else { return };
                 let was_clipping = view.state().clips();
-                let next = (**style != *crate::view::ViewState::default_style()).then(|| style.clone());
+                let next =
+                    (**style != *crate::view::ViewState::default_style()).then(|| style.clone());
                 let old = std::mem::replace(&mut view.state_mut().style, next);
-                let old = old.as_deref().unwrap_or(crate::view::ViewState::default_style());
+                let old = old
+                    .as_deref()
+                    .unwrap_or(crate::view::ViewState::default_style());
                 // A decoration a box cannot draw (a border, a shadow,
                 // effects) needs its layer.
                 if !crate::decor::boxable(&view.state()) {
@@ -805,6 +859,7 @@ impl Mounter {
                 }
                 if old.transform != style.transform {
                     self.selection_dirty.set(true);
+                    // Local patch for https://github.com/longbridge/nsh/issues/9076
                     if view.has_waiting() {
                         crate::sight::moved();
                     }
@@ -827,7 +882,12 @@ impl Mounter {
                     crate::native::style_changed(surface, view);
                 }
             }
-            MountItem::Text { id, text, layout, content } => {
+            MountItem::Text {
+                id,
+                text,
+                layout,
+                content,
+            } => {
                 let raster = self.rasters.take(*id, text, layout);
                 if let Some(view) = self.get(*id) {
                     let old = view.state().text.as_ref().map(|t| t.text.clone());
@@ -857,14 +917,33 @@ impl Mounter {
                     }
                 }
             }
-            MountItem::Image { id, source, resize_mode, options } => {
+            MountItem::Image {
+                id,
+                source,
+                resize_mode,
+                options,
+            } => {
                 if let Some(view) = self.get(*id) {
                     crate::image::set(surface, view, source.as_ref(), *resize_mode, options);
                 }
             }
-            MountItem::ScrollConfig { id, horizontal, scrollbar_visible, replaced, mirrored, .. } => {
+            MountItem::ScrollConfig {
+                id,
+                horizontal,
+                scrollbar_visible,
+                replaced,
+                mirrored,
+                ..
+            } => {
                 if let Some(view) = self.get(*id) {
-                    crate::scroll::config(surface, view, *horizontal, *scrollbar_visible, *replaced, *mirrored);
+                    crate::scroll::config(
+                        surface,
+                        view,
+                        *horizontal,
+                        *scrollbar_visible,
+                        *replaced,
+                        *mirrored,
+                    );
                     if view.has_waiting() {
                         crate::sight::moved();
                     }
@@ -938,7 +1017,11 @@ impl Mounter {
                     self.draw_when_shown(view, Damage::All);
                 }
             }
-            MountItem::ShaderTransition { id, duration, reverse } => {
+            MountItem::ShaderTransition {
+                id,
+                duration,
+                reverse,
+            } => {
                 if let Some(view) = self.get(*id) {
                     crate::shader::start_transition(surface, view, *duration, *reverse);
                 }
@@ -976,10 +1059,15 @@ impl Mounter {
             }
             MountItem::ViewProps { id, props } => {
                 let Some(view) = self.get(*id) else { return };
-                let next = (**props != *crate::view::ViewState::default_props()).then(|| props.clone());
+                let next =
+                    (**props != *crate::view::ViewState::default_props()).then(|| props.clone());
                 let old = std::mem::replace(&mut view.state_mut().props, next);
-                let old = old.as_deref().unwrap_or(crate::view::ViewState::default_props());
-                if old.selectable_view != props.selectable_view || old.selection_document != props.selection_document {
+                let old = old
+                    .as_deref()
+                    .unwrap_or(crate::view::ViewState::default_props());
+                if old.selectable_view != props.selectable_view
+                    || old.selection_document != props.selection_document
+                {
                     self.selection_dirty.set(true);
                 }
                 view.settle_leaf();
@@ -993,7 +1081,9 @@ impl Mounter {
                 }
             }
             MountItem::InputValue { id, text, count } => {
-                let stale = self.get(*id).is_some_and(|view| crate::text_input::value(view, text, *count));
+                let stale = self
+                    .get(*id)
+                    .is_some_and(|view| crate::text_input::value(view, text, *count));
                 if stale {
                     self.stale_values.push(*id);
                 }
@@ -1109,7 +1199,9 @@ impl Mounter {
                     crate::text_input::commit_composition(view);
                 }
             }
-            Command::ScrollTo { y, animated, .. } if view.is_some_and(|v| v.kind() == ViewKind::Input) => {
+            Command::ScrollTo { y, animated, .. }
+                if view.is_some_and(|v| v.kind() == ViewKind::Input) =>
+            {
                 crate::text_input::scroll_to(view.expect("an input"), *y, *animated);
             }
             Command::ScrollTo { .. }
@@ -1179,6 +1271,7 @@ impl Mounter {
 /// Visibility tree keyed by [`NodeId`] over [`Mounter::views`] so passes over
 /// deferred views resolve ancestors in Rust without retaining views or loading
 /// weak Objective-C references.
+// Local patch for https://github.com/longbridge/nsh/issues/9076
 struct MounterViews<'a> {
     views: &'a FxHashMap<NodeId, NshView>,
     /// Hoisted once per pass so `parent()` avoids a thread-local `RefCell`
@@ -1188,7 +1281,10 @@ struct MounterViews<'a> {
 
 impl<'a> MounterViews<'a> {
     fn new(views: &'a FxHashMap<NodeId, NshView>) -> Self {
-        Self { views, any_popup: crate::popup::any_open() }
+        Self {
+            views,
+            any_popup: crate::popup::any_open(),
+        }
     }
 }
 
@@ -1218,7 +1314,9 @@ impl crate::sight::Tree for MounterViews<'_> {
     }
 
     fn frame(&self, node: &NodeId) -> crate::sight::Span {
-        self.views.get(node).map_or((0.0, 0.0, 0.0, 0.0), NshView::sight_frame)
+        self.views
+            .get(node)
+            .map_or((0.0, 0.0, 0.0, 0.0), NshView::sight_frame)
     }
 
     fn transform(&self, node: &NodeId) -> Option<nsh_core::Matrix> {
@@ -1226,7 +1324,9 @@ impl crate::sight::Tree for MounterViews<'_> {
     }
 
     fn content(&self, node: &NodeId) -> ((f32, f32), f32, bool) {
-        self.views.get(node).map_or(((0.0, 0.0), 1.0, false), NshView::sight_content)
+        self.views
+            .get(node)
+            .map_or(((0.0, 0.0), 1.0, false), NshView::sight_content)
     }
 
     fn overflow(&self, node: &NodeId) -> Option<crate::sight::Span> {
@@ -1249,31 +1349,57 @@ impl crate::sight::Tree for MounterPlanned<'_> {
     }
 
     fn parent(&self, node: &NodeId) -> Option<NodeId> {
-        MounterViews { views: self.views, any_popup: self.any_popup }.parent(node)
+        MounterViews {
+            views: self.views,
+            any_popup: self.any_popup,
+        }
+        .parent(node)
     }
 
     fn hidden(&self, node: &NodeId) -> bool {
-        MounterViews { views: self.views, any_popup: self.any_popup }.hidden(node)
+        MounterViews {
+            views: self.views,
+            any_popup: self.any_popup,
+        }
+        .hidden(node)
     }
 
     fn top_shown(&self, node: &NodeId) -> bool {
-        MounterViews { views: self.views, any_popup: self.any_popup }.top_shown(node)
+        MounterViews {
+            views: self.views,
+            any_popup: self.any_popup,
+        }
+        .top_shown(node)
     }
 
     fn frame(&self, node: &NodeId) -> crate::sight::Span {
-        self.views.get(node).map_or((0.0, 0.0, 0.0, 0.0), NshView::planned_span)
+        self.views
+            .get(node)
+            .map_or((0.0, 0.0, 0.0, 0.0), NshView::planned_span)
     }
 
     fn transform(&self, node: &NodeId) -> Option<nsh_core::Matrix> {
-        MounterViews { views: self.views, any_popup: self.any_popup }.transform(node)
+        MounterViews {
+            views: self.views,
+            any_popup: self.any_popup,
+        }
+        .transform(node)
     }
 
     fn content(&self, node: &NodeId) -> ((f32, f32), f32, bool) {
-        MounterViews { views: self.views, any_popup: self.any_popup }.content(node)
+        MounterViews {
+            views: self.views,
+            any_popup: self.any_popup,
+        }
+        .content(node)
     }
 
     fn overflow(&self, node: &NodeId) -> Option<crate::sight::Span> {
-        MounterViews { views: self.views, any_popup: self.any_popup }.overflow(node)
+        MounterViews {
+            views: self.views,
+            any_popup: self.any_popup,
+        }
+        .overflow(node)
     }
 }
 

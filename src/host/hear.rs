@@ -689,6 +689,9 @@ impl Host {
         if let Some(changed) = &changed_in_place
             && changed.is_empty()
         {
+            if self.connected() && self.flush_drafts_after_snapshot.replace(false) {
+                self.flush_dirty_drafts();
+            }
             return;
         }
         let same_ids = changed_in_place.is_some();

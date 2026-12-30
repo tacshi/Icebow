@@ -10,7 +10,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock, Weak,
+        Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -89,12 +89,13 @@ fn min_timeline_json_bytes(steps: &[Step]) -> usize {
 }
 
 /// Zero-allocation writer that counts serialized JSON bytes and aborts as soon as `limit` is exceeded.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 struct BoundedJsonCounter {
     written: usize,
     limit: usize,
 }
 
+#[cfg(test)]
 impl std::io::Write for BoundedJsonCounter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let next = self.written.saturating_add(buf.len());
@@ -132,7 +133,7 @@ impl std::io::Write for BoundedJsonVec {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn json_len_within(steps: &[Step], limit: usize) -> Option<usize> {
     if min_timeline_json_bytes(steps) > limit {
         return None;
@@ -148,22 +149,32 @@ enum CachedStepJson {
     Exceeds(usize),
 }
 
-type StepJsonCache = HashMap<usize, (Weak<Vec<Step>>, CachedStepJson)>;
+type StepJsonEntry = (Weak<Vec<Step>>, CachedStepJson);
 
-fn step_json_cache() -> &'static Mutex<StepJsonCache> {
-    static CACHE: OnceLock<Mutex<StepJsonCache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+/// Per-host cache of pre-serialized step arrays keyed by `Arc<Vec<Step>>` address (verified via
+/// `Weak::upgrade` + `Arc::ptr_eq`), cleared when the host clears or resets its cache.
+#[derive(Default)]
+pub(super) struct StepJsonCache {
+    entries: Mutex<HashMap<usize, StepJsonEntry>>,
+}
+
+impl StepJsonCache {
+    pub(super) fn clear(&self) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.clear();
+        }
+    }
 }
 
 /// Serializes `steps` to JSON if it fits within `limit` bytes, reusing cached bytes for unchanged
 /// immutable `Arc<Vec<Step>>` snapshots across periodic flushes.
-fn serialize_steps_within_cached(steps: &Arc<Vec<Step>>, limit: usize) -> Option<Arc<[u8]>> {
+fn serialize_steps_within_cached(cache: &StepJsonCache, steps: &Arc<Vec<Step>>, limit: usize) -> Option<Arc<[u8]>> {
     if min_timeline_json_bytes(steps) > limit {
         return None;
     }
     let key = Arc::as_ptr(steps) as usize;
-    if let Ok(cache) = step_json_cache().lock()
-        && let Some((weak, entry)) = cache.get(&key)
+    if let Ok(entries) = cache.entries.lock()
+        && let Some((weak, entry)) = entries.get(&key)
         && weak.upgrade().is_some_and(|alive| Arc::ptr_eq(&alive, steps))
     {
         match entry {
@@ -180,15 +191,15 @@ fn serialize_steps_within_cached(steps: &Arc<Vec<Step>>, limit: usize) -> Option
         }
         Err(_) => None,
     };
-    if let Ok(mut cache) = step_json_cache().lock() {
-        if cache.len() > 128 {
-            cache.retain(|_, (weak, _)| weak.strong_count() > 0);
+    if let Ok(mut entries) = cache.entries.lock() {
+        if entries.len() > 128 {
+            entries.retain(|_, (weak, _)| weak.strong_count() > 0);
         }
         let entry = match &result {
             Some(bytes) => CachedStepJson::Fits(Arc::clone(bytes)),
             None => CachedStepJson::Exceeds(limit),
         };
-        cache.insert(key, (Arc::downgrade(steps), entry));
+        entries.insert(key, (Arc::downgrade(steps), entry));
     }
     result
 }
@@ -208,6 +219,7 @@ struct HostCacheHeader<'a> {
 /// reusing cached serialized step slices for unchanged `Arc<Vec<Step>>` snapshots.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn serialize_snapshot_if_current(
+    step_cache: &StepJsonCache,
     host_id: Option<HostId>,
     host_name: Option<String>,
     sessions: Vec<SessionSummary>,
@@ -239,7 +251,7 @@ pub(super) fn serialize_snapshot_if_current(
             let Some(steps) = all_steps.get(&session.id) else { continue };
             let remaining = MAX_CACHED_TIMELINES_BYTES.saturating_sub(total_bytes);
             let cap = MAX_SINGLE_TIMELINE_BYTES.min(remaining);
-            let Some(raw_json) = serialize_steps_within_cached(steps, cap) else { continue };
+            let Some(raw_json) = serialize_steps_within_cached(step_cache, steps, cap) else { continue };
             total_bytes += raw_json.len();
             kept_steps.push((session.id.clone(), raw_json));
         }
@@ -277,6 +289,7 @@ pub(super) fn serialize_snapshot_if_current(
 /// `expected_gen`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_and_save_if_current(
+    step_cache: &StepJsonCache,
     home: &Path,
     host_id: Option<HostId>,
     host_name: Option<String>,
@@ -291,6 +304,7 @@ pub(super) fn build_and_save_if_current(
         return;
     }
     let Some(bytes) = serialize_snapshot_if_current(
+        step_cache,
         host_id,
         host_name,
         sessions,
@@ -335,8 +349,8 @@ pub(super) fn trim_sessions_default(
 
 /// Builds a bounded [`HostCache`] snapshot by moving kept timelines out of `all_steps` and bailing
 /// early if `guard` advances past `expected_gen`.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn build_snapshot_if_current(
     host_id: Option<HostId>,
     host_name: Option<String>,
@@ -372,7 +386,7 @@ pub(super) fn build_snapshot_if_current(
 
 /// Builds a bounded [`HostCache`] snapshot prioritizing active/non-archived sessions and the most
 /// recently updated timelines within strict count and serialized byte budgets.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(super) fn build_snapshot(
     host_id: Option<HostId>,
     host_name: Option<String>,
@@ -395,8 +409,8 @@ pub(super) fn build_snapshot(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn build_snapshot_with_limits(
     host_id: Option<HostId>,
     host_name: Option<String>,
@@ -446,7 +460,7 @@ fn trim_sessions(
     sessions.into_iter().enumerate().filter_map(|(idx, session)| keep.contains(&idx).then_some(session)).collect()
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn select_timelines(
     sessions: &[SessionSummary],
     open_session: Option<&SessionId>,
@@ -479,6 +493,7 @@ fn select_timelines(
     kept
 }
 
+#[cfg(test)]
 fn select_timelines_owned(
     sessions: &[SessionSummary],
     open_session: Option<&SessionId>,
@@ -519,7 +534,7 @@ fn select_timelines_owned(
 
 /// Atomically persists `cache` to `<home>/snapshot_cache.json` unless `guard` has advanced past
 /// `expected_gen` (meaning a newer write or a cache clear has superseded this save).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(super) fn save_if_current(home: &Path, cache: &HostCache, guard: &AtomicU64, expected_gen: u64) {
     // A page comes from its host, so it is never shown without it.
     if IN_BROWSER || guard.load(Ordering::Acquire) != expected_gen {
@@ -796,7 +811,9 @@ mod tests {
         all_steps.insert(SessionId("huge".into()), Arc::clone(&oversized_steps));
         let sessions = vec![summary("w1", 500, false), summary("huge", 900, false)];
 
+        let step_cache = StepJsonCache::default();
         build_and_save_if_current(
+            &step_cache,
             &home,
             Some(host.clone()),
             Some("RockyMac".into()),
@@ -811,9 +828,11 @@ mod tests {
         assert_eq!(loaded_first.steps.len(), 1);
         assert_eq!(loaded_first.steps.get(&SessionId("w1".into())), Some(kept_steps.as_ref()));
         assert!(!loaded_first.steps.contains_key(&SessionId("huge".into())));
+        assert!(!step_cache.entries.lock().unwrap().is_empty());
 
         // Second flush reuses cached serialized bytes for the same Arc<Vec<Step>> pointer.
         let bytes_second = serialize_snapshot_if_current(
+            &step_cache,
             Some(host.clone()),
             Some("RockyMac".into()),
             sessions,
@@ -826,6 +845,8 @@ mod tests {
         .expect("second serialize succeeds");
         let decoded_second: HostCache = serde_json::from_slice(&bytes_second).expect("valid HostCache json");
         assert_eq!(decoded_second, loaded_first);
+        step_cache.clear();
+        assert!(step_cache.entries.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

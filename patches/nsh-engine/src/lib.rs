@@ -24,6 +24,7 @@ mod frames;
 mod host_channel;
 mod host_profile;
 mod local_storage;
+// Local patch for https://github.com/longbridge/nsh/issues/9077
 mod mailbox;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod logging;

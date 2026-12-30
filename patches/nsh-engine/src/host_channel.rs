@@ -36,6 +36,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+// Local patch for https://github.com/longbridge/nsh/issues/9077
 use crate::mailbox::{Receiver, SendError, Sender};
 #[cfg(any(feature = "js-core", all(feature = "browser", target_arch = "wasm32")))]
 use nsh_core::host_channel::HostBridge;
@@ -232,7 +233,11 @@ impl HostChannel {
     /// once, or moves the call to where its answer comes from and answers
     /// there, from any thread. A post's answer goes nowhere. A call that
     /// is dropped unanswered fails in the app.
-    pub fn handle(&self, name: impl Into<String>, handler: impl Fn(HostCall) + Send + Sync + 'static) {
+    pub fn handle(
+        &self,
+        name: impl Into<String>,
+        handler: impl Fn(HostCall) + Send + Sync + 'static,
+    ) {
         let mut inner = self.lock();
         inner.configured = true;
         inner.handlers.insert(name.into(), Arc::new(handler));
@@ -252,8 +257,15 @@ impl HostChannel {
     /// handler of its name [`HostChannel::handle_module_fake`] registers.
     /// `nsh test`'s hook, not part of the embedding API.
     #[doc(hidden)]
-    pub fn fake_module_export(&self, specifier: impl Into<String>, path: impl Into<String>, fake: ModuleFake) {
-        self.lock().module_fakes.push((specifier.into(), path.into(), fake));
+    pub fn fake_module_export(
+        &self,
+        specifier: impl Into<String>,
+        path: impl Into<String>,
+        fake: ModuleFake,
+    ) {
+        self.lock()
+            .module_fakes
+            .push((specifier.into(), path.into(), fake));
     }
 
     /// Handles the calls of the stand-ins whose [`ModuleFake::Call`] is
@@ -262,18 +274,35 @@ impl HostChannel {
     /// channel stays as the embedding app configured it (`host.available()`).
     /// `nsh test`'s hook, not part of the embedding API.
     #[doc(hidden)]
-    pub fn handle_module_fake(&self, name: impl Into<String>, handler: impl Fn(HostCall) + Send + Sync + 'static) {
-        self.lock().fake_handlers.insert(name.into(), Arc::new(handler));
+    pub fn handle_module_fake(
+        &self,
+        name: impl Into<String>,
+        handler: impl Fn(HostCall) + Send + Sync + 'static,
+    ) {
+        self.lock()
+            .fake_handlers
+            .insert(name.into(), Arc::new(handler));
     }
 
     /// The handler of `name` (of the stand-ins' calls with `fake`) with the
     /// caller its call would see from the engine whose queue is `tx`, and
     /// whether the channel is configured: one lock for all three.
     #[allow(clippy::type_complexity)]
-    fn lookup(&self, name: &str, fake: bool, tx: &Sender<Message>) -> (Option<(Handler, Option<Arc<Caller>>)>, bool) {
+    fn lookup(
+        &self,
+        name: &str,
+        fake: bool,
+        tx: &Sender<Message>,
+    ) -> (Option<(Handler, Option<Arc<Caller>>)>, bool) {
         let inner = self.lock();
-        let handlers = if fake { &inner.fake_handlers } else { &inner.handlers };
-        let found = handlers.get(name).map(|handler| (handler.clone(), self.caller_locked(&inner, tx)));
+        let handlers = if fake {
+            &inner.fake_handlers
+        } else {
+            &inner.handlers
+        };
+        let found = handlers
+            .get(name)
+            .map(|handler| (handler.clone(), self.caller_locked(&inner, tx)));
         (found, inner.configured)
     }
 
@@ -289,9 +318,22 @@ impl HostChannel {
         to_core: bool,
     ) {
         self.calls.in_flight.fetch_add(1, Ordering::SeqCst);
-        let reply =
-            HostReply { id, name: name.clone(), tx: Some(tx.clone()), calls: Some(self.calls.clone()), to_core };
-        run_handler(&handler, HostCall { name, data, reply: Some(reply), caller });
+        let reply = HostReply {
+            id,
+            name: name.clone(),
+            tx: Some(tx.clone()),
+            calls: Some(self.calls.clone()),
+            to_core,
+        };
+        run_handler(
+            &handler,
+            HostCall {
+                name,
+                data,
+                reply: Some(reply),
+                caller,
+            },
+        );
     }
 
     /// Hands a call or post of the core (the app's Rust, or JS's without
@@ -300,9 +342,15 @@ impl HostChannel {
     /// or events the channel is not configured: the request comes back for
     /// the platform's host. A configured channel without a handler of the
     /// name fails the call at once and drops the post, as it does JS's.
-    pub(crate) fn start_request(&self, request: HostRequest, tx: &Sender<Message>) -> Result<(), HostRefusal> {
+    pub(crate) fn start_request(
+        &self,
+        request: HostRequest,
+        tx: &Sender<Message>,
+    ) -> Result<(), HostRefusal> {
         let (found, configured) = match &request {
-            HostRequest::Call { name, .. } | HostRequest::Post { name, .. } => self.lookup(name, false, tx),
+            HostRequest::Call { name, .. } | HostRequest::Post { name, .. } => {
+                self.lookup(name, false, tx)
+            }
             _ => return Err(HostRefusal::Unconfigured(request)),
         };
         if !configured {
@@ -313,14 +361,26 @@ impl HostChannel {
                 let Some(found) = found else {
                     return Err(HostRefusal::NoHandler(
                         id,
-                        HostError::Failed(format!("host.call(\"{name}\"): the embedding app handles no \"{name}\"")),
+                        HostError::Failed(format!(
+                            "host.call(\"{name}\"): the embedding app handles no \"{name}\""
+                        )),
                     ));
                 };
                 self.start_call(found, id, name, args, tx, true);
             }
             HostRequest::Post { name, args } => match found {
-                Some((handler, caller)) => run_handler(&handler, HostCall { name, data: args, reply: None, caller }),
-                None => log::debug!("nsh/host: the embedding app handles no \"{name}\"; the post was dropped"),
+                Some((handler, caller)) => run_handler(
+                    &handler,
+                    HostCall {
+                        name,
+                        data: args,
+                        reply: None,
+                        caller,
+                    },
+                ),
+                None => log::debug!(
+                    "nsh/host: the embedding app handles no \"{name}\"; the post was dropped"
+                ),
             },
             _ => {}
         }
@@ -398,7 +458,14 @@ impl HostChannel {
     /// it.
     pub(crate) fn open_url(&self, id: u32, url: String, tx: &Sender<Message>) -> Option<()> {
         let handler = self.lock().url_handler.clone()?;
-        let request = OpenUrlRequest { reply: Some(UrlReply { id, url: url.clone(), tx: tx.clone() }), url };
+        let request = OpenUrlRequest {
+            reply: Some(UrlReply {
+                id,
+                url: url.clone(),
+                tx: tx.clone(),
+            }),
+            url,
+        };
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(request))).is_err() {
             log::error!("nsh/device: the embedding app's URL handler panicked");
         }
@@ -423,7 +490,12 @@ impl HostChannel {
         if let Some((_, engine)) = replaced {
             engine.close();
         }
-        HostAttachment { channel: self.clone(), id, rx, kept: Vec::new() }
+        HostAttachment {
+            channel: self.clone(),
+            id,
+            rx,
+            kept: Vec::new(),
+        }
     }
 
     /// The bridge an app's `nsh/host` reaches this channel through, from
@@ -478,9 +550,13 @@ impl Drop for HostAttachment {
             messages.extend(self.rx.try_iter());
             for message in &mut messages {
                 if let Message::HostEvent(name, data) = message
-                    && let Some((dropped, _)) = inner.pending.push(std::mem::take(name), std::mem::take(data))
+                    && let Some((dropped, _)) = inner
+                        .pending
+                        .push(std::mem::take(name), std::mem::take(data))
                 {
-                    log::warn!("nsh/host: the app stopped; the oldest kept event (\"{dropped}\") was dropped");
+                    log::warn!(
+                        "nsh/host: the app stopped; the oldest kept event (\"{dropped}\") was dropped"
+                    );
                 }
             }
             (messages, engine)
@@ -513,7 +589,8 @@ impl EngineBridge {
         let (Some(found), _) = self.channel.lookup(name, fake, &self.tx) else {
             return false;
         };
-        self.channel.start_call(found, id, name.to_owned(), data, &self.tx, false);
+        self.channel
+            .start_call(found, id, name.to_owned(), data, &self.tx, false);
         true
     }
 }
@@ -530,7 +607,9 @@ impl HostBridge for EngineBridge {
 
     fn call(&self, id: u64, name: &str, data: JsonValue) -> Result<(), String> {
         if !self.start(false, id, name, data) {
-            return Err(format!("host.call(\"{name}\"): the embedding app handles no \"{name}\""));
+            return Err(format!(
+                "host.call(\"{name}\"): the embedding app handles no \"{name}\""
+            ));
         }
         Ok(())
     }
@@ -552,10 +631,18 @@ impl HostBridge for EngineBridge {
 
     fn post(&self, name: &str, data: JsonValue) {
         match self.channel.lookup(name, false, &self.tx).0 {
-            Some((handler, caller)) => {
-                run_handler(&handler, HostCall { name: name.to_owned(), data, reply: None, caller })
-            }
-            None => log::debug!("nsh/host: the embedding app handles no \"{name}\"; the post was dropped"),
+            Some((handler, caller)) => run_handler(
+                &handler,
+                HostCall {
+                    name: name.to_owned(),
+                    data,
+                    reply: None,
+                    caller,
+                },
+            ),
+            None => log::debug!(
+                "nsh/host: the embedding app handles no \"{name}\"; the post was dropped"
+            ),
         }
     }
 }
@@ -636,7 +723,9 @@ impl HostCall {
     /// the handler can stop its work. Take it before
     /// [`HostCall::into_reply`]; it outlives the call.
     pub fn sender(&self) -> HostSender {
-        HostSender { caller: self.caller.clone() }
+        HostSender {
+            caller: self.caller.clone(),
+        }
     }
 }
 
@@ -651,7 +740,11 @@ struct Caller {
 
 impl Caller {
     fn new(tx: Sender<Message>) -> Self {
-        Self { tx, closed: AtomicBool::new(false), waiting: Mutex::default() }
+        Self {
+            tx,
+            closed: AtomicBool::new(false),
+            waiting: Mutex::default(),
+        }
     }
 
     fn is_closed(&self) -> bool {
@@ -685,7 +778,9 @@ pub struct HostSender {
 
 impl std::fmt::Debug for HostSender {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HostSender").field("closed", &self.is_closed()).finish()
+        f.debug_struct("HostSender")
+            .field("closed", &self.is_closed())
+            .finish()
     }
 }
 
@@ -715,7 +810,10 @@ impl HostSender {
     /// Resolves once the app that made the call stops or another app takes
     /// the view (at once if it already has). Any executor.
     pub fn closed(&self) -> HostSenderClosed {
-        HostSenderClosed { caller: self.caller.clone(), id: None }
+        HostSenderClosed {
+            caller: self.caller.clone(),
+            id: None,
+        }
     }
 }
 
@@ -790,7 +888,9 @@ struct UrlReply {
 
 impl std::fmt::Debug for OpenUrlRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OpenUrlRequest").field("url", &self.url).finish()
+        f.debug_struct("OpenUrlRequest")
+            .field("url", &self.url)
+            .finish()
     }
 }
 
@@ -816,7 +916,11 @@ impl OpenUrlRequest {
     /// [`OpenUrlRequest::decline`].
     pub fn answer(mut self, handled: bool) {
         if let Some(reply) = self.reply.take() {
-            let _ = reply.tx.send(Message::UrlHandled { id: reply.id, url: reply.url, handled });
+            let _ = reply.tx.send(Message::UrlHandled {
+                id: reply.id,
+                url: reply.url,
+                handled,
+            });
         }
     }
 }
@@ -824,7 +928,11 @@ impl OpenUrlRequest {
 impl Drop for OpenUrlRequest {
     fn drop(&mut self) {
         if let Some(reply) = self.reply.take() {
-            let _ = reply.tx.send(Message::UrlHandled { id: reply.id, url: reply.url, handled: false });
+            let _ = reply.tx.send(Message::UrlHandled {
+                id: reply.id,
+                url: reply.url,
+                handled: false,
+            });
         }
     }
 }
@@ -847,7 +955,9 @@ pub struct HostReply {
 
 impl std::fmt::Debug for HostReply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HostReply").field("name", &self.name).finish()
+        f.debug_struct("HostReply")
+            .field("name", &self.name)
+            .finish()
     }
 }
 
@@ -891,7 +1001,10 @@ impl HostReply {
 impl Drop for HostReply {
     fn drop(&mut self) {
         if self.tx.is_some() {
-            let message = format!("host.call(\"{}\"): the embedding app did not answer", self.name);
+            let message = format!(
+                "host.call(\"{}\"): the embedding app did not answer",
+                self.name
+            );
             self.send(Err(message));
         }
         self.answered();
@@ -923,9 +1036,12 @@ mod tests {
             entered_tx.send(()).unwrap();
             release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         });
-        let mut config = EngineConfig::new(Bundle::source("import { host } from 'nsh'; host.post('hold');".to_owned()));
+        let mut config = EngineConfig::new(Bundle::source(
+            "import { host } from 'nsh'; host.post('hold');".to_owned(),
+        ));
         if let crate::App::Js(bundle) = &mut config.app {
-            bundle.policy.declared = Some(nsh_core::access::Capabilities::from_json(&json!({ "host": true })).unwrap());
+            bundle.policy.declared =
+                Some(nsh_core::access::Capabilities::from_json(&json!({ "host": true })).unwrap());
         }
         config.host = channel.clone();
         let engine = Engine::start(config, || ApproxTextEngine, Sink).unwrap();
@@ -936,7 +1052,10 @@ mod tests {
         let dropping = std::thread::spawn(move || drop(engine));
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-            assert!(std::time::Instant::now() < deadline, "shutdown did not start");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "shutdown did not start"
+            );
             std::thread::yield_now();
         }
         for id in 1..=3 {
@@ -950,15 +1069,20 @@ mod tests {
             seen_tx.send(call.take_data()).unwrap();
         });
         let mut config = EngineConfig::new(Bundle::source(
-            "import { host } from 'nsh'; host.on('open', data => host.post('seen', data));".to_owned(),
+            "import { host } from 'nsh'; host.on('open', data => host.post('seen', data));"
+                .to_owned(),
         ));
         if let crate::App::Js(bundle) = &mut config.app {
-            bundle.policy.declared = Some(nsh_core::access::Capabilities::from_json(&json!({ "host": true })).unwrap());
+            bundle.policy.declared =
+                Some(nsh_core::access::Capabilities::from_json(&json!({ "host": true })).unwrap());
         }
         config.host = channel;
         let engine = Engine::start(config, || ApproxTextEngine, Sink).unwrap();
         for id in 1..=3 {
-            assert_eq!(seen_rx.recv_timeout(Duration::from_secs(5)).unwrap(), json!(id));
+            assert_eq!(
+                seen_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                json!(id)
+            );
         }
         assert!(seen_rx.try_recv().is_err());
         drop(engine);
@@ -967,7 +1091,8 @@ mod tests {
     fn start(channel: &HostChannel, source: &str) -> Engine {
         let mut config = EngineConfig::new(Bundle::source(source.to_owned()));
         if let crate::App::Js(bundle) = &mut config.app {
-            bundle.policy.declared = Some(nsh_core::access::Capabilities::from_json(&json!({ "host": true })).unwrap());
+            bundle.policy.declared =
+                Some(nsh_core::access::Capabilities::from_json(&json!({ "host": true })).unwrap());
         }
         config.host = channel.clone();
         Engine::start(config, || ApproxTextEngine, Sink).unwrap()
@@ -982,8 +1107,14 @@ mod tests {
             call.resolve(JsonValue::Null);
         });
         channel.fake_module_export("nsh", "Image.prefetch", ModuleFake::Call("probe".into()));
-        let engine = start(&channel, "import { host, Image } from 'nsh'; Image.prefetch(host.available());");
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), json!([false]));
+        let engine = start(
+            &channel,
+            "import { host, Image } from 'nsh'; Image.prefetch(host.available());",
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            json!([false])
+        );
         drop(engine);
     }
 
@@ -1031,7 +1162,11 @@ mod tests {
 
     /// A call or post made by the engine whose queue is `tx`.
     fn call_from(channel: &HostChannel, tx: &Sender<Message>) -> HostCall {
-        HostCall { name: "progress".into(), caller: channel.caller(tx), ..HostCall::default() }
+        HostCall {
+            name: "progress".into(),
+            caller: channel.caller(tx),
+            ..HostCall::default()
+        }
     }
 
     #[test]
@@ -1119,7 +1254,12 @@ mod tests {
         {
             let mut closed = std::pin::pin!(sender.closed());
             let waker = Waker::noop();
-            assert!(closed.as_mut().poll(&mut Context::from_waker(waker)).is_pending());
+            assert!(
+                closed
+                    .as_mut()
+                    .poll(&mut Context::from_waker(waker))
+                    .is_pending()
+            );
         }
         assert!(sender.caller.as_ref().unwrap().waiting().1.is_empty());
         let waiting = std::thread::spawn({
@@ -1151,16 +1291,24 @@ mod tests {
         );
         let sender = sender_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(sender.send("progress", json!(1)), Ok(true));
-        assert_eq!(seen_rx.recv_timeout(Duration::from_secs(5)).unwrap(), json!(1));
+        assert_eq!(
+            seen_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            json!(1)
+        );
         drop(engine);
         assert!(sender.is_closed());
         assert_eq!(sender.send("progress", json!(2)), Ok(false));
 
         // The next app gets nothing of the old app's call.
-        let engine =
-            start(&channel, "import { host } from 'nsh'; host.on('progress', data => host.post('seen', data));");
+        let engine = start(
+            &channel,
+            "import { host } from 'nsh'; host.on('progress', data => host.post('seen', data));",
+        );
         channel.send("progress", json!("next")).unwrap();
-        assert_eq!(seen_rx.recv_timeout(Duration::from_secs(5)).unwrap(), json!("next"));
+        assert_eq!(
+            seen_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            json!("next")
+        );
         assert!(seen_rx.try_recv().is_err());
         drop(engine);
     }

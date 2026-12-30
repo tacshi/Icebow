@@ -1,6 +1,7 @@
 //! Unbounded multi-producer, multi-consumer mailbox for the engine loop.
 //!
-//! Unlike `crossbeam_channel::unbounded`, blocking receives (`recv` and
+//! Local patch for <https://github.com/longbridge/nsh/issues/9077>:
+//! unlike `crossbeam_channel::unbounded`, blocking receives (`recv` and
 //! `recv_deadline`) park directly on a `Condvar` without a `Backoff::snooze`
 //! spin/yield preamble (`sched_yield` / `swtch_pri`), and return `Timeout`
 //! immediately when `deadline` has already passed.
@@ -110,12 +111,19 @@ impl<T> Clone for Receiver<T> {
 
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
-        let mut state = self.inner.state.lock().unwrap_or_else(|err| err.into_inner());
-        state.receivers -= 1;
-        if state.receivers == 0 {
-            state.queue.clear();
-            self.inner.len.store(0, Ordering::Release);
-        }
+        let dropped = {
+            let mut state = self.inner.state.lock().unwrap_or_else(|err| err.into_inner());
+            state.receivers -= 1;
+            if state.receivers == 0 {
+                self.inner.len.store(0, Ordering::Release);
+                Some(std::mem::take(&mut state.queue))
+            } else {
+                None
+            }
+        };
+        // Drop queued values outside the mutex so a message owning a `Sender`
+        // (or whose `Drop` touches this channel) cannot re-enter and deadlock.
+        drop(dropped);
     }
 }
 
@@ -281,5 +289,14 @@ mod tests {
         tx.send(7).unwrap();
         drop(rx2);
         assert_eq!(tx.send(8), Err(SendError(8)));
+    }
+
+    #[test]
+    fn dropping_last_receiver_does_not_deadlock_when_queued_message_owns_sender() {
+        struct OwnsSender(#[allow(dead_code)] Option<Sender<OwnsSender>>);
+        let (tx, rx) = unbounded::<OwnsSender>();
+        assert!(tx.send(OwnsSender(Some(tx.clone()))).is_ok());
+        drop(tx);
+        drop(rx);
     }
 }

@@ -395,15 +395,12 @@ pub(crate) struct Host {
     cache_enabled: bool,
     cache_dirty: Stored<bool>,
     cache_gen: Stored<Arc<AtomicU64>>,
+    step_json_cache: Stored<Arc<cache::StepJsonCache>>,
     transport: Signal<Option<icebow_client::Transport>>,
     sessions: Signal<Vec<SessionSummary>>,
-    /// Incremented only when session list membership, ordering, or structural/status metadata
-    /// changes (skipping pure streaming updates like `says`/`turns`/`updated_ms` on running
-    /// sessions) so whole-list subscribers (`all_threads`, `sync_targets`, `notices`, `tray`)
-    /// stay completely quiet during agent streaming bursts.
+    /// Incremented only on membership, ordering, or non-streaming summary metadata changes.
     sessions_structure_rev: Signal<u64>,
-    /// Incremented only when session membership, any sidecar (`role.is_some()`), or archived
-    /// status changes, isolating sidecar memos and reconcilers from non-sidecar streaming.
+    /// Incremented only on membership, sidecar (`role.is_some()`), or archived changes.
     sidecars_rev: Signal<u64>,
     session_by_id: Stored<HashMap<SessionId, Signal<Option<SessionSummary>>>>,
     session_ids: Signal<HashSet<SessionId>>,
@@ -675,6 +672,7 @@ impl Host {
                 cache_enabled,
                 cache_dirty: stored(false),
                 cache_gen: stored(Arc::new(AtomicU64::new(0))),
+                step_json_cache: stored(Arc::new(cache::StepJsonCache::default())),
                 transport: signal(None),
                 sessions: signal(initial_sessions),
                 sessions_structure_rev: signal(0),
@@ -970,18 +968,17 @@ impl Host {
                 .collect()
         });
         let guard = self.cache_gen.with(|g| Arc::clone(g));
+        let step_cache = self.step_json_cache.with(|c| Arc::clone(c));
         self.task(async move {
             let _ = off_thread(move || {
                 if guard.load(Ordering::Acquire) != write_gen {
                     return;
                 }
-                let host_id = icebow_link::host_of(&home);
-                if host_id.is_none() {
-                    return;
-                }
+                let Some(host_id) = icebow_link::host_of(&home) else { return };
                 cache::build_and_save_if_current(
+                    &step_cache,
                     &home,
-                    host_id,
+                    Some(host_id),
                     host_name,
                     trimmed,
                     projects,
@@ -998,12 +995,14 @@ impl Host {
     fn clear_cache(self) {
         self.cache_dirty.replace(false);
         self.cache_gen.with(|g| g.fetch_add(1, Ordering::AcqRel));
+        self.step_json_cache.with(|c| c.clear());
         if self.elsewhere {
             cache::clear(self.place().home());
         }
     }
 
     fn forget_sessions_and_drafts(&self) {
+        self.step_json_cache.with(|c| c.clear());
         self.sessions.set(Vec::new());
         self.sessions_structure_rev.update(|v| *v = v.wrapping_add(1));
         self.sidecars_rev.update(|v| *v = v.wrapping_add(1));

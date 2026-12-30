@@ -65,8 +65,8 @@ use std::{
 
 use block2::RcBlock;
 use nsh_core::{
-    Bounds, Color, EventKind, EventPayload, FontSmoothing, InputConfig, Matrix, PayloadValue, Points, SubmitBehavior,
-    TextAlign, ViewKind,
+    Bounds, Color, EventKind, EventPayload, FontSmoothing, InputConfig, Matrix, PayloadValue,
+    Points, SubmitBehavior, TextAlign, ViewKind,
     geometry::{Point, Size, px},
     tailwind::state,
     text_edit::{char_len, clip_chars},
@@ -79,21 +79,25 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibilityConfirmAction, NSApplication, NSBorderType, NSCell, NSColor, NSControl,
-    NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo, NSEvent, NSEventModifierFlags, NSEventPhase,
-    NSEventType, NSFocusRingType, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGestureRecognizer,
-    NSGestureRecognizerState, NSGraphicsContext, NSKernAttributeName, NSLineBreakMode, NSMutableParagraphStyle,
-    NSParagraphStyle, NSParagraphStyleAttributeName, NSPasteboard, NSResponder, NSScrollElasticity, NSScrollView,
-    NSSecureTextField, NSSecureTextFieldCell, NSSpellChecker, NSText, NSTextAlignment, NSTextDelegate, NSTextElement,
-    NSTextElementProvider, NSTextField, NSTextFieldCell, NSTextFieldDelegate, NSTextInputClient, NSTextLayoutFragment,
-    NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation, NSTextStorage, NSTextStorageDelegate,
-    NSTextStorageEditActions, NSTextView, NSTextViewDelegate, NSValidatedUserInterfaceItem, NSView, NSWritingDirection,
+    NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo, NSEvent, NSEventModifierFlags,
+    NSEventPhase, NSEventType, NSFocusRingType, NSFont, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSGestureRecognizer, NSGestureRecognizerState,
+    NSGraphicsContext, NSKernAttributeName, NSLineBreakMode, NSMutableParagraphStyle,
+    NSParagraphStyle, NSParagraphStyleAttributeName, NSPasteboard, NSResponder, NSScrollElasticity,
+    NSScrollView, NSSecureTextField, NSSecureTextFieldCell, NSSpellChecker, NSText,
+    NSTextAlignment, NSTextDelegate, NSTextElement, NSTextElementProvider, NSTextField,
+    NSTextFieldCell, NSTextFieldDelegate, NSTextInputClient, NSTextLayoutFragment,
+    NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation, NSTextStorage,
+    NSTextStorageDelegate, NSTextStorageEditActions, NSTextView, NSTextViewDelegate,
+    NSValidatedUserInterfaceItem, NSView, NSWritingDirection,
 };
 use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGContext, CGPath};
 use objc2_foundation::{
-    NSAlignmentOptions, NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSMutableDictionary,
-    NSNotification, NSNotificationCenter, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSString,
-    NSUndoManager, NSUndoManagerDidRedoChangeNotification, NSUndoManagerDidUndoChangeNotification, NSValue,
+    NSAlignmentOptions, NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary,
+    NSMutableDictionary, NSNotification, NSNotificationCenter, NSNumber, NSObject,
+    NSObjectProtocol, NSPoint, NSRange, NSRect, NSString, NSUndoManager,
+    NSUndoManagerDidRedoChangeNotification, NSUndoManagerDidUndoChangeNotification, NSValue,
 };
 use objc2_quartz_core::{CALayer, CAShapeLayer};
 
@@ -106,7 +110,10 @@ use crate::{
 #[derive(Clone)]
 enum Editor {
     /// Single line (`secure`: an `NSSecureTextField`).
-    Line { field: Retained<NSTextField>, secure: bool },
+    Line {
+        field: Retained<NSTextField>,
+        secure: bool,
+    },
     /// Several lines: a text view scrolled by its scroll view.
     Area {
         scroller: Retained<NSScrollView>,
@@ -118,7 +125,10 @@ enum Editor {
 
 impl Editor {
     /// Clears this editor's undo records without changing another input's history.
-    fn clear_undo(&self, fallback: Option<&Retained<NSUndoManager>>) -> Option<Retained<NSUndoManager>> {
+    fn clear_undo(
+        &self,
+        fallback: Option<&Retained<NSUndoManager>>,
+    ) -> Option<Retained<NSUndoManager>> {
         match self {
             Editor::Area { view, storage, .. } => {
                 let manager = view.undoManager().or_else(|| fallback.cloned())?;
@@ -196,7 +206,12 @@ impl Editor {
         let string = view.string();
         // An empty marked range composes nothing (marking an empty string
         // unmarks).
-        if range.length == 0 || range.location.checked_add(range.length).is_none_or(|end| end > string.length()) {
+        if range.length == 0
+            || range
+                .location
+                .checked_add(range.length)
+                .is_none_or(|end| end > string.length())
+        {
             return None;
         }
         Some((range.location, input_text(&string, range)))
@@ -252,7 +267,10 @@ impl Editor {
             origin: Point::new(px(rect.origin.x as f32), px(rect.origin.y as f32)),
             // An empty range's rect has no width; the insertion point is
             // one point wide.
-            size: Size::new(px((rect.size.width as f32).max(1.0)), px(rect.size.height as f32)),
+            size: Size::new(
+                px((rect.size.width as f32).max(1.0)),
+                px(rect.size.height as f32),
+            ),
         })
     }
 
@@ -287,7 +305,12 @@ impl Editor {
 
     /// Applies `spacing` to the text that is drawn now: the field editor or
     /// text view while editing, the field's own value otherwise.
-    fn apply_spacing(&self, spacing: Option<Points>, color: &NSColor, locale: Option<nsh_core::platform::Locale>) {
+    fn apply_spacing(
+        &self,
+        spacing: Option<Points>,
+        color: &NSColor,
+        locale: Option<nsh_core::platform::Locale>,
+    ) {
         match self {
             Editor::Line { field, .. } => match field.currentEditor() {
                 Some(editor) => {
@@ -478,14 +501,16 @@ impl Ctx {
     /// The input's text draws without font smoothing
     /// (`fontSmoothing: "antialiased"`, [`draw_glyphs`]).
     fn antialiased(&self) -> bool {
-        self.input
-            .upgrade()
-            .is_some_and(|input| input.config.borrow().style.font_smoothing == Some(FontSmoothing::Antialiased))
+        self.input.upgrade().is_some_and(|input| {
+            input.config.borrow().style.font_smoothing == Some(FontSmoothing::Antialiased)
+        })
     }
 
     /// The input, if the user (not this module) changes its text.
     fn user_edit(&self) -> Option<Rc<InputState>> {
-        self.input.upgrade().filter(|input| !input.applying.get() && !input.clipping.get())
+        self.input
+            .upgrade()
+            .filter(|input| !input.applying.get() && !input.clipping.get())
     }
 
     /// Sends `kind` if JS listens to it.
@@ -513,7 +538,12 @@ impl Ctx {
     /// text overflows, then reports where it is.
     fn resized(&self) {
         if let Some((surface, view, input)) = self.get() {
-            if let Editor::Area { scroller, view: text, .. } = &*input.editor.borrow() {
+            if let Editor::Area {
+                scroller,
+                view: text,
+                ..
+            } = &*input.editor.borrow()
+            {
                 fit_elasticity(scroller, text);
             }
             report_scroll(&surface, &view, &input);
@@ -521,7 +551,9 @@ impl Ctx {
     }
 
     fn key_press(&self, key: &str) {
-        self.send(EventKind::KeyPress, || EventPayload::Map(vec![("key", PayloadValue::Str(key.to_owned()))]));
+        self.send(EventKind::KeyPress, || {
+            EventPayload::Map(vec![("key", PayloadValue::Str(key.to_owned()))])
+        });
     }
 
     /// The text changed.
@@ -557,7 +589,11 @@ impl Ctx {
         }
         // Always reported: the engine keeps the text for layout and for
         // dropping stale values, whether JS listens or not.
-        surface.event(view.id(), EventKind::ChangeText, EventPayload::Text { text, count });
+        surface.event(
+            view.id(),
+            EventKind::ChangeText,
+            EventPayload::Text { text, count },
+        );
         if !composing {
             self.composition_changed();
             input.flush_pending_placeholder_if_empty();
@@ -648,7 +684,10 @@ impl Ctx {
                     ("text", PayloadValue::Str(text)),
                     ("start", PayloadValue::Number(start as f64)),
                 ],
-                None => vec![("composing", PayloadValue::Bool(false)), ("text", PayloadValue::Str(String::new()))],
+                None => vec![
+                    ("composing", PayloadValue::Bool(false)),
+                    ("text", PayloadValue::Str(String::new())),
+                ],
             })
         });
     }
@@ -664,7 +703,11 @@ impl Ctx {
         }
         let (id, selection, caret) = {
             let state = view.state();
-            (state.id, state.events.contains(EventKind::SelectionChange), state.events.contains(EventKind::CaretMove))
+            (
+                state.id,
+                state.events.contains(EventKind::SelectionChange),
+                state.events.contains(EventKind::CaretMove),
+            )
         };
         // Native selection notifications also arrive while focus is moving.
         // Without either listener, there is no geometry or selection to report.
@@ -687,7 +730,10 @@ impl Ctx {
         }
         if selection {
             let range = editing.selectedRange();
-            let range = (range.location as u32, (range.location + range.length) as u32);
+            let range = (
+                range.location as u32,
+                (range.location + range.length) as u32,
+            );
             if input.selection.replace(range) != range {
                 surface.event(
                     id,
@@ -762,7 +808,13 @@ impl Ctx {
     }
 
     /// Reports geometry from the editor already resolved for this callback.
-    fn report_caret(surface: &Surface, view: &NshView, input: &InputState, editing: &NSText, precise: bool) {
+    fn report_caret(
+        surface: &Surface,
+        view: &NshView,
+        input: &InputState,
+        editing: &NSText,
+        precise: bool,
+    ) {
         // The pad's space is the input view's, while the pad may be hosted
         // above the transforms around it.
         let Some(caret) = Editor::caret(editing, &input.pad, precise) else {
@@ -797,8 +849,9 @@ impl Ctx {
     /// (`onPaste`), whenever the pasteboard holds any type (including
     /// images, files and app-custom types).
     fn pastes_more(&self) -> bool {
-        self.get()
-            .is_some_and(|(_, view, _)| pastes_for_events(view.state().events, &NSPasteboard::generalPasteboard()))
+        self.get().is_some_and(|(_, view, _)| {
+            pastes_for_events(view.state().events, &NSPasteboard::generalPasteboard())
+        })
     }
 
     /// Focus entered or left the editor.
@@ -842,10 +895,13 @@ impl Ctx {
                 let config = input.config.borrow();
                 let spacing = input_kern(&config.style);
                 let locale = config.locale;
-                let hint = input
-                    .pending_placeholder
-                    .replace(false)
-                    .then(|| placeholder(&config, &crate::text::ns_font(&config.style), alignment(config.align)));
+                let hint = input.pending_placeholder.replace(false).then(|| {
+                    placeholder(
+                        &config,
+                        &crate::text::ns_font(&config.style),
+                        alignment(config.align),
+                    )
+                });
                 drop(config);
                 if let Some(hint) = hint {
                     field.setPlaceholderAttributedString(Some(&hint));
@@ -881,13 +937,21 @@ impl Ctx {
             // here. A selection the app set before the focus stays.
             let click = !input.pressing.get() && crate::view::left_pressing(view.ns().mtm());
             input.focus_click.set(click);
-            if pending.is_none() && !click && !input.pressing.get() && input.config.borrow().select_text_on_focus {
+            if pending.is_none()
+                && !click
+                && !input.pressing.get()
+                && input.config.borrow().select_text_on_focus
+            {
                 input.editor.borrow().select(0, u32::MAX);
             }
         } else {
             input.focus_click.set(false);
         }
-        let kind = if focused { EventKind::Focus } else { EventKind::Blur };
+        let kind = if focused {
+            EventKind::Focus
+        } else {
+            EventKind::Blur
+        };
         self.send(kind, || EventPayload::None);
         if focused {
             self.selection_changed();
@@ -898,7 +962,10 @@ impl Ctx {
     fn submit_editing(&self, input: &InputState, blur: bool) {
         let text = input.editor.borrow().text();
         let count = input.count.get();
-        self.send(EventKind::SubmitEditing, || EventPayload::Text { text, count });
+        self.send(EventKind::SubmitEditing, || EventPayload::Text {
+            text,
+            count,
+        });
         if blur {
             self.unfocus();
         }
@@ -929,7 +996,10 @@ impl Ctx {
             }
             state.events.contains(EventKind::SubmitEditing)
         };
-        if !view.can_target() || input.pad.isHidden() || !view.is_within(&crate::navigation::focus_scope(&surface)) {
+        if !view.can_target()
+            || input.pad.isHidden()
+            || !view.is_within(&crate::navigation::focus_scope(&surface))
+        {
             return false;
         }
         let Ok(config) = input.config.try_borrow() else {
@@ -971,7 +1041,9 @@ impl Ctx {
         };
         let behavior = input.config.borrow().submit();
         let editing = input.editor.borrow().editing();
-        if let Some(text_view) = editing.as_deref().and_then(|editor| editor.downcast_ref::<NSTextView>())
+        if let Some(text_view) = editing
+            .as_deref()
+            .and_then(|editor| editor.downcast_ref::<NSTextView>())
             && text_view.hasMarkedText()
         {
             text_view.unmarkText();
@@ -1046,7 +1118,12 @@ impl Ctx {
     /// `replacement`: reports the key, keeps line breaks out of a single
     /// line and clips the insertion to `maxLength`; false if it must not
     /// happen as it is.
-    fn should_change(&self, text_view: &NSTextView, range: NSRange, replacement: Option<&NSString>) -> bool {
+    fn should_change(
+        &self,
+        text_view: &NSTextView,
+        range: NSRange,
+        replacement: Option<&NSString>,
+    ) -> bool {
         let Some(input) = self.user_edit() else {
             return true;
         };
@@ -1075,7 +1152,11 @@ impl Ctx {
         // insert its first letters as text and end it (pinyin typed past
         // the room left became the text, and what it was to turn into was
         // lost). What it commits is clipped.
-        let max = if input.marking.get() { None } else { input.config.borrow().max_length };
+        let max = if input.marking.get() {
+            None
+        } else {
+            input.config.borrow().max_length
+        };
         let fit = fitting_text(&text, text_view, range, max);
         if !fit.is_empty() {
             self.key_press(key_of(fit));
@@ -1121,7 +1202,9 @@ impl Ctx {
             } else if multiline {
                 // SAFETY: NSTextView's action; in a text view that is not a
                 // field editor it inserts a newline character.
-                let _: () = unsafe { msg_send![text_view, insertNewlineIgnoringFieldEditor: None::<&AnyObject>] };
+                let _: () = unsafe {
+                    msg_send![text_view, insertNewlineIgnoringFieldEditor: None::<&AnyObject>]
+                };
             }
             return true;
         }
@@ -1150,8 +1233,9 @@ impl Ctx {
             // AppKit also maps Command+. to `cancelOperation:`; only a bare
             // Escape reports "Escape" and escalates to window-level dismissal.
             let surface = self.surface.upgrade();
-            let bare_escape =
-                surface.as_ref().is_some_and(|surface| crate::navigation::current_bare_escape(surface.mtm));
+            let bare_escape = surface
+                .as_ref()
+                .is_some_and(|surface| crate::navigation::current_bare_escape(surface.mtm));
             if bare_escape {
                 self.key_press("Escape");
                 // AppKit consumes cancelOperation here instead of bubbling through
@@ -1195,7 +1279,10 @@ impl Ctx {
         }
         // Backspace in an empty input deletes nothing, so no change
         // reports it.
-        if command == sel!(deleteBackward:) && input.config.borrow().editable && text_view.string().length() == 0 {
+        if command == sel!(deleteBackward:)
+            && input.config.borrow().editable
+            && text_view.string().length() == 0
+        {
             self.key_press("Backspace");
         }
         false
@@ -1253,7 +1340,13 @@ impl KeyLoop {
             }
         }
         // SAFETY: plain getters of the key view loop, on the main thread.
-        unsafe { if backward { at.previousKeyView() } else { at.nextKeyView() } }
+        unsafe {
+            if backward {
+                at.previousKeyView()
+            } else {
+                at.nextKeyView()
+            }
+        }
     }
 }
 
@@ -1328,7 +1421,8 @@ fn tab_walk(surface: &Surface, from: &NSView, backward: bool, leave: bool) -> bo
                 (editor, stop)
             }
             None if crate::view::is_ours(&next) => {
-                let stop = NshView::from_ns(&next).is_some_and(|view| crate::input::is_key_stop(&view));
+                let stop =
+                    NshView::from_ns(&next).is_some_and(|view| crate::input::is_key_stop(&view));
                 (next.clone(), stop)
             }
             None => {
@@ -1345,8 +1439,11 @@ fn tab_walk(surface: &Surface, from: &NSView, backward: bool, leave: bool) -> bo
             && !start.isDescendantOf(&next)
             && !(leave && next.isDescendantOf(from))
         {
-            let direction =
-                if backward { nsh_core::FocusDirection::Backward } else { nsh_core::FocusDirection::Forward };
+            let direction = if backward {
+                nsh_core::FocusDirection::Backward
+            } else {
+                nsh_core::FocusDirection::Forward
+            };
             return crate::native::moving_focus(direction, || {
                 crate::popup::make_first_responder(&window, Some(&target))
             });
@@ -1423,7 +1520,8 @@ fn held_stop(view: &NSView) -> bool {
             }
             let state = view.state();
             return kind != ViewKind::Input
-                || (state.props().focusable != Some(false) && !state.props().accessibility.state.disabled);
+                || (state.props().focusable != Some(false)
+                    && !state.props().accessibility.state.disabled);
         }
         at = crate::view::superview(&ns);
     }
@@ -1777,7 +1875,9 @@ fn value_object(value: Retained<NSValue>) -> Option<Retained<AnyObject>> {
 
 /// An `NSString` as an object.
 fn string_object(text: &str) -> Option<Retained<AnyObject>> {
-    Some(Retained::into_super(Retained::into_super(NSString::from_str(text))))
+    Some(Retained::into_super(Retained::into_super(
+        NSString::from_str(text),
+    )))
 }
 
 /// What a keyboard sink's text view answers for the parameterized
@@ -1794,7 +1894,9 @@ fn sink_parameterized(
     let len = text.len();
     match &*attribute.to_string() {
         "AXLineForIndex" => {
-            return Some(Retained::into_super(Retained::into_super(Retained::into_super(NSNumber::new_isize(0)))));
+            return Some(Retained::into_super(Retained::into_super(
+                Retained::into_super(NSNumber::new_isize(0)),
+            )));
         }
         // SAFETY (the values below): plain values.
         "AXRangeForLine" | "AXStyleRangeForIndex" => {
@@ -1816,7 +1918,9 @@ fn sink_parameterized(
     let range = unsafe { range.rangeValue() };
     match &*attribute.to_string() {
         "AXBoundsForRange" => {
-            let rect = text.frame_for(range.location, range.length).unwrap_or(NSRect::ZERO);
+            let rect = text
+                .frame_for(range.location, range.length)
+                .unwrap_or(NSRect::ZERO);
             // SAFETY: a plain value.
             value_object(unsafe { NSValue::valueWithRect(rect) })
         }
@@ -1834,26 +1938,40 @@ fn sink_parameterized(
 /// editor's text ([`crate::access::SinkText`]), through the same methods
 /// as the attribute's getter; `None` for an attribute it leaves to
 /// NSTextView.
-fn sink_attribute(text: &crate::access::SinkText, attribute: &NSString) -> Option<Retained<AnyObject>> {
+fn sink_attribute(
+    text: &crate::access::SinkText,
+    attribute: &NSString,
+) -> Option<Retained<AnyObject>> {
     let (from, to) = text.selection;
     match &*attribute.to_string() {
         "AXValue" => string_object(&text.value),
-        "AXNumberOfCharacters" => Some(Retained::into_super(Retained::into_super(Retained::into_super(
-            NSNumber::new_isize(text.len() as isize),
-        )))),
+        "AXNumberOfCharacters" => Some(Retained::into_super(Retained::into_super(
+            Retained::into_super(NSNumber::new_isize(text.len() as isize)),
+        ))),
         // SAFETY (the values below): plain values.
         "AXSelectedTextRange" => value_object(unsafe {
-            NSValue::valueWithRange(NSRange::new(from as usize, to.saturating_sub(from) as usize))
+            NSValue::valueWithRange(NSRange::new(
+                from as usize,
+                to.saturating_sub(from) as usize,
+            ))
         }),
         "AXSelectedTextRanges" => {
             // SAFETY: a plain value.
-            let range =
-                unsafe { NSValue::valueWithRange(NSRange::new(from as usize, to.saturating_sub(from) as usize)) };
+            let range = unsafe {
+                NSValue::valueWithRange(NSRange::new(
+                    from as usize,
+                    to.saturating_sub(from) as usize,
+                ))
+            };
             let ranges = NSArray::from_retained_slice(&[range]);
             Some(Retained::into_super(Retained::into_super(ranges)))
         }
-        "AXVisibleCharacterRange" => value_object(unsafe { NSValue::valueWithRange(NSRange::new(0, text.len())) }),
-        "AXSelectedText" => string_object(&text.string_for(from as usize, to.saturating_sub(from) as usize)),
+        "AXVisibleCharacterRange" => {
+            value_object(unsafe { NSValue::valueWithRange(NSRange::new(0, text.len())) })
+        }
+        "AXSelectedText" => {
+            string_object(&text.string_for(from as usize, to.saturating_sub(from) as usize))
+        }
         "AXSize" => value_object(unsafe { NSValue::valueWithSize(text.frame()?.size) }),
         // AX's position is the top left, from the main screen's top left.
         "AXPosition" => {
@@ -1891,7 +2009,16 @@ fn invalid_value(invalid: bool) -> Retained<AnyObject> {
     Retained::into_super(Retained::into_super(value))
 }
 
-define_field!(TextField, "NshTextField", cell = FieldCell, NSTextField, NSControl, NSView, NSResponder, NSObject);
+define_field!(
+    TextField,
+    "NshTextField",
+    cell = FieldCell,
+    NSTextField,
+    NSControl,
+    NSView,
+    NSResponder,
+    NSObject
+);
 define_field!(
     SecureField,
     "NshSecureTextField",
@@ -2605,7 +2732,9 @@ fn copies_selection_around(text_view: &NSTextView, surface: Option<Rc<Surface>>)
 /// False if the sink selects its own.
 fn selects_all_around(text_view: &NSTextView, surface: Option<Rc<Surface>>) -> bool {
     let surface = surface.as_deref();
-    is_idle_sink(text_view) && copy_falls_through(text_view, surface) && surface.is_some_and(crate::text::select_all)
+    is_idle_sink(text_view)
+        && copy_falls_through(text_view, surface)
+        && surface.is_some_and(crate::text::select_all)
 }
 
 /// A test's paste (`nsh test --target macos`): `content` on a pasteboard of
@@ -2613,22 +2742,31 @@ fn selects_all_around(text_view: &NSTextView, surface: Option<Rc<Surface>>) -> b
 /// focused input as the user's paste is: reported, then its text read
 /// from that pasteboard as `pasteBehavior` says.
 #[cfg(feature = "dev")]
-pub(crate) fn test_paste(window: &objc2_app_kit::NSWindow, content: &nsh_core::PasteEvent) -> Result<(), String> {
+pub(crate) fn test_paste(
+    window: &objc2_app_kit::NSWindow,
+    content: &nsh_core::PasteEvent,
+) -> Result<(), String> {
     with_focused(window, |text_view, cx| paste_from(text_view, &cx, content))?
 }
 
 /// Runs `f` with the text view that edits the focused input and its
 /// context: an error when no input of the app has the focus.
-fn with_focused<R>(window: &objc2_app_kit::NSWindow, f: impl FnOnce(&NSTextView, Ctx) -> R) -> Result<R, String> {
-    let responder = crate::popup::focus_window(window).firstResponder().ok_or("no input has the focus")?;
+fn with_focused<R>(
+    window: &objc2_app_kit::NSWindow,
+    f: impl FnOnce(&NSTextView, Ctx) -> R,
+) -> Result<R, String> {
+    let responder = crate::popup::focus_window(window)
+        .firstResponder()
+        .ok_or("no input has the focus")?;
     let object: &AnyObject = &responder;
-    let (text_view, cx): (&NSTextView, Option<Ctx>) = if let Some(area) = object.downcast_ref::<TextArea>() {
-        (area, area.ivars().get().cloned())
-    } else if let Some(editor) = object.downcast_ref::<FieldEditor>() {
-        (editor, field_ctx(editor))
-    } else {
-        return Err("no input of the app has the focus".into());
-    };
+    let (text_view, cx): (&NSTextView, Option<Ctx>) =
+        if let Some(area) = object.downcast_ref::<TextArea>() {
+            (area, area.ivars().get().cloned())
+        } else if let Some(editor) = object.downcast_ref::<FieldEditor>() {
+            (editor, field_ctx(editor))
+        } else {
+            return Err("no input of the app has the focus".into());
+        };
     Ok(f(text_view, cx.ok_or("the focused input is gone")?))
 }
 
@@ -2650,7 +2788,9 @@ pub(crate) fn taken_out(window: &objc2_app_kit::NSWindow) -> Option<NshView> {
 /// The input that has the keyboard focus, if one of the app's has it.
 #[cfg(feature = "dev")]
 pub(crate) fn test_focused(window: &objc2_app_kit::NSWindow) -> Option<nsh_core::NodeId> {
-    with_focused(window, |_, cx| cx.get().map(|(_, view, _)| view.id())).ok().flatten()
+    with_focused(window, |_, cx| cx.get().map(|(_, view, _)| view.id()))
+        .ok()
+        .flatten()
 }
 
 /// A test's input method (`nsh test --target macos`): composes `text` in
@@ -2681,7 +2821,11 @@ pub(crate) fn test_compose(window: &objc2_app_kit::NSWindow, text: &str) -> Resu
 
 /// [`test_paste`]'s paste into `text_view`, the editor of `cx`.
 #[cfg(feature = "dev")]
-fn paste_from(text_view: &NSTextView, cx: &Ctx, content: &nsh_core::PasteEvent) -> Result<(), String> {
+fn paste_from(
+    text_view: &NSTextView,
+    cx: &Ctx,
+    content: &nsh_core::PasteEvent,
+) -> Result<(), String> {
     use objc2_app_kit::{NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting};
     let board = NSPasteboard::pasteboardWithUniqueName();
     board.clearContents();
@@ -2692,10 +2836,15 @@ fn paste_from(text_view: &NSTextView, cx: &Ctx, content: &nsh_core::PasteEvent) 
         let text = item();
         if !content.text.is_empty() {
             // SAFETY: an immutable AppKit constant.
-            text.setString_forType(&NSString::from_str(&content.text), unsafe { NSPasteboardTypeString });
+            text.setString_forType(&NSString::from_str(&content.text), unsafe {
+                NSPasteboardTypeString
+            });
         }
         if !content.html.is_empty() {
-            text.setString_forType(&NSString::from_str(&content.html), &NSString::from_str("public.html"));
+            text.setString_forType(
+                &NSString::from_str(&content.html),
+                &NSString::from_str("public.html"),
+            );
         }
         items.push(ProtocolObject::from_retained(text));
     }
@@ -2709,12 +2858,18 @@ fn paste_from(text_view: &NSTextView, cx: &Ctx, content: &nsh_core::PasteEvent) 
             _ => "public.data",
         };
         let data = item();
-        data.setData_forType(&objc2_foundation::NSData::with_bytes(&file.data), &NSString::from_str(kind));
+        data.setData_forType(
+            &objc2_foundation::NSData::with_bytes(&file.data),
+            &NSString::from_str(kind),
+        );
         items.push(ProtocolObject::from_retained(data));
     }
     for uri in &content.uris {
         let url = item();
-        url.setString_forType(&NSString::from_str(uri), &NSString::from_str("public.file-url"));
+        url.setString_forType(
+            &NSString::from_str(uri),
+            &NSString::from_str("public.file-url"),
+        );
         items.push(ProtocolObject::from_retained(url));
     }
     board.writeObjects(&objc2_foundation::NSArray::from_retained_slice(&items));
@@ -2923,11 +3078,19 @@ fn is_confirm_action(action: &NSString) -> bool {
 
 /// Filters `AXConfirm` from `actions` when `allowed` is false, or ensures it
 /// is advertised when `allowed` is true.
-fn confirm_actions(actions: Option<Retained<NSArray<NSString>>>, allowed: bool) -> Retained<NSArray<NSString>> {
+fn confirm_actions(
+    actions: Option<Retained<NSArray<NSString>>>,
+    allowed: bool,
+) -> Retained<NSArray<NSString>> {
     // SAFETY: immutable AppKit accessibility action constant.
     let confirm = unsafe { NSAccessibilityConfirmAction };
-    let mut out: Vec<Retained<NSString>> =
-        actions.map(|list| list.iter().filter(|action| allowed || &**action != confirm).collect()).unwrap_or_default();
+    let mut out: Vec<Retained<NSString>> = actions
+        .map(|list| {
+            list.iter()
+                .filter(|action| allowed || &**action != confirm)
+                .collect()
+        })
+        .unwrap_or_default();
     if allowed && !out.iter().any(|action| &**action == confirm) {
         out.push(Retained::from(confirm));
     }
@@ -3198,8 +3361,12 @@ fn observe_undo() {
     // process (as the field editors and text views they report for).
     unsafe {
         let center = NSNotificationCenter::defaultCenter();
-        for name in [NSUndoManagerDidUndoChangeNotification, NSUndoManagerDidRedoChangeNotification] {
-            let observer = center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block);
+        for name in [
+            NSUndoManagerDidUndoChangeNotification,
+            NSUndoManagerDidRedoChangeNotification,
+        ] {
+            let observer =
+                center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block);
             std::mem::forget(observer);
         }
     }
@@ -3238,7 +3405,10 @@ fn field_editor(mtm: MainThreadMarker, window: &objc2_app_kit::NSWindow) -> Reta
     FIELD_EDITORS.with_borrow_mut(|editors| {
         // The editors of closed windows go.
         editors.retain(|(w, _)| w.load().is_some());
-        if let Some((_, editor)) = editors.iter().find(|(w, _)| w.load().is_some_and(|w| std::ptr::eq(&*w, window))) {
+        if let Some((_, editor)) = editors
+            .iter()
+            .find(|(w, _)| w.load().is_some_and(|w| std::ptr::eq(&*w, window)))
+        {
             return editor.clone();
         }
         let this = FieldEditor::alloc(mtm).set_ivars(());
@@ -3299,7 +3469,11 @@ impl InputPointer {
             return;
         };
         let root = crate::input::root_in(&surface, &window);
-        crate::input::report_hosted(&surface, (root.id() != nsh_core::ROOT_ID).then_some(root), event);
+        crate::input::report_hosted(
+            &surface,
+            (root.id() != nsh_core::ROOT_ID).then_some(root),
+            event,
+        );
     }
 }
 
@@ -3449,10 +3623,12 @@ fn focus_pressed(text: &NSTextView) {
 }
 
 fn secure_editor(view: &NSView) -> bool {
-    view.downcast_ref::<NSTextView>().and_then(|text| text.delegate()).is_some_and(|delegate| {
-        let object: &AnyObject = ProtocolObject::as_ref(&*delegate);
-        object.downcast_ref::<SecureField>().is_some()
-    })
+    view.downcast_ref::<NSTextView>()
+        .and_then(|text| text.delegate())
+        .is_some_and(|delegate| {
+            let object: &AnyObject = ProtocolObject::as_ref(&*delegate);
+            object.downcast_ref::<SecureField>().is_some()
+        })
 }
 
 impl InputPad {
@@ -3463,7 +3639,8 @@ impl InputPad {
             forwarding: Cell::new(false),
         });
         // SAFETY: NSView's designated initializer.
-        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: ns_rect(0.0, 0.0, 0.0, 0.0)] };
+        let this: Retained<Self> =
+            unsafe { msg_send![super(this), initWithFrame: ns_rect(0.0, 0.0, 0.0, 0.0)] };
         // SAFETY: the recognizer has no target or action.
         let pointer: Retained<InputPointer> = unsafe {
             msg_send![InputPointer::alloc(mtm), initWithTarget: Option::<&AnyObject>::None, action: Option::<Sel>::None]
@@ -3477,9 +3654,11 @@ impl InputPad {
     /// point inside it (the caret goes there, a drag selects from there).
     fn forward(&self, event: &NSEvent) {
         // The editor is the topmost subview (the placeholder is below it).
-        let (Some(editor), Some(window), Some(outer)) =
-            (self.subviews().lastObject(), self.window(), crate::view::superview(self))
-        else {
+        let (Some(editor), Some(window), Some(outer)) = (
+            self.subviews().lastObject(),
+            self.window(),
+            crate::view::superview(self),
+        ) else {
             return;
         };
         // A press the editor can't take where it fell still focuses it: a
@@ -3487,7 +3666,10 @@ impl InputPad {
         let focus = || {
             if !crate::popup::focus_window(&window)
                 .firstResponder()
-                .is_some_and(|r| r.downcast_ref::<NSView>().is_some_and(|r| r.isDescendantOf(&editor)))
+                .is_some_and(|r| {
+                    r.downcast_ref::<NSView>()
+                        .is_some_and(|r| r.isDescendantOf(&editor))
+                })
             {
                 crate::popup::make_first_responder(&window, Some(&editor));
             }
@@ -3517,7 +3699,9 @@ impl InputPad {
         // The window gives the focus to what a press hits before it sends
         // the press, and a field only edits a press once it has the focus
         // (its field editor then takes the press, so hit again).
-        if target.acceptsFirstResponder() && !crate::popup::make_first_responder(&window, Some(&target)) {
+        if target.acceptsFirstResponder()
+            && !crate::popup::make_first_responder(&window, Some(&target))
+        {
             return;
         }
         let Some(target) = self.hitTest(at).filter(|t| &**t != me) else {
@@ -3704,8 +3888,9 @@ impl TextFragment {
         let this = Self::alloc().set_ivars(());
         let range = element.elementRange();
         // SAFETY: NSTextLayoutFragment's designated initializer.
-        let this: Retained<Self> =
-            unsafe { msg_send![super(this), initWithTextElement: element, range: range.as_deref()] };
+        let this: Retained<Self> = unsafe {
+            msg_send![super(this), initWithTextElement: element, range: range.as_deref()]
+        };
         Retained::into_super(this)
     }
 
@@ -3845,7 +4030,9 @@ impl InputState {
             self.pending_placeholder.set(false);
             return;
         };
-        let empty = field.currentEditor().is_none_or(|e| e.string().length() == 0);
+        let empty = field
+            .currentEditor()
+            .is_none_or(|e| e.string().length() == 0);
         if !empty {
             return;
         }
@@ -3879,7 +4066,11 @@ impl InputState {
         editor.apply_spacing(spacing, &color, locale);
         let len = utf16_len(text) as u32;
         let moved = |caret: u32| {
-            if caret >= old_len { len } else { caret.min(len) }
+            if caret >= old_len {
+                len
+            } else {
+                caret.min(len)
+            }
         };
         if let Some(caret) = caret {
             editor.select(moved(caret), moved(caret));
@@ -3911,7 +4102,11 @@ impl InputState {
 
     /// The text color: an animated one over the config's.
     fn text_color(&self) -> Retained<NSColor> {
-        ns_color(self.anim_color.get().unwrap_or(self.config.borrow().style.color))
+        ns_color(
+            self.anim_color
+                .get()
+                .unwrap_or(self.config.borrow().style.color),
+        )
     }
 
     /// The window shares its field editor, including its clip view's scroll
@@ -3923,7 +4118,10 @@ impl InputState {
         let Editor::Line { field, .. } = &*editor else {
             return;
         };
-        if !matches!(view.alignment(), NSTextAlignment::Left | NSTextAlignment::Natural | NSTextAlignment::Justified) {
+        if !matches!(
+            view.alignment(),
+            NSTextAlignment::Left | NSTextAlignment::Natural | NSTextAlignment::Justified
+        ) {
             return;
         }
         // SAFETY: AppKit's getter on the main thread.
@@ -3944,7 +4142,9 @@ impl InputState {
             // AppKit's clip extends slightly past the borderless field.
             // Use its viewport rather than the field's narrower bounds.
             let viewport = field.convertRect_fromView(bounds, Some(&clip));
-            let shown = |x: f64| (viewport.origin.x..=viewport.origin.x + viewport.size.width - 1.0).contains(&x);
+            let shown = |x: f64| {
+                (viewport.origin.x..=viewport.origin.x + viewport.size.width - 1.0).contains(&x)
+            };
             let x = f64::from(caret.origin.x.0);
             if shown(x) && !shown(x + from - rest) {
                 return;
@@ -3964,15 +4164,24 @@ impl InputState {
         let caret = if config.caret_hidden {
             NSColor::clearColor()
         } else {
-            config.caret_color.map_or_else(|| self.text_color(), ns_color)
+            config
+                .caret_color
+                .map_or_else(|| self.text_color(), ns_color)
         };
         view.setInsertionPointColor(Some(&caret));
-        let selection = config.selection_color.map_or_else(NSColor::selectedTextBackgroundColor, |c| {
-            ns_color(nsh_core::selection::highlight_color(c, nsh_core::geometry::percentage(0.3)))
-        });
+        let selection =
+            config
+                .selection_color
+                .map_or_else(NSColor::selectedTextBackgroundColor, |c| {
+                    ns_color(nsh_core::selection::highlight_color(
+                        c,
+                        nsh_core::geometry::percentage(0.3),
+                    ))
+                });
         // SAFETY: an immutable AppKit attribute key with a color value.
         let key = unsafe { objc2_app_kit::NSBackgroundColorAttributeName };
-        let attributes = NSDictionary::from_slices(&[key], &[AsRef::<AnyObject>::as_ref(&*selection)]);
+        let attributes =
+            NSDictionary::from_slices(&[key], &[AsRef::<AnyObject>::as_ref(&*selection)]);
         // SAFETY: valid text attributes.
         unsafe { view.setSelectedTextAttributes(&attributes) };
         // SAFETY: the field editor's own text storage (an assign property),
@@ -3987,7 +4196,9 @@ impl InputState {
         if let Editor::Line { .. } = &*self.editor.borrow() {
             // SAFETY: the field editor's layout objects, on the main thread.
             unsafe {
-                if let (Some(layout), Some(container)) = (view.layoutManager(), view.textContainer()) {
+                if let (Some(layout), Some(container)) =
+                    (view.layoutManager(), view.textContainer())
+                {
                     layout.ensureLayoutForTextContainer(&container);
                 }
             }
@@ -3999,7 +4210,9 @@ impl InputState {
     /// keeping a selection that is pending, passed in (`keep`) or made by
     /// `selectTextOnFocus` rather than putting the caret at the end.
     fn focus_editor(&self, keep: bool) {
-        let keep = keep || self.pending_selection.get().is_some() || self.config.borrow().select_text_on_focus;
+        let keep = keep
+            || self.pending_selection.get().is_some()
+            || self.config.borrow().select_text_on_focus;
         if !self.focused.get()
             && self.config.borrow().caret_hidden
             && let Some((surface, _, _)) = self.cx.get()
@@ -4028,7 +4241,9 @@ impl InputState {
         let select_all = focusing
             && self.config.borrow().select_text_on_focus
             && event.clickCount() == 1
-            && !event.modifierFlags().intersects(NSEventModifierFlags::Shift | NSEventModifierFlags::Control);
+            && !event
+                .modifierFlags()
+                .intersects(NSEventModifierFlags::Shift | NSEventModifierFlags::Control);
         if let Some((surface, view, _)) = &context {
             crate::input::hosted_press_began(surface, view, event);
         }
@@ -4054,7 +4269,11 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
     warm_later(surface);
     let mtm = surface.mtm;
     let input = Rc::new_cyclic(|weak| {
-        let cx = Ctx { surface: Rc::downgrade(surface), view: objc2::rc::Weak::new(view.ns()), input: weak.clone() };
+        let cx = Ctx {
+            surface: Rc::downgrade(surface),
+            view: objc2::rc::Weak::new(view.ns()),
+            input: weak.clone(),
+        };
         let delegate = InputDelegate::alloc(mtm).set_ivars(cx.clone());
         // SAFETY: NSObject's initializer.
         let delegate: Retained<InputDelegate> = unsafe { msg_send![super(delegate), init] };
@@ -4106,6 +4325,7 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
         }
     });
     view.state_mut().input = Some(input);
+    // Local patch for https://github.com/longbridge/nsh/issues/9078
     surface.inputs.borrow_mut().push(view.clone());
 }
 
@@ -4124,7 +4344,9 @@ fn route_wheel(
     if discrete || phase.intersects(NSEventPhase::MayBegin | NSEventPhase::Began) {
         owner.set(None);
     }
-    if momentum.intersects(NSEventPhase::Ended | NSEventPhase::Cancelled) || phase.contains(NSEventPhase::Cancelled) {
+    if momentum.intersects(NSEventPhase::Ended | NSEventPhase::Cancelled)
+        || phase.contains(NSEventPhase::Cancelled)
+    {
         return (owner.take().unwrap_or(WheelTarget::Text), false);
     }
     if let Some(target) = owner.get() {
@@ -4156,7 +4378,10 @@ pub(crate) fn passes_wheel(surface: &Rc<Surface>, native: &NSView, event: &NSEve
     if native.downcast_ref::<InputPad>().is_none() {
         return false;
     }
-    let multiline = native.subviews().lastObject().is_some_and(|v| v.downcast_ref::<AreaScrollView>().is_some());
+    let multiline = native
+        .subviews()
+        .lastObject()
+        .is_some_and(|v| v.downcast_ref::<AreaScrollView>().is_some());
     !multiline
         || native
             .window()
@@ -4216,14 +4441,23 @@ fn text_scrolls(text: &NSTextView, dy: CGFloat) -> bool {
     if dy.abs() < 0.01 {
         return false;
     }
-    text_scroll_room(text).is_some_and(|(above, below)| if dy > 0.0 { above > 0.5 } else { below > 0.5 })
+    text_scroll_room(text)
+        .is_some_and(|(above, below)| if dy > 0.0 { above > 0.5 } else { below > 0.5 })
 }
 
 /// A new editor, hooked to `delegate`.
-fn new_editor(mtm: MainThreadMarker, cx: &Ctx, delegate: &InputDelegate, multiline: bool, secure: bool) -> Editor {
+fn new_editor(
+    mtm: MainThreadMarker,
+    cx: &Ctx,
+    delegate: &InputDelegate,
+    multiline: bool,
+    secure: bool,
+) -> Editor {
     if multiline {
-        let this = AreaScrollView::alloc(mtm)
-            .set_ivars(AreaScrollState { surface: cx.surface.clone(), owner: Cell::new(None) });
+        let this = AreaScrollView::alloc(mtm).set_ivars(AreaScrollState {
+            surface: cx.surface.clone(),
+            owner: Cell::new(None),
+        });
         // SAFETY: NSScrollView's designated initializer on the main thread.
         let scroller: Retained<AreaScrollView> =
             unsafe { msg_send![super(this), initWithFrame: ns_rect(0.0, 0.0, 100.0, 40.0)] };
@@ -4238,13 +4472,15 @@ fn new_editor(mtm: MainThreadMarker, cx: &Ctx, delegate: &InputDelegate, multili
         let _ = cell.set(cx.clone());
         let this = TextArea::alloc(mtm).set_ivars(cell);
         // SAFETY: NSTextView's initializer (it makes its own text system).
-        let area: Retained<TextArea> =
-            unsafe { msg_send![super(this), initWithFrame: ns_rect(0.0, 0.0, size.width as f32, size.height as f32)] };
+        let area: Retained<TextArea> = unsafe {
+            msg_send![super(this), initWithFrame: ns_rect(0.0, 0.0, size.width as f32, size.height as f32)]
+        };
         // SAFETY: the class is a subclass of NSTextView.
         let view: Retained<NSTextView> = unsafe { Retained::cast_unchecked(area) };
         // SAFETY: initWithFrame creates a text system; retaining its storage
         // here keeps the target alive through undo cleanup.
-        let storage = unsafe { view.textStorage() }.expect("NSTextView's frame initializer creates a text storage");
+        let storage = unsafe { view.textStorage() }
+            .expect("NSTextView's frame initializer creates a text storage");
         view.setMinSize(CGSize::new(0.0, size.height));
         view.setMaxSize(CGSize::new(CGFloat::MAX, CGFloat::MAX));
         view.setVerticallyResizable(true);
@@ -4275,12 +4511,13 @@ fn new_editor(mtm: MainThreadMarker, cx: &Ctx, delegate: &InputDelegate, multili
         // SAFETY: the delegate answers the selector (`clipBoundsChanged:`);
         // a selector-based observer goes away with it.
         unsafe {
-            objc2_foundation::NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
-                delegate,
-                sel!(clipBoundsChanged:),
-                Some(objc2_app_kit::NSViewBoundsDidChangeNotification),
-                Some(&clip),
-            );
+            objc2_foundation::NSNotificationCenter::defaultCenter()
+                .addObserver_selector_name_object(
+                    delegate,
+                    sel!(clipBoundsChanged:),
+                    Some(objc2_app_kit::NSViewBoundsDidChangeNotification),
+                    Some(&clip),
+                );
         }
         // A bar of the app's also follows the text's height and the
         // viewport's (`InputConfig::report_scroll`).
@@ -4290,17 +4527,26 @@ fn new_editor(mtm: MainThreadMarker, cx: &Ctx, delegate: &InputDelegate, multili
             // SAFETY: the delegate answers the selector (`textFrameChanged:`);
             // a selector-based observer goes away with it.
             unsafe {
-                objc2_foundation::NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
-                    delegate,
-                    sel!(textFrameChanged:),
-                    Some(objc2_app_kit::NSViewFrameDidChangeNotification),
-                    Some(object),
-                );
+                objc2_foundation::NSNotificationCenter::defaultCenter()
+                    .addObserver_selector_name_object(
+                        delegate,
+                        sel!(textFrameChanged:),
+                        Some(objc2_app_kit::NSViewFrameDidChangeNotification),
+                        Some(object),
+                    );
             }
         }
-        Editor::Area { scroller, view, storage }
+        Editor::Area {
+            scroller,
+            view,
+            storage,
+        }
     } else {
-        let field = if secure { SecureField::create(mtm, cx.clone()) } else { TextField::create(mtm, cx.clone()) };
+        let field = if secure {
+            SecureField::create(mtm, cx.clone())
+        } else {
+            TextField::create(mtm, cx.clone())
+        };
         field.setBezeled(false);
         field.setBordered(false);
         field.setDrawsBackground(false);
@@ -4369,7 +4615,8 @@ pub(crate) fn warm_later(surface: &Surface) {
 
 fn warm_text() {
     let mtm = MainThreadMarker::new().expect("main queue");
-    let scroller = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), ns_rect(0.0, 0.0, 100.0, 40.0));
+    let scroller =
+        NSScrollView::initWithFrame(NSScrollView::alloc(mtm), ns_rect(0.0, 0.0, 100.0, 40.0));
     scroller.setHasVerticalScroller(true);
     let text = NSTextView::initWithFrame(NSTextView::alloc(mtm), ns_rect(0.0, 0.0, 100.0, 40.0));
     text.setRichText(false);
@@ -4415,7 +4662,13 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
         if let Editor::Area { .. } = old {
             input.placeholder.removeFromSuperview();
         }
-        let editor = new_editor(surface.mtm, &input.cx, &input.delegate, config.multiline, config.secure);
+        let editor = new_editor(
+            surface.mtm,
+            &input.cx,
+            &input.delegate,
+            config.multiline,
+            config.secure,
+        );
         *input.editor.borrow_mut() = editor.clone();
         input.replace_text(&text);
         *input.config.borrow_mut() = config.clone();
@@ -4429,7 +4682,11 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
     let font = crate::text::ns_font(&config.style);
     let color = ns_color(input.anim_color.get().unwrap_or(config.style.color));
     let align = alignment(config.align);
-    let direction = if config.rtl { NSWritingDirection::RightToLeft } else { NSWritingDirection::Natural };
+    let direction = if config.rtl {
+        NSWritingDirection::RightToLeft
+    } else {
+        NSWritingDirection::Natural
+    };
     match &editor {
         Editor::Line { field, .. } => {
             let editing = field.currentEditor().is_some();
@@ -4445,7 +4702,10 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
             // `textShouldEndEditing:`. Defer while composing; the placeholder is
             // hidden while text is being composed anyway.
             let hint = placeholder(config, &font, align);
-            if field.placeholderAttributedString().is_none_or(|old| !old.isEqualToAttributedString(&hint)) {
+            if field
+                .placeholderAttributedString()
+                .is_none_or(|old| !old.isEqualToAttributedString(&hint))
+            {
                 if composing {
                     input.pending_placeholder.set(true);
                 } else {
@@ -4477,12 +4737,18 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
             }
             apply_field_text(field, &color, input_kern(&config.style), config.locale);
         }
-        Editor::Area { scroller, view: text, storage } => {
+        Editor::Area {
+            scroller,
+            view: text,
+            storage,
+        } => {
             let line = LineBox::new(config.style.line_height.0 as CGFloat, natural_height(&font));
             let style = paragraph(line, align, direction);
             // Ordinary typing needs no storage delegate until an undo record
             // can contain a paragraph style older than the current one.
-            if input.undo_manager.borrow().is_some() && text.defaultParagraphStyle().as_deref() != Some(&*style) {
+            if input.undo_manager.borrow().is_some()
+                && text.defaultParagraphStyle().as_deref() != Some(&*style)
+            {
                 storage.setDelegate(Some(ProtocolObject::from_ref(&*input.delegate)));
             }
             // A built-in bar of the app's takes the indicator's place; the
@@ -4501,9 +4767,15 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
             // Smart quotes, dashes and text replacement are the system's
             // corrections too: off with `autoCorrect`, else the user's
             // settings (Keyboard › Text Input), so typed code stays as typed.
-            text.setAutomaticQuoteSubstitutionEnabled(correct && NSSpellChecker::isAutomaticQuoteSubstitutionEnabled());
-            text.setAutomaticDashSubstitutionEnabled(correct && NSSpellChecker::isAutomaticDashSubstitutionEnabled());
-            text.setAutomaticTextReplacementEnabled(correct && NSSpellChecker::isAutomaticTextReplacementEnabled());
+            text.setAutomaticQuoteSubstitutionEnabled(
+                correct && NSSpellChecker::isAutomaticQuoteSubstitutionEnabled(),
+            );
+            text.setAutomaticDashSubstitutionEnabled(
+                correct && NSSpellChecker::isAutomaticDashSubstitutionEnabled(),
+            );
+            text.setAutomaticTextReplacementEnabled(
+                correct && NSSpellChecker::isAutomaticTextReplacementEnabled(),
+            );
             apply_paragraph(text, storage, &style);
             apply_kern(text, Some(storage), input_kern(&config.style));
             let applied = apply_text_locale(text, Some(storage), config.locale);
@@ -4549,10 +4821,14 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
 
 /// Whether `view`'s input is multiline (false for a view with none).
 pub(crate) fn multiline(view: &NshView) -> bool {
-    view.state().input.as_ref().is_some_and(|input| input.config.borrow().multiline)
+    view.state()
+        .input
+        .as_ref()
+        .is_some_and(|input| input.config.borrow().multiline)
 }
 
 /// Clears text undo records before a deleted input's editor can be released.
+// Local patch for https://github.com/longbridge/nsh/issues/9078
 pub(crate) fn deleted(surface: &Surface, view: &NshView) {
     let Some(input) = view.state().input.clone() else {
         return;
@@ -4584,7 +4860,12 @@ fn report_scroll(surface: &Surface, view: &NshView, input: &InputState) {
     if !input.config.borrow().report_scroll {
         return;
     }
-    let Editor::Area { scroller, view: text, .. } = &*input.editor.borrow() else {
+    let Editor::Area {
+        scroller,
+        view: text,
+        ..
+    } = &*input.editor.borrow()
+    else {
         return;
     };
     // SAFETY: a scroll view's clip view (an `NSView`), always present.
@@ -4599,9 +4880,18 @@ fn report_scroll(surface: &Surface, view: &NshView, input: &InputState) {
     surface.control(|c| {
         c.input_scroll(
             id,
-            Point { x: Points(0.0), y: px(bounds.origin.y as f32) },
-            Size { width: px(width), height: px(height) },
-            Size { width: px(width), height: px(page) },
+            Point {
+                x: Points(0.0),
+                y: px(bounds.origin.y as f32),
+            },
+            Size {
+                width: px(width),
+                height: px(height),
+            },
+            Size {
+                width: px(width),
+                height: px(page),
+            },
         );
     });
 }
@@ -4612,7 +4902,12 @@ pub(crate) fn scroll_to(view: &NshView, y: Points, animated: bool) {
     let Some(input) = view.state().input.clone() else {
         return;
     };
-    let Editor::Area { scroller, view: text, .. } = &*input.editor.borrow() else {
+    let Editor::Area {
+        scroller,
+        view: text,
+        ..
+    } = &*input.editor.borrow()
+    else {
         return;
     };
     // SAFETY: a scroll view's clip view (an `NSView`), always present.
@@ -4674,11 +4969,19 @@ impl LineBox {
     /// `natural` tall. A line height below the font's clips the fragment.
     fn new(line_height: CGFloat, natural: CGFloat) -> LineBox {
         if line_height <= 0.0 {
-            return LineBox { fragment: 0.0, spacing: 0.0, inset: 0.0 };
+            return LineBox {
+                fragment: 0.0,
+                spacing: 0.0,
+                inset: 0.0,
+            };
         }
         let fragment = line_height.min(natural);
         let spacing = line_height - fragment;
-        LineBox { fragment, spacing, inset: spacing / 2.0 }
+        LineBox {
+            fragment,
+            spacing,
+            inset: spacing / 2.0,
+        }
     }
 }
 
@@ -4722,10 +5025,13 @@ fn apply_kern(text: &NSTextView, storage: Option<&NSTextStorage>, spacing: Optio
     }
     let value = kern(spacing);
     // SAFETY: `NSKernAttributeName` is an immutable AppKit attribute key.
-    let current = text.typingAttributes().objectForKey(unsafe { NSKernAttributeName }).and_then(|value| {
-        // SAFETY: the attribute is an NSNumber when it is ours.
-        value.downcast_ref::<NSNumber>().map(NSNumber::doubleValue)
-    });
+    let current = text
+        .typingAttributes()
+        .objectForKey(unsafe { NSKernAttributeName })
+        .and_then(|value| {
+            // SAFETY: the attribute is an NSNumber when it is ours.
+            value.downcast_ref::<NSNumber>().map(NSNumber::doubleValue)
+        });
     if current != value.as_ref().map(|value| value.doubleValue()) {
         let typing = NSMutableDictionary::dictionaryWithDictionary(&text.typingAttributes());
         // SAFETY: `NSKernAttributeName` is an immutable AppKit attribute key
@@ -4758,7 +5064,10 @@ fn apply_storage_kern(storage: &NSTextStorage, range: NSRange, spacing: Option<P
             &mut effective,
             range,
         );
-        let current = current.as_deref().and_then(|value| value.downcast_ref::<NSNumber>()).map(NSNumber::doubleValue);
+        let current = current
+            .as_deref()
+            .and_then(|value| value.downcast_ref::<NSNumber>())
+            .map(NSNumber::doubleValue);
         match value {
             Some(value) => {
                 if effective != range || current != Some(value.doubleValue()) {
@@ -4834,7 +5143,10 @@ fn apply_text_locale(
     }
     let key = language_attr_key();
     let wanted = locale.map(|l| NSString::from_str(l.as_str()));
-    let current = text.typingAttributes().objectForKey(&key).and_then(|v| v.downcast::<NSString>().ok());
+    let current = text
+        .typingAttributes()
+        .objectForKey(&key)
+        .and_then(|v| v.downcast::<NSString>().ok());
     if current.as_deref() != wanted.as_deref() {
         let typing = NSMutableDictionary::dictionaryWithDictionary(&text.typingAttributes());
         // SAFETY: `NSLanguage` is a valid CoreText/AppKit attribute key taking
@@ -4848,7 +5160,12 @@ fn apply_text_locale(
         }
     }
     if let Some(storage) = storage {
-        apply_storage_locale(storage, NSRange::new(0, storage.length()), &key, wanted.as_deref());
+        apply_storage_locale(
+            storage,
+            NSRange::new(0, storage.length()),
+            &key,
+            wanted.as_deref(),
+        );
     }
     true
 }
@@ -4865,9 +5182,15 @@ fn apply_storage_locale(
     let mut effective = NSRange::new(0, 0);
     // SAFETY: `range` is within storage bounds; `key` is `NSLanguage`.
     unsafe {
-        let current =
-            storage.attribute_atIndex_longestEffectiveRange_inRange(key, range.location, &mut effective, range);
-        let current = current.as_deref().and_then(|v| v.downcast_ref::<NSString>());
+        let current = storage.attribute_atIndex_longestEffectiveRange_inRange(
+            key,
+            range.location,
+            &mut effective,
+            range,
+        );
+        let current = current
+            .as_deref()
+            .and_then(|v| v.downcast_ref::<NSString>());
         match wanted {
             Some(value) => {
                 if effective != range || current != Some(value) {
@@ -4919,7 +5242,13 @@ fn attributed_text(
 ) -> Retained<NSAttributedString> {
     let attributes = text_attributes(font, color, spacing, locale);
     // SAFETY: a string and a dictionary of valid AppKit text attributes.
-    unsafe { NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), string, Some(&attributes)) }
+    unsafe {
+        NSAttributedString::initWithString_attributes(
+            NSAttributedString::alloc(),
+            string,
+            Some(&attributes),
+        )
+    }
 }
 
 /// A single-line field's text with its letter spacing, `color` and `locale`:
@@ -4958,7 +5287,10 @@ fn apply_field_text(
             Some(&attributes),
         )
     };
-    if !field.attributedStringValue().isEqualToAttributedString(&text) {
+    if !field
+        .attributedStringValue()
+        .isEqualToAttributedString(&text)
+    {
         field.setAttributedStringValue(&text);
     }
 }
@@ -5051,6 +5383,9 @@ pub(crate) fn sync(surface: &Rc<Surface>) {
             FORGOTTEN.with(|q| q.borrow_mut().extend(again));
         }
     }
+    // Local patch for https://github.com/longbridge/nsh/issues/9078:
+    // iterate mounted `ViewKind::Input` views directly in O(inputs) instead of
+    // walking `-[NSView subviews]` down every ancestor branch.
     let inputs: Vec<NshView> = surface.inputs.borrow().clone();
     let mut lifted = false;
     for view in inputs {
@@ -5078,7 +5413,10 @@ pub(crate) fn sync(surface: &Rc<Surface>) {
 
 /// The view's own box (its content space starts at its top left).
 fn bounds_of(frame: Bounds<Points>) -> Bounds<Points> {
-    Bounds { origin: Point::new(Points(0.0), Points(0.0)), size: frame.size }
+    Bounds {
+        origin: Point::new(Points(0.0), Points(0.0)),
+        size: frame.size,
+    }
 }
 
 /// What the views around an input say about its pad, from one walk of its
@@ -5093,10 +5431,16 @@ struct Surroundings {
 fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>) -> Surroundings {
     let empty = |r: Bounds<Points>| r.size.width.0 <= 0.0 || r.size.height.0 <= 0.0;
     if empty(bounds) || empty(content) {
-        return Surroundings { hidden: true, lifted: None };
+        return Surroundings {
+            hidden: true,
+            lifted: None,
+        };
     }
     if view.ns().window().is_none() || view.ns().isHiddenOrHasHiddenAncestor() {
-        return Surroundings { hidden: true, lifted: None };
+        return Surroundings {
+            hidden: true,
+            lifted: None,
+        };
     }
     let mut hidden = false;
     let mut host = None;
@@ -5178,7 +5522,12 @@ fn place(view: &NshView, input: &InputState) {
         if crate::view::superview(sub).as_deref() != Some(&**pad) {
             pad.addSubview(sub);
         }
-        sub.setFrame(ns_rect(r.origin.x.0, r.origin.y.0, r.size.width.0, r.size.height.0));
+        sub.setFrame(ns_rect(
+            r.origin.x.0,
+            r.origin.y.0,
+            r.size.width.0,
+            r.size.height.0,
+        ));
     };
     if let Some(window) = view.ns().window()
         && !window.autorecalculatesKeyViewLoop()
@@ -5231,7 +5580,10 @@ fn place(view: &NshView, input: &InputState) {
             let top = px(view.textContainerInset().height as f32);
             let label = Bounds {
                 origin: Point::new(content.origin.x - px(FIELD_PADDING), content.origin.y + top),
-                size: Size::new(content.size.width + px(2.0 * FIELD_PADDING), content.size.height - top),
+                size: Size::new(
+                    content.size.width + px(2.0 * FIELD_PADDING),
+                    content.size.height - top,
+                ),
             };
             host(&input.placeholder, label);
             let before = scroller.frame().size;
@@ -5261,7 +5613,8 @@ fn textkit2_insertion_rect(text_view: &NSTextView, at: usize) -> Option<NSRect> 
         let document: Retained<AnyObject> = msg_send![&content, documentRange];
         let start: Retained<AnyObject> = msg_send![&document, location];
         let at = isize::try_from(at).ok()?;
-        let location: Option<Retained<AnyObject>> = msg_send![&content, locationFromLocation: &*start, withOffset: at];
+        let location: Option<Retained<AnyObject>> =
+            msg_send![&content, locationFromLocation: &*start, withOffset: at];
         let location = location?;
         let class = AnyClass::get(c"NSTextRange")?;
         let alloc: Allocated<AnyObject> = msg_send![class, alloc];
@@ -5273,7 +5626,11 @@ fn textkit2_insertion_rect(text_view: &NSTextView, at: usize) -> Option<NSRect> 
         let frame = Rc::new(Cell::new(None));
         let in_block = Rc::clone(&frame);
         let block = RcBlock::new(
-            move |_range: *mut AnyObject, rect: CGRect, _baseline: CGFloat, _container: NonNull<AnyObject>| -> Bool {
+            move |_range: *mut AnyObject,
+                  rect: CGRect,
+                  _baseline: CGFloat,
+                  _container: NonNull<AnyObject>|
+                  -> Bool {
                 in_block.set(Some(rect));
                 // NO stops the enumeration after its first segment.
                 Bool::NO
@@ -5404,7 +5761,11 @@ fn lifted(view: &NshView, host: NshView, anchor: NshView) -> Option<Lifted> {
     // bounds/frame pair shows, and a perspective one is not a rectangle at
     // all.
     let tolerance = 1e-4 * (m[0][0].abs().max(m[1][1].abs()) * w_scale.abs()).max(1e-4);
-    if m[0][1].abs() > tolerance || m[1][0].abs() > tolerance || m[0][2].abs() > 1e-6 || m[1][2].abs() > 1e-6 {
+    if m[0][1].abs() > tolerance
+        || m[1][0].abs() > tolerance
+        || m[0][2].abs() > 1e-6
+        || m[1][2].abs() > 1e-6
+    {
         return None;
     }
     let (sx, sy) = (m[0][0] / w_scale, m[1][1] / w_scale);
@@ -5467,7 +5828,10 @@ fn clip_pad(input: &InputState, clips: Vec<PadClip>) {
     let mut mask: Option<Retained<CALayer>> = None;
     for clip in &clips {
         let path = crate::decor::rounded(
-            CGRect::new(CGPoint::ZERO, CGSize::new(clip.size.width.0 as f64, clip.size.height.0 as f64)),
+            CGRect::new(
+                CGPoint::ZERO,
+                CGSize::new(clip.size.width.0 as f64, clip.size.height.0 as f64),
+            ),
             clip.radii,
         );
         // SAFETY: the path and affine transform live through the copy.
@@ -5522,16 +5886,33 @@ fn map_of(view: &NshView, host: &NshView) -> Option<[[f64; 3]; 3]> {
     while at != *host {
         if let Some(transform) = at.state().transform() {
             let m = &transform.0;
-            total = mul(&total, &[[m[0], m[1], m[3]], [m[4], m[5], m[7]], [m[12], m[13], m[15]]]);
+            total = mul(
+                &total,
+                &[
+                    [m[0], m[1], m[3]],
+                    [m[4], m[5], m[7]],
+                    [m[12], m[13], m[15]],
+                ],
+            );
         }
         let frame = at.ns().frame();
-        total = mul(&total, &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [frame.origin.x, frame.origin.y, 1.0]]);
+        total = mul(
+            &total,
+            &[
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [frame.origin.x, frame.origin.y, 1.0],
+            ],
+        );
         let parent = at.parent_view()?;
         // A child's frame is in its parent's container; a scroll view's
         // offset and zoom put the container in the parent's space.
         let (offset, zoom) = crate::input::container_offset(&parent);
         let (z, ox, oy) = (zoom as f64, offset.0 as f64, offset.1 as f64);
-        total = mul(&total, &[[z, 0.0, 0.0], [0.0, z, 0.0], [-ox * z, -oy * z, 1.0]]);
+        total = mul(
+            &total,
+            &[[z, 0.0, 0.0], [0.0, z, 0.0], [-ox * z, -oy * z, 1.0]],
+        );
         at = parent;
     }
     Some(total)
@@ -5541,8 +5922,16 @@ fn map_of(view: &NshView, host: &NshView) -> Option<[[f64; 3]; 3]> {
 /// around it ([`lifted`]). Moving it between superviews keeps the focus
 /// and the selection: a camera that starts or stops transforming must not
 /// end the edit.
-fn place_pad(view: &NshView, input: &InputState, bounds: Bounds<Points>, mut target: Option<Lifted>) {
-    let clips = target.as_mut().map(|l| std::mem::take(&mut l.clips)).unwrap_or_default();
+fn place_pad(
+    view: &NshView,
+    input: &InputState,
+    bounds: Bounds<Points>,
+    mut target: Option<Lifted>,
+) {
+    let clips = target
+        .as_mut()
+        .map(|l| std::mem::take(&mut l.clips))
+        .unwrap_or_default();
     let (host, rect, alpha) = match &target {
         Some(l) => (l.host.clone(), l.rect, l.alpha),
         None => (view.clone(), bounds, 1.0),
@@ -5587,8 +5976,12 @@ fn place_pad(view: &NshView, input: &InputState, bounds: Bounds<Points>, mut tar
     // placement too.
     let fit_bounds = || {
         let size = input.pad.bounds().size;
-        if size.width != bounds.size.width.0 as CGFloat || size.height != bounds.size.height.0 as CGFloat {
-            input.pad.setBounds(ns_rect(0.0, 0.0, bounds.size.width.0, bounds.size.height.0));
+        if size.width != bounds.size.width.0 as CGFloat
+            || size.height != bounds.size.height.0 as CGFloat
+        {
+            input
+                .pad
+                .setBounds(ns_rect(0.0, 0.0, bounds.size.width.0, bounds.size.height.0));
         }
     };
     fit_bounds();
@@ -5598,7 +5991,8 @@ fn place_pad(view: &NshView, input: &InputState, bounds: Bounds<Points>, mut tar
             if let Some(current) = current.as_mut() {
                 // Its anchor can move without the pad, within the window.
                 let beside = crate::view::superview(&input.pad).is_some_and(|s| {
-                    crate::view::superview(lifted.anchor.ns()).is_some_and(|a| std::ptr::eq::<NSView>(&*a, &*s))
+                    crate::view::superview(lifted.anchor.ns())
+                        .is_some_and(|a| std::ptr::eq::<NSView>(&*a, &*s))
                 });
                 if current.rect != rect || !beside {
                     host.set_raised(&input.pad, rect, lifted.anchor.ns());
@@ -5759,7 +6153,11 @@ pub(crate) fn accessory(_surface: &Rc<Surface>, _parent: &NshView, child: &NshVi
 /// The element VoiceOver is on while `view` has the keyboard focus: an
 /// input's editor (its field, or its text view), else the view.
 pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
-    let editor = view.state().input.as_ref().map(|i| i.editor.borrow().clone());
+    let editor = view
+        .state()
+        .input
+        .as_ref()
+        .map(|i| i.editor.borrow().clone());
     match editor {
         Some(Editor::Line { field, .. }) => Retained::into_super(Retained::into_super(field)),
         Some(Editor::Area { view, .. }) => Retained::into_super(Retained::into_super(view)),
@@ -5844,12 +6242,22 @@ pub(crate) fn custom_listening(view: &NshView) -> bool {
 
 /// Whether a listening custom view of `surface` is composing.
 pub(crate) fn custom_composing(surface: &Surface, view: &NshView) -> bool {
-    surface.keyboard.custom_ime.borrow().as_ref().is_some_and(|ime| ime.view == *view)
+    surface
+        .keyboard
+        .custom_ime
+        .borrow()
+        .as_ref()
+        .is_some_and(|ime| ime.view == *view)
 }
 
 /// The marked text a listening custom view of `surface` composes.
 pub(crate) fn custom_marked(surface: &Surface, view: &NshView) -> Option<String> {
-    surface.keyboard.custom_ime.borrow().as_ref().and_then(|ime| (ime.view == *view).then(|| ime.text.clone()))
+    surface
+        .keyboard
+        .custom_ime
+        .borrow()
+        .as_ref()
+        .and_then(|ime| (ime.view == *view).then(|| ime.text.clone()))
 }
 
 fn take_if_owner(surface: &Surface, view: &NshView) -> bool {
@@ -5862,7 +6270,11 @@ fn take_if_owner(surface: &Surface, view: &NshView) -> bool {
 }
 
 fn send_custom_composition(surface: &Surface, view: &NshView, composing: bool, text: &str) {
-    if view.state().events.contains(nsh_core::EventKind::CompositionChange) {
+    if view
+        .state()
+        .events
+        .contains(nsh_core::EventKind::CompositionChange)
+    {
         surface.event(
             view.id(),
             nsh_core::EventKind::CompositionChange,
@@ -5891,11 +6303,17 @@ pub(crate) fn custom_set_marked(surface: &Surface, view: &NshView, text: &str) {
             }
             Some(ime) => {
                 let prev_view = ime.view.clone();
-                *ime = CustomIme { view: view.clone(), text: text.to_owned() };
+                *ime = CustomIme {
+                    view: view.clone(),
+                    text: text.to_owned(),
+                };
                 (Some(prev_view), true)
             }
             None => {
-                *slot = Some(CustomIme { view: view.clone(), text: text.to_owned() });
+                *slot = Some(CustomIme {
+                    view: view.clone(),
+                    text: text.to_owned(),
+                });
                 (None, true)
             }
         }
@@ -5916,7 +6334,10 @@ pub(crate) fn custom_insert(surface: &Surface, view: &NshView, text: &str) {
         surface.event(
             view.id(),
             nsh_core::EventKind::TextInput,
-            nsh_core::EventPayload::Map(vec![("text", nsh_core::PayloadValue::Str(text.to_owned()))]),
+            nsh_core::EventPayload::Map(vec![(
+                "text",
+                nsh_core::PayloadValue::Str(text.to_owned()),
+            )]),
         );
     }
     if was_composing {
@@ -5964,7 +6385,12 @@ pub(crate) fn custom_cancel(surface: &Surface) {
 /// The window of `root` stopped being the key window: a composition in it
 /// is cancelled, as when its view loses the focus.
 pub(crate) fn custom_window_resigned(surface: &Surface, root: &NshView) {
-    let composing = surface.keyboard.custom_ime.borrow().as_ref().map(|ime| ime.view.clone());
+    let composing = surface
+        .keyboard
+        .custom_ime
+        .borrow()
+        .as_ref()
+        .map(|ime| ime.view.clone());
     if let Some(view) = composing
         && view.ns().window() == root.ns().window()
     {
@@ -5989,7 +6415,12 @@ pub(crate) fn commit_composition(view: &NshView) {
     let Some(input) = view.state().input.clone() else {
         return;
     };
-    let Some(editor) = input.editor.borrow().editing().and_then(|e| e.downcast::<NSTextView>().ok()) else {
+    let Some(editor) = input
+        .editor
+        .borrow()
+        .editing()
+        .and_then(|e| e.downcast::<NSTextView>().ok())
+    else {
         return;
     };
     if !editor.hasMarkedText() {
@@ -6045,7 +6476,9 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
 /// The text view under `root` that has its window's keyboard focus.
 fn edited_in(root: &NshView) -> Option<Retained<NSTextView>> {
     let root = root.ns();
-    let responder = root.window().and_then(|w| crate::popup::focus_window(&w).firstResponder())?;
+    let responder = root
+        .window()
+        .and_then(|w| crate::popup::focus_window(&w).firstResponder())?;
     let text = responder.downcast::<NSTextView>().ok()?;
     crate::view::is_descendant(&text, root).then_some(text)
 }
@@ -6059,7 +6492,11 @@ fn is_idle_sink(text: &NSTextView) -> bool {
         return false;
     };
     !text.hasMarkedText()
-        && area.ivars().get().and_then(|cx| cx.input.upgrade()).is_some_and(|input| input.config.borrow().caret_hidden)
+        && area
+            .ivars()
+            .get()
+            .and_then(|cx| cx.input.upgrade())
+            .is_some_and(|input| input.config.borrow().caret_hidden)
 }
 
 /// Puts the scroll offsets around `area` into AppKit's geometry before an
@@ -6071,13 +6508,23 @@ fn is_idle_sink(text: &NSTextView) -> bool {
 /// source indicator) still read the uncommitted bounds until the trailing
 /// commit: the sink is invisible and has no caret to point at.
 fn commit_for_input_method(area: &TextArea) {
-    if let Some(view) = area.ivars().get().and_then(|cx| cx.view.load()).and_then(|v| NshView::from_ns(&v)) {
+    if let Some(view) = area
+        .ivars()
+        .get()
+        .and_then(|cx| cx.view.load())
+        .and_then(|v| NshView::from_ns(&v))
+    {
         crate::scroll::commit_ancestors(&view);
     }
 }
 
 /// Clips a replacement to the characters left by the selected range.
-fn fitting_text<'a>(text: &'a str, editor: &NSTextView, range: NSRange, max: Option<u32>) -> &'a str {
+fn fitting_text<'a>(
+    text: &'a str,
+    editor: &NSTextView,
+    range: NSRange,
+    max: Option<u32>,
+) -> &'a str {
     let Some(max) = max else { return text };
     let string = editor.string();
     let all = string.length();
@@ -6093,7 +6540,11 @@ fn fitting_text<'a>(text: &'a str, editor: &NSTextView, range: NSRange, max: Opt
 /// character, a caret goes before it.
 fn whole_characters(string: &NSString, start: usize, end: usize) -> (usize, usize) {
     let around = |at: usize| {
-        if at < string.length() { string.rangeOfComposedCharacterSequenceAtIndex(at) } else { NSRange::new(at, 0) }
+        if at < string.length() {
+            string.rangeOfComposedCharacterSequenceAtIndex(at)
+        } else {
+            NSRange::new(at, 0)
+        }
     };
     let first = around(start).location;
     if start == end {
@@ -6118,8 +6569,11 @@ fn insert_unedited(input: &InputState, field: &NSTextField, text: &str) {
     }
     let string = field.stringValue();
     let len = string.length();
-    let (start, end) =
-        input.pending_selection.get().or(input.left_selection.get()).map_or((len, len), |(start, end)| {
+    let (start, end) = input
+        .pending_selection
+        .get()
+        .or(input.left_selection.get())
+        .map_or((len, len), |(start, end)| {
             let start = (start as usize).min(len);
             whole_characters(&string, start, (end as usize).clamp(start, len))
         });
@@ -6242,7 +6696,8 @@ pub(crate) fn set_selection_at(view: &NshView, at: Point<Points>) {
 fn set_focused(surface: &Surface, view: &NshView, on: bool) {
     let (id, next) = {
         let mut s = view.state_mut();
-        let Some(next) = nsh_core::input::next_states(s.tracked, s.states, state::FOCUSED, on) else {
+        let Some(next) = nsh_core::input::next_states(s.tracked, s.states, state::FOCUSED, on)
+        else {
             return;
         };
         s.states = next;
@@ -6259,7 +6714,11 @@ fn ns_color(color: Color) -> Retained<NSColor> {
 
 /// The key an insertion reports (`onKeyPress`).
 fn key_of(text: &str) -> &str {
-    if text == "\n" || text == "\r" { "Enter" } else { text }
+    if text == "\n" || text == "\r" {
+        "Enter"
+    } else {
+        text
+    }
 }
 
 /// Length of `s` in UTF-16 units.
@@ -6322,12 +6781,20 @@ mod tests {
             let mut config = InputConfig::default();
             config.placeholder.push_str("Placeholder");
             config.style.line_height = px(line_height);
-            for align in [NSTextAlignment::Left, NSTextAlignment::Center, NSTextAlignment::Right] {
+            for align in [
+                NSTextAlignment::Left,
+                NSTextAlignment::Center,
+                NSTextAlignment::Right,
+            ] {
                 let text = placeholder(&config, &font, align);
                 // SAFETY: index zero is in the nonempty attributed string;
                 // no effective range is requested.
                 let style = unsafe {
-                    text.attribute_atIndex_effectiveRange(NSParagraphStyleAttributeName, 0, std::ptr::null_mut())
+                    text.attribute_atIndex_effectiveRange(
+                        NSParagraphStyleAttributeName,
+                        0,
+                        std::ptr::null_mut(),
+                    )
                 }
                 .unwrap()
                 .downcast::<objc2_app_kit::NSParagraphStyle>()
@@ -6346,12 +6813,17 @@ mod tests {
         let kern_at = |text: &NSAttributedString, index: usize| {
             // SAFETY: the index is in the nonempty attributed string; no
             // effective range is requested.
-            unsafe { text.attribute_atIndex_effectiveRange(NSKernAttributeName, index, std::ptr::null_mut()) }.and_then(
-                |value| {
-                    // SAFETY: the attribute is an NSNumber when it is ours.
-                    value.downcast_ref::<NSNumber>().map(NSNumber::doubleValue)
-                },
-            )
+            unsafe {
+                text.attribute_atIndex_effectiveRange(
+                    NSKernAttributeName,
+                    index,
+                    std::ptr::null_mut(),
+                )
+            }
+            .and_then(|value| {
+                // SAFETY: the attribute is an NSNumber when it is ours.
+                value.downcast_ref::<NSNumber>().map(NSNumber::doubleValue)
+            })
         };
         let off = nsh_core::FontFeatureSettings::new(&[(*b"kern", 0)]).unwrap();
         for (features, spacing, expected) in [
@@ -6412,19 +6884,33 @@ mod tests {
         apply_storage_kern(&storage, all, Some(Points(2.5)));
         // SAFETY: a foreground color on the middle character of "abc".
         unsafe {
-            storage.addAttribute_value_range(NSForegroundColorAttributeName, &NSColor::redColor(), NSRange::new(1, 1));
+            storage.addAttribute_value_range(
+                NSForegroundColorAttributeName,
+                &NSColor::redColor(),
+                NSRange::new(1, 1),
+            );
         }
         storage.beginEditing();
         apply_storage_kern(&storage, all, Some(Points(2.5)));
         let edits = storage.editedMask();
         storage.endEditing();
-        assert!(edits.is_empty(), "unchanged letter spacing was rewritten: {edits:?}");
+        assert!(
+            edits.is_empty(),
+            "unchanged letter spacing was rewritten: {edits:?}"
+        );
     }
 
     #[test]
     fn a_line_height_above_the_fonts_goes_around_the_text() {
         let line = LineBox::new(24.0, 18.0);
-        assert_eq!(line, LineBox { fragment: 18.0, spacing: 6.0, inset: 3.0 });
+        assert_eq!(
+            line,
+            LineBox {
+                fragment: 18.0,
+                spacing: 6.0,
+                inset: 3.0,
+            }
+        );
         let style = paragraph(line, NSTextAlignment::Left, NSWritingDirection::Natural);
         assert_eq!(style.alignment(), NSTextAlignment::Left);
         assert_eq!(style.baseWritingDirection(), NSWritingDirection::Natural);
@@ -6446,23 +6932,35 @@ mod tests {
         let storage = NSTextStorage::new();
         storage.replaceCharactersInRange_withString(NSRange::new(0, 0), &NSString::from_str("abc"));
         let all = NSRange::new(0, storage.length());
-        let style = paragraph(LineBox::new(22.0, 17.0), NSTextAlignment::Left, NSWritingDirection::Natural);
+        let style = paragraph(
+            LineBox::new(22.0, 17.0),
+            NSTextAlignment::Left,
+            NSWritingDirection::Natural,
+        );
         apply_storage_paragraph(&storage, all, &style);
         // SAFETY: a foreground color on the middle character of "abc".
         unsafe {
-            storage.addAttribute_value_range(NSForegroundColorAttributeName, &NSColor::redColor(), NSRange::new(1, 1));
+            storage.addAttribute_value_range(
+                NSForegroundColorAttributeName,
+                &NSColor::redColor(),
+                NSRange::new(1, 1),
+            );
         }
         storage.beginEditing();
         apply_storage_paragraph(&storage, all, &style);
         let edits = storage.editedMask();
         storage.endEditing();
-        assert!(edits.is_empty(), "unchanged paragraph was rewritten: {edits:?}");
+        assert!(
+            edits.is_empty(),
+            "unchanged paragraph was rewritten: {edits:?}"
+        );
     }
 
     #[test]
     fn matching_locale_across_other_attributes_does_not_edit_storage() {
         let storage = NSTextStorage::new();
-        storage.replaceCharactersInRange_withString(NSRange::new(0, 0), &NSString::from_str("直骨海"));
+        storage
+            .replaceCharactersInRange_withString(NSRange::new(0, 0), &NSString::from_str("直骨海"));
         let all = NSRange::new(0, storage.length());
         let key = language_attr_key();
         let ja = NSString::from_str("ja");
@@ -6470,34 +6968,55 @@ mod tests {
         apply_storage_locale(&storage, all, &key, Some(&ja));
         // SAFETY: a foreground color on the middle character splits attribute runs.
         unsafe {
-            storage.addAttribute_value_range(NSForegroundColorAttributeName, &NSColor::redColor(), NSRange::new(1, 1));
+            storage.addAttribute_value_range(
+                NSForegroundColorAttributeName,
+                &NSColor::redColor(),
+                NSRange::new(1, 1),
+            );
         }
         storage.beginEditing();
         apply_storage_locale(&storage, all, &key, Some(&ja));
         let edits = storage.editedMask();
         storage.endEditing();
-        assert!(edits.is_empty(), "unchanged locale was rewritten: {edits:?}");
+        assert!(
+            edits.is_empty(),
+            "unchanged locale was rewritten: {edits:?}"
+        );
 
         apply_storage_locale(&storage, all, &key, Some(&zh));
         let mut effective = NSRange::new(0, 0);
         // SAFETY: `all` covers `storage`.
-        let got = unsafe { storage.attribute_atIndex_longestEffectiveRange_inRange(&key, 0, &mut effective, all) };
+        let got = unsafe {
+            storage.attribute_atIndex_longestEffectiveRange_inRange(&key, 0, &mut effective, all)
+        };
         assert_eq!(effective, all);
-        assert_eq!(got.as_deref().and_then(|v| v.downcast_ref::<NSString>()), Some(&*zh));
+        assert_eq!(
+            got.as_deref().and_then(|v| v.downcast_ref::<NSString>()),
+            Some(&*zh)
+        );
 
         // Removing a partial language run on a leading slice still clears the rest.
         storage.removeAttribute_range(&key, NSRange::new(0, 1));
         apply_storage_locale(&storage, all, &key, None);
         // SAFETY: `all` covers `storage`.
-        let cleared = unsafe { storage.attribute_atIndex_longestEffectiveRange_inRange(&key, 0, &mut effective, all) };
+        let cleared = unsafe {
+            storage.attribute_atIndex_longestEffectiveRange_inRange(&key, 0, &mut effective, all)
+        };
         assert_eq!(effective, all);
         assert!(cleared.is_none());
     }
 
     #[test]
     fn no_line_height_leaves_the_fonts_lines() {
-        let style = paragraph(LineBox::new(0.0, 18.0), NSTextAlignment::Left, NSWritingDirection::RightToLeft);
-        assert_eq!(style.baseWritingDirection(), NSWritingDirection::RightToLeft);
+        let style = paragraph(
+            LineBox::new(0.0, 18.0),
+            NSTextAlignment::Left,
+            NSWritingDirection::RightToLeft,
+        );
+        assert_eq!(
+            style.baseWritingDirection(),
+            NSWritingDirection::RightToLeft
+        );
         assert_eq!(style.minimumLineHeight(), 0.0);
         assert_eq!(style.maximumLineHeight(), 0.0);
         assert_eq!(style.lineSpacing(), 0.0);
@@ -6556,27 +7075,73 @@ mod tests {
                 mounter.apply(&surface, item);
             }
         };
-        let frame = Bounds::new(Point::new(Points(0.0), Points(0.0)), Size::new(Points(120.0), Points(40.0)));
+        let frame = Bounds::new(
+            Point::new(Points(0.0), Points(0.0)),
+            Size::new(Points(120.0), Points(40.0)),
+        );
         apply(&[
-            MountItem::Create { id: 10, kind: ViewKind::View },
-            MountItem::Create { id: 11, kind: ViewKind::View },
-            MountItem::Create { id: 12, kind: ViewKind::Input },
-            MountItem::Insert { parent: nsh_core::ROOT_ID, child: 10, before: None },
-            MountItem::Insert { parent: nsh_core::ROOT_ID, child: 11, before: None },
-            MountItem::Insert { parent: 10, child: 12, before: None },
-            MountItem::Input { id: 12, config: Box::new(InputConfig::default()) },
+            MountItem::Create {
+                id: 10,
+                kind: ViewKind::View,
+            },
+            MountItem::Create {
+                id: 11,
+                kind: ViewKind::View,
+            },
+            MountItem::Create {
+                id: 12,
+                kind: ViewKind::Input,
+            },
+            MountItem::Insert {
+                parent: nsh_core::ROOT_ID,
+                child: 10,
+                before: None,
+            },
+            MountItem::Insert {
+                parent: nsh_core::ROOT_ID,
+                child: 11,
+                before: None,
+            },
+            MountItem::Insert {
+                parent: 10,
+                child: 12,
+                before: None,
+            },
+            MountItem::Input {
+                id: 12,
+                config: Box::new(InputConfig::default()),
+            },
             MountItem::Frame { id: 10, frame },
             MountItem::Frame { id: 11, frame },
             MountItem::Frame { id: 12, frame },
         ]);
-        let input_view = surface.mounter.borrow().views.get(&12).cloned().expect("input");
-        let parent_view = surface.mounter.borrow().views.get(&11).cloned().expect("parent");
+        let input_view = surface
+            .mounter
+            .borrow()
+            .views
+            .get(&12)
+            .cloned()
+            .expect("input");
+        let parent_view = surface
+            .mounter
+            .borrow()
+            .views
+            .get(&11)
+            .cloned()
+            .expect("parent");
         let input = input_view.state().input.clone().expect("input state");
 
         // Simulate a visible in-tree pad (as when hosted in a window) being reparented.
         set_hidden(&input, false);
-        apply(&[MountItem::Insert { parent: 11, child: 12, before: None }]);
-        assert!(!input.pad.isHidden(), "in-tree pad must stay visible after reparenting");
+        apply(&[MountItem::Insert {
+            parent: 11,
+            child: 12,
+            before: None,
+        }]);
+        assert!(
+            !input.pad.isHidden(),
+            "in-tree pad must stay visible after reparenting"
+        );
 
         // Simulate a lifted pad leaving its parent: it must still be hidden.
         *input.lift.borrow_mut() = Some(Lift {
@@ -6586,7 +7151,14 @@ mod tests {
             alpha: 1.0,
         });
         set_hidden(&input, false);
-        apply(&[MountItem::Insert { parent: 10, child: 12, before: None }]);
-        assert!(input.pad.isHidden(), "lifted pad must hide when leaving its parent");
+        apply(&[MountItem::Insert {
+            parent: 10,
+            child: 12,
+            before: None,
+        }]);
+        assert!(
+            input.pad.isHidden(),
+            "lifted pad must hide when leaving its parent"
+        );
     }
 }
