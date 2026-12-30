@@ -52,7 +52,10 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
   "commands": [{ "name": "my-spell", "description": "Run custom workflow", "hint": "<arg>" }],
   "skills": "skills",
   "sources": [{ "prefix": "myitem", "label": "My Items", "placeholder": "Search items..." }],
-  "config": [{ "key": "project_key", "label": "Project Key", "kind": "string", "default_value": "ENG" }],
+  "config": [
+    { "key": "project_key", "label": "Project Key", "kind": "string", "default_value": "ENG" },
+    { "key": "reply_model", "label": "Agent & model", "kind": "agent_model", "default_value": {} }
+  ],
   "secrets": [{ "key": "SERVICE_API_KEY", "label": "Service API Key", "description": "Stored in host OS Keychain" }],
   "auth": [{ "id": "google", "provider": "google", "label": "Google Calendar", "scopes": ["https://www.googleapis.com/auth/calendar.readonly"] }],
   "tools": [
@@ -150,8 +153,8 @@ Spell names exactly: the manifest does not validate them, so a misspelled hook n
 - `"auth"`: `auth.list_accounts` (`{ auth_id }`), `auth.get_token` (`{ auth_id, account_id?, scopes? }` — returns `{ account_id, access_token, credential, expires_at_ms, scopes }`, where `credential` is `"oauth"` for `Authorization: Bearer <token>` or `"api_key"` for a personal API key formatted per provider, e.g. bare `Authorization: <key>` for Linear, `X-Figma-Token: <key>` for Figma, `Authorization: Bot <key>` for Discord, `Authorization: Basic <base64(email:token)>` for Atlassian Cloud (or `Bearer` without `:`), and `Bearer` for Notion/Slack; refresh tokens stay on host)
 - `"approvals"`: `sessions.request_approval` (`{ session, title, summary?, fields?, confirm_label?, cancel_label?, wait_secs? }`)
 - `"tools"`: `tools.register`
-- `"sessions.read"`: `sessions.list`, `sessions.get`, `sessions.last_reply` (accepts optional `turn` to scope lookup to an exact turn), `projects.list`
-- `"sessions.wake"`: `sessions.post_card` (set `open_canvas: "<slug>"` on an action to open Stage directly on client), `sessions.link_item`, `sessions.create`, `sessions.send`, `sessions.reply_question` (answers a pending structured question form on a plugin-originated turn; never answers approval cards; rate-limited to 6 wakes/min with turn-bound `origin_plugin` loop suppression and self-origin hook re-entry guard)
+- `"sessions.read"`: `sessions.list`, `sessions.get`, `sessions.last_reply` (accepts optional `turn` to scope lookup to an exact turn), `projects.list`, `agents.list` (returns `{ default_agent, agents: [{ id, name, handle, aliases, default_model, models, efforts }] }`)
+- `"sessions.wake"`: `sessions.post_card` (set `open_canvas: "<slug>"` on an action to open Stage directly on client), `sessions.link_item`, `sessions.create` (accepts `{ prompt, folders?, agent?, model?, effort?, strict_model? }`; `strict_model` defaults to `true`, pass `false` for resilient fallback on synced plugin defaults), `sessions.send` (accepts `{ session, prompt, model?, effort?, strict_model? }`), `sessions.set_model` (updates `{ session, model?, effort?, reset? }` on an existing session without starting a turn), `sessions.reply_question` (answers a pending structured question form on a plugin-originated turn; never answers approval cards; rate-limited to 6 wakes/min with turn-bound `origin_plugin` loop suppression and self-origin hook re-entry guard)
 - `"jobs"`: `jobs.start` (`{ command_key, folder, timeout_secs? }` — runs a manifest-declared `string` config command unsandboxed on the host inside a permitted workspace root; never accepts arbitrary runtime commands), `jobs.status` (`{ job_id, wait_secs? }`), `jobs.stop` (`{ job_id }`) — strictly scoped to jobs started by this plugin (max 2 concurrent)
 - `"triggers"`: `triggers.schedule` (`{ id, every_secs? | cron?, payload? }`), `triggers.cancel`, `triggers.list`
 - `"providers"`: `providers.report_quota` (`{ agent, quota: { windows: [...], credits?: ... } }`)

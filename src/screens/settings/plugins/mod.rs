@@ -22,6 +22,7 @@ use crate::{
 };
 
 mod add;
+mod agent_model;
 mod badges;
 mod details;
 mod fleet;

@@ -710,3 +710,34 @@ rl.on('line', (line) => {
     pc.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn discord_reply_model_agent_model_config_syncs_normalized_across_hosts() {
+    let tmp = std::env::temp_dir().join(format!("icebow-plugin-sync-reply-model-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (mac, _) = open_manager(&tmp.join("mac"), Arc::new(FakeBridge::default()));
+    let (pc, _) = open_manager(&tmp.join("pc"), Arc::new(FakeBridge::default()));
+
+    mac.install_built_in("discord").await.unwrap();
+    mac.set_config(
+        "discord",
+        "reply_model",
+        json!({ "agent": " claude-agent-acp ", "model": " claude-sonnet-4-6 ", "effort": " medium " }),
+    )
+    .await
+    .unwrap();
+
+    let cfg = SharedConfig { plugins: mac.synced_snapshot(), ..Default::default() };
+    assert!(pc.apply_synced(&cfg.plugins).unwrap());
+    pc.reconcile_synced_once().await;
+
+    let pc_discord = pc.summary_of("discord").expect("discord installed on pc");
+    assert_eq!(
+        pc_discord.config_values["reply_model"],
+        json!({ "agent": "claude-agent-acp", "model": "claude-sonnet-4-6", "effort": "medium" })
+    );
+
+    mac.shutdown().await;
+    pc.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}

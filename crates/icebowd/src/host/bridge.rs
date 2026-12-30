@@ -13,7 +13,10 @@ use serde_json::{Value, json};
 
 use super::{
     jobs::{Jobs, StartRequest},
-    plugins::{self, CanvasMutation, CanvasUpsert, HostBridge, HostConnectors, PluginManager, fence_untrusted},
+    plugins::{
+        self, CanvasMutation, CanvasUpsert, HostBridge, HostConnectors, PluginManager, PluginSessionCreate,
+        PluginSessionSend, PluginSessionSetModel, fence_untrusted,
+    },
     preview::PreviewHub,
     sessions::{self, Sessions},
     shared::{Change, Shared},
@@ -161,6 +164,13 @@ impl HostBridge for HostPluginBridge {
             .collect()
     }
 
+    fn all_agents(&self) -> Value {
+        let Some(sessions) = self.sessions.get().and_then(|w| w.upgrade()) else {
+            return json!({ "default_agent": "", "agents": [] });
+        };
+        sessions.plugin_agents_list()
+    }
+
     fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>) -> Result<()> {
         self.shared.store().set_session_plugin_origin(session, plugin)
     }
@@ -190,22 +200,31 @@ impl HostBridge for HostPluginBridge {
         Ok(())
     }
 
-    fn session_create(&self, plugin: &str, prompt: &str, folders: &[String], agent: Option<&str>) -> Result<SessionId> {
+    fn session_create(&self, plugin: &str, req: &PluginSessionCreate<'_>) -> Result<SessionId> {
         let sessions = self
             .sessions
             .get()
             .and_then(|w| w.upgrade())
             .ok_or_else(|| anyhow::anyhow!("Host sessions are shutting down."))?;
-        sessions.plugin_wake_create(plugin, prompt, folders, agent)
+        sessions.plugin_wake_create(plugin, req)
     }
 
-    fn session_send(&self, plugin: &str, session: &SessionId, prompt: &str) -> Result<SessionId> {
+    fn session_send(&self, plugin: &str, session: &SessionId, req: &PluginSessionSend<'_>) -> Result<SessionId> {
         let sessions = self
             .sessions
             .get()
             .and_then(|w| w.upgrade())
             .ok_or_else(|| anyhow::anyhow!("Host sessions are shutting down."))?;
-        sessions.plugin_wake_send(plugin, session, prompt)
+        sessions.plugin_wake_send(plugin, session, req)
+    }
+
+    fn session_set_model(&self, plugin: &str, session: &SessionId, req: &PluginSessionSetModel<'_>) -> Result<Value> {
+        let sessions = self
+            .sessions
+            .get()
+            .and_then(|w| w.upgrade())
+            .ok_or_else(|| anyhow::anyhow!("Host sessions are shutting down."))?;
+        sessions.plugin_set_model(plugin, session, req)
     }
 
     fn session_reply_question(&self, plugin: &str, session: &SessionId, text: &str) -> Result<bool> {

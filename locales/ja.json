@@ -2954,6 +2954,10 @@
         "listen_enabled": {
           "description": "Discord Gateway に接続して @メンション、DM、紐づけ済みスレッドへ自動返信します。",
           "label": "受信メッセージを待機"
+        },
+        "reply_model": {
+          "description": "Discord から開始する新しいセッションで使用するエージェント、モデル、推論強度（任意）。メッセージ先頭に [agent/model] を付けると、そのセッションで上書き（スレッド内ではモデル切替）できます。",
+          "label": "エージェントとモデル"
         }
       },
       "description": "Discord のサーバーやチャンネル一覧の取得、メッセージの閲覧・投稿に加え、Discord Gateway 経由で @メンションや DM に即座に返信します。",
@@ -3105,6 +3109,10 @@
         "listen_enabled": {
           "description": "Slack Socket Mode で接続して @メンション、DM、紐づけ済みスレッドへ自動返信します。",
           "label": "受信メッセージを待機"
+        },
+        "reply_model": {
+          "description": "Slack から開始する新しいセッションで使用するエージェント、モデル、推論強度（任意）。メッセージ先頭に [agent/model] を付けると、そのセッションで上書き（スレッド内ではモデル切替）できます。",
+          "label": "エージェントとモデル"
         }
       },
       "description": "Slack のチャンネル一覧取得、メッセージの閲覧・検索・投稿に加え、Socket Mode 経由で @メンションや DM に即座に返信します。",

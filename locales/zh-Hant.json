@@ -2954,6 +2954,10 @@
         "listen_enabled": {
           "description": "連線至 Discord Gateway，自動回覆 @提及、私訊與已綁定的討論串。",
           "label": "監聽傳入訊息"
+        },
+        "reply_model": {
+          "description": "由 Discord 觸發的新工作階段預設使用的代理、模型與推理強度（選填）。在訊息開頭加上 [agent/model] 可為該工作階段覆寫設定（或在討論串中切換模型）。",
+          "label": "代理與模型"
         }
       },
       "description": "列出 Discord 伺服器與頻道、讀取與發送訊息，並透過 Discord Gateway 即時回覆 @提及與私訊。",
@@ -3105,6 +3109,10 @@
         "listen_enabled": {
           "description": "透過 Slack Socket Mode 連線，自動回覆 @提及、私訊與已綁定的討論串。",
           "label": "監聽傳入訊息"
+        },
+        "reply_model": {
+          "description": "由 Slack 觸發的新工作階段預設使用的代理、模型與推理強度（選填）。在訊息開頭加上 [agent/model] 可為該工作階段覆寫設定（或在討論串中切換模型）。",
+          "label": "代理與模型"
         }
       },
       "description": "列出 Slack 頻道、讀取與搜尋訊息、發送更新，並透過 Socket Mode 即時回覆 @提及與私訊。",

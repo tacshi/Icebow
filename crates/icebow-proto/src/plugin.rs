@@ -97,8 +97,62 @@ pub enum PluginConfigKind {
     String,
     Boolean,
     Select,
+    AgentModel,
     #[serde(other)]
     Unknown,
+}
+
+/// Normalized value shape for a `PluginConfigKind::AgentModel` plugin setting.
+///
+/// An empty `agent` means the host's usual default (in which case `model` and `effort` are cleared
+/// because options belong to a specific agent).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginAgentModel {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+}
+
+impl PluginAgentModel {
+    /// Trims fields and clears `model`/`effort` whenever `agent` is unset or `auto`.
+    pub fn normalized(self) -> Self {
+        let agent = self.agent.trim().to_owned();
+        if agent.is_empty() || agent.eq_ignore_ascii_case("auto") {
+            return Self::default();
+        }
+        Self { agent, model: self.model.trim().to_owned(), effort: self.effort.trim().to_owned() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.agent.trim().is_empty()
+    }
+
+    /// Parses a `PluginConfigKind::AgentModel` value from JSON (`null` or object).
+    pub fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Null => Some(Self::default()),
+            Value::Object(map) => {
+                let read = |key: &str| -> Option<String> {
+                    match map.get(key) {
+                        None | Some(Value::Null) => Some(String::new()),
+                        Some(Value::String(s)) => Some(s.clone()),
+                        Some(_) => None,
+                    }
+                };
+                Some(Self { agent: read("agent")?, model: read("model")?, effort: read("effort")? }.normalized())
+            }
+            _ => None,
+        }
+    }
+
+    /// Serializes to the canonical compact JSON object (`{}` when host default).
+    pub fn to_value(&self) -> Value {
+        let clean = self.clone().normalized();
+        serde_json::to_value(clean).unwrap_or_else(|_| serde_json::json!({}))
+    }
 }
 
 /// One selectable option in a `PluginConfigKind::Select` plugin setting.
@@ -1460,6 +1514,32 @@ mod tests {
         assert_eq!(tier, PluginTier::Unknown);
         let kind: PluginConfigKind = serde_json::from_str("\"slider\"").unwrap();
         assert_eq!(kind, PluginConfigKind::Unknown);
+        let agent_model_kind: PluginConfigKind = serde_json::from_str("\"agent_model\"").unwrap();
+        assert_eq!(agent_model_kind, PluginConfigKind::AgentModel);
+        assert_eq!(serde_json::to_string(&PluginConfigKind::AgentModel).unwrap(), "\"agent_model\"");
+
+        let parsed = PluginAgentModel::from_value(&serde_json::json!({
+            "agent": " claude-agent-acp ",
+            "model": " sonnet ",
+            "effort": " high "
+        }))
+        .unwrap();
+        assert_eq!(parsed.agent, "claude-agent-acp");
+        assert_eq!(parsed.model, "sonnet");
+        assert_eq!(parsed.effort, "high");
+        assert_eq!(
+            parsed.to_value(),
+            serde_json::json!({ "agent": "claude-agent-acp", "model": "sonnet", "effort": "high" })
+        );
+        let auto_cleared = PluginAgentModel::from_value(&serde_json::json!({
+            "agent": "auto",
+            "model": "sonnet",
+            "effort": "high"
+        }))
+        .unwrap();
+        assert!(auto_cleared.is_empty());
+        assert_eq!(auto_cleared.to_value(), serde_json::json!({}));
+        assert!(PluginAgentModel::from_value(&serde_json::json!("bad")).is_none());
         let tone: PluginCardTone = serde_json::from_str("\"purple\"").unwrap();
         assert_eq!(tone, PluginCardTone::Unknown);
 

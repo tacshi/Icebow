@@ -1,4 +1,4 @@
-import { hostCall, serve } from './sdk.mjs';
+import { formatThreadModelSwitch, hostCall, resolveChatFollowup, resolveChatNewSession, serve } from './sdk.mjs';
 
 const SLACK_API_URL = (process.env.SLACK_API_URL || 'https://slack.com/api').replace(/\/+$/, '');
 const SLACK_SOCKET_OVERRIDE = (process.env.SLACK_SOCKET_URL || '').trim();
@@ -16,6 +16,7 @@ let config = {
   allowed_user_ids: '',
   allowed_channels: '',
   default_project: '',
+  reply_model: {},
 };
 let storageLoaded = false;
 let bindings = { byThread: {}, bySession: {} };
@@ -225,40 +226,6 @@ function chunkMessage(text, maxLen = 3800) {
   return chunks;
 }
 
-function findMatchingProject(projects, target) {
-  const clean = String(target || '').trim();
-  if (!clean) return null;
-  const lower = clean.toLowerCase();
-  return (
-    projects.find((p) => String(p?.path || '').trim() === clean) ||
-    projects.find((p) => String(p?.name || '').trim().toLowerCase() === lower) ||
-    projects.find((p) => String(p?.path || '').trim().toLowerCase().endsWith(`/${lower}`)) ||
-    null
-  );
-}
-
-async function resolveProjectAndPrompt(rawText) {
-  const text = String(rawText || '').trim();
-  const match = text.match(/^\[([^\]\r\n]{1,120})\]\s+([\s\S]+)$/);
-  let projects = [];
-  if (match || String(config.default_project || '').trim()) {
-    try {
-      const res = await hostCall('projects.list', {});
-      projects = Array.isArray(res?.projects) ? res.projects : [];
-    } catch {
-      projects = [];
-    }
-  }
-  if (match) {
-    const tagged = findMatchingProject(projects, match[1]);
-    if (tagged?.path) {
-      return { prompt: match[2].trim(), folders: [tagged.path] };
-    }
-  }
-  const fallback = findMatchingProject(projects, config.default_project);
-  return { prompt: text, folders: fallback?.path ? [fallback.path] : [] };
-}
-
 function enqueueSend(key, fn) {
   const prev = sendChains.get(key) || Promise.resolve();
   const next = prev
@@ -309,11 +276,16 @@ async function flushQueuedMessages(key) {
   await ensureStorage();
   const existing = bindings.byThread[key];
   let sessionId = existing?.sessionId || '';
+  let sessionSummary = null;
   if (sessionId) {
     try {
       const info = await hostCall('sessions.get', { session: sessionId });
       const sess = info?.session;
-      if (!sess || sess.archived || sess.settled) sessionId = '';
+      if (!sess || sess.archived || sess.settled) {
+        sessionId = '';
+      } else {
+        sessionSummary = sess;
+      }
     } catch {
       sessionId = '';
     }
@@ -333,11 +305,44 @@ async function flushQueuedMessages(key) {
         void postReply(item.channel, item.threadTs, msg);
         return;
       }
-      await hostCall('sessions.send', { session: sessionId, prompt: promptText });
+      const followup = await resolveChatFollowup(promptText, sessionSummary);
+      if (followup.error) {
+        void postReply(item.channel, item.threadTs, followup.error);
+        return;
+      }
+      if (followup.switchOnly) {
+        const switchArgs = { session: sessionId };
+        if (followup.reset) switchArgs.reset = true;
+        if (followup.model) switchArgs.model = followup.model;
+        if (followup.effort) switchArgs.effort = followup.effort;
+        const switched = await hostCall('sessions.set_model', switchArgs);
+        void postReply(item.channel, item.threadTs, formatThreadModelSwitch(switched));
+        return;
+      }
+      if (!followup.prompt) return;
+      if (followup.reset) {
+        await hostCall('sessions.set_model', { session: sessionId, reset: true });
+      }
+      const sendArgs = { session: sessionId, prompt: followup.prompt };
+      if (followup.model) sendArgs.model = followup.model;
+      if (followup.effort) sendArgs.effort = followup.effort;
+      if (followup.model || followup.effort) sendArgs.strict_model = true;
+      await hostCall('sessions.send', sendArgs);
     } else {
-      const { prompt, folders } = await resolveProjectAndPrompt(promptText);
-      if (!prompt) return;
-      const created = await hostCall('sessions.create', { prompt, folders });
+      const resolved = await resolveChatNewSession(promptText, config);
+      if (resolved.error) {
+        void postReply(item.channel, item.threadTs, resolved.error);
+        return;
+      }
+      if (!resolved.prompt) return;
+      const createArgs = { prompt: resolved.prompt, folders: resolved.folders };
+      if (resolved.agent) createArgs.agent = resolved.agent;
+      if (resolved.model) createArgs.model = resolved.model;
+      if (resolved.effort) createArgs.effort = resolved.effort;
+      if (resolved.agent || resolved.model || resolved.effort) {
+        createArgs.strict_model = resolved.strictModel;
+      }
+      const created = await hostCall('sessions.create', createArgs);
       sessionId = created?.session || '';
     }
     if (sessionId) {

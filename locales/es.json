@@ -2954,6 +2954,10 @@
         "listen_enabled": {
           "description": "Conéctate a Discord Gateway para responder automáticamente a menciones @, mensajes directos e hilos vinculados.",
           "label": "Escuchar mensajes entrantes"
+        },
+        "reply_model": {
+          "description": "Agente, modelo y esfuerzo opcionales para nuevas sesiones desde Discord. Empieza un mensaje con [agente/modelo] para anularlo en esa sesión (o cambiar de modelo en un hilo).",
+          "label": "Agente y modelo"
         }
       },
       "description": "Lista servidores y canales de Discord, lee y publica mensajes, y responde al instante a menciones @ y mensajes directos mediante Discord Gateway.",
@@ -3105,6 +3109,10 @@
         "listen_enabled": {
           "description": "Conéctate por Slack Socket Mode para responder automáticamente a menciones @, mensajes directos e hilos vinculados.",
           "label": "Escuchar mensajes entrantes"
+        },
+        "reply_model": {
+          "description": "Agente, modelo y esfuerzo opcionales para nuevas sesiones desde Slack. Empieza un mensaje con [agente/modelo] para anularlo en esa sesión (o cambiar de modelo en un hilo).",
+          "label": "Agente y modelo"
         }
       },
       "description": "Lista canales de Slack, lee y busca mensajes, publica avisos y responde al instante a menciones @ y mensajes directos mediante Socket Mode.",

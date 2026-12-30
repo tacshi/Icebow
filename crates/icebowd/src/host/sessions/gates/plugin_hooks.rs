@@ -5,8 +5,9 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Result, bail};
 use icebow_proto::{
-    CompactMode, CompactionStatus, HandedFile, Item, PluginProposal, PluginProposalAction, Saying, SessionId,
-    SessionState, Shell, valid_plugin_id,
+    AGENT_AUTO, AGENT_CUSTOM, AgentOption, Chosen, CompactMode, CompactionStatus, HandedFile, Item, OptionKind,
+    PluginProposal, PluginProposalAction, Saying, SessionId, SessionState, Shell, match_option_choice,
+    provider_handles, resolve_provider_handle, valid_plugin_id,
 };
 use serde_json::{Value, json};
 
@@ -14,7 +15,10 @@ use super::super::Sessions;
 use crate::{
     agent::{AmbiguousClassifier, ClassifierFuture, GuardianVerdict, PluginClassifier, Start},
     host::{
-        plugins::{PluginManager, PluginVerdict, build_plugin_delete_request, build_plugin_save_request},
+        plugins::{
+            PluginManager, PluginSessionCreate, PluginSessionSend, PluginSessionSetModel, PluginVerdict,
+            build_plugin_delete_request, build_plugin_save_request,
+        },
         shared::Change,
     },
 };
@@ -453,17 +457,63 @@ impl Sessions {
         );
     }
 
+    /// Lists enabled host agents along with their short handles and model/effort options for
+    /// plugins with `sessions.read` capability (`agents.list`).
+    pub(in crate::host) fn plugin_agents_list(&self) -> Value {
+        let enabled = self.setup.enabled_agents();
+        let handles = provider_handles(enabled.iter().map(|a| (a.id.as_str(), a.name.as_str())));
+        let default_agent = self.setup.pin(None).unwrap_or_default();
+        let agents: Vec<Value> = enabled
+            .iter()
+            .map(|offer| {
+                let matched = handles.iter().find(|h| h.agent_id == offer.id);
+                let handle = matched.map(|h| h.handle.as_str()).unwrap_or_default();
+                let aliases: &[String] = matched.map(|h| h.aliases.as_slice()).unwrap_or(&[]);
+                let choices_of = |kind: OptionKind| -> Vec<Value> {
+                    offer
+                        .options
+                        .iter()
+                        .find(|o| o.kind() == Some(kind))
+                        .map(|opt| {
+                            opt.choices
+                                .iter()
+                                .map(|c| json!({ "value": c.value, "name": opt.choice_display_name(c) }))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                json!({
+                    "id": offer.id,
+                    "name": offer.name,
+                    "handle": handle,
+                    "aliases": aliases,
+                    "default_model": OptionKind::Model.chosen_name(&offer.options),
+                    "models": choices_of(OptionKind::Model),
+                    "efforts": choices_of(OptionKind::Effort),
+                })
+            })
+            .collect();
+        json!({ "default_agent": default_agent, "agents": agents })
+    }
+
+    fn resolve_plugin_agent(&self, raw: &str) -> Result<String> {
+        let enabled = self.setup.enabled_agents();
+        let handles = provider_handles(enabled.iter().map(|a| (a.id.as_str(), a.name.as_str())));
+        if let Some(matched) = resolve_provider_handle(raw, &handles) {
+            return self.setup.pin(Some(&matched.agent_id));
+        }
+        self.setup.pin(Some(raw))
+    }
+
     /// Starts a new session on behalf of `plugin` (`sessions.create` / declarative schedule),
     /// attaching `origin_plugin` directly to the queued `Ask::Turn`.
     pub(in crate::host) fn plugin_wake_create(
         self: &Arc<Self>,
         plugin: &str,
-        prompt: &str,
-        folders: &[String],
-        agent: Option<&str>,
+        req: &PluginSessionCreate<'_>,
     ) -> Result<SessionId> {
-        let mut validated_folders = Vec::with_capacity(folders.len());
-        if !folders.is_empty() {
+        let mut validated_folders = Vec::with_capacity(req.folders.len());
+        if !req.folders.is_empty() {
             let registered: Vec<PathBuf> = self
                 .store()
                 .projects()?
@@ -473,7 +523,7 @@ impl Sessions {
                     std::fs::canonicalize(&p).unwrap_or(p)
                 })
                 .collect();
-            for raw in folders {
+            for raw in req.folders {
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
                     continue;
@@ -487,14 +537,68 @@ impl Sessions {
                 validated_folders.push(trimmed.to_owned());
             }
         }
+
+        let asked_agent = req.agent.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(AGENT_AUTO));
+        let mut asked_model = req.model.map(str::trim).filter(|s| !s.is_empty());
+        let mut asked_effort = req.effort.map(str::trim).filter(|s| !s.is_empty());
+        let mut notes: Vec<String> = Vec::new();
+
+        let mut effective_agent = match asked_agent {
+            Some(raw) => match self.resolve_plugin_agent(raw) {
+                Ok(pinned) => Some(pinned),
+                Err(why) if req.strict_model => return Err(why),
+                Err(_) => {
+                    notes.push(format!(
+                        "Configured agent `{raw}` is not available on this computer; using host default."
+                    ));
+                    asked_model = None;
+                    asked_effort = None;
+                    None
+                }
+            },
+            None => None,
+        };
+
+        let mut chosen = Vec::new();
+        if asked_model.is_some() || asked_effort.is_some() {
+            let target_choice = match &effective_agent {
+                Some(id) => Some(id.clone()),
+                None => match self.setup.route_session(None) {
+                    Ok((routed, _)) => {
+                        if routed != AGENT_CUSTOM && routed != AGENT_AUTO {
+                            effective_agent = Some(routed.clone());
+                        }
+                        Some(routed)
+                    }
+                    Err(why) if req.strict_model => return Err(why),
+                    Err(_) => None,
+                },
+            };
+            if let Some(choice) = target_choice
+                && let Some((agent_name, _)) = self.setup.taking_by(&choice)
+            {
+                let options = self.setup.options_of(&agent_name);
+                let (resolved, opt_notes) =
+                    resolve_plugin_option_choices(&options, &agent_name, asked_model, asked_effort, req.strict_model)?;
+                chosen = resolved;
+                notes.extend(opt_notes);
+            } else if req.strict_model {
+                bail!("No agent is available on this computer to apply the requested model or effort.");
+            }
+        }
+
         let said = Saying {
             session: None,
-            text: format!("[Plugin `{plugin}`]\n\n{}", prompt.trim()),
+            text: format!("[Plugin `{plugin}`]\n\n{}", req.prompt.trim()),
             folders: validated_folders,
-            agent: agent.map(str::to_owned),
+            agent: effective_agent,
+            chosen,
             ..Saying::default()
         };
         let sent = self.send_from_plugin(&said, plugin)?;
+        for note in &notes {
+            self.moment(&sent.session, note);
+        }
         Ok(sent.session)
     }
 
@@ -504,18 +608,100 @@ impl Sessions {
         self: &Arc<Self>,
         plugin: &str,
         session: &SessionId,
-        prompt: &str,
+        req: &PluginSessionSend<'_>,
     ) -> Result<SessionId> {
         if self.store().summary(session)?.is_none() {
             bail!("Session `{}` does not exist on this host.", session.0);
         }
+        let asked_model = req.model.map(str::trim).filter(|s| !s.is_empty());
+        let asked_effort = req.effort.map(str::trim).filter(|s| !s.is_empty());
+        let mut chosen = Vec::new();
+        let mut notes = Vec::new();
+        if asked_model.is_some() || asked_effort.is_some() {
+            let Some((agent_name, _)) = self.setup.taking_for(session) else {
+                if req.strict_model {
+                    bail!("Could not determine the agent for session `{}`.", session.0);
+                }
+                let said = Saying {
+                    session: Some(session.clone()),
+                    text: format!("[Plugin `{plugin}`]\n\n{}", req.prompt.trim()),
+                    ..Saying::default()
+                };
+                return self.send_from_plugin(&said, plugin).map(|sent| sent.session);
+            };
+            let options = self.setup.options_of(&agent_name);
+            let (resolved, opt_notes) =
+                resolve_plugin_option_choices(&options, &agent_name, asked_model, asked_effort, req.strict_model)?;
+            chosen = resolved;
+            notes = opt_notes;
+        }
         let said = Saying {
             session: Some(session.clone()),
-            text: format!("[Plugin `{plugin}`]\n\n{}", prompt.trim()),
+            text: format!("[Plugin `{plugin}`]\n\n{}", req.prompt.trim()),
+            chosen,
             ..Saying::default()
         };
         let sent = self.send_from_plugin(&said, plugin)?;
+        for note in &notes {
+            self.moment(&sent.session, note);
+        }
         Ok(sent.session)
+    }
+
+    /// Updates model/effort preferences on an existing session without queuing a turn
+    /// (`sessions.set_model`).
+    pub(in crate::host) fn plugin_set_model(
+        &self,
+        _plugin: &str,
+        session: &SessionId,
+        req: &PluginSessionSetModel<'_>,
+    ) -> Result<Value> {
+        if self.store().summary(session)?.is_none() {
+            bail!("Session `{}` does not exist on this host.", session.0);
+        }
+        let Some((agent_name, _)) = self.setup.taking_for(session) else {
+            bail!("Could not determine the agent for session `{}`.", session.0);
+        };
+        let options = self.setup.options_of(&agent_name);
+        if req.reset {
+            for kind in [OptionKind::Model, OptionKind::Effort] {
+                if let Some(opt) = options.iter().find(|o| o.kind() == Some(kind)) {
+                    self.prefer(session, &opt.id, "")?;
+                }
+            }
+            return Ok(json!({
+                "session": session.0,
+                "agent": agent_name,
+                "reset": true,
+                "model": "",
+                "effort": "",
+            }));
+        }
+        let (chosen, _) = resolve_plugin_option_choices(&options, &agent_name, req.model, req.effort, true)?;
+        for item in &chosen {
+            self.prefer(session, &item.id, &item.value)?;
+        }
+        let display_for = |kind: OptionKind| -> String {
+            options
+                .iter()
+                .find(|o| o.kind() == Some(kind))
+                .and_then(|opt| {
+                    let item = chosen.iter().find(|c| c.id == opt.id)?;
+                    opt.choices
+                        .iter()
+                        .find(|c| c.value == item.value)
+                        .map(|c| opt.choice_display_name(c).to_owned())
+                        .or_else(|| Some(item.value.clone()))
+                })
+                .unwrap_or_default()
+        };
+        Ok(json!({
+            "session": session.0,
+            "agent": agent_name,
+            "reset": false,
+            "model": display_for(OptionKind::Model),
+            "effort": display_for(OptionKind::Effort),
+        }))
     }
 
     /// Validates, stages, and requests one-tap user confirmation to install, update, or remove a
@@ -670,5 +856,104 @@ impl Sessions {
             }
         };
         Ok(choice == "allow")
+    }
+}
+
+fn resolve_plugin_option_choices(
+    options: &[AgentOption],
+    agent_name: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    strict: bool,
+) -> Result<(Vec<Chosen>, Vec<String>)> {
+    let mut chosen = Vec::new();
+    let mut notes = Vec::new();
+    for (kind, wanted, label) in [(OptionKind::Model, model, "model"), (OptionKind::Effort, effort, "effort")] {
+        let Some(raw) = wanted.map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let opt = options.iter().find(|o| o.kind() == Some(kind));
+        if let Some(opt) = opt
+            && let Some(choice) = match_option_choice(opt, raw)
+        {
+            chosen.retain(|existing: &Chosen| existing.id != opt.id);
+            chosen.push(Chosen { id: opt.id.clone(), value: choice.value.clone() });
+        } else if strict {
+            if let Some(opt) = opt
+                && !opt.choices.is_empty()
+            {
+                let avail: Vec<&str> = opt.choices.iter().map(|c| opt.choice_display_name(c)).collect();
+                bail!("Unknown {label} `{raw}` for {agent_name}. Available: {}.", avail.join(", "));
+            }
+            bail!("{agent_name} does not advertise a {label} option on this computer.");
+        } else {
+            notes.push(format!(
+                "Configured {label} `{raw}` is not offered by {agent_name} on this computer; using its default."
+            ));
+        }
+    }
+    Ok((chosen, notes))
+}
+
+#[cfg(test)]
+mod tests {
+    use icebow_proto::OptionChoice;
+
+    use super::*;
+
+    fn sample_options() -> Vec<AgentOption> {
+        vec![
+            AgentOption {
+                id: "model".into(),
+                name: "Model".into(),
+                about: String::new(),
+                category: "model".into(),
+                current: "sonnet".into(),
+                chosen: String::new(),
+                choices: vec![
+                    OptionChoice { value: "claude-sonnet-4-6".into(), name: "Sonnet".into(), about: String::new() },
+                    OptionChoice { value: "claude-opus-4-6".into(), name: "Opus".into(), about: String::new() },
+                ],
+            },
+            AgentOption {
+                id: "effort".into(),
+                name: "Effort".into(),
+                about: String::new(),
+                category: "thought_level".into(),
+                current: "medium".into(),
+                chosen: String::new(),
+                choices: vec![
+                    OptionChoice { value: "low".into(), name: "Low".into(), about: String::new() },
+                    OptionChoice { value: "high".into(), name: "High".into(), about: String::new() },
+                ],
+            },
+        ]
+    }
+
+    #[test]
+    fn resolve_plugin_option_choices_matches_values_and_names_and_handles_fallback_vs_strict() {
+        let opts = sample_options();
+        let (chosen, notes) =
+            resolve_plugin_option_choices(&opts, "Claude Code", Some("Sonnet"), Some("high"), true).unwrap();
+        assert!(notes.is_empty());
+        assert_eq!(
+            chosen,
+            vec![
+                Chosen { id: "model".into(), value: "claude-sonnet-4-6".into() },
+                Chosen { id: "effort".into(), value: "high".into() },
+            ]
+        );
+
+        let err = resolve_plugin_option_choices(&opts, "Claude Code", Some("nonexistent"), None, true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Unknown model `nonexistent` for Claude Code"), "{err}");
+        assert!(err.contains("Sonnet") && err.contains("Opus"), "{err}");
+
+        let (fallback_chosen, fallback_notes) =
+            resolve_plugin_option_choices(&opts, "Claude Code", Some("nonexistent"), Some("high"), false).unwrap();
+        assert_eq!(fallback_chosen, vec![Chosen { id: "effort".into(), value: "high".into() }]);
+        assert_eq!(fallback_notes.len(), 1);
+        assert!(fallback_notes[0].contains("nonexistent"), "{}", fallback_notes[0]);
     }
 }

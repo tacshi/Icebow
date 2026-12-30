@@ -268,6 +268,34 @@ pub(crate) struct CanvasMutation<'a> {
     pub(crate) state: Option<Value>,
 }
 
+/// Request from a plugin (`sessions.create` / declarative schedule) to start a new session.
+pub(crate) struct PluginSessionCreate<'a> {
+    pub(crate) prompt: &'a str,
+    pub(crate) folders: &'a [String],
+    pub(crate) agent: Option<&'a str>,
+    pub(crate) model: Option<&'a str>,
+    pub(crate) effort: Option<&'a str>,
+    /// When `true`, unknown or unavailable agent/model/effort values return an error instead of
+    /// falling back to host/agent defaults.
+    pub(crate) strict_model: bool,
+}
+
+/// Request from a plugin (`sessions.send`) to send a follow-up turn to an existing session.
+pub(crate) struct PluginSessionSend<'a> {
+    pub(crate) prompt: &'a str,
+    pub(crate) model: Option<&'a str>,
+    pub(crate) effort: Option<&'a str>,
+    pub(crate) strict_model: bool,
+}
+
+/// Request from a plugin (`sessions.set_model`) to update model/effort preferences on an existing
+/// session without starting a new turn.
+pub(crate) struct PluginSessionSetModel<'a> {
+    pub(crate) model: Option<&'a str>,
+    pub(crate) effort: Option<&'a str>,
+    pub(crate) reset: bool,
+}
+
 /// Narrow host port exposed to `plugins/` for the sessions, canvases and settings the host owns.
 /// The plugins' own tables (outbox, schedules) they keep themselves in the host's store.
 pub(crate) trait HostBridge: Send + Sync + 'static {
@@ -305,6 +333,10 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         Vec::new()
     }
 
+    fn all_agents(&self) -> Value {
+        json!({ "default_agent": "", "agents": [] })
+    }
+
     fn set_session_origin(&self, _session: &SessionId, _plugin: Option<&str>) -> Result<()> {
         Ok(())
     }
@@ -325,18 +357,21 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         Ok(())
     }
 
-    fn session_create(
-        &self,
-        _plugin: &str,
-        _prompt: &str,
-        _folders: &[String],
-        _agent: Option<&str>,
-    ) -> Result<SessionId> {
+    fn session_create(&self, _plugin: &str, _req: &PluginSessionCreate<'_>) -> Result<SessionId> {
         bail!("Session creation is unavailable on this bridge.")
     }
 
-    fn session_send(&self, _plugin: &str, _session: &SessionId, _prompt: &str) -> Result<SessionId> {
+    fn session_send(&self, _plugin: &str, _session: &SessionId, _req: &PluginSessionSend<'_>) -> Result<SessionId> {
         bail!("Session wake is unavailable on this bridge.")
+    }
+
+    fn session_set_model(
+        &self,
+        _plugin: &str,
+        _session: &SessionId,
+        _req: &PluginSessionSetModel<'_>,
+    ) -> Result<Value> {
+        bail!("Session model switching is unavailable on this bridge.")
     }
 
     fn session_reply_question(&self, _plugin: &str, _session: &SessionId, _text: &str) -> Result<bool> {
@@ -737,11 +772,14 @@ fn required_capability(method: &str) -> Option<&'static str> {
         "auth.list_accounts" | "auth.get_token" => Some("auth"),
         "sessions.request_approval" => Some("approvals"),
         "tools.register" => Some("tools"),
-        "sessions.list" | "sessions.get" | "sessions.last_reply" | "projects.list" => Some("sessions.read"),
+        "sessions.list" | "sessions.get" | "sessions.last_reply" | "projects.list" | "agents.list" => {
+            Some("sessions.read")
+        }
         "sessions.post_card"
         | "sessions.link_item"
         | "sessions.create"
         | "sessions.send"
+        | "sessions.set_model"
         | "sessions.reply_question" => Some("sessions.wake"),
         "jobs.start" | "jobs.status" | "jobs.stop" => Some("jobs"),
         "triggers.schedule" | "triggers.cancel" | "triggers.list" => Some("triggers"),
@@ -1221,6 +1259,7 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             Ok(json!({ "reply": ctx.bridge.session_last_reply(&SessionId(id.to_owned()), turn)? }))
         }
         "projects.list" => Ok(json!({ "projects": ctx.bridge.all_projects() })),
+        "agents.list" => Ok(ctx.bridge.all_agents()),
         "storage.get" => {
             let key = params["key"].as_str().context("`storage.get` requires `key`")?;
             Ok(json!({ "value": ctx.storage.get(key) }))
@@ -1313,6 +1352,9 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             let folders: Vec<String> =
                 params.get("folders").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
             let agent = params["agent"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let model = params["model"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let effort = params["effort"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let strict_model = params["strict_model"].as_bool().unwrap_or(true);
             {
                 let mut scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
                 if scope.in_self_origin_hook() {
@@ -1323,7 +1365,8 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
                 }
                 scope.try_consume_wake_budget(&ctx.plugin_id)?;
             }
-            let created = ctx.bridge.session_create(&ctx.plugin_id, prompt, &folders, agent)?;
+            let req = PluginSessionCreate { prompt, folders: &folders, agent, model, effort, strict_model };
+            let created = ctx.bridge.session_create(&ctx.plugin_id, &req)?;
             Ok(json!({ "session": created.0 }))
         }
         "sessions.send" => {
@@ -1337,6 +1380,9 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             if session_raw.is_empty() {
                 bail!("`sessions.send` requires non-empty `session`.");
             }
+            let model = params["model"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let effort = params["effort"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let strict_model = params["strict_model"].as_bool().unwrap_or(true);
             {
                 let mut scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
                 if scope.in_self_origin_hook() {
@@ -1347,8 +1393,29 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
                 }
                 scope.try_consume_wake_budget(&ctx.plugin_id)?;
             }
-            let sent = ctx.bridge.session_send(&ctx.plugin_id, &SessionId(session_raw.to_owned()), prompt)?;
+            let req = PluginSessionSend { prompt, model, effort, strict_model };
+            let sent = ctx.bridge.session_send(&ctx.plugin_id, &SessionId(session_raw.to_owned()), &req)?;
             Ok(json!({ "session": sent.0 }))
+        }
+        "sessions.set_model" => {
+            let session_raw = params["session"].as_str().context("`sessions.set_model` requires `session`")?.trim();
+            if session_raw.is_empty() {
+                bail!("`sessions.set_model` requires non-empty `session`.");
+            }
+            let model = params["model"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let effort = params["effort"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let reset = params["reset"].as_bool().unwrap_or(false);
+            if !reset && model.is_none() && effort.is_none() {
+                bail!("`sessions.set_model` requires `model`, `effort`, or `reset: true`.");
+            }
+            if ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).in_self_origin_hook() {
+                bail!(
+                    "Loop guard: plugin `{}` cannot call `sessions.set_model` while handling a self-origin hook event.",
+                    ctx.plugin_id
+                );
+            }
+            let req = PluginSessionSetModel { model, effort, reset };
+            ctx.bridge.session_set_model(&ctx.plugin_id, &SessionId(session_raw.to_owned()), &req)
         }
         "sessions.reply_question" => {
             let session_raw =
