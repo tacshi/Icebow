@@ -119,6 +119,8 @@ pub(crate) struct GitHubCache {
     pub list_request: Option<Call>,
     /// Set when `list_loading` was interrupted by a link disconnect.
     pub list_interrupted: bool,
+    /// Everyone's list last told, and the call it answers.
+    everyones: Option<(Call, GitHubList)>,
     /// Last error returned for `Call::GitHubList`, shown when `list` is `None`.
     pub list_error: Option<String>,
     /// The pull request or issue opened is on its way.
@@ -145,6 +147,15 @@ pub(crate) struct GitHubCache {
     pub pull_files_errors: HashMap<(String, u64, String), String>,
     /// The PR whose changed files are currently being fetched.
     pub pull_files_loading: Option<(String, u64, String)>,
+}
+
+/// The `call` for a list, asking for everyone's.
+pub(crate) fn everyones(call: &Call) -> Call {
+    let mut call = call.clone();
+    if let Call::GitHubList { author, .. } = &mut call {
+        *author = None;
+    }
+    call
 }
 
 impl GitHubCache {
@@ -186,9 +197,23 @@ impl GitHubCache {
         key
     }
 
-    /// Takes in a freshly listed set of pull requests or issues, keeping any strictly newer detail
+    /// Everyone's list of what is asked for now, whoever's alone that is, if it was told.
+    pub(crate) fn everyones_list(&self) -> Option<&GitHubList> {
+        let asked = everyones(self.list_request.as_ref()?);
+        self.everyones.as_ref().filter(|(of, _)| *of == asked).map(|(_, list)| list)
+    }
+
+    /// Takes in the list `asked` for, if it is still the one wanted, keeping any strictly newer detail
     /// already known for a listed item so a lagging list response cannot regress its state or order.
-    pub(super) fn listed(&mut self, mut list: GitHubList) {
+    pub(super) fn listed(&mut self, asked: &Call, mut list: GitHubList) {
+        let Some(wanted) = &self.list_request else { return };
+        let (shown, of_everyone) = (wanted == asked, everyones(wanted));
+        if (shown || *asked == of_everyone) && list.author.is_none() {
+            self.everyones = Some((of_everyone, list.clone()));
+        }
+        if !shown {
+            return;
+        }
         for detail in self.details.values() {
             apply_detail(&mut list, detail, |listed_ms, fresh_ms| fresh_ms > listed_ms);
         }
@@ -402,6 +427,8 @@ fn apply_detail(
 mod tests {
     use icebow_proto::{CheckRollup, Mergeability, PullDetail};
 
+    use icebow_proto::ForgeAuthor;
+
     use super::*;
 
     fn item(number: u64) -> ForgeItem {
@@ -498,6 +525,7 @@ mod tests {
             kind: GitHubKind::PullRequest,
             state: "open".into(),
             query: String::new(),
+            author: None,
         };
         let detail_call =
             Call::GitHubDetail { project: ProjectId("p1".into()), kind: GitHubKind::PullRequest, number: 144 };
@@ -563,7 +591,8 @@ mod tests {
             project: Some(ProjectId("p-leaflet".into())),
             ..PullSummary::default()
         };
-        cache.listed(GitHubList { pulls: vec![lagging], ..GitHubList::default() });
+        cache.list_request = Some(list_of(GitHubKind::PullRequest, None));
+        cache.listed(&list_of(GitHubKind::PullRequest, None), of(vec![lagging]));
         let kept = &cache.list.as_ref().unwrap().pulls[0];
         assert_eq!(kept.state, "merged");
         assert_eq!(kept.updated_ms, 2_000);
@@ -579,10 +608,60 @@ mod tests {
             project: Some(ProjectId("p-leaflet".into())),
             ..PullSummary::default()
         };
-        cache.listed(GitHubList { pulls: vec![newer], ..GitHubList::default() });
+        cache.listed(&list_of(GitHubKind::PullRequest, None), of(vec![newer]));
         let updated = &cache.list.as_ref().unwrap().pulls[0];
         assert_eq!(updated.updated_ms, 3_000);
         assert_eq!(updated.title, "Updated");
+    }
+
+    fn list_of(kind: GitHubKind, author: Option<&str>) -> Call {
+        Call::GitHubList {
+            exclude_github: false,
+            project: None,
+            kind,
+            state: "open".into(),
+            query: String::new(),
+            author: author.map(|login| ForgeAuthor::Login(login.into())),
+        }
+    }
+
+    fn of(pulls: Vec<PullSummary>) -> GitHubList {
+        GitHubList { pulls, ..GitHubList::default() }
+    }
+
+    #[test]
+    fn a_list_that_comes_late_does_not_take_the_place_of_the_one_asked_for_since() {
+        let everyones = list_of(GitHubKind::PullRequest, None);
+        let adas = list_of(GitHubKind::PullRequest, Some("ada"));
+        let numbers = |list: Option<&GitHubList>| list.map(|list| list.pulls[0].number);
+        let told = |number, author: Option<&str>| GitHubList {
+            author: author.map(|login| ForgeAuthor::Login(login.into())),
+            ..of(vec![PullSummary { number, ..PullSummary::default() }])
+        };
+
+        // Ada's were asked for and then everyone's again: hers come last, and are not everyone's.
+        let mut cache =
+            GitHubCache { list_request: Some(everyones.clone()), list_loading: true, ..GitHubCache::default() };
+        cache.listed(&adas, told(7, Some("ada")));
+        assert_eq!((numbers(cache.list.as_ref()), cache.list_loading), (None, true), "the one wanted is still to come");
+        cache.listed(&everyones, told(1, None));
+        cache.listed(&adas, told(7, Some("ada")));
+        assert_eq!((numbers(cache.list.as_ref()), cache.list_loading), (Some(1), false));
+
+        // Everyone's tell whom else to choose from while only hers are shown, also when they come after.
+        cache.list_request = Some(adas.clone());
+        assert_eq!(numbers(cache.everyones_list()), Some(1));
+        cache.listed(&adas, told(7, Some("ada")));
+        cache.listed(&everyones, told(2, None));
+        assert_eq!((numbers(cache.list.as_ref()), numbers(cache.everyones_list())), (Some(7), Some(2)));
+
+        // Those who opened pull requests are not who opened issues, but by a host too old to know of
+        // authors, which tells everyone's whoever's are asked for.
+        let issues = list_of(GitHubKind::Issue, Some("ada"));
+        cache.list_request = Some(issues.clone());
+        assert_eq!(numbers(cache.everyones_list()), None);
+        cache.listed(&issues, told(3, None));
+        assert_eq!(numbers(cache.everyones_list()), Some(3));
     }
 
     #[test]
@@ -595,10 +674,8 @@ mod tests {
             updated_ms,
             ..PullSummary::default()
         };
-        cache.listed(GitHubList {
-            pulls: vec![pr(156, "merged", 2_000), pr(155, "open", 100)],
-            ..GitHubList::default()
-        });
+        cache.list_request = Some(list_of(GitHubKind::PullRequest, None));
+        cache.listed(&list_of(GitHubKind::PullRequest, None), of(vec![pr(156, "merged", 2_000), pr(155, "open", 100)]));
         assert_eq!(cache.order_ms("tacshi/leaflet", GitHubKind::PullRequest, 156, 0), 2_000);
         assert_eq!(cache.order_ms("tacshi/leaflet", GitHubKind::PullRequest, 155, 0), 100);
 

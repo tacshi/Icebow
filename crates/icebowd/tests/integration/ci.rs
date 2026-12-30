@@ -308,9 +308,10 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
         kind: GitHubKind::PullRequest,
         state: "open".into(),
         query: String::new(),
+        author: None,
     }));
     let list = until(&updates, |update| match update {
-        Update::GitHubList(list) => Some(list.clone()),
+        Update::GitHubList { list: Ok(list), .. } => Some(list.clone()),
         _ => None,
     });
     assert_eq!(list.pulls.len(), 1);
@@ -361,9 +362,10 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
         kind: GitHubKind::PullRequest,
         state: "open".into(),
         query: String::new(),
+        author: None,
     }));
     let list_after = until(&updates, |update| match update {
-        Update::GitHubList(list) => Some(list.clone()),
+        Update::GitHubList { list: Ok(list), .. } => Some(list.clone()),
         _ => None,
     });
     assert_eq!(list_after.pulls[0].linked_sessions, std::slice::from_ref(&session));

@@ -1119,6 +1119,36 @@ fn what_is_done_to_pull_requests_is_answered_for_the_one_it_was_asked_of() {
 }
 
 #[test]
+fn a_list_of_pull_requests_is_told_with_what_it_was_asked_for() {
+    let mut host = Played::begin("forge-lists");
+    let list_of = |query: &str| Call::GitHubList {
+        exclude_github: false,
+        project: None,
+        kind: GitHubKind::PullRequest,
+        state: "open".into(),
+        query: query.into(),
+        author: None,
+    };
+    let mut ask = |query| {
+        assert!(host.client.ask(list_of(query)));
+        let Ok(Frame::Req { id, .. }) = next(&mut host.asks, &mut host.reader) else { panic!("it asked nothing") };
+        id
+    };
+    let (first, second) = (ask("first"), ask("second"));
+
+    host.say(Frame::Res { id: second, answer: Answer::Ok(serde_json::json!({ "list": {} })) });
+    let heard = host.hears();
+    assert!(matches!(&heard, Update::GitHubList { asked, list: Ok(_) } if **asked == list_of("second")), "{heard:?}");
+    host.say(Frame::Res { id: first, answer: Answer::Error("no".into()) });
+    let heard = host.hears();
+    assert!(
+        matches!(&heard, Update::GitHubList { asked, list: Err(why) } if **asked == list_of("first") && why == "no"),
+        "{heard:?}"
+    );
+    host.end();
+}
+
+#[test]
 fn an_answer_the_host_refuses_names_the_request_it_was_for() {
     let mut host = Played::begin("answers");
     let (session, request) = (SessionId("w1".into()), "ask-1".to_owned());

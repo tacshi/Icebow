@@ -9,7 +9,7 @@ use icebow_proto::{
 };
 
 use super::{
-    ForgeCtx, ForgeFuture, ForgeProvider, NewPull, OpenedPull,
+    ForgeCtx, ForgeFuture, ForgeProvider, ListQuery, NewPull, OpenedPull,
     common::{first_matching, repo_named},
 };
 use crate::files::{
@@ -62,24 +62,16 @@ impl ForgeProvider for GitHubProvider {
         ))
     }
 
-    fn list_pulls<'a>(
-        &'a self,
-        ctx: ForgeCtx<'a>,
-        state: &'a str,
-        query: &'a str,
-        limit: usize,
-    ) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
-        Box::pin(github::list_pulls(ctx.folder, ctx.repo, state, query, limit))
+    fn list_pulls<'a>(&'a self, ctx: ForgeCtx<'a>, asked: ListQuery<'a>) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
+        Box::pin(github::list_pulls(ctx.folder, ctx.repo, asked))
     }
 
     fn list_issues<'a>(
         &'a self,
         ctx: ForgeCtx<'a>,
-        state: &'a str,
-        query: &'a str,
-        limit: usize,
+        asked: ListQuery<'a>,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>> {
-        Box::pin(github::list_issues(ctx.folder, ctx.repo, state, query, limit))
+        Box::pin(github::list_issues(ctx.folder, ctx.repo, asked))
     }
 
     fn pull<'a>(

@@ -183,6 +183,12 @@ impl Keeper {
                         }
                         return;
                     }
+                    Asking::GitHubList(asked) => {
+                        if let Ok(list) = serde_json::from_value(value["list"].clone()) {
+                            emit(&self.hear, Update::GitHubList { asked, list: Ok(Box::new(list)) });
+                        }
+                        return;
+                    }
                     Asking::ForgeRepos { search_remote } => {
                         if let Some(repos) = value.get("repos")
                             && let Ok(response) =
@@ -362,11 +368,6 @@ impl Keeper {
                 {
                     emit(&self.hear, Update::Branches(branches));
                 }
-                if let Some(list) = value.get("list")
-                    && let Ok(list) = serde_json::from_value(list.clone())
-                {
-                    emit(&self.hear, Update::GitHubList(Box::new(list)));
-                }
                 if let Some(detail) = value.get("detail")
                     && let Ok(mut detail) = serde_json::from_value(detail.clone())
                 {
@@ -519,6 +520,7 @@ impl Keeper {
                     emit(&self.hear, Update::AnswerRefused { session, request, why });
                 }
                 Asking::ForgeAct(on) => emit(&self.hear, Update::GitHubActed { on, done: Err(why) }),
+                Asking::GitHubList(asked) => emit(&self.hear, Update::GitHubList { asked, list: Err(why) }),
                 Asking::GitStatus(_) => {}
                 _ => emit(&self.hear, Update::Refused(why)),
             },

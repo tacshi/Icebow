@@ -13,7 +13,7 @@ use icebow_proto::{
 };
 
 use super::{
-    ForgeCtx, ForgeFuture, ForgeProvider, GitHubProvider, NewPull, OpenedPull, PullRef,
+    ForgeCtx, ForgeFuture, ForgeProvider, GitHubProvider, ListQuery, NewPull, OpenedPull, PullRef,
     auth::ForgeConnectors,
     bitbucket::BitbucketProvider,
     common::urls_in,
@@ -202,15 +202,9 @@ impl ForgeProvider for ForgeRegistry {
         }
     }
 
-    fn list_pulls<'a>(
-        &'a self,
-        ctx: ForgeCtx<'a>,
-        state: &'a str,
-        query: &'a str,
-        limit: usize,
-    ) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
+    fn list_pulls<'a>(&'a self, ctx: ForgeCtx<'a>, asked: ListQuery<'a>) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
         match self.provider_for_ctx(ctx) {
-            Some(provider) => Box::pin(async move { provider.list_pulls(ctx, state, query, limit).await }),
+            Some(provider) => Box::pin(async move { provider.list_pulls(ctx, asked).await }),
             None => no_forge_at(ctx.host),
         }
     }
@@ -218,12 +212,10 @@ impl ForgeProvider for ForgeRegistry {
     fn list_issues<'a>(
         &'a self,
         ctx: ForgeCtx<'a>,
-        state: &'a str,
-        query: &'a str,
-        limit: usize,
+        asked: ListQuery<'a>,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>> {
         match self.provider_for_ctx(ctx) {
-            Some(provider) => Box::pin(async move { provider.list_issues(ctx, state, query, limit).await }),
+            Some(provider) => Box::pin(async move { provider.list_issues(ctx, asked).await }),
             None => no_forge_at(ctx.host),
         }
     }
@@ -455,8 +447,8 @@ mod tests {
         let ctx = ForgeCtx::at(&home, &unknown);
         for why in [
             reg.list_repos(ctx, "", 5).await.map(drop).unwrap_err(),
-            reg.list_pulls(ctx, "open", "", 5).await.map(drop).unwrap_err(),
-            reg.list_issues(ctx, "open", "", 5).await.map(drop).unwrap_err(),
+            reg.list_pulls(ctx, ListQuery::open(5)).await.map(drop).unwrap_err(),
+            reg.list_issues(ctx, ListQuery::open(5)).await.map(drop).unwrap_err(),
             reg.pull(ctx, 1).await.map(drop).unwrap_err(),
             reg.issue_detail(ctx, 1).await.map(drop).unwrap_err(),
         ] {

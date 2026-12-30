@@ -588,6 +588,15 @@ pub struct PullFile {
     pub patch: String,
 }
 
+/// Whose pull requests or issues alone are listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgeAuthor {
+    /// Whoever is signed in to each code host.
+    Me,
+    Login(String),
+}
+
 /// Response from `github.list`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHubList {
@@ -604,6 +613,9 @@ pub struct GitHubList {
     /// Some repository has more open ones than it lists.
     #[serde(default, skip_serializing_if = "is_false")]
     pub capped: bool,
+    /// Whose alone it lists. An older host lists everyone's, whoever it was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<ForgeAuthor>,
 }
 
 /// Response from `github.detail`.
@@ -857,5 +869,16 @@ mod tests {
         assert_eq!(full.entries().len(), 2);
         assert_eq!(full.entries()[0].body, "First");
         assert_eq!(full.entries()[1].body, "Fixed");
+    }
+
+    #[test]
+    fn a_list_says_whose_alone_it_is() {
+        let everyones = serde_json::to_value(GitHubList::default()).unwrap();
+        assert!(everyones.get("author").is_none(), "{everyones}");
+        for author in [ForgeAuthor::Me, ForgeAuthor::Login("ada".into())] {
+            let list = GitHubList { author: Some(author), ..GitHubList::default() };
+            let wire = serde_json::to_value(&list).unwrap();
+            assert_eq!(serde_json::from_value::<GitHubList>(wire).unwrap(), list);
+        }
     }
 }

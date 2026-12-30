@@ -1266,6 +1266,8 @@
       "viewing_in_side_panel": "Viewing in side panel"
     },
     "screens_github": {
+      "all_authors": "All authors",
+      "author": "Author",
       "back_to_sessions": "Back to sessions",
       "checks_failed": "Checks failed",
       "checks_passed": "Checks passed",
@@ -1278,6 +1280,7 @@
       "hide_github_list": "Hide list",
       "issue_number_title": "Issue #%{number}: %{title}",
       "loading_from_github": "Loading…",
+      "me": "Me",
       "needs_approval": "Needs approval",
       "new_commits": "New commits",
       "no_github_repositories_in_this_hosts_pro": "No supported repositories on your computers.",

@@ -35,7 +35,7 @@ pub(crate) use self::{
 };
 use crate::files::{
     BranchPr, PrLinkMeta,
-    github::{MergedBranch, NewPull, OpenedPull, PrSnapshot, QuotaStatus},
+    github::{ListQuery, MergedBranch, NewPull, OpenedPull, PrSnapshot, QuotaStatus},
 };
 
 pub(crate) type ForgeFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -134,20 +134,9 @@ pub(crate) trait ForgeProvider: Send + Sync {
         query: &'a str,
         limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<ForgeRepo>>>;
-    fn list_pulls<'a>(
-        &'a self,
-        ctx: ForgeCtx<'a>,
-        state: &'a str,
-        query: &'a str,
-        limit: usize,
-    ) -> ForgeFuture<'a, Result<Vec<PullSummary>>>;
-    fn list_issues<'a>(
-        &'a self,
-        ctx: ForgeCtx<'a>,
-        state: &'a str,
-        query: &'a str,
-        limit: usize,
-    ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>>;
+    fn list_pulls<'a>(&'a self, ctx: ForgeCtx<'a>, asked: ListQuery<'a>) -> ForgeFuture<'a, Result<Vec<PullSummary>>>;
+    fn list_issues<'a>(&'a self, ctx: ForgeCtx<'a>, asked: ListQuery<'a>)
+    -> ForgeFuture<'a, Result<Vec<IssueSummary>>>;
     fn pull<'a>(
         &'a self,
         ctx: ForgeCtx<'a>,

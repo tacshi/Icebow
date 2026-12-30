@@ -1297,10 +1297,7 @@ fn merged_and_closed_sticks_to_the_bottom_like_settled_until_rows_overflow() {
         let make_pull = |number: u64, state: &str, updated_ms: u64| {
             test_pull("p1", "tacshi/Leaflet", number, &format!("PR #{number}"), state, updated_ms)
         };
-        host.hear_for_test(Update::GitHubList(Box::new(GitHubList {
-            pulls: vec![make_pull(10, "merged", 100)],
-            ..GitHubList::default()
-        })));
+        host.hear_list_for_test(GitHubList { pulls: vec![make_pull(10, "merged", 100)], ..GitHubList::default() });
 
         nsh_core::element::desktop::window().id("main").open(true).content(move || {
             view()
@@ -1311,10 +1308,10 @@ fn merged_and_closed_sticks_to_the_bottom_like_settled_until_rows_overflow() {
                         .flex_row()
                         .gap_1()
                         .child(button(Variant::Default, Size::Sm, "One open").test_id("one-open").on_press(move || {
-                            host.hear_for_test(Update::GitHubList(Box::new(GitHubList {
+                            host.hear_list_for_test(GitHubList {
                                 pulls: vec![make_pull(20, "open", 200), make_pull(10, "merged", 100)],
                                 ..GitHubList::default()
-                            })));
+                            });
                         }))
                         .child(button(Variant::Default, Size::Sm, "Many open").test_id("many-open").on_press(
                             move || {
@@ -1322,10 +1319,7 @@ fn merged_and_closed_sticks_to_the_bottom_like_settled_until_rows_overflow() {
                                     .map(|n| make_pull(n, "open", n * 100))
                                     .chain(std::iter::once(make_pull(100, "merged", 50)))
                                     .collect();
-                                host.hear_for_test(Update::GitHubList(Box::new(GitHubList {
-                                    pulls,
-                                    ..GitHubList::default()
-                                })));
+                                host.hear_list_for_test(GitHubList { pulls, ..GitHubList::default() });
                             },
                         )),
                 )
@@ -1425,7 +1419,7 @@ fn github_list_order_stays_steady_after_freshening_and_refreshing() {
             test_pull("p-ice", "tacshi/Icebow", 788, "Shorten AGENTS", "merged", 500),
             test_pull("p-leaf", "tacshi/Leaflet", 155, "Bump golangci", "open", 100),
         ];
-        host.hear_for_test(Update::GitHubList(Box::new(GitHubList { pulls: initial, ..GitHubList::default() })));
+        host.hear_list_for_test(GitHubList { pulls: initial, ..GitHubList::default() });
 
         nsh_core::element::desktop::window().id("main").open(true).content(move || {
             view()
@@ -1469,10 +1463,7 @@ fn github_list_order_stays_steady_after_freshening_and_refreshing() {
                                     test_pull("p-ice", "tacshi/Icebow", 788, "Shorten AGENTS", "merged", 500),
                                     test_pull("p-leaf", "tacshi/Leaflet", 155, "Bump golangci", "open", 100),
                                 ];
-                                host.hear_for_test(Update::GitHubList(Box::new(GitHubList {
-                                    pulls: stale,
-                                    ..GitHubList::default()
-                                })));
+                                host.hear_list_for_test(GitHubList { pulls: stale, ..GitHubList::default() });
                             },
                         ))
                         .child(button(Variant::Default, Size::Sm, "Delete branch 156").test_id("delete-156").on_press(
@@ -1501,10 +1492,7 @@ fn github_list_order_stays_steady_after_freshening_and_refreshing() {
                                     test_pull("p-ice", "tacshi/Icebow", 796, "Polish UI", "merged", 1_000),
                                     test_pull("p-ice", "tacshi/Icebow", 788, "Shorten AGENTS", "merged", 500),
                                 ];
-                                host.hear_for_test(Update::GitHubList(Box::new(GitHubList {
-                                    pulls: fresh,
-                                    ..GitHubList::default()
-                                })));
+                                host.hear_list_for_test(GitHubList { pulls: fresh, ..GitHubList::default() });
                             },
                         )),
                 )
@@ -1867,4 +1855,140 @@ fn open_dropdown_in_github_foot_panel_blocks_panel_shortcuts() {
     app.press_key("n").unwrap();
     app.wait_for_gone("id:gh-foot-panel", gone).unwrap();
     app.wait_for("text:Agent review").unwrap();
+}
+
+#[test]
+fn one_authors_pull_requests_show_at_once_and_the_others_can_still_be_chosen() {
+    use icebow_client::{Link, Update};
+    use icebow_proto::{ForgeAuthor, ForgeCliStatus, GitHubList};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn AuthorHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-gh-author-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = crate::desk::Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        host.hear_for_test(Update::Link(Link::Connected));
+        host.hear_for_test(Update::Projects(vec![test_project("p1", "nsh", "ada/nsh")]));
+        host.set_forge_clis(vec![ForgeCliStatus {
+            kind: icebow_proto::ForgeKind::GitHub,
+            host: "github.com".into(),
+            cli: "gh".into(),
+            installed: true,
+            authenticated: true,
+            signed_out: false,
+            account: "tacshi".into(),
+        }]);
+        let open = Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+        open.open_default();
+        let list = move |author: Option<ForgeAuthor>, pulls: &[(u64, &str)]| {
+            let pull = |(number, by): &(u64, &str)| PullSummary {
+                author: (*by).into(),
+                ..test_pull("p1", "ada/nsh", *number, "Fix", "open", *number)
+            };
+            let pulls = pulls.iter().map(pull).collect();
+            host.hear_list_for_test(GitHubList { pulls, author, ..GitHubList::default() });
+        };
+        let all = [(4, "songkeys"), (3, "madcodelife"), (2, "Tacshi"), (1, "songkeys")];
+        list(None, &all);
+
+        let asked = signal(String::new());
+        let answer = move || {
+            let author = untracked(|| open.author());
+            match &author {
+                None => list(author, &all),
+                Some(ForgeAuthor::Me) => list(author, &[(2, "Tacshi"), (90, "Tacshi")]),
+                Some(ForgeAuthor::Login(_)) => {
+                    list(author, &[(4, "songkeys"), (1, "songkeys"), (80, "songkeys"), (70, "app/")]);
+                }
+            }
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let answers = button(Variant::Default, Size::Sm, "Answer").test_id("answer").on_press(answer);
+            let issues = button(Variant::Default, Size::Sm, "Issues").test_id("to-issues");
+            let issues = issues.on_press(move || {
+                crate::host::take_asked();
+                open.set_kind(GitHubKind::Issue);
+                let whose = crate::host::take_asked().into_iter().filter_map(|call| match call {
+                    icebow_proto::Call::GitHubList { kind: GitHubKind::Issue, author, .. } => Some(author),
+                    _ => None,
+                });
+                asked.set(format!("{:?}", whose.collect::<Vec<_>>()));
+            });
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(
+                    view().flex_row().child(answers).child(issues).child(text(move || SharedString::from(asked.get()))),
+                )
+                .child(view().flex_1().min_h(px(0.0)).child(super::list::list_pane(open, false)))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<AuthorHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = ViewportSize::new(Points(340.0), Points(640.0));
+    let mut app = Headless::start(config).unwrap();
+    let row = |number: u64| format!("label:Pull request #{number}: Fix");
+    let shown = |app: &Headless, numbers: &[u64]| {
+        let there = |number: &u64| app.screen().count(&row(*number)).unwrap() == 1;
+        [1, 2, 3, 4, 70, 80, 90].iter().filter(|number| there(number)).eq(numbers)
+    };
+
+    let gone = |app: &mut Headless, selector: &str| {
+        app.wait_for_gone(selector, std::time::Duration::from_secs(5)).unwrap();
+    };
+    // The trigger is called what is chosen, so only @madcodelife, never chosen, tells of an open menu.
+    let open_menu = |app: &mut Headless, chosen: &str| {
+        app.press(&format!("label:Author: {chosen}")).unwrap();
+        app.wait_for("label:Author: @madcodelife").unwrap();
+    };
+    let choose = |app: &mut Headless, next: &str| {
+        app.press(&format!("label:Author: {next}")).unwrap();
+        gone(app, "label:Author: @madcodelife");
+    };
+
+    app.wait_for(&row(4)).unwrap();
+    assert!(shown(&app, &[1, 2, 3, 4]));
+    open_menu(&mut app, "All authors");
+    assert_eq!(app.screen().count("label:Author: Me").unwrap(), 1);
+    assert_eq!(app.screen().count("label:Author: @songkeys").unwrap(), 1, "each is there once");
+    assert_eq!(app.screen().count("label:Author: @Tacshi").unwrap(), 0, "one is not among the others oneself");
+
+    // Of the list that is here, theirs show before the code host answers.
+    choose(&mut app, "@songkeys");
+    gone(&mut app, &row(3));
+    assert!(shown(&app, &[1, 4]));
+    app.press("id:answer").unwrap();
+    app.wait_for(&row(80)).unwrap();
+    assert!(shown(&app, &[1, 4, 70, 80]), "what the code host says is theirs is, whatever it calls them there");
+
+    // Only theirs are listed now, and everyone else can still be chosen.
+    open_menu(&mut app, "@songkeys");
+    assert_eq!(app.screen().count("label:Author: @app/").unwrap(), 0, "no name to ask for");
+    choose(&mut app, "Me");
+    gone(&mut app, &row(80));
+    app.press("id:answer").unwrap();
+    app.wait_for(&row(90)).unwrap();
+    assert!(shown(&app, &[2, 90]));
+
+    open_menu(&mut app, "Me");
+    choose(&mut app, "All authors");
+    gone(&mut app, &row(90));
+    app.press("id:answer").unwrap();
+    app.wait_for(&row(3)).unwrap();
+    assert!(shown(&app, &[1, 2, 3, 4]));
+
+    // A host too old to know of authors goes on listing everyone's, of which one's own are told.
+    open_menu(&mut app, "All authors");
+    choose(&mut app, "Me");
+    gone(&mut app, &row(3));
+    assert!(shown(&app, &[2]));
+
+    // Whom else to choose from among the issues is asked for beside one's own.
+    app.press("id:to-issues").unwrap();
+    app.wait_for("text:/^.None, Some.Me..$/").unwrap();
 }

@@ -1824,7 +1824,7 @@ mod card_inputs;
 mod files;
 pub(crate) use files::{edits::FileEdit, tree::FileTree};
 mod forge;
-pub(crate) use forge::{AfterAct, ForgeAct, ForgeGroup, GitHubCache};
+pub(crate) use forge::{AfterAct, ForgeAct, ForgeGroup, GitHubCache, everyones};
 mod hear;
 mod pending;
 mod repositories;

@@ -72,20 +72,26 @@ impl Host {
     /// The accounts this computer is signed in to on the connected code hosts. One whose name is not
     /// known counts as this computer's own.
     pub(crate) fn forge_accounts(&self) -> Vec<SharedString> {
-        let clis = self.forge_clis().unwrap_or_default();
-        let named = |forge: &str| {
-            let connected = self.settings.with(|settings| {
-                let all = settings.as_ref().map(|s| s.forge_connections.as_slice()).unwrap_or_default();
-                all.iter().find(|c| c.configured && c.host.eq_ignore_ascii_case(forge)).map(|c| c.account.clone())
-            });
-            let signed_in = || clis.iter().find(|c| c.host.eq_ignore_ascii_case(forge)).map(|c| c.account.clone());
-            connected.filter(|name| !name.is_empty()).or_else(signed_in).filter(|name| !name.is_empty())
-        };
         let account = |forge: SharedString| {
-            let name = named(&forge).unwrap_or_else(|| format!("on {}", self.key()));
+            let name = self.forge_account(&forge).unwrap_or_else(|| format!("on {}", self.key()));
             SharedString::from(format!("{forge}/{name}").to_lowercase())
         };
         self.connected_forge_hosts().into_iter().map(account).collect()
+    }
+
+    /// Who this computer is signed in as at the code host `forge`, if that is known.
+    pub(crate) fn forge_account(&self, forge: &str) -> Option<String> {
+        let connected = self.settings.with(|settings| {
+            let all = settings.as_ref().map(|s| s.forge_connections.as_slice()).unwrap_or_default();
+            all.iter().find(|c| c.configured && c.host.eq_ignore_ascii_case(forge)).map(|c| c.account.clone())
+        });
+        let signed_in = || {
+            self.forge_clis.with(|clis| {
+                let all = clis.as_deref().unwrap_or_default();
+                all.iter().find(|c| c.host.eq_ignore_ascii_case(forge)).map(|c| c.account.clone())
+            })
+        };
+        connected.filter(|name| !name.is_empty()).or_else(signed_in).filter(|name| !name.is_empty())
     }
 
     pub(crate) fn has_forge_host(&self, host: &str) -> bool {

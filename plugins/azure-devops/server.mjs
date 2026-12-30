@@ -294,13 +294,19 @@ async function listPulls(host, repo, params) {
   if (branch) {
     qs.set('searchCriteria.sourceRefName', branch.startsWith('refs/heads/') ? branch : `refs/heads/${branch}`);
   }
+  const mine = params?.author === '@me';
+  if (mine) {
+    const { id } = await fetchViewer(org);
+    if (!id) throw new Error('Could not tell who is signed in to Azure DevOps.');
+    qs.set('searchCriteria.creatorId', id);
+  }
   const url = `${API_ORIGIN}/${enc(org)}/${enc(project)}/_apis/git/repositories/${enc(repoName)}/pullrequests?${qs}`;
   const resp = await adoFetch(url);
   let pulls = (resp?.value || []).map((pr) => mapPullSummary(pr, host, org, project, repoName));
   if (query) {
     pulls = pulls.filter((p) => p.title.toLowerCase().includes(query));
   }
-  return { pulls: pulls.slice(0, limit) };
+  return { pulls: pulls.slice(0, limit), author: mine ? params.author : undefined };
 }
 
 async function fetchBranchTip(org, project, repoName, branch) {
