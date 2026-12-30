@@ -67,7 +67,8 @@ fn github_setting_defaults_on_and_toggles_from_any_screen() {
     };
     setup.note_github(&gh);
     let both = "github.com (tacshi), codeberg.org (rockyshi)";
-    let has = Has { tools: true, git: false, handed: Path::new("handed"), received: Path::new("received") };
+    let has =
+        Has { tools: true, project: true, git: false, handed: Path::new("handed"), received: Path::new("received") };
     assert!(setup.settings().instructions.iter().any(|p| p.id == "forges" && p.icebows.contains(both)));
     assert!(setup.told(&has).contains(both));
 
@@ -198,6 +199,7 @@ fn machine_info_and_note_flow_into_settings_and_prompt() {
 
     let has = Has {
         tools: true,
+        project: true,
         git: false,
         handed: Path::new("/icebow/handed/w1"),
         received: Path::new("/icebow/received/w1"),

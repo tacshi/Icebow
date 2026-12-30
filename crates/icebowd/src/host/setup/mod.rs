@@ -941,6 +941,11 @@ impl Setup {
         self.theirs().told(has, &here)
     }
 
+    /// What the agent of a session with no project is told of that; empty when the person turned it off.
+    pub(super) fn told_without_project(&self) -> String {
+        self.theirs().told_without_project()
+    }
+
     /// The person's words for what Icebow tells the agents it starts here.
     fn theirs(&self) -> told::Theirs {
         let (changed, off, deleted, own) = Settings::read(&self.shared, |s| {

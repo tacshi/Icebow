@@ -1,14 +1,14 @@
-//! What an agent is still to be told: what came before in the session, and which folders and access
+//! What an agent is still to be told: what came before in the session, and which projects and access
 //! it has now. It goes ahead of the next words, whichever way they are sent, and waits past a
 //! command, which an agent runs only when nothing comes before it.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use super::Said;
-use crate::agent::{Before, Did, is_command};
+use crate::agent::{Before, Did, Projects, is_command};
 
 const MAX_SLEEP_INTERRUPTS_PER_TURN: u8 = 2;
 
@@ -145,11 +145,24 @@ fn append_tracked_steers(followup: &mut Said, steers: &[TrackedSteer]) {
 #[derive(Default)]
 pub(super) struct Untold {
     before: Option<Before>,
-    folders: FolderDeltas,
+    projects: Projects,
     access: Option<&'static str>,
 }
 
 impl Untold {
+    pub(super) fn new(projects: Projects) -> Self {
+        Self { projects, ..Self::default() }
+    }
+
+    pub(super) fn projects_now(&mut self, now: Vec<PathBuf>) {
+        self.projects.now = now;
+    }
+
+    /// The agent knows of the projects `told`, as it opened its session afresh or went back in it.
+    pub(super) fn knows(&mut self, told: Vec<PathBuf>) {
+        self.projects.told = told;
+    }
+
     /// Leaves the agent to be told what came `before`, after any it already is to be told.
     pub(super) fn owe(&mut self, before: Before) {
         match &mut self.before {
@@ -163,15 +176,6 @@ impl Untold {
 
     pub(super) fn owes_before(&self) -> bool {
         self.before.is_some()
-    }
-
-    pub(super) fn folders_changed(&mut self, added: Vec<(String, PathBuf)>, removed: Vec<(String, PathBuf)>) {
-        for (name, path) in added {
-            self.folders.record_added(name, path);
-        }
-        for (name, path) in removed {
-            self.folders.record_removed(name, path);
-        }
     }
 
     pub(super) fn access_changed(&mut self, read_only: bool) {
@@ -194,7 +198,10 @@ impl Untold {
             let files = std::mem::replace(&mut said.files, before.files);
             add_files(&mut said.files, files);
         }
-        told.extend(self.folders.take_notice());
+        if let Some(notice) = self.projects.take_notice() {
+            did(said.turn, Did::ToldProjects { folders: self.projects.told.clone(), afresh: false });
+            told.push(notice);
+        }
         told.extend(self.access.take().map(str::to_owned));
         if told.is_empty() {
             return;
@@ -206,59 +213,47 @@ impl Untold {
     }
 }
 
+impl Projects {
+    /// What the agent is to hear when the projects are not those it was last told of.
+    fn take_notice(&mut self) -> Option<String> {
+        let changes = [("added", missing(&self.now, &self.told)), ("removed", missing(&self.told, &self.now))];
+        let changes: Vec<String> = changes
+            .into_iter()
+            .filter(|(_, folders)| !folders.is_empty())
+            .map(|(change, folders)| {
+                let what = if folders.len() == 1 { "repository" } else { "repositories" };
+                format!("{change} {what}: {}", folders.join(", "))
+            })
+            .collect();
+        if changes.is_empty() {
+            return None;
+        }
+        let had_none = self.told.is_empty();
+        self.told.clone_from(&self.now);
+        let changes = changes.join("; ");
+        let (more, after) = match self.without.as_str() {
+            "" => ("", String::new()),
+            _ if had_none => (" Guidance for having no project no longer applies.", String::new()),
+            without if self.now.is_empty() => ("", format!("\n\n[Icebow] {without}")),
+            _ => ("", String::new()),
+        };
+        Some(format!("[Session context updated \u{2014} {changes}.{more}]{after}"))
+    }
+}
+
+/// Each of `folders` that is not in `others`, with its name first.
+fn missing(folders: &[PathBuf], others: &[PathBuf]) -> Vec<String> {
+    let named = |folder: &Path| {
+        let name = folder.file_name().unwrap_or(folder.as_os_str());
+        format!("{} ({})", name.display(), folder.display())
+    };
+    folders.iter().filter(|folder| !others.contains(folder)).map(|folder| named(folder)).collect()
+}
+
 fn add_files(files: &mut Vec<PathBuf>, more: Vec<PathBuf>) {
     for file in more {
         if !files.contains(&file) {
             files.push(file);
         }
-    }
-}
-
-/// Net added/removed context repositories since the last message sent to the agent.
-#[derive(Default)]
-struct FolderDeltas {
-    entries: Vec<(PathBuf, String, bool)>,
-}
-
-impl FolderDeltas {
-    fn record_added(&mut self, name: String, path: PathBuf) {
-        if let Some(pos) = self.entries.iter().position(|(p, _, _)| *p == path) {
-            if !self.entries[pos].2 {
-                self.entries.remove(pos);
-            }
-            return;
-        }
-        self.entries.push((path, name, true));
-    }
-
-    fn record_removed(&mut self, name: String, path: PathBuf) {
-        if let Some(pos) = self.entries.iter().position(|(p, _, _)| *p == path) {
-            if self.entries[pos].2 {
-                self.entries.remove(pos);
-            }
-            return;
-        }
-        self.entries.push((path, name, false));
-    }
-
-    fn take_notice(&mut self) -> Option<String> {
-        if self.entries.is_empty() {
-            return None;
-        }
-        let entries = std::mem::take(&mut self.entries);
-        let added: Vec<String> =
-            entries.iter().filter(|(_, _, add)| *add).map(|(p, n, _)| format!("{n} ({})", p.display())).collect();
-        let removed: Vec<String> =
-            entries.iter().filter(|(_, _, add)| !*add).map(|(p, n, _)| format!("{n} ({})", p.display())).collect();
-        let mut parts = Vec::new();
-        if !added.is_empty() {
-            let label = if added.len() == 1 { "added repository" } else { "added repositories" };
-            parts.push(format!("{label}: {}", added.join(", ")));
-        }
-        if !removed.is_empty() {
-            let label = if removed.len() == 1 { "removed repository" } else { "removed repositories" };
-            parts.push(format!("{label}: {}", removed.join(", ")));
-        }
-        Some(format!("[Session context updated — {}.]", parts.join("; ")))
     }
 }

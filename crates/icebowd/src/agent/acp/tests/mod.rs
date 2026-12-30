@@ -5,6 +5,7 @@ use super::{
     speaking::{HEARTBEAT, SAYING, is_substantive_progress},
     *,
 };
+use crate::agent::Projects;
 
 #[test]
 fn empty_prompt_end_recovers_from_read_only_denials_and_surfaces_cancellations() {
@@ -324,6 +325,7 @@ fn finish_stop_commits_uncommitted_streamed_words_before_stopping() {
             browser: None,
             desktop: None,
             told: String::new(),
+            projects: Default::default(),
             instructions: Default::default(),
             before: None,
             guardian: false,
@@ -423,6 +425,7 @@ async fn antigravity_transcript_completes_subagents_mid_turn_and_turn_end_settle
             browser: None,
             desktop: None,
             told: String::new(),
+            projects: Default::default(),
             instructions: Default::default(),
             before: None,
             guardian: false,
@@ -603,34 +606,69 @@ async fn antigravity_transcript_completes_subagents_mid_turn_and_turn_end_settle
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What `untold` puts ahead of the next words.
-fn told_next(untold: &mut Untold) -> String {
+/// The folders of the projects named.
+fn projects(names: &[&str]) -> Vec<PathBuf> {
+    names.iter().map(|name| PathBuf::from(format!("/code/{name}"))).collect()
+}
+
+/// What `untold` puts ahead of the next words, and what is kept of that.
+fn told_next(untold: &mut Untold) -> (String, Vec<Did>) {
     let mut said = Said { turn: 2, of: None, text: String::new(), files: Vec::new(), wakes: false };
-    untold.go_before(&mut said, &|_, _| {});
-    said.text
+    let kept = std::cell::RefCell::new(Vec::new());
+    untold.go_before(&mut said, &|_, did| kept.borrow_mut().push(did));
+    (said.text, kept.into_inner())
 }
 
 #[test]
-fn folders_added_and_removed_are_told_net_and_once() {
-    let folder = |name: &str| (name.to_owned(), PathBuf::from(format!("/code/{name}")));
-    let mut untold = Untold::default();
-    assert_eq!(told_next(&mut untold), "");
+fn projects_added_and_removed_are_told_net_and_once() {
+    let first = projects(&["old"]);
+    let mut untold = Untold::new(Projects { now: first.clone(), told: first, without: "Answer first.".into() });
+    assert_eq!(told_next(&mut untold), Default::default());
 
-    untold.folders_changed(vec![folder("blutter")], Vec::new());
-    assert_eq!(told_next(&mut untold), "[Session context updated \u{2014} added repository: blutter (/code/blutter).]");
-    assert_eq!(told_next(&mut untold), "");
+    untold.projects_now(projects(&["old", "blutter"]));
+    let (text, kept) = told_next(&mut untold);
+    assert_eq!(text, "[Session context updated \u{2014} added repository: blutter (/code/blutter).]");
+    assert_eq!(kept, [Did::ToldProjects { folders: projects(&["old", "blutter"]), afresh: false }]);
+    assert_eq!(told_next(&mut untold), Default::default());
 
     // Adding then immediately removing the same repo before a turn cancels out.
-    untold.folders_changed(vec![folder("blutter")], Vec::new());
-    untold.folders_changed(Vec::new(), vec![folder("blutter")]);
-    assert_eq!(told_next(&mut untold), "");
+    untold.projects_now(projects(&["old", "blutter", "api"]));
+    untold.projects_now(projects(&["old", "blutter"]));
+    assert_eq!(told_next(&mut untold), Default::default());
 
     // Multiple additions and a removal format cleanly.
-    untold.folders_changed(vec![folder("api"), folder("web")], vec![folder("old")]);
+    untold.projects_now(projects(&["blutter", "api", "web"]));
     assert_eq!(
-        told_next(&mut untold),
+        told_next(&mut untold).0,
         "[Session context updated \u{2014} added repositories: api (/code/api), web (/code/web); removed repository: old (/code/old).]"
     );
+
+    // Back where it knew of fewer, it is told of the rest again.
+    untold.knows(projects(&["blutter"]));
+    assert_eq!(
+        told_next(&mut untold).0,
+        "[Session context updated \u{2014} added repositories: api (/code/api), web (/code/web).]"
+    );
+}
+
+#[test]
+fn what_goes_for_having_no_project_is_told_with_the_last_removed_and_taken_back_with_the_first_added() {
+    const ADDED: &str = "[Session context updated \u{2014} added repository: api (/code/api).";
+    const REMOVED: &str = "[Session context updated \u{2014} removed repository: api (/code/api).]";
+    let (none, one) = (Vec::new, || projects(&["api"]));
+    let first = |now, told, without: &str| told_next(&mut Untold::new(Projects { now, told, without: without.into() }));
+
+    // As a session taken up again hears of what changed while no agent ran.
+    assert_eq!(
+        first(one(), none(), "Answer first.").0,
+        format!("{ADDED} Guidance for having no project no longer applies.]")
+    );
+    assert_eq!(first(none(), one(), "Answer first.").0, format!("{REMOVED}\n\n[Icebow] Answer first."));
+    assert_eq!(first(none(), none(), "Answer first."), Default::default());
+
+    // With the words turned off, only the change itself is told.
+    assert_eq!(first(one(), none(), "").0, format!("{ADDED}]"));
+    assert_eq!(first(none(), one(), "").0, REMOVED);
 }
 
 #[tokio::test]
@@ -650,6 +688,7 @@ async fn ask_folders_updates_start_folders_immediately_and_queues_delta_mid_turn
             browser: None,
             desktop: None,
             told: String::new(),
+            projects: Default::default(),
             instructions: Default::default(),
             before: None,
             guardian: false,
@@ -699,15 +738,18 @@ async fn ask_folders_updates_start_folders_immediately_and_queues_delta_mid_turn
         retried_model_turn: None,
         last_model_error: None,
         needs_folder_reconnect: false,
-        untold: Untold::default(),
+        untold: Untold::new(Projects {
+            now: projects(&["primary"]),
+            told: projects(&["primary"]),
+            without: String::new(),
+        }),
         sleep_guard: SleepGuard::default(),
     };
 
     runner
         .asked(Ask::Folders {
             folders: vec![PathBuf::from("/code/primary"), PathBuf::from("/code/blutter")],
-            added: vec![("blutter".into(), PathBuf::from("/code/blutter"))],
-            removed: Vec::new(),
+            projects: projects(&["primary", "blutter"]),
         })
         .await
         .unwrap();
@@ -813,6 +855,7 @@ async fn deferred_mode_promotes_when_tier_loads_and_lost_restores_last_chosen() 
             browser: None,
             desktop: None,
             told: String::new(),
+            projects: Default::default(),
             instructions: Default::default(),
             before: None,
             guardian: false,
@@ -941,6 +984,7 @@ async fn config_updates_while_stopping_do_not_clobber_choices_and_empty_model_re
             browser: None,
             desktop: None,
             told: String::new(),
+            projects: Default::default(),
             instructions: Default::default(),
             before: None,
             guardian: false,
@@ -1076,6 +1120,7 @@ async fn set_read_only_false_restores_workspace_mode_from_last_chosen_or_codex_r
             browser: None,
             desktop: None,
             told: String::new(),
+            projects: Default::default(),
             instructions: Default::default(),
             before: None,
             guardian: false,
@@ -1134,7 +1179,7 @@ async fn set_read_only_false_restores_workspace_mode_from_last_chosen_or_codex_r
     assert!(!runner.start.read_only);
     assert!(runner.read_only_denied.is_none());
     assert_eq!(runner.read_only_continuations, 0);
-    assert!(told_next(&mut runner.untold).contains("permissions changed to Workspace"));
+    assert!(told_next(&mut runner.untold).0.contains("permissions changed to Workspace"));
     assert_eq!(runner.chosen.front(), Some(&("mode".into(), "acceptEdits".into())));
 
     // Case 2: Codex-style options stuck in `read-only` with no `last_chosen` mode.
@@ -1168,6 +1213,7 @@ async fn trailing_executor_error_preserves_prose_and_fails_cleanly() {
             browser: None,
             desktop: None,
             told: String::new(),
+            projects: Default::default(),
             instructions: Default::default(),
             before: None,
             guardian: false,
@@ -1286,6 +1332,7 @@ async fn idle_runner_auto_wakes_on_unsolicited_autonomous_updates_and_settles_cl
             browser: None,
             desktop: None,
             told: String::new(),
+            projects: Default::default(),
             instructions: Default::default(),
             before: None,
             guardian: false,
@@ -1471,6 +1518,7 @@ async fn shared_workspace_conflict_escalates_mutations_to_ask_while_allowing_rea
             browser: None,
             desktop: None,
             told: String::new(),
+            projects: Default::default(),
             instructions: Default::default(),
             before: None,
             guardian: true,

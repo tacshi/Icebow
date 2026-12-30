@@ -34,8 +34,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
     AGENT_AUTO, Base, Branching, Call, Event, ForgeRemote, HandedFile, Item, OptionKind, Point, Project, ProjectId,
-    Quote, Saying, Seq, SessionId, SessionSidecar, SessionState, SessionSummary, StepDetail, StepStatus, Task,
-    active_option_name,
+    Quote, Saying, Seq, SessionId, SessionState, SessionSummary, StepDetail, StepStatus, Task, active_option_name,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -48,16 +47,13 @@ use super::{
     git::{ci_watch::CiWatch, landings::Landings},
     plugins::PluginManager,
     results::Results,
-    setup::{Has, Setup},
+    setup::Setup,
     shared::{Awaited, Change, OneEach, Returns, SaidOnce, Screen, Shared},
 };
 use crate::{
     agent::{self, Ask, Start},
     attached::{self, Pointed},
-    files::{
-        self, ci,
-        forge::{ForgeProvider, ForgeRegistry},
-    },
+    files::{self, ci, forge::ForgeRegistry},
     machine::{
         program::Program,
         terminals::{Terminals, run},
@@ -1255,9 +1251,20 @@ impl Sessions {
         if !folders.is_empty() {
             return Ok(folders);
         }
-        let folder = self.shared.home().join("general");
+        let folder = self.general();
         std::fs::create_dir_all(&folder).with_context(|| format!("could not make {}", folder.display()))?;
         Ok(vec![folder])
+    }
+
+    /// The folder shared by sessions with no project.
+    fn general(&self) -> PathBuf {
+        self.shared.home().join("general")
+    }
+
+    /// Those of the `folders` a session works in that are projects.
+    fn projects_in(&self, folders: &[PathBuf]) -> Vec<PathBuf> {
+        let general = self.general();
+        folders.iter().filter(|folder| **folder != general).cloned().collect()
     }
 
     /// Adds or removes a project folder on an open session. Updates Icebow's roots immediately and
@@ -1270,27 +1277,26 @@ impl Sessions {
         include: bool,
     ) -> Result<()> {
         self.store().stays_here(session)?;
-        let (name, path, event, detached_worktree) = if include {
-            let Some((name, path, event)) = self.store().add_session_project(session, project)? else {
+        let (name, event, detached_worktree) = if include {
+            let Some((name, event)) = self.store().add_session_project(session, project)? else {
                 return Ok(());
             };
-            (name, path, event, None)
+            (name, event, None)
         } else {
             let Some(removed) = self.store().remove_session_project(session, project)? else {
                 return Ok(());
             };
             let detached = (!removed.active_turn).then_some(removed.worktree).flatten();
-            (removed.name, removed.path, removed.event, detached)
+            (removed.name, removed.event, detached)
         };
         self.tell(Change::Shell(event));
         let notice =
             if include { format!("Added {name} to this session") } else { format!("Removed {name} from this session") };
         self.moment(session, &notice);
         let folders = self.folders(session)?;
-        let (added, removed) =
-            if include { (vec![(name, path)], Vec::new()) } else { (Vec::new(), vec![(name, path)]) };
+        let projects = self.projects_in(&folders);
         if let Some(agent) = self.live().get(session) {
-            let _ = agent.asks.send(Ask::Folders { folders, added, removed });
+            let _ = agent.asks.send(Ask::Folders { folders, projects });
         }
         if let Some(worktree) = detached_worktree {
             let host = Arc::clone(self);
@@ -1457,6 +1463,7 @@ impl Sessions {
             browser: browser.clone(),
             desktop,
             told: String::new(),
+            projects: agent::Projects::default(),
             instructions: self.setup.scoped_words(session),
             before,
             guardian: self.setup.guardian(),
@@ -1524,7 +1531,7 @@ impl Sessions {
                     None => true,
                 };
                 if ready {
-                    host.brief(&mut start, role_meta.as_ref());
+                    host.brief(&session, &mut start, role_meta.as_ref());
                     let words = start.instructions.read().all_models.text;
                     if !words.trim().is_empty() {
                         start.told.push_str("\n\n");
@@ -1539,29 +1546,6 @@ impl Sessions {
             host.agent_exited(session, id, browser).await;
         });
         Ok(())
-    }
-
-    /// What Icebow tells the agent of `start`, and the tools it keeps from it, which both go by the
-    /// folders it works in: said once those are there.
-    fn brief(&self, start: &mut Start, role: Option<&SessionSidecar>) {
-        let git = start.folders.iter().any(|folder| files::in_repository(folder));
-        let github = self.setup.github() && start.folders.iter().any(|folder| self.forge.repo_slug(folder).is_some());
-        let has = Has { tools: start.tool.is_some(), git, handed: &start.outbox, received: &start.inbox };
-        start.told = self.setup.told(&has);
-        if let Some(sidecar) = role {
-            let (extra, kept_from_it) = self.sidecar_system_prompt(sidecar);
-            start.told.push_str(&extra);
-            disable(&mut start.disabled_tools, &kept_from_it);
-        } else {
-            disable(&mut start.disabled_tools, agent::SIDECAR_ONLY_TOOLS);
-        }
-        let reaches = Reaches {
-            github,
-            forges: self.setup.has_forges(),
-            computers: self.has_paired_computers(),
-            rex: self.setup.has_rex_hosts(),
-        };
-        extend_context_disabled_tools(&mut start.disabled_tools, &reaches);
     }
 
     async fn prepare_apart(self: &Arc<Self>, session: &SessionId, spec: PrepareSpec, start: &mut Start) -> bool {
@@ -1955,39 +1939,4 @@ fn is_compact_slash(said: &Saying) -> bool {
         && said.brought.is_empty()
         && said.ran.is_none()
         && compact::parse_compact_slash(said.text.trim()).is_some()
-}
-
-/// What there is for a session's tools to reach; those with nothing to are kept from its agent.
-#[derive(Default)]
-struct Reaches {
-    /// A repository of its own on a forge.
-    github: bool,
-    /// Code hosts connected here, whether or not it has a repository.
-    forges: bool,
-    computers: bool,
-    rex: bool,
-}
-
-/// Adds `tools` to those `disabled`, each once.
-fn disable(disabled: &mut Vec<String>, tools: &[impl AsRef<str>]) {
-    for name in tools.iter().map(AsRef::as_ref) {
-        if !disabled.iter().any(|existing| existing == name) {
-            disabled.push(name.to_owned());
-        }
-    }
-}
-
-fn extend_context_disabled_tools(disabled: &mut Vec<String>, has: &Reaches) {
-    if !has.github {
-        disable(disabled, agent::GITHUB_TOOLS);
-    }
-    if !has.forges {
-        disable(disabled, agent::FORGE_TOOLS);
-    }
-    if !has.computers {
-        disable(disabled, agent::REMOTE_JOB_TOOLS);
-    }
-    if !has.rex {
-        disable(disabled, agent::REX_TOOLS);
-    }
 }

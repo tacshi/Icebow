@@ -138,9 +138,10 @@ impl Sessions {
             self.forget_recovery(session);
             let point = self.store().point(session, to)?.filter(|point| point.rewind);
             let cursor = point.context("Its agent cannot go back to that message.")?.cursor;
+            let told = self.store().told_projects(session, Some(to))?;
             let turn = known.turns;
             pending.insert(session.clone(), PendingRewind { operation, to, done: Some(done) });
-            if let Err(why) = self.hand(session, turn, Ask::Rewind { turn, operation, cursor }, None) {
+            if let Err(why) = self.hand(session, turn, Ask::Rewind { turn, operation, cursor, told }, None) {
                 pending.remove(session);
                 return Err(why);
             }

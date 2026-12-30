@@ -21,6 +21,8 @@ enum Goes {
     Tools,
     /// Those working in a git repository.
     Git,
+    /// Those with no project folder of their own.
+    NoProject,
 }
 
 /// A dynamic suffix appended after a piece's words (session folder or host summary).
@@ -79,7 +81,7 @@ const fn theirs(id: &'static str, name: &'static str, words: &'static str, goes:
     Piece { id, name, words, goes, then: None, changeable: true }
 }
 
-const PIECES: [Piece; 9] = [
+const PIECES: [Piece; 10] = [
     Piece {
         id: "icebow",
         name: "Working inside Icebow",
@@ -110,13 +112,22 @@ const PIECES: [Piece; 9] = [
     theirs(
         "tools",
         "Icebow\u{2019}s tools",
-        "Check `icebow` MCP tools for sessions (`start_session`, `consult`), a team's `board`, paired computers, live \
-         UI (`canvas_*`, `preview_*`), dev servers, schedules, Rex, GitHub, and Icebow's own `settings`. Don't poll, \
-         sleep in the foreground, or end idle: `watch_background` wakes you when a command or CI run ends, \
-         `watch_pull_request` when your PR fails CI or conflicts. `claim` the screen, a shared push, or the one \
-         simulator you're using (`simulator <UDID>`, not all simulators) only during use, then `release_claim`. If \
-         it's taken, use another device if RAM allows.",
+        "`icebow` MCP tools cover sessions (`start_session`, `consult`), a team's `board`, paired computers, live UI \
+         (`canvas_*`, `preview_*`), dev servers, schedules, Rex, GitHub, and Icebow's own `settings`. Look one up only \
+         when the request needs it. Don't poll, sleep in the foreground, or end idle: `watch_background` wakes you \
+         when a command or CI run ends, `watch_pull_request` when your PR fails CI or conflicts. `claim` the screen, a \
+         shared push, or the one simulator you're using (`simulator <UDID>`, not all simulators) only during use, then \
+         `release_claim`. If it's taken, use another device if RAM allows.",
         Goes::Tools,
+    ),
+    theirs(
+        "no-project",
+        "Working without a project",
+        "This session has no project; its working folder is only a shared scratch folder. If you can answer from what \
+         you know or what is above, answer right away. Otherwise go straight to the one tool, file or command the \
+         request needs. Open a skill or tool description only when you are about to use it. Don't look through the \
+         home folder, shell settings or other projects unless the request is about them.",
+        Goes::NoProject,
     ),
     theirs(
         "tidying",
@@ -180,6 +191,10 @@ impl Theirs {
         piece.changeable && self.deleted.contains(piece.id)
     }
 
+    fn says(&self, piece: &Piece) -> bool {
+        !self.is_off(piece) && !self.is_deleted(piece)
+    }
+
     fn changed(&self, piece: &Piece) -> Option<&Changed> {
         self.changed.get(piece.id).filter(|_| piece.changeable)
     }
@@ -191,22 +206,25 @@ impl Theirs {
     /// What Icebow tells the agent of a session that `has` what it has, in the person's words where
     /// they put theirs, and without the pieces they turned off or removed.
     pub(super) fn told(&self, has: &Has, here: &Here) -> String {
-        let said = PIECES
-            .iter()
-            .filter(|piece| piece.goes.to(has) && !self.is_off(piece) && !self.is_deleted(piece))
-            .filter_map(|piece| {
-                let words = self.words(piece).trim();
-                match piece.then {
-                    Some(tail) => Some(format!("{words} {}", tail.said(here, has.handed, has.received)?)),
-                    None => Some(words.to_owned()),
-                }
-            });
+        let said = PIECES.iter().filter(|piece| piece.goes.to(has) && self.says(piece)).filter_map(|piece| {
+            let words = self.words(piece).trim();
+            match piece.then {
+                Some(tail) => Some(format!("{words} {}", tail.said(here, has.handed, has.received)?)),
+                None => Some(words.to_owned()),
+            }
+        });
         let icebows = said.collect::<Vec<_>>().join("\n\n");
         [icebows.as_str(), self.own.trim(), self.file.trim()]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+
+    /// What the agent of a session with no project is told of that; empty when they turned it off.
+    pub(super) fn told_without_project(&self) -> String {
+        let said = PIECES.iter().filter(|piece| piece.goes == Goes::NoProject && self.says(piece));
+        said.map(|piece| self.words(piece).trim()).collect::<Vec<_>>().join("\n\n")
     }
 
     /// Each piece Icebow tells agents on this host, as Settings shows it: the folders named after
@@ -317,10 +335,12 @@ pub(super) fn own_file(home: &Path) -> String {
     }
 }
 
-/// What a session has, which some pieces are told only with: Icebow's own tools, a git repository
-/// among its folders, and its folders for the files it hands over and those handed back to it.
+/// What a session has, which some pieces are told only with, or only without: Icebow's own tools, a
+/// project, a git repository among its folders, and its folders for the files it hands over and
+/// those handed back to it.
 pub(in crate::host) struct Has<'a> {
     pub tools: bool,
+    pub project: bool,
     pub git: bool,
     pub handed: &'a Path,
     pub received: &'a Path,
@@ -332,6 +352,7 @@ impl Goes {
             Goes::Every => true,
             Goes::Tools => has.tools,
             Goes::Git => has.git,
+            Goes::NoProject => !has.project,
         }
     }
 
@@ -341,6 +362,7 @@ impl Goes {
             Goes::Every => "",
             Goes::Tools => "To sessions with Icebow\u{2019}s tools",
             Goes::Git => "To sessions in a git repository",
+            Goes::NoProject => "To sessions with no project",
         }
     }
 }
@@ -350,7 +372,13 @@ mod tests {
     use super::*;
 
     fn has(tools: bool, git: bool) -> Has<'static> {
-        Has { tools, git, handed: Path::new("/icebow/handed/w8"), received: Path::new("/icebow/received/w8") }
+        Has {
+            tools,
+            project: true,
+            git,
+            handed: Path::new("/icebow/handed/w8"),
+            received: Path::new("/icebow/received/w8"),
+        }
     }
 
     fn macbook() -> Here {
@@ -396,6 +424,22 @@ mod tests {
         assert!(!without_machine.contains("Available providers on this host:"), "{without_machine}");
         assert!(!without_machine.contains("Rex servers:"), "{without_machine}");
         assert!(!without_machine.contains("Connected forges:"), "{without_machine}");
+    }
+
+    #[test]
+    fn an_agent_without_a_project_is_told_to_answer_first_unless_the_person_turned_that_off() {
+        let theirs = Theirs::default();
+        let without = Has { project: false, ..has(true, false) };
+        let told = theirs.told(&without, &macbook());
+        assert!(told.contains(words("no-project")) && told.contains(words("tools")), "{told}");
+        assert_eq!(theirs.told_without_project(), words("no-project"));
+        let told = theirs.told(&has(true, false), &macbook());
+        assert!(!told.contains(words("no-project")), "{told}");
+        let off = ["no-project".to_owned()];
+        let turned_off = Theirs::from_kept([], off, [], String::new(), String::new());
+        let told = turned_off.told(&without, &macbook());
+        assert!(!told.contains(words("no-project")), "{told}");
+        assert_eq!(turned_off.told_without_project(), "");
     }
 
     #[test]
@@ -498,5 +542,7 @@ mod tests {
         assert_eq!(of("tools").goes_to, "To sessions with Icebow\u{2019}s tools");
         assert_eq!(of("icebow").goes_to, "");
         assert_eq!(of("tidying").goes_to, "To sessions in a git repository");
+        assert_eq!(of("no-project").goes_to, "To sessions with no project");
+        assert!(of("no-project").changeable);
     }
 }

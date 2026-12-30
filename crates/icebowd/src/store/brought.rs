@@ -6,7 +6,7 @@ use anyhow::Result;
 use icebow_proto::{Event, Item, Seq, SessionId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::{Store, Timed, alloc_public_id, changed, push_agent, seq};
+use super::{Store, Timed, alloc_public_id, changed, knows_from_the_start, push_agent, seq};
 
 /// A session an agent's own app kept, to bring into Icebow as it stands there.
 pub(crate) struct Brought<'a> {
@@ -126,6 +126,7 @@ fn insert_brought_session(tx: &Transaction<'_>, brought: &Brought<'_>) -> Result
         "INSERT INTO session_projects (session_id, position, name, path, made) VALUES (?1, 0, ?2, ?3, 0)",
         params![id, name, path],
     )?;
+    knows_from_the_start(tx, id, &[path.into()])?;
     put_said(tx, id, 0, brought.said)?;
     tx.execute(
         "INSERT INTO brought (session_id, said, turns, touched_ms) VALUES (?1, ?2, ?3, ?4)",

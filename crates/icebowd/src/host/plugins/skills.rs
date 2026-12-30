@@ -237,8 +237,9 @@ pub(super) fn format_skill_index(entries: &[(&str, &ResolvedSkill)]) -> Option<S
     if entries.is_empty() {
         return None;
     }
-    const HEADER: &str = "<plugin_skills>\nWhen a task matches a skill below, call `read_plugin_skill` with \
-        `plugin` and `skill` before acting (pass `path` to read a referenced file inside that skill).\n";
+    const HEADER: &str = "<plugin_skills>\nOpen a skill below only when the request needs it: call \
+        `read_plugin_skill` with `plugin` and `skill` just before you use it (pass `path` to read a referenced \
+        file inside that skill).\n";
     const FOOTER: &str = "</plugin_skills>";
     const OMITTED: &str = "\u{2026} (additional plugin skills omitted)\n";
 

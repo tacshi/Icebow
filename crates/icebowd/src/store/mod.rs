@@ -256,7 +256,6 @@ impl Kept {
 /// Outcome of detaching a project folder from an open session.
 pub(crate) struct RemovedSessionProject {
     pub name: String,
-    pub path: PathBuf,
     pub worktree: Option<Worktree>,
     pub active_turn: bool,
     pub event: Event,
@@ -887,6 +886,37 @@ impl Store {
         Ok(())
     }
 
+    /// The folders of the projects the agent of `session` was last told of, or had been before the
+    /// message `before`; none when that is not known.
+    pub(crate) fn told_projects(&self, session: &SessionId, before: Option<u64>) -> Result<Option<Vec<PathBuf>>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
+        let told: Option<String> = self
+            .db
+            .query_row(
+                "SELECT folders FROM session_told_projects
+                 WHERE session_id = ?1 AND (?2 IS NULL OR seq < ?2) ORDER BY seq DESC LIMIT 1",
+                params![id, before.map(|before| before as i64)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(told.map(|told| serde_json::from_str(&told)).transpose()?)
+    }
+
+    /// Keeps that the agent of `session` knows of the projects in `folders`: from the start when it
+    /// opened its session `afresh`, or else from where the conversation is now.
+    pub(crate) fn keep_told_projects(&mut self, session: &SessionId, folders: &[PathBuf], afresh: bool) -> Result<()> {
+        let tx = immediate_tx(&mut self.db)?;
+        let id = row_in(&tx, session)?;
+        if afresh {
+            knows_from_the_start(&tx, id, folders)?;
+        } else {
+            let now = tx.query_row("SELECT items FROM sessions WHERE id = ?1", [id], |row| row.get(0))?;
+            knows_from(&tx, id, now, &serde_json::to_string(folders)?)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn set_prepare_failure(
         &mut self,
         session: &SessionId,
@@ -1468,7 +1498,7 @@ impl Store {
         &mut self,
         session: &SessionId,
         project: &ProjectId,
-    ) -> Result<Option<(String, PathBuf, Event)>> {
+    ) -> Result<Option<(String, Event)>> {
         let Some(id) = self.lookup_row(session)? else { bail!("That session is no longer on this host.") };
         let project_id = project_row(project)?;
         let tx = immediate_tx(&mut self.db)?;
@@ -1498,7 +1528,7 @@ impl Store {
         append_place(&tx, id, &name, &path)?;
         let event = changed(&tx, id)?;
         tx.commit()?;
-        Ok(Some((name, target, event)))
+        Ok(Some((name, event)))
     }
 
     /// Records folders `session` came to work in after it began, leaving out those it already has.
@@ -1599,7 +1629,7 @@ impl Store {
         let event = changed(&tx, id)?;
         tx.commit()?;
         let active_turn = matches!(state_named(&state), SessionState::Running | SessionState::Waiting);
-        Ok(Some(RemovedSessionProject { name, path, worktree, active_turn, event }))
+        Ok(Some(RemovedSessionProject { name, worktree, active_turn, event }))
     }
 
     pub(crate) fn work_apart(&mut self, session: &SessionId, position: u32, worktree: &Worktree) -> Result<Event> {
@@ -1724,6 +1754,46 @@ impl Store {
         let Some(id) = self.lookup_row(session)? else { return Ok(false) };
         update_resting_agent(&self.db, id, name, choice, recovery)
     }
+}
+
+/// Has the agent of the session `id` know of the projects in `folders`, and of no others before.
+fn knows_from_the_start(tx: &Transaction<'_>, id: i64, folders: &[PathBuf]) -> Result<()> {
+    forget_told_from(tx, id, 0)?;
+    knows_from(tx, id, 0, &serde_json::to_string(folders)?)
+}
+
+fn knows_from(tx: &Transaction<'_>, id: i64, place: i64, folders: &str) -> Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO session_told_projects (session_id, seq, folders) VALUES (?1, ?2, ?3)",
+        params![id, place, folders],
+    )?;
+    Ok(())
+}
+
+/// Forgets what the agent of the session `id` was told from the place `to` on.
+fn forget_told_from(tx: &Transaction<'_>, id: i64, to: u64) -> Result<()> {
+    tx.execute("DELETE FROM session_told_projects WHERE session_id = ?1 AND seq >= ?2", params![id, to as i64])?;
+    Ok(())
+}
+
+/// Has the fork `id` know what `source` did `before` the message it forks at, and be left to be told
+/// the same. The items `kept` are counted anew in a fork, and so are the places it was told at.
+fn copy_told(tx: &Transaction<'_>, source: i64, id: i64, kept: &[Timed], before: Option<u64>) -> Result<()> {
+    tx.execute(
+        "INSERT INTO session_untold (session_id, text, before_waits)
+         SELECT ?2, text, before_waits FROM session_untold WHERE session_id = ?1",
+        params![source, id],
+    )?;
+    let mut told = tx.prepare("SELECT seq, folders FROM session_told_projects WHERE session_id = ?1 ORDER BY seq")?;
+    let told = told.query_map([source], |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, String>(1)?)))?;
+    for told in told {
+        let (at, folders) = told?;
+        if before.is_none_or(|before| at < before) {
+            let place = kept.iter().filter(|timed| timed.seq.0 <= at).count();
+            knows_from(tx, id, place as i64, &folders)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn immediate_tx(db: &mut Connection) -> Result<Transaction<'_>> {

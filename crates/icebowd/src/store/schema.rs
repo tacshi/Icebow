@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::team;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 10;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 11;
 
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
@@ -124,6 +124,15 @@ CREATE TABLE IF NOT EXISTS session_steers (
     session_id INTEGER NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
     seq INTEGER NOT NULL,
     saw_step_done INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_id, seq)
+);
+-- The projects an agent's session knows of, as a JSON list of their folders, from each place in the
+-- conversation where it was told: 0 is as its session was opened. Going back takes out what it was
+-- told since.
+CREATE TABLE IF NOT EXISTS session_told_projects (
+    session_id INTEGER NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    folders TEXT NOT NULL,
     PRIMARY KEY (session_id, seq)
 );
 -- A session's move to or from another computer, the last one: how far it is, as it is told
@@ -752,6 +761,16 @@ fn migrate(tx: &Transaction<'_>) -> Result<()> {
             tx.execute("ALTER TABLE sessions ADD COLUMN schedule_meta TEXT", [])?;
         }
         backfill_schedule_meta(tx)?;
+    }
+
+    if version < 11 {
+        // An agent that was there before is taken to know of the projects its session has.
+        tx.execute(
+            "INSERT OR IGNORE INTO session_told_projects (session_id, seq, folders)
+             SELECT id, 0, (SELECT json_group_array(path) FROM session_projects WHERE session_id = sessions.id)
+             FROM sessions WHERE agent_session IS NOT NULL",
+            [],
+        )?;
     }
 
     if version < CURRENT_SCHEMA_VERSION {
