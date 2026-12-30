@@ -222,16 +222,19 @@ pub(super) fn over(desk: Desk, field: LineField, rex_open: rex::Open, pane: impl
         drop(opened.get());
         untracked(|| desk.set_glancing(false));
     });
-    // On desktop, the tiles take the keyboard from the Line, which has it back as Glance closes.
+    // On desktop, the tiles take the keyboard from the Line, which has it back as Glance closes,
+    // unless Glance closed for the terminal, whose shell has it then.
     // On touch devices, leave the software keyboard dismissed when Glance closes.
-    let lent = Cell::new(false);
+    let stage = desk.stage();
+    let lent = Cell::new(None::<u64>);
     effect(move || {
         if desk.glancing() {
-            lent.set(is_desktop() && untracked(|| field.is_focused()));
-        } else if lent.replace(false) {
+            let lends = is_desktop() && untracked(|| field.is_focused());
+            lent.set(lends.then(|| untracked(|| stage.focus_tick())));
+        } else if let Some(tick) = lent.take() {
             drop(spawn(async move {
                 next_frame().await;
-                if !untracked(|| desk.glancing()) {
+                if !untracked(|| desk.glancing() || stage.has_shown_terminal_since(tick)) {
                     field.focus();
                 }
             }));
@@ -530,6 +533,7 @@ fn rex_glanced_from_parts(
                 id: SharedString::default(),
                 worktree_branch: None,
                 from: None,
+                plugin: None,
                 title: tr("app.sessions_glance.rex_session"),
                 computer: computer_name,
                 remote: several_hosts,
@@ -589,6 +593,7 @@ fn rex_glanced_from_parts(
             id: pane_id,
             worktree_branch: None,
             from: None,
+            plugin: None,
             title: SharedString::from(rex::sidebar_session_title(row)),
             computer: SharedString::from(row.host_display().to_owned()),
             remote: several_hosts,

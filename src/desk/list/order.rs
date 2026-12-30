@@ -265,12 +265,14 @@ pub(crate) struct ThreadSpec<K> {
     pub(crate) can_settle: bool,
     /// Whether the root and every nested child in the thread are already settled.
     pub(crate) settled: bool,
+    /// Whether this thread was formed by folding same-host bot-plugin chats into one row.
+    pub(crate) plugin_grouped: bool,
     /// `(child_key, via_parent_id_when_flattened_from_depth_ge_2)`
     pub(crate) children: Vec<(K, Option<String>)>,
 }
 
 /// Groups flat inbox sessions into 1-level collapsible parent-child threads based on
-/// `SessionSummary.from`.
+/// `SessionSummary.from` and optional per-host bot-plugin grouping.
 ///
 /// - Each visible child attaches to its highest visible root ancestor (flattening chains of depth
 ///   >= 2 to one visual level while preserving `via_parent` for grandchildren).
@@ -281,14 +283,16 @@ pub(crate) struct ThreadSpec<K> {
 /// - They come as they are listed: bucket by bucket, under Working by when their work began, the
 ///   newest first, and elsewhere in the order given.
 /// - Children with archived or offline parents remain top-level roots.
-pub(crate) fn group_session_threads<K, F>(
+pub(crate) fn group_session_threads<K, F, P>(
     items: &[(K, &SessionSummary)],
     sidecars: &HashMap<K, SidecarActivity>,
     resolve_parent: F,
+    plugin_group: P,
 ) -> Vec<ThreadSpec<K>>
 where
     K: Clone + Eq + Hash,
     F: Fn(&K, &Asker) -> Option<K>,
+    P: Fn(&K, &SessionSummary) -> Option<String>,
 {
     let visible: Vec<(K, &SessionSummary, InboxBucket)> = items
         .iter()
@@ -344,6 +348,52 @@ where
         }
     }
 
+    // Group top-level non-team sessions sharing the same caller-defined bot-plugin group key
+    // (partitioned by settled state so settled history never pops back into active buckets) into
+    // one collapsible thread: prefer a general no-project chat as the root (Muse main chat), with
+    // project side-chats, older chats, and any spawned sub-sessions folded underneath.
+    let mut plugin_buckets: HashMap<(String, bool), Vec<usize>> = HashMap::new();
+    for (i, (key, session, _)) in visible.iter().enumerate() {
+        if root_of[i].is_some() || led_team(session).is_some() {
+            continue;
+        }
+        if let Some(group_key) = plugin_group(key, session) {
+            plugin_buckets.entry((group_key, session.settled)).or_default().push(i);
+        }
+    }
+    let mut plugin_grouped_roots: HashSet<usize> = HashSet::new();
+    for members in plugin_buckets.into_values() {
+        if members.len() < 2 {
+            continue;
+        }
+        let Some(&root_idx) = members.iter().min_by_key(|&&idx| {
+            let session = visible[idx].1;
+            let has_project = !session.projects.is_empty();
+            let has_children = children_by_root.get(&idx).is_some_and(|kids| !kids.is_empty());
+            let recent = session.updated_ms.max(session.created_ms);
+            (has_project, !has_children, visible[idx].2, Reverse(recent), idx)
+        }) else {
+            continue;
+        };
+        plugin_grouped_roots.insert(root_idx);
+        let mut extra_children: Vec<(usize, Option<String>)> = Vec::new();
+        for member_idx in members {
+            if member_idx == root_idx {
+                continue;
+            }
+            root_of[member_idx] = Some(root_idx);
+            extra_children.push((member_idx, None));
+            if let Some(grandchildren) = children_by_root.remove(&member_idx) {
+                let via_member = visible[member_idx].1.id.0.clone();
+                for (gc_idx, existing_via) in grandchildren {
+                    root_of[gc_idx] = Some(root_idx);
+                    extra_children.push((gc_idx, existing_via.or_else(|| Some(via_member.clone()))));
+                }
+            }
+        }
+        children_by_root.entry(root_idx).or_default().extend(extra_children);
+    }
+
     let activity = |i: usize| sidecars.get(&visible[i].0);
     let standing = |root: usize, kids: &[(usize, Option<String>)]| {
         let root_session = visible[root].1;
@@ -377,6 +427,7 @@ where
         let mut kids = children_by_root.remove(&i).unwrap_or_default();
         if let [(only, _)] = kids[..]
             && led_team(session).is_none()
+            && !plugin_grouped_roots.contains(&i)
         {
             let (child, _, childs) = &visible[only];
             let (root_settle, root_settled) = standing(i, &[]);
@@ -391,6 +442,7 @@ where
                     bucket: *own,
                     can_settle: root_settle,
                     settled: root_settled,
+                    plugin_grouped: false,
                     children: Vec::new(),
                 },
             ));
@@ -401,6 +453,7 @@ where
                     bucket: *childs,
                     can_settle: child_settle,
                     settled: child_settled,
+                    plugin_grouped: false,
                     children: Vec::new(),
                 },
             ));
@@ -411,13 +464,37 @@ where
         let (can_settle, settled) = standing(i, &kids);
         let placed = begun(i, &kids);
         let children = kids.into_iter().map(|(child_idx, via)| (visible[child_idx].0.clone(), via)).collect();
-        out.push((placed, ThreadSpec { root: key.clone(), bucket, can_settle, settled, children }));
+        let plugin_grouped = plugin_grouped_roots.contains(&i);
+        out.push((placed, ThreadSpec { root: key.clone(), bucket, can_settle, settled, plugin_grouped, children }));
     }
     // Stable, so the other buckets keep the order given, and a pair that shares a place stays a pair.
     out.sort_by_key(|(begun, spec)| {
         (spec.bucket, Reverse(if spec.bucket == InboxBucket::Working { *begun } else { 0 }))
     });
     out.into_iter().map(|(_, spec)| spec).collect()
+}
+
+/// Whether `plugin_id` on `host` is a persistent chat-bridge bot plugin (such as Discord or Slack)
+/// whose sessions should fold into one collapsible thread in the sidebar.
+pub(crate) fn is_bot_chat_plugin(host: Host, plugin_id: &str) -> bool {
+    let id = plugin_id.trim();
+    if id.is_empty() {
+        return false;
+    }
+    host.with_plugin(id, |p| {
+        p.single_host
+            && p.inject.iter().any(|cap| cap == "sessions.wake")
+            && p.hooks.iter().any(|h| h == "session.turn.after")
+    })
+    .unwrap_or_else(|| matches!(id.to_ascii_lowercase().as_str(), "discord" | "slack"))
+}
+
+/// Per-host sidebar folding key for chat-bridge bot plugin sessions (`None` for ordinary sessions,
+/// non-bot plugins such as Linear/Mobile OTA, or offline/unmatched hosts).
+pub(crate) fn resolve_bot_plugin_group(key: &SessionKey, session: &SessionSummary, hosts: &[Host]) -> Option<String> {
+    let plugin_id = icebow_proto::session_plugin_origin(session)?;
+    let host = hosts.iter().find(|h| *h.place().home() == key.0)?;
+    is_bot_chat_plugin(*host, plugin_id).then(|| format!("{}\0{}", key.0.display(), plugin_id.to_ascii_lowercase()))
 }
 
 pub(crate) fn resolve_asker_parent(child_key: &SessionKey, asker: &Asker, hosts: &[Host]) -> Option<SessionKey> {
@@ -469,6 +546,7 @@ pub(crate) fn pick_from_ordered<'a, T, K: PartialEq>(
 /// visual top-to-bottom order shown in the sidebar (`Needs you -> Pinned -> Working by begun -> Done`,
 /// plus `Settled` when expanded or when no active sessions exist), respecting expanded/collapsed
 /// thread children.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pick_step_session<'a, T, K, P, S, E>(
     sessions: &'a [T],
@@ -487,6 +565,40 @@ where
     S: Fn(&K, &SessionSidecar) -> Option<K>,
     E: Fn(&K, &[&'a T]) -> bool,
 {
+    pick_step_session_with_plugins(
+        sessions,
+        current,
+        dir,
+        include_settled,
+        key,
+        summary,
+        resolve_parent,
+        resolve_sidecar,
+        |_, _| None,
+        is_expanded,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pick_step_session_with_plugins<'a, T, K, P, S, G, E>(
+    sessions: &'a [T],
+    current: Option<&K>,
+    dir: isize,
+    include_settled: bool,
+    key: impl Fn(&T) -> K,
+    summary: impl Fn(&T) -> &SessionSummary,
+    resolve_parent: P,
+    resolve_sidecar: S,
+    plugin_group: G,
+    is_expanded: E,
+) -> Option<&'a T>
+where
+    K: Clone + Eq + Hash,
+    P: Fn(&K, &Asker) -> Option<K>,
+    S: Fn(&K, &SessionSidecar) -> Option<K>,
+    G: Fn(&K, &SessionSummary) -> Option<String>,
+    E: Fn(&K, &[&'a T]) -> bool,
+{
     let mut by_key: HashMap<K, &'a T> = HashMap::with_capacity(sessions.len());
     let mut all_pairs: Vec<(K, &SessionSummary)> = Vec::with_capacity(sessions.len());
     for item in sessions {
@@ -499,7 +611,7 @@ where
     }
 
     let sidecars = collect_sidecar_activity(&all_pairs, resolve_sidecar);
-    let threads = group_session_threads(&all_pairs, &sidecars, resolve_parent);
+    let threads = group_session_threads(&all_pairs, &sidecars, resolve_parent, plugin_group);
     let push_threads = |specs: Vec<&ThreadSpec<K>>, dst: &mut Vec<&'a T>| {
         for spec in specs {
             let Some(&root_item) = by_key.get(&spec.root) else { continue };
@@ -609,5 +721,171 @@ mod tests {
 
         let archived_pinned = summary(SessionState::Done, false, true, true);
         assert!(!in_pinned(&archived_pinned));
+    }
+
+    fn bot_plugin_group(host: &str, session: &SessionSummary) -> Option<String> {
+        let plugin = icebow_proto::session_plugin_origin(session)?;
+        matches!(plugin, "discord" | "slack").then(|| format!("{host}\0{plugin}"))
+    }
+
+    #[test]
+    fn same_plugin_sessions_fold_into_one_thread_preferring_general_main_chat() {
+        let mut renamed_discord = summary(SessionState::Done, false, false, false);
+        renamed_discord.id = SessionId("w-y4btaz".into());
+        renamed_discord.title = "Fix Discord plugin mention bug fixing".into();
+        renamed_discord.asked = Some("[Plugin `discord`]\n\nCan you fix bugs directly from my mention?".into());
+        renamed_discord.updated_ms = 200;
+
+        let mut unrenamed_discord = summary(SessionState::Done, false, false, false);
+        unrenamed_discord.id = SessionId("w-0j925y".into());
+        unrenamed_discord.title = "[Plugin `discord`]\n\nCan you hear me?".into();
+        unrenamed_discord.updated_ms = 100;
+
+        let mut project_discord = summary(SessionState::Running, false, false, false);
+        project_discord.id = SessionId("w-proj01".into());
+        project_discord.title = "Fix Safari OAuth".into();
+        project_discord.asked = Some("[Plugin `discord`]\n\nFix Safari OAuth".into());
+        project_discord.projects = vec!["Icebow".into()];
+        project_discord.updated_ms = 300;
+        project_discord.since_ms = 300;
+
+        let mut settled_discord = summary(SessionState::Done, true, false, false);
+        settled_discord.id = SessionId("w-old001".into());
+        settled_discord.title = "[Plugin `discord`]\n\nYesterday chat".into();
+        settled_discord.updated_ms = 50;
+
+        let mut local = summary(SessionState::Done, false, false, false);
+        local.id = SessionId("w-local1".into());
+        local.title = "Regular coding session".into();
+        local.updated_ms = 250;
+
+        let items = vec![
+            (("Mac", "w-proj01"), &project_discord),
+            (("Mac", "w-y4btaz"), &renamed_discord),
+            (("Mac", "w-0j925y"), &unrenamed_discord),
+            (("Mac", "w-local1"), &local),
+            (("Mac", "w-old001"), &settled_discord),
+        ];
+        let threads =
+            group_session_threads(&items, &HashMap::new(), |_, _| None, |(host, _), s| bot_plugin_group(host, s));
+
+        // Active Discord chats fold into ONE thread rooted at the newest general (no-project) chat,
+        // promoted to Working because its Icebow side-chat is running.
+        let discord_active = threads.iter().find(|t| t.root == ("Mac", "w-y4btaz")).expect("general chat is root");
+        assert!(discord_active.plugin_grouped);
+        assert_eq!(discord_active.bucket, InboxBucket::Working);
+        let child_ids: Vec<&str> = discord_active.children.iter().map(|((_, id), _)| *id).collect();
+        assert_eq!(child_ids, vec!["w-proj01", "w-0j925y"]);
+        assert!(!discord_active.can_settle, "running child prevents settling the group");
+
+        // Settled Discord chat stays in Settled and is never pulled into active Working/Done.
+        let discord_settled = threads.iter().find(|t| t.root == ("Mac", "w-old001")).expect("settled stays separate");
+        assert_eq!(discord_settled.bucket, InboxBucket::Settled);
+        assert!(discord_settled.children.is_empty());
+
+        // Local chat stays untouched in Done.
+        let local_thread = threads.iter().find(|t| t.root == ("Mac", "w-local1")).expect("local unaffected");
+        assert_eq!(local_thread.bucket, InboxBucket::Done);
+        assert!(local_thread.children.is_empty());
+    }
+
+    #[test]
+    fn two_done_plugin_sessions_still_fold_into_a_single_collapsible_thread() {
+        let mut newer = summary(SessionState::Done, false, false, false);
+        newer.id = SessionId("w-y4btaz".into());
+        newer.title = "Fix Discord plugin mention bug fixing".into();
+        newer.asked = Some("[Plugin `discord`]\n\nCan you fix bugs?".into());
+        newer.updated_ms = 200;
+
+        let mut older = summary(SessionState::Done, false, false, false);
+        older.id = SessionId("w-0j925y".into());
+        older.title = "[Plugin `discord`]\n\nCan you hear me?".into();
+        older.updated_ms = 100;
+
+        let items = vec![(("Mac", "w-y4btaz"), &newer), (("Mac", "w-0j925y"), &older)];
+        let threads =
+            group_session_threads(&items, &HashMap::new(), |_, _| None, |(host, _), s| bot_plugin_group(host, s));
+        assert_eq!(threads.len(), 1, "two chats from the same plugin collapse into one sidebar thread");
+        assert_eq!(threads[0].root, ("Mac", "w-y4btaz"));
+        assert!(threads[0].plugin_grouped);
+        assert_eq!(threads[0].children, vec![(("Mac", "w-0j925y"), None)]);
+        assert!(threads[0].can_settle);
+    }
+
+    #[test]
+    fn plugin_folding_keeps_main_chat_with_spawned_child_folded_and_scopes_per_host_and_bot_plugins() {
+        // Main Discord chat on Mac spawns a child session AND there is a Discord project chat on Mac.
+        let mut main_chat = summary(SessionState::Done, false, false, false);
+        main_chat.id = SessionId("w-main".into());
+        main_chat.title = "Discord main chat".into();
+        main_chat.asked = Some("[Plugin `discord`]\n\nHello".into());
+        main_chat.updated_ms = 200;
+
+        let mut spawned = summary(SessionState::Done, false, false, false);
+        spawned.id = SessionId("w-sub".into());
+        spawned.title = "Subtask spawned by main".into();
+        spawned.from = Some(Asker {
+            session: SessionId("w-main".into()),
+            title: String::new(),
+            on: String::new(),
+            hops: 1,
+            team_root: None,
+            team_host: None,
+            team_computer: None,
+            report: true,
+        });
+        spawned.updated_ms = 210;
+
+        let mut proj_chat = summary(SessionState::Done, false, false, false);
+        proj_chat.id = SessionId("w-proj".into());
+        proj_chat.title = "Fix OAuth".into();
+        proj_chat.asked = Some("[Plugin `discord`]\n\nFix OAuth".into());
+        proj_chat.projects = vec!["Icebow".into()];
+        proj_chat.updated_ms = 220;
+
+        // A Discord chat on a DIFFERENT computer (ROCKYPC) must stay in its own row, not fold into Mac.
+        let mut pc_discord = summary(SessionState::Done, false, false, false);
+        pc_discord.id = SessionId("w-pc".into());
+        pc_discord.title = "PC Discord chat".into();
+        pc_discord.asked = Some("[Plugin `discord`]\n\nCheck GPU".into());
+        pc_discord.updated_ms = 230;
+
+        // Two non-bot plugin sessions (Linear) must NOT fold together.
+        let mut lin_a = summary(SessionState::Done, false, false, false);
+        lin_a.id = SessionId("w-lin1".into());
+        lin_a.title = "[Plugin `linear`]\n\nENG-1".into();
+        let mut lin_b = summary(SessionState::Done, false, false, false);
+        lin_b.id = SessionId("w-lin2".into());
+        lin_b.title = "[Plugin `linear`]\n\nENG-2".into();
+
+        let items = vec![
+            (("Mac", "w-main"), &main_chat),
+            (("Mac", "w-sub"), &spawned),
+            (("Mac", "w-proj"), &proj_chat),
+            (("PC", "w-pc"), &pc_discord),
+            (("Mac", "w-lin1"), &lin_a),
+            (("Mac", "w-lin2"), &lin_b),
+        ];
+        let threads = group_session_threads(
+            &items,
+            &HashMap::new(),
+            |(host, _), asker| {
+                Some((*host, items.iter().find(|((h, id), _)| h == host && *id == asker.session.0.as_str())?.0.1))
+            },
+            |(host, _), s| bot_plugin_group(host, s),
+        );
+
+        let mac_discord = threads.iter().find(|t| t.root == ("Mac", "w-main")).expect("main stays folded root");
+        assert!(mac_discord.plugin_grouped);
+        let child_ids: Vec<&str> = mac_discord.children.iter().map(|((_, id), _)| *id).collect();
+        assert!(child_ids.contains(&"w-sub") && child_ids.contains(&"w-proj"), "got {child_ids:?}");
+        assert_eq!(child_ids.len(), 2);
+
+        let pc_thread = threads.iter().find(|t| t.root == ("PC", "w-pc")).expect("other computer stays separate");
+        assert!(!pc_thread.plugin_grouped);
+        assert!(pc_thread.children.is_empty());
+
+        assert!(threads.iter().any(|t| t.root == ("Mac", "w-lin1") && t.children.is_empty()));
+        assert!(threads.iter().any(|t| t.root == ("Mac", "w-lin2") && t.children.is_empty()));
     }
 }

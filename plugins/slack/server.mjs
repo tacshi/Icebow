@@ -1,4 +1,22 @@
-import { formatThreadModelSwitch, hostCall, resolveChatFollowup, resolveChatNewSession, serve } from './sdk.mjs';
+import {
+  buildSessionCreateArgs,
+  chunkMessage,
+  createBridgeStore,
+  createKeyedQueue,
+  createSerialLock,
+  formatApprovalNotice,
+  formatQuestionNotice,
+  formatThreadModelSwitch,
+  getLiveSession,
+  hostCall,
+  isSessionLive,
+  resolveChatFollowup,
+  resolveChatNewSession,
+  resolveExplicitProjectWithModel,
+  resolveHookTarget,
+  resolveTurnReplyText,
+  serve,
+} from './sdk.mjs';
 
 const SLACK_API_URL = (process.env.SLACK_API_URL || 'https://slack.com/api').replace(/\/+$/, '');
 const SLACK_SOCKET_OVERRIDE = (process.env.SLACK_SOCKET_URL || '').trim();
@@ -18,13 +36,19 @@ let config = {
   default_project: '',
   reply_model: {},
 };
-let storageLoaded = false;
-let bindings = { byThread: {}, bySession: {} };
+const bridge = createBridgeStore({
+  targetMapKey: 'byThread',
+  maxBindings: MAX_BINDINGS,
+  maxHandledSeqs: MAX_HANDLED_SEQS,
+  label: 'Slack',
+});
 const seenEvents = new Set();
-const handledSeqs = new Set();
 const debounceQueues = new Map();
-const flushChains = new Map();
-const sendChains = new Map();
+const withMainSessionLock = createSerialLock();
+const enqueueFlush = createKeyedQueue();
+const enqueueSend = createKeyedQueue((key, err) => {
+  process.stderr.write(`Slack outbound send failed for ${key}: ${err?.message || err}\n`);
+});
 
 const sock = {
   ws: null,
@@ -133,116 +157,9 @@ function markSeenEvent(key) {
   return true;
 }
 
-async function ensureStorage() {
-  if (storageLoaded) return;
-  storageLoaded = true;
-  try {
-    const saved = await hostCall('storage.get', { key: 'bindings' });
-    if (saved?.value && typeof saved.value === 'object') {
-      bindings = {
-        byThread: saved.value.byThread && typeof saved.value.byThread === 'object' ? saved.value.byThread : {},
-        bySession: saved.value.bySession && typeof saved.value.bySession === 'object' ? saved.value.bySession : {},
-      };
-    }
-  } catch {
-    bindings = { byThread: {}, bySession: {} };
-  }
-  try {
-    const seqs = await hostCall('storage.get', { key: 'handled_seqs' });
-    if (Array.isArray(seqs?.value)) {
-      for (const s of seqs.value) {
-        if (typeof s === 'number') handledSeqs.add(s);
-      }
-    }
-  } catch {
-    // Ignore missing seq log.
-  }
-}
-
-async function saveBindings() {
-  const entries = Object.entries(bindings.bySession).sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
-  if (entries.length > MAX_BINDINGS) {
-    const nextBySession = {};
-    const nextByThread = {};
-    for (const [sid, info] of entries.slice(0, MAX_BINDINGS)) {
-      nextBySession[sid] = info;
-      if (info?.channel && info?.threadTs) {
-        nextByThread[threadKeyOf(info.channel, info.threadTs)] = { ...info, sessionId: sid };
-      }
-    }
-    bindings = { byThread: nextByThread, bySession: nextBySession };
-  }
-  try {
-    await hostCall('storage.set', { key: 'bindings', value: bindings });
-  } catch (err) {
-    process.stderr.write(`Could not save Slack thread bindings: ${err?.message || err}\n`);
-  }
-}
-
-async function recordHandledSeq(seq) {
-  if (typeof seq !== 'number') return true;
-  if (handledSeqs.has(seq)) return false;
-  handledSeqs.add(seq);
-  while (handledSeqs.size > MAX_HANDLED_SEQS) {
-    const oldest = handledSeqs.values().next().value;
-    if (oldest === undefined) break;
-    handledSeqs.delete(oldest);
-  }
-  try {
-    await hostCall('storage.set', { key: 'handled_seqs', value: [...handledSeqs] });
-  } catch {
-    // Best effort persistence; in-memory set still deduplicates within this process.
-  }
-  return true;
-}
-
-function bindThreadSession(channel, threadTs, sessionId) {
-  const record = { channel, threadTs, sessionId, updatedAt: Date.now() };
-  bindings.byThread[threadKeyOf(channel, threadTs)] = record;
-  bindings.bySession[sessionId] = record;
-}
-
-function chunkMessage(text, maxLen = 3800) {
-  const clean = String(text || '').trim();
-  if (!clean) return [];
-  if (clean.length <= maxLen) return [clean];
-  const chunks = [];
-  let rest = clean;
-  while (rest.length > maxLen) {
-    let splitAt = rest.lastIndexOf('\n\n', maxLen);
-    if (splitAt < maxLen * 0.4) splitAt = rest.lastIndexOf('\n', maxLen);
-    if (splitAt < maxLen * 0.4) splitAt = rest.lastIndexOf(' ', maxLen);
-    if (splitAt < maxLen * 0.2) splitAt = maxLen;
-    let piece = rest.slice(0, splitAt).trimEnd();
-    rest = rest.slice(splitAt).trimStart();
-    const fenceCount = (piece.match(/```/g) || []).length;
-    if (fenceCount % 2 === 1 && piece.length + 4 <= 3950) {
-      piece += '\n```';
-      rest = '```\n' + rest;
-    }
-    if (piece) chunks.push(piece);
-  }
-  if (rest) chunks.push(rest);
-  return chunks;
-}
-
-function enqueueSend(key, fn) {
-  const prev = sendChains.get(key) || Promise.resolve();
-  const next = prev
-    .then(fn, fn)
-    .catch((err) => {
-      process.stderr.write(`Slack outbound send failed for ${key}: ${err?.message || err}\n`);
-    })
-    .finally(() => {
-      if (sendChains.get(key) === next) sendChains.delete(key);
-    });
-  sendChains.set(key, next);
-  return next;
-}
-
 async function postReplyNow(channel, threadTs, text) {
   const auth = await requireAuth();
-  const chunks = chunkMessage(sanitizeMentions(text), 3800);
+  const chunks = chunkMessage(sanitizeMentions(text), 3800, 3950);
   for (let i = 0; i < chunks.length; i += 1) {
     if (i > 0 && CHUNK_PACE_MS > 0) await sleep(CHUNK_PACE_MS);
     const body = { channel, text: chunks[i] };
@@ -257,13 +174,7 @@ function postReply(channel, threadTs, text) {
 }
 
 function scheduleFlush(key) {
-  const prev = flushChains.get(key) || Promise.resolve();
-  const next = prev
-    .then(() => flushQueuedMessages(key), () => flushQueuedMessages(key))
-    .finally(() => {
-      if (flushChains.get(key) === next) flushChains.delete(key);
-    });
-  flushChains.set(key, next);
+  enqueueFlush(key, () => flushQueuedMessages(key));
 }
 
 async function flushQueuedMessages(key) {
@@ -273,37 +184,52 @@ async function flushQueuedMessages(key) {
   const promptText = item.parts.join('\n').trim();
   if (!promptText || !config.listen_enabled || !ownsHost) return;
 
-  await ensureStorage();
-  const existing = bindings.byThread[key];
+  await bridge.ensureLoaded();
+  const existing = bridge.bindings.byThread[key];
   let sessionId = existing?.sessionId || '';
   let sessionSummary = null;
   if (sessionId) {
-    try {
-      const info = await hostCall('sessions.get', { session: sessionId });
-      const sess = info?.session;
-      if (!sess || sess.archived || sess.settled) {
-        sessionId = '';
-      } else {
-        sessionSummary = sess;
-      }
-    } catch {
+    sessionSummary = await getLiveSession(sessionId);
+    if (!sessionSummary) {
       sessionId = '';
     }
   }
 
+  const originMeta = {
+    channel: item.channel,
+    threadTs: item.threadTs || '',
+  };
+
   try {
-    if (sessionId) {
-      try {
-        const answered = await hostCall('sessions.reply_question', { session: sessionId, text: promptText });
-        if (answered?.answered) {
-          bindThreadSession(item.channel, item.threadTs, sessionId);
-          await saveBindings();
+    if (sessionId && existing?.isMain) {
+      const explicit = await resolveExplicitProjectWithModel(promptText, config);
+      if (explicit) {
+        if (explicit.error) {
+          void postReply(item.channel, item.threadTs, explicit.error);
           return;
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        void postReply(item.channel, item.threadTs, msg);
-        return;
+        if (explicit.prompt) {
+          const created = await hostCall('sessions.create', buildSessionCreateArgs(explicit, originMeta));
+          const sideSessionId = created?.session || '';
+          if (sideSessionId) {
+            bridge.bind(key, sideSessionId, originMeta, { isMain: false });
+            await bridge.save();
+          }
+          return;
+        }
+      }
+    }
+
+    if (sessionId) {
+      if (bridge.hasOpenQuestion(sessionId, key)) {
+        const replyResult = await bridge.tryReplyOpenQuestion(sessionId, key, promptText);
+        if (replyResult.error) {
+          void postReply(item.channel, item.threadTs, replyResult.error);
+          return;
+        }
+        if (replyResult.handled) {
+          return;
+        }
       }
       const followup = await resolveChatFollowup(promptText, sessionSummary);
       if (followup.error) {
@@ -323,31 +249,65 @@ async function flushQueuedMessages(key) {
       if (followup.reset) {
         await hostCall('sessions.set_model', { session: sessionId, reset: true });
       }
-      const sendArgs = { session: sessionId, prompt: followup.prompt };
+      const sendArgs = { session: sessionId, prompt: followup.prompt, origin_meta: originMeta };
       if (followup.model) sendArgs.model = followup.model;
       if (followup.effort) sendArgs.effort = followup.effort;
       if (followup.model || followup.effort) sendArgs.strict_model = true;
       await hostCall('sessions.send', sendArgs);
-    } else {
-      const resolved = await resolveChatNewSession(promptText, config);
-      if (resolved.error) {
-        void postReply(item.channel, item.threadTs, resolved.error);
-        return;
-      }
-      if (!resolved.prompt) return;
-      const createArgs = { prompt: resolved.prompt, folders: resolved.folders };
-      if (resolved.agent) createArgs.agent = resolved.agent;
-      if (resolved.model) createArgs.model = resolved.model;
-      if (resolved.effort) createArgs.effort = resolved.effort;
-      if (resolved.agent || resolved.model || resolved.effort) {
-        createArgs.strict_model = resolved.strictModel;
-      }
-      const created = await hostCall('sessions.create', createArgs);
-      sessionId = created?.session || '';
+      bridge.bind(key, sessionId, originMeta, { isMain: Boolean(existing?.isMain) });
+      await bridge.save();
+      return;
     }
+
+    const resolved = await resolveChatNewSession(promptText, config);
+    if (resolved.error) {
+      void postReply(item.channel, item.threadTs, resolved.error);
+      return;
+    }
+    if (!resolved.prompt) return;
+
+    // Muse-style hybrid: general chats (no project targeted and no per-message model override)
+    // share one persistent Slack main session; `[project]`, `default_project`, or explicit
+    // `[agent/model]` tasks get their own isolated session.
+    if (resolved.folders.length === 0 && !resolved.hasModelOverride) {
+      await withMainSessionLock(async () => {
+        let mainId = bridge.bindings.mainSessionId || '';
+        if (mainId && !(await isSessionLive(mainId, { requireNoProject: true }))) {
+          mainId = '';
+          bridge.bindings.mainSessionId = '';
+        }
+        if (mainId) {
+          if (bridge.hasOpenQuestion(mainId, key)) {
+            const replyResult = await bridge.tryReplyOpenQuestion(mainId, key, resolved.prompt);
+            if (replyResult.error) {
+              void postReply(item.channel, item.threadTs, replyResult.error);
+              return;
+            }
+            if (replyResult.handled) {
+              return;
+            }
+          }
+          await hostCall('sessions.send', { session: mainId, prompt: resolved.prompt, origin_meta: originMeta });
+        } else {
+          const created = await hostCall('sessions.create', buildSessionCreateArgs(resolved, originMeta));
+          mainId = created?.session || '';
+          if (mainId) {
+            bridge.bindings.mainSessionId = mainId;
+          }
+        }
+        if (mainId) {
+          bridge.bind(key, mainId, originMeta, { isMain: true });
+          await bridge.save();
+        }
+      });
+      return;
+    }
+
+    const created = await hostCall('sessions.create', buildSessionCreateArgs(resolved, originMeta));
+    sessionId = created?.session || '';
     if (sessionId) {
-      bindThreadSession(item.channel, item.threadTs, sessionId);
-      await saveBindings();
+      bridge.bind(key, sessionId, originMeta, { isMain: false });
+      await bridge.save();
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -372,10 +332,10 @@ async function handleSlackEvent(ev) {
 
   if (!markSeenEvent(`${channel}:${ts}`)) return;
 
-  await ensureStorage();
+  await bridge.ensureLoaded();
   const threadTs = String(ev.thread_ts || ts);
   const key = threadKeyOf(channel, threadTs);
-  const existingBinding = bindings.byThread[key];
+  const existingBinding = bridge.bindings.byThread[key];
 
   const allowedChannels = parseIdSet(config.allowed_channels);
   if (allowedChannels.size > 0 && !allowedChannels.has(channel)) {
@@ -596,63 +556,42 @@ function reconcileSocket() {
   }
 }
 
-function formatQuestionNotice(items) {
-  const lines = ['Icebow has a question for you (reply in this thread to answer):'];
-  for (const q of items) {
-    const header = q.header ? `*${q.header}* — ` : '';
-    lines.push(`\n${header}${q.text || ''}`);
-    if (Array.isArray(q.options) && q.options.length > 0) {
-      q.options.forEach((opt, idx) => {
-        lines.push(`${idx + 1}. ${opt.name || opt.value}`);
-      });
-    }
-  }
-  return lines.join('\n');
-}
-
 async function handleHook({ seq, event, session, payload }) {
   if (!session || !config.listen_enabled || !ownsHost) return { ok: true };
   // Only relay turns originated by this Slack plugin — never leak human-typed Icebow turns.
   if (payload?.origin_plugin !== 'slack') return { ok: true };
 
-  await ensureStorage();
-  const binding = bindings.bySession[session];
-  if (!binding?.channel) return { ok: true };
-  if (!(await recordHandledSeq(seq))) return { ok: true };
+  await bridge.ensureLoaded();
+  const binding = bridge.bindings.bySession[session];
+  const target = resolveHookTarget(payload, binding, 'channel');
+  if (!target?.channel) return { ok: true };
+  if (!(await bridge.recordHandledSeq(seq))) return { ok: true };
+
+  const targetChannel = String(target.channel);
+  const targetThreadTs = String(target.threadTs ?? '');
 
   if (event === 'session.turn.after') {
-    let reply = '';
-    if (payload?.finished === false) {
-      const says = typeof payload?.says === 'string' ? payload.says.trim() : '';
-      reply = `Session paused: ${says || 'turn did not finish.'}`;
-    } else {
-      reply = typeof payload?.reply === 'string' ? payload.reply.trim() : '';
-      if (!reply && typeof payload?.turn === 'number') {
-        try {
-          const fetched = await hostCall('sessions.last_reply', { session, turn: payload.turn });
-          if (fetched?.reply?.turn === payload.turn && typeof fetched?.reply?.reply === 'string') {
-            reply = fetched.reply.reply.trim();
-          }
-        } catch {
-          // Fallback below.
-        }
-      }
-      if (!reply) {
-        const says = typeof payload?.says === 'string' ? payload.says.trim() : '';
-        reply = says || 'Done.';
-      }
+    if (bridge.clearOpenQuestion(session)) {
+      await bridge.save();
     }
+    const reply = await resolveTurnReplyText(session, payload);
     // Acknowledge hook immediately; send chunks asynchronously with rate-limit backoff.
-    void postReply(binding.channel, binding.threadTs, reply);
+    void postReply(targetChannel, targetThreadTs, reply);
   } else if (event === 'session.asked') {
     const items = Array.isArray(payload?.question_items) ? payload.question_items : [];
     if (items.length > 0) {
-      void postReply(binding.channel, binding.threadTs, formatQuestionNotice(items));
+      bridge.setOpenQuestion(session, threadKeyOf(targetChannel, targetThreadTs), target, payload?.request_id);
+      await bridge.save();
+      void postReply(
+        targetChannel,
+        targetThreadTs,
+        formatQuestionNotice(items, {
+          heading: 'Icebow has a question for you (reply in this thread to answer):',
+          bold: '*',
+        }),
+      );
     } else {
-      const title = String(payload?.title || 'Approval needed').trim();
-      const what = typeof payload?.what === 'string' ? payload.what.trim() : '';
-      const detail = what && what.toLowerCase() !== title.toLowerCase() ? `\n> ${what.slice(0, 300)}` : '';
-      void postReply(binding.channel, binding.threadTs, `Waiting for your approval in Icebow: *${title}*${detail}`);
+      void postReply(targetChannel, targetThreadTs, formatApprovalNotice(payload, { bold: '*' }));
     }
   }
   return { ok: true };

@@ -330,7 +330,7 @@ fn notice(news: News, session: &SessionSummary) -> Notice {
         why => format!("{state} \u{00b7} {why}"),
     };
     let answers = session.request.as_ref().filter(|_| news == News::NeedsYou).and_then(answers);
-    Notice { title: glance(&session.title), body, answers }
+    Notice { title: glance(session.clean_title()), body, answers }
 }
 
 /// The notice that the computer called `name` asks to allow something on its screen.

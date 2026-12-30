@@ -184,7 +184,7 @@ async fn atlassian_keys_reach_data_center_under_its_path_and_a_cloud_site_withou
 
 /// Spawns a single-connection mock WebSocket server that runs `driver` over the accepted stream,
 /// returning its `ws://127.0.0.1:<port>` URL.
-async fn spawn_mock_ws<F, Fut>(driver: F) -> String
+pub(super) async fn spawn_mock_ws<F, Fut>(driver: F) -> String
 where
     F: FnOnce(tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
@@ -465,7 +465,7 @@ async fn slack_socket_mode_bridge_acks_dedupes_wakes_and_relays_thread_replies()
 
 /// Polls `seen` until at least `want` POST requests to `path` arrive (since hooks ACK immediately
 /// and send replies asynchronously), returning their bodies.
-async fn wait_for_posts(seen: &SeenRequests, path: &str, want: usize) -> Vec<String> {
+pub(super) async fn wait_for_posts(seen: &SeenRequests, path: &str, want: usize) -> Vec<String> {
     for _ in 0..60 {
         let found: Vec<String> = seen
             .lock()
@@ -482,12 +482,16 @@ async fn wait_for_posts(seen: &SeenRequests, path: &str, want: usize) -> Vec<Str
     seen.lock().unwrap().iter().filter(|(m, p, _)| m == "POST" && p == path).map(|(_, _, body)| body.clone()).collect()
 }
 
-type ScriptedRoute = (String, String, u16, String);
-type ScriptedResponses = Arc<Mutex<std::collections::VecDeque<ScriptedRoute>>>;
+pub(super) type ScriptedRoute = (String, String, u16, String);
+pub(super) type ScriptedResponses = Arc<Mutex<std::collections::VecDeque<ScriptedRoute>>>;
 
 /// Mock HTTP server that supports scripted one-shot responses (e.g. HTTP 429) in front of steady
 /// fallback routes.
-async fn spawn_scripted_http(scripted: ScriptedResponses, fallback: Vec<ScriptedRoute>, seen: SeenRequests) -> String {
+pub(super) async fn spawn_scripted_http(
+    scripted: ScriptedResponses,
+    fallback: Vec<ScriptedRoute>,
+    seen: SeenRequests,
+) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -659,7 +663,7 @@ async fn discord_bridge_hardening_fixes_leaks_429_chunks_failed_turns_mentions_t
     let session = session.expect("mention must wake a session");
 
     // 2. Fix 1: human-typed Icebow turn (`origin_plugin: null`) must NEVER leak to Discord.
-    mgr.set_session_turn_origin(&session, Some("discord"));
+    mgr.set_session_turn_origin(&session, Some("discord"), None);
     mgr.emit_hook(
         "session.turn.after",
         Some(&session),
@@ -985,7 +989,7 @@ async fn slack_bridge_hardening_fixes_leaks_429_failed_turn_allowed_channels_and
     let session = session.expect("Slack mention must wake session");
 
     // Human turn must not leak.
-    mgr.set_session_turn_origin(&session, Some("slack"));
+    mgr.set_session_turn_origin(&session, Some("slack"), None);
     mgr.emit_hook(
         "session.turn.after",
         Some(&session),
@@ -1035,83 +1039,29 @@ async fn slack_bridge_hardening_fixes_leaks_429_failed_turn_allowed_channels_and
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-fn sample_bridge_agents() -> Value {
-    json!({
-        "default_agent": "claude-agent-acp",
-        "agents": [
-            {
-                "id": "claude-agent-acp",
-                "name": "Claude Code",
-                "handle": "claude",
-                "aliases": ["claude-agent-acp", "claude-agent", "claude-code"],
-                "default_model": "Sonnet",
-                "models": [
-                    { "value": "claude-sonnet-4-6", "name": "Sonnet" },
-                    { "value": "claude-opus-4-6", "name": "Opus" }
-                ],
-                "efforts": [
-                    { "value": "low", "name": "Low" },
-                    { "value": "medium", "name": "Medium" },
-                    { "value": "high", "name": "High" }
-                ]
-            },
-            {
-                "id": "codex-acp",
-                "name": "Codex",
-                "handle": "codex",
-                "aliases": ["codex-acp"],
-                "default_model": "GPT-5.4",
-                "models": [
-                    { "value": "gpt-5.4", "name": "GPT-5.4" },
-                    { "value": "openai/gpt-5.4-mini", "name": "GPT-5.4 Mini" }
-                ],
-                "efforts": [
-                    { "value": "low", "name": "Low" },
-                    { "value": "xhigh", "name": "Extra High" }
-                ]
-            }
-        ]
-    })
-}
-
-async fn wait_for_wake_count(bridge: &FakeBridge, want: usize) -> Vec<(String, String, String)> {
-    for _ in 0..80 {
-        let wakes = bridge.wakes.lock().unwrap().clone();
-        if wakes.len() >= want {
-            return wakes;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    bridge.wakes.lock().unwrap().clone()
-}
-
 #[tokio::test]
-async fn discord_bridge_applies_reply_model_and_per_message_overrides() {
+async fn discord_muse_hybrid_combines_general_chats_and_isolates_project_mentions() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
 
-    let tmp = std::env::temp_dir().join(format!("icebow-connected-discord-model-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("icebow-connected-discord-muse-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let home = tmp.join("home");
     std::fs::create_dir_all(&home).unwrap();
 
     let scripted = Arc::new(Mutex::new(std::collections::VecDeque::from([
-        ("POST".into(), "/channels/555/messages/101/threads".into(), 200, json!({ "id": "t1" }).to_string()),
-        ("POST".into(), "/channels/555/messages/102/threads".into(), 200, json!({ "id": "t2" }).to_string()),
-        ("POST".into(), "/channels/555/messages/103/threads".into(), 200, json!({ "id": "t3" }).to_string()),
-        ("POST".into(), "/channels/555/messages/104/threads".into(), 200, json!({ "id": "t4" }).to_string()),
-        ("POST".into(), "/channels/555/messages/105/threads".into(), 200, json!({ "id": "t5" }).to_string()),
-        ("POST".into(), "/channels/555/messages/106/threads".into(), 200, json!({ "id": "t6" }).to_string()),
+        ("POST".into(), "/channels/555/messages/901/threads".into(), 200, json!({ "id": "701" }).to_string()),
+        ("POST".into(), "/channels/555/messages/902/threads".into(), 200, json!({ "id": "702" }).to_string()),
+        ("POST".into(), "/channels/555/messages/903/threads".into(), 200, json!({ "id": "703" }).to_string()),
     ])));
     let fallback = vec![
-        ("POST".into(), "/channels/t1/typing".into(), 204, String::new()),
-        ("POST".into(), "/channels/t2/typing".into(), 204, String::new()),
-        ("POST".into(), "/channels/t3/typing".into(), 204, String::new()),
-        ("POST".into(), "/channels/t4/typing".into(), 204, String::new()),
-        ("POST".into(), "/channels/t5/typing".into(), 204, String::new()),
-        ("POST".into(), "/channels/t6/typing".into(), 204, String::new()),
-        ("POST".into(), "/channels/t1/messages".into(), 200, json!({ "id": "m1" }).to_string()),
-        ("POST".into(), "/channels/t6/messages".into(), 200, json!({ "id": "m2" }).to_string()),
+        ("GET".into(), "/gateway/bot".into(), 200, json!({ "url": "wss://unused.invalid" }).to_string()),
+        ("POST".into(), "/channels/701/typing".into(), 204, String::new()),
+        ("POST".into(), "/channels/702/typing".into(), 204, String::new()),
+        ("POST".into(), "/channels/703/typing".into(), 204, String::new()),
+        ("POST".into(), "/channels/701/messages".into(), 200, json!({ "id": "m1" }).to_string()),
+        ("POST".into(), "/channels/702/messages".into(), 200, json!({ "id": "m2" }).to_string()),
+        ("POST".into(), "/channels/703/messages".into(), 200, json!({ "id": "m3" }).to_string()),
     ];
     let seen = SeenRequests::default();
     let api_base = spawn_scripted_http(scripted, fallback, seen.clone()).await;
@@ -1119,23 +1069,13 @@ async fn discord_bridge_applies_reply_model_and_per_message_overrides() {
     let (ws_tx, mut ws_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let ws_url = spawn_mock_ws(move |mut ws| async move {
         let _ =
-            ws.send(Message::Text(json!({ "op": 10, "d": { "heartbeat_interval": 30_000 } }).to_string().into())).await;
-        while let Some(Ok(frame)) = ws.next().await {
-            if let Message::Text(text) = frame
-                && let Ok(v) = serde_json::from_str::<Value>(&text)
-                && v["op"] == 2
-            {
-                break;
-            }
-        }
+            ws.send(Message::Text(json!({ "op": 10, "d": { "heartbeat_interval": 60000 } }).to_string().into())).await;
+        let _ = ws.next().await;
         let _ = ws
             .send(Message::Text(
-                json!({
-                    "op": 0, "s": 1, "t": "READY",
-                    "d": { "user": { "id": "999" }, "session_id": "sess-model", "resume_gateway_url": "" }
-                })
-                .to_string()
-                .into(),
+                json!({ "op": 0, "s": 1, "t": "READY", "d": { "session_id": "s1", "user": { "id": "999" } } })
+                    .to_string()
+                    .into(),
             ))
             .await;
         while let Some(ev) = ws_rx.recv().await {
@@ -1148,9 +1088,8 @@ async fn discord_bridge_applies_reply_model_and_per_message_overrides() {
 
     let bridge = Arc::new(FakeBridge::default());
     bridge.host_projects.lock().unwrap().push(json!({ "name": "Icebow", "path": "/tmp/Icebow" }));
-    *bridge.host_agents.lock().unwrap() = Some(sample_bridge_agents());
     let conns = HostConnectors::open(&home).unwrap();
-    conns.add_key("discord", "discord-bot-token", Some("IcebowBot")).unwrap();
+    conns.add_key("discord", "bot-secret", Some("IcebowBot")).unwrap();
     let shared = Shared::open(&home).unwrap();
     let mgr = PluginManager::open(&home, bridge.clone(), shared, conns).unwrap();
 
@@ -1161,166 +1100,153 @@ async fn discord_bridge_applies_reply_model_and_per_message_overrides() {
     manifest["runtime"]["env"] = json!({
         "DISCORD_API_URL": api_base,
         "DISCORD_GATEWAY_URL": ws_url,
-        "DISCORD_DEBOUNCE_MS": "25",
+        "DISCORD_DEBOUNCE_MS": "30",
         "DISCORD_PACE_MS": "0",
     });
     std::fs::write(&manifest_path, manifest.to_string()).unwrap();
     mgr.add_from_dir(&dir).await.unwrap();
 
     mgr.set_config("discord", "allowed_user_ids", json!("111")).await.unwrap();
-    mgr.set_config(
-        "discord",
-        "reply_model",
-        json!({ "agent": "claude-agent-acp", "model": "claude-sonnet-4-6", "effort": "medium" }),
-    )
-    .await
-    .unwrap();
     mgr.set_config("discord", "listen_enabled", json!(true)).await.unwrap();
 
-    let send_mention = |seq: u64, msg_id: &str, content: &str| {
-        ws_tx
-            .send(json!({
-                "op": 0, "s": seq, "t": "MESSAGE_CREATE",
-                "d": {
-                    "id": msg_id, "guild_id": "100", "channel_id": "555",
-                    "author": { "id": "111", "username": "rocky", "bot": false },
-                    "content": content,
-                    "mentions": [{ "id": "999" }]
-                }
-            }))
-            .unwrap();
-    };
+    // 1. First general mention (no default_project) creates the persistent main Discord session.
+    ws_tx
+        .send(json!({
+            "op": 0, "s": 2, "t": "MESSAGE_CREATE",
+            "d": {
+                "id": "901", "guild_id": "100", "channel_id": "555",
+                "author": { "id": "111", "username": "rocky", "bot": false },
+                "content": "<@999> Can you hear me?",
+                "mentions": [{ "id": "999" }]
+            }
+        }))
+        .unwrap();
+    for _ in 0..60 {
+        if !bridge.wakes.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let first_sid = bridge.wakes.lock().unwrap()[0].1.clone();
+    assert_eq!(bridge.wakes.lock().unwrap()[0].2, "Can you hear me?");
 
-    // 1. Plain mention uses configured `reply_model` with non-strict fallback (`strict_model: false`).
-    send_mention(2, "101", "<@999> check build status");
-    let wakes = wait_for_wake_count(&bridge, 1).await;
-    let s1 = SessionId(wakes[0].1.clone());
-    assert_eq!(wakes[0].2, "check build status");
+    // 2. Second general mention in a DIFFERENT thread reuses the SAME main Discord session.
+    ws_tx
+        .send(json!({
+            "op": 0, "s": 3, "t": "MESSAGE_CREATE",
+            "d": {
+                "id": "902", "guild_id": "100", "channel_id": "555",
+                "author": { "id": "111", "username": "rocky", "bot": false },
+                "content": "<@999> Can you fix bugs from my mention?",
+                "mentions": [{ "id": "999" }]
+            }
+        }))
+        .unwrap();
+    for _ in 0..60 {
+        if bridge.wakes.lock().unwrap().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(
-        bridge.created_options.lock().unwrap().get(&s1),
-        Some(&RecordedCreateOptions {
-            agent: Some("claude-agent-acp".into()),
-            model: Some("claude-sonnet-4-6".into()),
-            effort: Some("medium".into()),
-            strict_model: false,
-        })
+        bridge.wakes.lock().unwrap()[1].1,
+        first_sid,
+        "second general mention must reuse the same persistent Discord main session"
     );
 
-    // 2. Combined `[project] [agent/model/effort]` overrides both project and model strictly.
-    send_mention(3, "102", "<@999> [Icebow] [claude/opus/high] review auth flow");
-    let wakes = wait_for_wake_count(&bridge, 2).await;
-    let s2 = SessionId(wakes[1].1.clone());
-    assert_eq!(wakes[1].2, "review auth flow");
-    assert_eq!(bridge.created_folders.lock().unwrap().get(&s2), Some(&vec!["/tmp/Icebow".into()]));
-    assert_eq!(
-        bridge.created_options.lock().unwrap().get(&s2),
-        Some(&RecordedCreateOptions {
-            agent: Some("claude-agent-acp".into()),
-            model: Some("claude-opus-4-6".into()),
-            effort: Some("high".into()),
-            strict_model: true,
-        })
-    );
+    // Reply for turn 1 goes to thread 701; reply for turn 2 goes to thread 702 via per-turn `origin_meta`.
+    let meta1 = bridge.wake_metas.lock().unwrap()[0].2.clone().expect("turn 1 must pass origin_meta");
+    let meta2 = bridge.wake_metas.lock().unwrap()[1].2.clone().expect("turn 2 must pass origin_meta");
+    assert_eq!(meta1["channelId"], "701");
+    assert_eq!(meta2["channelId"], "702");
 
-    // 3. Reversed order with slash inside model value (`openai/gpt-5.4-mini`) + effort alias (`xhigh`).
-    send_mention(4, "103", "<@999> [codex/openai/gpt-5.4-mini/xhigh] [Icebow] run clippy");
-    let wakes = wait_for_wake_count(&bridge, 3).await;
-    let s3 = SessionId(wakes[2].1.clone());
-    assert_eq!(wakes[2].2, "run clippy");
-    assert_eq!(bridge.created_folders.lock().unwrap().get(&s3), Some(&vec!["/tmp/Icebow".into()]));
-    assert_eq!(
-        bridge.created_options.lock().unwrap().get(&s3),
-        Some(&RecordedCreateOptions {
-            agent: Some("codex-acp".into()),
-            model: Some("openai/gpt-5.4-mini".into()),
-            effort: Some("xhigh".into()),
-            strict_model: true,
-        })
+    let main_session = SessionId(first_sid.clone());
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&main_session),
+        json!({ "turn": 1, "finished": true, "reply": "Reply one", "origin_plugin": "discord", "origin_meta": meta1 }),
     );
-
-    // 4. `[claude/high]` inherits the configured model (`claude-sonnet-4-6`) while overriding effort.
-    send_mention(5, "104", "<@999> [claude/high] trace deadlock");
-    let wakes = wait_for_wake_count(&bridge, 4).await;
-    let s4 = SessionId(wakes[3].1.clone());
-    assert_eq!(wakes[3].2, "trace deadlock");
-    assert_eq!(
-        bridge.created_options.lock().unwrap().get(&s4),
-        Some(&RecordedCreateOptions {
-            agent: Some("claude-agent-acp".into()),
-            model: Some("claude-sonnet-4-6".into()),
-            effort: Some("high".into()),
-            strict_model: true,
-        })
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&main_session),
+        json!({ "turn": 2, "finished": true, "reply": "Reply two", "origin_plugin": "discord", "origin_meta": meta2 }),
     );
+    mgr.drain_outbox_once().await;
+    let p1 = wait_for_posts(&seen, "/channels/701/messages", 1).await;
+    let p2 = wait_for_posts(&seen, "/channels/702/messages", 1).await;
+    assert!(p1[0].contains("Reply one"), "{p1:?}");
+    assert!(p2[0].contains("Reply two"), "{p2:?}");
 
-    // 5. Bare `[Codex]` subject tag is NOT hijacked as an agent override (only `[agent:codex]` or `[codex/...]`).
-    send_mention(6, "105", "<@999> [Codex] is failing in CI, why?");
-    let wakes = wait_for_wake_count(&bridge, 5).await;
-    let s5 = SessionId(wakes[4].1.clone());
-    assert_eq!(wakes[4].2, "[Codex] is failing in CI, why?");
+    // 3. Explicit `[Icebow]` mention spawns an isolated project side-chat session.
+    ws_tx
+        .send(json!({
+            "op": 0, "s": 4, "t": "MESSAGE_CREATE",
+            "d": {
+                "id": "903", "guild_id": "100", "channel_id": "555",
+                "author": { "id": "111", "username": "rocky", "bot": false },
+                "content": "<@999> [Icebow] Fix Safari OAuth",
+                "mentions": [{ "id": "999" }]
+            }
+        }))
+        .unwrap();
+    for _ in 0..60 {
+        if bridge.wakes.lock().unwrap().len() >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let project_sid = bridge.wakes.lock().unwrap()[2].1.clone();
+    assert_ne!(project_sid, first_sid, "[project] mention must start an isolated project session");
+    assert_eq!(bridge.wakes.lock().unwrap()[2].2, "Fix Safari OAuth");
     assert_eq!(
-        bridge.created_options.lock().unwrap().get(&s5),
-        Some(&RecordedCreateOptions {
-            agent: Some("claude-agent-acp".into()),
-            model: Some("claude-sonnet-4-6".into()),
-            effort: Some("medium".into()),
-            strict_model: false,
-        })
+        bridge.created_folders.lock().unwrap().get(&SessionId(project_sid)).cloned(),
+        Some(vec!["/tmp/Icebow".to_owned()])
     );
-
-    // 6. Invalid explicit model `[claude/nope]` posts available models to Discord and creates no session.
-    send_mention(7, "106", "<@999> [claude/nope] try invalid model");
-    let bad_posts = wait_for_posts(&seen, "/channels/t6/messages", 1).await;
-    assert!(bad_posts[0].contains("Unknown model or effort") && bad_posts[0].contains("Sonnet"), "{}", bad_posts[0]);
-    assert_eq!(bridge.wakes.lock().unwrap().len(), 5, "invalid override must not create a session");
 
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[tokio::test]
-async fn discord_bridge_handles_host_aliases_default_reset_and_bare_effort_tags() {
+async fn discord_muse_routing_handles_withdrawn_message_self_wake_and_cross_thread_question() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
 
-    let tmp = std::env::temp_dir().join(format!("icebow-connected-discord-aliases-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("icebow-connected-discord-routing-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let home = tmp.join("home");
     std::fs::create_dir_all(&home).unwrap();
 
     let scripted = Arc::new(Mutex::new(std::collections::VecDeque::from([
-        ("POST".into(), "/channels/555/messages/301/threads".into(), 200, json!({ "id": "a1" }).to_string()),
-        ("POST".into(), "/channels/555/messages/302/threads".into(), 200, json!({ "id": "a2" }).to_string()),
-        ("POST".into(), "/channels/555/messages/303/threads".into(), 200, json!({ "id": "a3" }).to_string()),
+        ("POST".into(), "/channels/555/messages/901/threads".into(), 200, json!({ "id": "701" }).to_string()),
+        ("POST".into(), "/channels/555/messages/902/threads".into(), 200, json!({ "id": "702" }).to_string()),
+        ("POST".into(), "/channels/555/messages/903/threads".into(), 200, json!({ "id": "703" }).to_string()),
+        ("POST".into(), "/channels/555/messages/904/threads".into(), 200, json!({ "id": "704" }).to_string()),
     ])));
     let fallback = vec![
-        ("POST".into(), "/channels/a1/typing".into(), 204, String::new()),
-        ("POST".into(), "/channels/a2/typing".into(), 204, String::new()),
-        ("POST".into(), "/channels/a3/typing".into(), 204, String::new()),
+        ("GET".into(), "/gateway/bot".into(), 200, json!({ "url": "wss://unused.invalid" }).to_string()),
+        ("POST".into(), "/channels/701/typing".into(), 204, String::new()),
+        ("POST".into(), "/channels/702/typing".into(), 204, String::new()),
+        ("POST".into(), "/channels/703/typing".into(), 204, String::new()),
+        ("POST".into(), "/channels/704/typing".into(), 204, String::new()),
+        ("POST".into(), "/channels/701/messages".into(), 200, json!({ "id": "m1" }).to_string()),
+        ("POST".into(), "/channels/702/messages".into(), 200, json!({ "id": "m2" }).to_string()),
+        ("POST".into(), "/channels/703/messages".into(), 200, json!({ "id": "m3" }).to_string()),
+        ("POST".into(), "/channels/704/messages".into(), 200, json!({ "id": "m4" }).to_string()),
     ];
     let seen = SeenRequests::default();
-    let api_base = spawn_scripted_http(scripted, fallback, seen).await;
+    let api_base = spawn_scripted_http(scripted, fallback, seen.clone()).await;
 
     let (ws_tx, mut ws_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let ws_url = spawn_mock_ws(move |mut ws| async move {
         let _ =
-            ws.send(Message::Text(json!({ "op": 10, "d": { "heartbeat_interval": 30_000 } }).to_string().into())).await;
-        while let Some(Ok(frame)) = ws.next().await {
-            if let Message::Text(text) = frame
-                && let Ok(v) = serde_json::from_str::<Value>(&text)
-                && v["op"] == 2
-            {
-                break;
-            }
-        }
+            ws.send(Message::Text(json!({ "op": 10, "d": { "heartbeat_interval": 60000 } }).to_string().into())).await;
+        let _ = ws.next().await;
         let _ = ws
             .send(Message::Text(
-                json!({
-                    "op": 0, "s": 1, "t": "READY",
-                    "d": { "user": { "id": "999" }, "session_id": "sess-alias", "resume_gateway_url": "" }
-                })
-                .to_string()
-                .into(),
+                json!({ "op": 0, "s": 1, "t": "READY", "d": { "session_id": "s1", "user": { "id": "999" } } })
+                    .to_string()
+                    .into(),
             ))
             .await;
         while let Some(ev) = ws_rx.recv().await {
@@ -1332,9 +1258,8 @@ async fn discord_bridge_handles_host_aliases_default_reset_and_bare_effort_tags(
     .await;
 
     let bridge = Arc::new(FakeBridge::default());
-    *bridge.host_agents.lock().unwrap() = Some(sample_bridge_agents());
     let conns = HostConnectors::open(&home).unwrap();
-    conns.add_key("discord", "discord-bot-token", Some("IcebowBot")).unwrap();
+    conns.add_key("discord", "bot-secret", Some("IcebowBot")).unwrap();
     let shared = Shared::open(&home).unwrap();
     let mgr = PluginManager::open(&home, bridge.clone(), shared, conns).unwrap();
 
@@ -1345,285 +1270,184 @@ async fn discord_bridge_handles_host_aliases_default_reset_and_bare_effort_tags(
     manifest["runtime"]["env"] = json!({
         "DISCORD_API_URL": api_base,
         "DISCORD_GATEWAY_URL": ws_url,
-        "DISCORD_DEBOUNCE_MS": "25",
+        "DISCORD_DEBOUNCE_MS": "30",
         "DISCORD_PACE_MS": "0",
     });
     std::fs::write(&manifest_path, manifest.to_string()).unwrap();
     mgr.add_from_dir(&dir).await.unwrap();
 
     mgr.set_config("discord", "allowed_user_ids", json!("111")).await.unwrap();
-    mgr.set_config(
-        "discord",
-        "reply_model",
-        json!({ "agent": "claude-agent-acp", "model": "claude-sonnet-4-6", "effort": "medium" }),
-    )
-    .await
-    .unwrap();
     mgr.set_config("discord", "listen_enabled", json!(true)).await.unwrap();
 
-    let send_mention = |seq: u64, msg_id: &str, content: &str| {
+    // Send 3 messages across 3 different threads (701, 702, 703) sharing the persistent main chat.
+    for (seq, msg_id, body) in [(2, "901", "From 701"), (3, "902", "Withdrawn from 702"), (4, "903", "From 703")] {
         ws_tx
             .send(json!({
                 "op": 0, "s": seq, "t": "MESSAGE_CREATE",
                 "d": {
                     "id": msg_id, "guild_id": "100", "channel_id": "555",
                     "author": { "id": "111", "username": "rocky", "bot": false },
-                    "content": content,
+                    "content": format!("<@999> {body}"),
                     "mentions": [{ "id": "999" }]
                 }
             }))
             .unwrap();
-    };
-
-    // 1. Host alias `[claude-code/opus]` resolves to Claude Code + Opus.
-    send_mention(2, "301", "<@999> [claude-code/opus] review lock order");
-    let wakes = wait_for_wake_count(&bridge, 1).await;
-    let s1 = SessionId(wakes[0].1.clone());
-    assert_eq!(wakes[0].2, "review lock order");
-    assert_eq!(
-        bridge.created_options.lock().unwrap().get(&s1),
-        Some(&RecordedCreateOptions {
-            agent: Some("claude-agent-acp".into()),
-            model: Some("claude-opus-4-6".into()),
-            effort: None,
-            strict_model: true,
-        })
-    );
-
-    // 2. `[model:default]` resets configured `reply_model` back to host default.
-    send_mention(3, "302", "<@999> [model:default] quick question");
-    let wakes = wait_for_wake_count(&bridge, 2).await;
-    let s2 = SessionId(wakes[1].1.clone());
-    assert_eq!(wakes[1].2, "quick question");
-    assert_eq!(
-        bridge.created_options.lock().unwrap().get(&s2),
-        Some(&RecordedCreateOptions { agent: None, model: None, effort: None, strict_model: true })
-    );
-
-    // 3. Bare effort-like tag `[high]` stays verbatim in prompt.
-    send_mention(4, "303", "<@999> [high] fix login regression");
-    let wakes = wait_for_wake_count(&bridge, 3).await;
-    assert_eq!(wakes[2].2, "[high] fix login regression");
-
-    mgr.shutdown().await;
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[tokio::test]
-async fn discord_bridge_followup_overrides_model_and_blocks_agent_switch() {
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::Message;
-
-    let tmp = std::env::temp_dir().join(format!("icebow-connected-discord-followup-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let home = tmp.join("home");
-    std::fs::create_dir_all(&home).unwrap();
-
-    let routes = vec![
-        ("POST".into(), "/channels/555/messages/101/threads".into(), 200, json!({ "id": "t1" }).to_string()),
-        ("POST".into(), "/channels/t1/typing".into(), 204, String::new()),
-        ("POST".into(), "/channels/t1/messages".into(), 200, json!({ "id": "m1" }).to_string()),
-    ];
-    let seen = SeenRequests::default();
-    let api_base = spawn_mock_bb(Arc::new(Mutex::new(routes)), seen.clone()).await;
-
-    let (ws_tx, mut ws_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
-    let ws_url = spawn_mock_ws(move |mut ws| async move {
-        let _ =
-            ws.send(Message::Text(json!({ "op": 10, "d": { "heartbeat_interval": 30_000 } }).to_string().into())).await;
-        while let Some(Ok(frame)) = ws.next().await {
-            if let Message::Text(text) = frame
-                && let Ok(v) = serde_json::from_str::<Value>(&text)
-                && v["op"] == 2
-            {
+        let want = (seq - 1) as usize;
+        for _ in 0..60 {
+            if bridge.wakes.lock().unwrap().len() >= want {
                 break;
             }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let _ = ws
-            .send(Message::Text(
-                json!({
-                    "op": 0, "s": 1, "t": "READY",
-                    "d": { "user": { "id": "999" }, "session_id": "sess-followup", "resume_gateway_url": "" }
-                })
-                .to_string()
-                .into(),
-            ))
-            .await;
-        while let Some(ev) = ws_rx.recv().await {
-            if ws.send(Message::Text(ev.to_string().into())).await.is_err() {
-                break;
-            }
-        }
-    })
-    .await;
+    }
+    let main_sid = bridge.wakes.lock().unwrap()[0].1.clone();
+    let main_session = SessionId(main_sid.clone());
+    let meta701 = bridge.wake_metas.lock().unwrap()[0].2.clone().unwrap();
+    let meta703 = bridge.wake_metas.lock().unwrap()[2].2.clone().unwrap();
+    assert_eq!(meta701["channelId"], "701");
+    assert_eq!(bridge.wake_metas.lock().unwrap()[1].2.as_ref().unwrap()["channelId"], "702");
+    assert_eq!(meta703["channelId"], "703");
 
-    let bridge = Arc::new(FakeBridge::default());
-    bridge.host_projects.lock().unwrap().push(json!({ "name": "Icebow", "path": "/tmp/Icebow" }));
-    *bridge.host_agents.lock().unwrap() = Some(sample_bridge_agents());
-    let conns = HostConnectors::open(&home).unwrap();
-    conns.add_key("discord", "discord-bot-token", Some("IcebowBot")).unwrap();
-    let shared = Shared::open(&home).unwrap();
-    let mgr = PluginManager::open(&home, bridge.clone(), shared, conns).unwrap();
-
-    let dir = tmp.join("discord");
-    builtin::stage("discord", &dir).unwrap();
-    let manifest_path = dir.join(MANIFEST_FILE);
-    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
-    manifest["runtime"]["env"] = json!({
-        "DISCORD_API_URL": api_base,
-        "DISCORD_GATEWAY_URL": ws_url,
-        "DISCORD_DEBOUNCE_MS": "25",
-        "DISCORD_PACE_MS": "0",
-    });
-    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
-    mgr.add_from_dir(&dir).await.unwrap();
-
-    mgr.set_config("discord", "allowed_user_ids", json!("111")).await.unwrap();
-    mgr.set_config("discord", "default_project", json!("Icebow")).await.unwrap();
-    mgr.set_config(
-        "discord",
-        "reply_model",
-        json!({ "agent": "claude-agent-acp", "model": "claude-sonnet-4-6", "effort": "medium" }),
-    )
-    .await
-    .unwrap();
-    mgr.set_config("discord", "listen_enabled", json!(true)).await.unwrap();
-
-    // Start bound thread `t1` on Claude Code in project `Icebow`.
-    ws_tx
-        .send(json!({
-            "op": 0, "s": 2, "t": "MESSAGE_CREATE",
-            "d": {
-                "id": "101", "guild_id": "100", "channel_id": "555",
-                "author": { "id": "111", "username": "rocky", "bot": false },
-                "content": "<@999> check build status",
-                "mentions": [{ "id": "999" }]
-            }
-        }))
-        .unwrap();
-    let wakes = wait_for_wake_count(&bridge, 1).await;
-    let s1 = SessionId(wakes[0].1.clone());
-
-    // 1. Standalone `[opus]` switches thread model via `sessions.set_model` without queuing a turn.
-    ws_tx
-        .send(json!({
-            "op": 0, "s": 3, "t": "MESSAGE_CREATE",
-            "d": {
-                "id": "200", "guild_id": "100", "channel_id": "t1",
-                "author": { "id": "111", "username": "rocky", "bot": false },
-                "content": "[opus]",
-                "mentions": []
-            }
-        }))
-        .unwrap();
-    let switch_posts = wait_for_posts(&seen, "/channels/t1/messages", 1).await;
-    assert!(switch_posts[0].contains("Switched this thread to Claude Code"), "{}", switch_posts[0]);
-    assert!(switch_posts[0].contains("Opus"), "{}", switch_posts[0]);
-    assert_eq!(
-        bridge.model_switches.lock().unwrap()[0],
-        RecordedModelSwitch { session: s1.clone(), model: Some("claude-opus-4-6".into()), effort: None, reset: false }
+    // Case 1: Message from 702 is withdrawn in Icebow, so only turns for 701 and 703 finish.
+    // Reply for 703 MUST land in 703 (never shifted onto 702).
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&main_session),
+        json!({ "turn": 1, "finished": true, "reply": "Answer 701", "origin_plugin": "discord", "origin_meta": meta701 }),
     );
-    assert_eq!(bridge.wakes.lock().unwrap().len(), 1, "standalone switch must not wake a turn");
-
-    // 2. Normal follow-up (including bare `[Codex]` subject tag) does NOT send `reply_model` and is not refused.
-    ws_tx
-        .send(json!({
-            "op": 0, "s": 4, "t": "MESSAGE_CREATE",
-            "d": {
-                "id": "201", "guild_id": "100", "channel_id": "t1",
-                "author": { "id": "111", "username": "rocky", "bot": false },
-                "content": "[Codex] is failing in CI, why?",
-                "mentions": []
-            }
-        }))
-        .unwrap();
-    let wakes = wait_for_wake_count(&bridge, 2).await;
-    assert_eq!(wakes[1].2, "[Codex] is failing in CI, why?");
-    assert_eq!(
-        bridge.sent_options.lock().unwrap()[0],
-        RecordedSendOptions { session: s1.clone(), model: None, effort: None, strict_model: true }
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&main_session),
+        json!({ "turn": 2, "finished": true, "reply": "Answer 703", "origin_plugin": "discord", "origin_meta": meta703 }),
+    );
+    mgr.drain_outbox_once().await;
+    let p701 = wait_for_posts(&seen, "/channels/701/messages", 1).await;
+    let p703 = wait_for_posts(&seen, "/channels/703/messages", 1).await;
+    assert!(p701[0].contains("Answer 701"), "{p701:?}");
+    assert!(p703[0].contains("Answer 703"), "{p703:?}");
+    assert!(
+        seen.lock().unwrap().iter().all(|(_, path, _)| path != "/channels/702/messages"),
+        "withdrawn thread 702 must receive no reply"
     );
 
-    // 3. Redundant bound project tag `[Icebow] [opus] do a deeper audit` still switches model mid-thread.
+    // Case 2: A self-woken turn (`origin_plugin: null`) fires before thread 704's turn ends.
+    // Thread 704 must still get its own reply intact.
     ws_tx
         .send(json!({
             "op": 0, "s": 5, "t": "MESSAGE_CREATE",
             "d": {
-                "id": "202", "guild_id": "100", "channel_id": "t1",
+                "id": "904", "guild_id": "100", "channel_id": "555",
                 "author": { "id": "111", "username": "rocky", "bot": false },
-                "content": "[Icebow] [opus] do a deeper audit",
-                "mentions": []
+                "content": "<@999> From 704",
+                "mentions": [{ "id": "999" }]
             }
         }))
         .unwrap();
-    let wakes = wait_for_wake_count(&bridge, 3).await;
-    assert_eq!(wakes[2].2, "do a deeper audit");
-    assert_eq!(
-        bridge.sent_options.lock().unwrap()[1],
-        RecordedSendOptions {
-            session: s1.clone(),
-            model: Some("claude-opus-4-6".into()),
-            effort: None,
-            strict_model: true,
+    for _ in 0..60 {
+        if bridge.wakes.lock().unwrap().len() >= 4 {
+            break;
         }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let meta704 = bridge.wake_metas.lock().unwrap()[3].2.clone().unwrap();
+    assert_eq!(meta704["channelId"], "704");
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&main_session),
+        json!({ "turn": 3, "finished": true, "reply": "Background self-wake", "origin_plugin": Value::Null, "origin_meta": Value::Null }),
     );
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&main_session),
+        json!({ "turn": 4, "finished": true, "reply": "Answer 704", "origin_plugin": "discord", "origin_meta": meta704 }),
+    );
+    mgr.drain_outbox_once().await;
+    let p704 = wait_for_posts(&seen, "/channels/704/messages", 1).await;
+    assert!(p704[0].contains("Answer 704"), "{p704:?}");
+    assert!(!p704[0].contains("Background self-wake"), "{p704:?}");
 
-    // 4. Explicit cross-agent `[codex/gpt-5.4]` mid-thread posts an explanation instead of calling `sessions.send`.
+    // Case 3: Question opened in thread 701. A message in thread 702 MUST NOT answer it (must
+    // queue via `sessions.send` with `origin_meta.channelId == "702"`). Then a reply in thread 701
+    // MUST answer it via `sessions.reply_question`.
+    *bridge.answer_questions.lock().unwrap() = true;
+    mgr.emit_hook(
+        "session.asked",
+        Some(&main_session),
+        json!({
+            "request_id": "req-q1",
+            "title": "Choose branch",
+            "question_items": [{ "id": "q1", "header": "Branch", "text": "Which target?", "options": [{ "value": "main", "name": "Main" }] }],
+            "origin_plugin": "discord",
+            "origin_meta": meta701,
+        }),
+    );
+    mgr.drain_outbox_once().await;
+    let q_posts = wait_for_posts(&seen, "/channels/701/messages", 2).await;
+    assert!(q_posts[1].contains("Icebow has a question for you"), "{q_posts:?}");
+
+    let wakes_before = bridge.wakes.lock().unwrap().len();
     ws_tx
         .send(json!({
             "op": 0, "s": 6, "t": "MESSAGE_CREATE",
             "d": {
-                "id": "203", "guild_id": "100", "channel_id": "t1",
+                "id": "905", "guild_id": "100", "channel_id": "702",
                 "author": { "id": "111", "username": "rocky", "bot": false },
-                "content": "[codex/gpt-5.4] try codex instead",
+                "content": "Unrelated follow-up in 702",
                 "mentions": []
             }
         }))
         .unwrap();
-    let thread_err = wait_for_posts(&seen, "/channels/t1/messages", 2).await;
-    assert!(thread_err[1].contains("already running on Claude Code"), "{}", thread_err[1]);
-    assert_eq!(bridge.wakes.lock().unwrap().len(), 3, "cross-agent mid-thread switch must not send turn");
+    for _ in 0..60 {
+        if bridge.wakes.lock().unwrap().len() > wakes_before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        bridge.question_replies.lock().unwrap().is_empty(),
+        "message in thread 702 must NOT answer question posted in thread 701"
+    );
+    assert_eq!(bridge.wakes.lock().unwrap().len(), wakes_before + 1);
+    assert_eq!(bridge.wakes.lock().unwrap()[wakes_before].2, "Unrelated follow-up in 702");
+    assert_eq!(bridge.wake_metas.lock().unwrap()[wakes_before].2.as_ref().unwrap()["channelId"], "702");
 
-    // 5. Standalone `[model:default]` resets thread preferences back to agent defaults.
+    let wakes_after_702 = bridge.wakes.lock().unwrap().len();
     ws_tx
         .send(json!({
             "op": 0, "s": 7, "t": "MESSAGE_CREATE",
             "d": {
-                "id": "204", "guild_id": "100", "channel_id": "t1",
+                "id": "906", "guild_id": "100", "channel_id": "701",
                 "author": { "id": "111", "username": "rocky", "bot": false },
-                "content": "[model:default]",
+                "content": "1",
                 "mentions": []
             }
         }))
         .unwrap();
-    let reset_posts = wait_for_posts(&seen, "/channels/t1/messages", 3).await;
-    assert!(reset_posts[2].contains("back to Claude Code defaults"), "{}", reset_posts[2]);
-    assert_eq!(
-        bridge.model_switches.lock().unwrap()[1],
-        RecordedModelSwitch { session: s1, model: None, effort: None, reset: true }
-    );
+    let mut answered = false;
+    for _ in 0..60 {
+        if !bridge.question_replies.lock().unwrap().is_empty() {
+            answered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(answered, "reply in thread 701 must answer the question posted in thread 701");
+    assert_eq!(bridge.question_replies.lock().unwrap()[0], ("discord".into(), main_sid, "1".into()));
+    assert_eq!(bridge.wakes.lock().unwrap().len(), wakes_after_702);
 
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[tokio::test]
-async fn slack_bridge_applies_reply_model_and_per_message_overrides() {
-    use futures_util::{SinkExt, StreamExt};
+async fn slack_muse_routing_handles_withdrawn_message_and_cross_thread_question() {
+    use futures_util::SinkExt;
     use tokio_tungstenite::tungstenite::Message;
 
-    let tmp = std::env::temp_dir().join(format!("icebow-connected-slack-model-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("icebow-connected-slack-routing-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let home = tmp.join("home");
     std::fs::create_dir_all(&home).unwrap();
-
-    let routes = vec![
-        ("POST".into(), "/auth.test".into(), 200, json!({ "ok": true, "user_id": "UBOT" }).to_string()),
-        ("POST".into(), "/reactions.add".into(), 200, json!({ "ok": true }).to_string()),
-        ("POST".into(), "/chat.postMessage".into(), 200, json!({ "ok": true, "ts": "200.1" }).to_string()),
-    ];
-    let seen = SeenRequests::default();
-    let api_base = spawn_mock_bb(Arc::new(Mutex::new(routes)), seen.clone()).await;
 
     let (ws_tx, mut ws_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let ws_url = spawn_mock_ws(move |mut ws| async move {
@@ -1632,15 +1456,23 @@ async fn slack_bridge_applies_reply_model_and_per_message_overrides() {
             if ws.send(Message::Text(ev.to_string().into())).await.is_err() {
                 break;
             }
-            let _ = ws.next().await;
         }
     })
     .await;
 
+    let scripted = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+    let fallback = vec![
+        ("POST".into(), "/auth.test".into(), 200, json!({ "ok": true, "user_id": "U999" }).to_string()),
+        ("POST".into(), "/apps.connections.open".into(), 200, json!({ "ok": true, "url": ws_url }).to_string()),
+        ("POST".into(), "/reactions.add".into(), 200, json!({ "ok": true }).to_string()),
+        ("POST".into(), "/chat.postMessage".into(), 200, json!({ "ok": true, "ts": "10.0" }).to_string()),
+    ];
+    let seen = SeenRequests::default();
+    let api_base = spawn_scripted_http(scripted, fallback, seen.clone()).await;
+
     let bridge = Arc::new(FakeBridge::default());
-    *bridge.host_agents.lock().unwrap() = Some(sample_bridge_agents());
     let conns = HostConnectors::open(&home).unwrap();
-    conns.add_key("slack", "xoxb-test", Some("IcebowSlack")).unwrap();
+    conns.add_key("slack", "xoxb-live", Some("SlackBot")).unwrap();
     let shared = Shared::open(&home).unwrap();
     let mgr = PluginManager::open(&home, bridge.clone(), shared, conns).unwrap();
 
@@ -1651,155 +1483,123 @@ async fn slack_bridge_applies_reply_model_and_per_message_overrides() {
     manifest["runtime"]["env"] = json!({
         "SLACK_API_URL": api_base,
         "SLACK_SOCKET_URL": ws_url,
-        "SLACK_DEBOUNCE_MS": "25",
+        "SLACK_DEBOUNCE_MS": "30",
         "SLACK_PACE_MS": "0",
     });
     std::fs::write(&manifest_path, manifest.to_string()).unwrap();
     mgr.add_from_dir(&dir).await.unwrap();
 
-    mgr.set_config("slack", "allowed_user_ids", json!("UROCKY")).await.unwrap();
-    mgr.set_config("slack", "reply_model", json!({ "agent": "claude-agent-acp", "model": "claude-sonnet-4-6" }))
-        .await
-        .unwrap();
+    mgr.set_secret("slack", "SLACK_APP_TOKEN", Some("xapp-live")).unwrap();
+    mgr.set_config("slack", "allowed_user_ids", json!("U111")).await.unwrap();
     mgr.set_config("slack", "listen_enabled", json!(true)).await.unwrap();
 
-    // 1. Default configured `reply_model` applied on new mention.
-    ws_tx
-        .send(json!({
-            "envelope_id": "e1", "type": "events_api",
-            "payload": {
-                "event": { "type": "app_mention", "user": "UROCKY", "channel": "C123", "ts": "100.1", "text": "<@UBOT> check status" }
-            }
-        }))
-        .unwrap();
-    let wakes = wait_for_wake_count(&bridge, 1).await;
-    let s1 = SessionId(wakes[0].1.clone());
-    assert_eq!(
-        bridge.created_options.lock().unwrap().get(&s1),
-        Some(&RecordedCreateOptions {
-            agent: Some("claude-agent-acp".into()),
-            model: Some("claude-sonnet-4-6".into()),
-            effort: None,
-            strict_model: false,
-        })
-    );
-
-    // 2. Follow-up in thread with `[model:high]` switches effort mid-thread without touching model.
-    ws_tx
-        .send(json!({
-            "envelope_id": "e2", "type": "events_api",
-            "payload": {
-                "event": { "type": "message", "user": "UROCKY", "channel": "C123", "ts": "100.2", "thread_ts": "100.1", "text": "[model:high] dig deeper" }
-            }
-        }))
-        .unwrap();
-    let wakes = wait_for_wake_count(&bridge, 2).await;
-    assert_eq!(wakes[1].2, "dig deeper");
-    assert_eq!(
-        bridge.sent_options.lock().unwrap()[0],
-        RecordedSendOptions { session: s1, model: None, effort: Some("high".into()), strict_model: true }
-    );
-
-    // 3. New mention with `[codex/gpt-5.4]` overrides configured Claude default.
-    ws_tx
-        .send(json!({
-            "envelope_id": "e3", "type": "events_api",
-            "payload": {
-                "event": { "type": "app_mention", "user": "UROCKY", "channel": "C123", "ts": "200.1", "text": "<@UBOT> [codex/gpt-5.4] write migration" }
-            }
-        }))
-        .unwrap();
-    let wakes = wait_for_wake_count(&bridge, 3).await;
-    let s2 = SessionId(wakes[2].1.clone());
-    assert_eq!(wakes[2].2, "write migration");
-    assert_eq!(
-        bridge.created_options.lock().unwrap().get(&s2),
-        Some(&RecordedCreateOptions {
-            agent: Some("codex-acp".into()),
-            model: Some("gpt-5.4".into()),
-            effort: None,
-            strict_model: true,
-        })
-    );
-
-    mgr.shutdown().await;
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[tokio::test]
-async fn sessions_create_defaults_strict_model_to_true_for_callers() {
-    let tmp = std::env::temp_dir().join(format!("icebow-plug-strict-default-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let src = tmp.join("strict-demo");
-    std::fs::create_dir_all(&src).unwrap();
-    std::fs::write(
-        src.join(MANIFEST_FILE),
-        r#"{
-  "id": "strict-demo",
-  "name": "Strict Demo",
-  "version": "0.1.0",
-  "tier": "subprocess",
-  "runtime": { "command": ["node", "server.mjs"] },
-  "inject": ["sessions.wake"]
-}"#,
-    )
-    .unwrap();
-    std::fs::write(
-        src.join("server.mjs"),
-        r#"
-import readline from 'node:readline';
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-const pending = new Map();
-let seq = 1;
-function hostCall(method, params) {
-  return new Promise((resolve, reject) => {
-    const id = seq++;
-    pending.set(id, { resolve, reject });
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-  });
-}
-rl.on('line', async (line) => {
-  if (!line.trim()) return;
-  const msg = JSON.parse(line);
-  if (msg.id !== undefined && !msg.method) {
-    const e = pending.get(msg.id);
-    if (!e) return;
-    pending.delete(msg.id);
-    if (msg.error) e.reject(new Error(msg.error.message));
-    else e.resolve(msg.result);
-    return;
-  }
-  if (msg.method === 'plugin.initialize') {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ready: true } }) + '\n');
-  } else if (msg.method === 'plugin.call' && msg.params.method === 'go') {
-    const s1 = await hostCall('sessions.create', { prompt: 'default strict', agent: 'missing-agent' });
-    const s2 = await hostCall('sessions.create', {
-      prompt: 'opt-in fallback',
-      agent: 'missing-agent',
-      strict_model: false,
-    });
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { s1: s1.session, s2: s2.session } }) + '\n');
-  } else if (msg.method === 'plugin.shutdown') {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\n');
-    process.exit(0);
-  }
-});
-"#,
-    )
-    .unwrap();
-
-    let bridge = Arc::new(FakeBridge::default());
-    let (mgr, _shared) = open_manager(&tmp, bridge.clone());
-    mgr.add_from_dir(&src).await.unwrap();
-
-    let res = mgr.call_plugin("strict-demo", None, None, "go", json!({})).await.unwrap();
-    let s1 = SessionId(res["s1"].as_str().unwrap().to_owned());
-    let s2 = SessionId(res["s2"].as_str().unwrap().to_owned());
+    // Send 3 mentions in 3 different Slack threads sharing the persistent main Slack chat.
+    for (idx, (env_id, ts, text)) in [
+        ("env-1", "100.1", "<@U999> Thread one"),
+        ("env-2", "200.1", "<@U999> Withdrawn thread two"),
+        ("env-3", "300.1", "<@U999> Thread three"),
+    ]
+    .into_iter()
+    .enumerate()
     {
-        let opts = bridge.created_options.lock().unwrap();
-        assert!(opts[&s1].strict_model, "omitting strict_model on sessions.create must default to true");
-        assert!(!opts[&s2].strict_model, "explicit strict_model: false must be forwarded");
+        ws_tx
+            .send(json!({
+                "envelope_id": env_id,
+                "type": "events_api",
+                "payload": {
+                    "event": { "type": "app_mention", "user": "U111", "channel": "C100", "ts": ts, "text": text }
+                }
+            }))
+            .unwrap();
+        let want = idx + 1;
+        for _ in 0..60 {
+            if bridge.wakes.lock().unwrap().len() >= want {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
+    let main_sid = bridge.wakes.lock().unwrap()[0].1.clone();
+    assert_eq!(bridge.wakes.lock().unwrap()[1].1, main_sid);
+    assert_eq!(bridge.wakes.lock().unwrap()[2].1, main_sid);
+    let main_session = SessionId(main_sid.clone());
+    let meta1 = bridge.wake_metas.lock().unwrap()[0].2.clone().unwrap();
+    let meta3 = bridge.wake_metas.lock().unwrap()[2].2.clone().unwrap();
+    assert_eq!(meta1["threadTs"], "100.1");
+    assert_eq!(meta3["threadTs"], "300.1");
+
+    // Thread two withdrawn: turn 1 (100.1) and turn 2 (300.1) land in their exact Slack threads.
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&main_session),
+        json!({ "turn": 1, "finished": true, "reply": "Slack reply 1", "origin_plugin": "slack", "origin_meta": meta1 }),
+    );
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&main_session),
+        json!({ "turn": 2, "finished": true, "reply": "Slack reply 3", "origin_plugin": "slack", "origin_meta": meta3 }),
+    );
+    mgr.drain_outbox_once().await;
+    let posts = wait_for_posts(&seen, "/chat.postMessage", 2).await;
+    let parsed: Vec<Value> = posts.iter().map(|p| serde_json::from_str(p).unwrap()).collect();
+    assert!(parsed.iter().any(|p| p["thread_ts"] == "100.1" && p["text"] == "Slack reply 1"), "{parsed:?}");
+    assert!(parsed.iter().any(|p| p["thread_ts"] == "300.1" && p["text"] == "Slack reply 3"), "{parsed:?}");
+    assert!(parsed.iter().all(|p| p["thread_ts"] != "200.1"), "withdrawn thread must receive nothing: {parsed:?}");
+
+    // Question opened in thread 100.1: message in thread 200.1 must NOT answer it; reply in 100.1 DOES.
+    *bridge.answer_questions.lock().unwrap() = true;
+    mgr.emit_hook(
+        "session.asked",
+        Some(&main_session),
+        json!({
+            "request_id": "req-s1",
+            "title": "Pick env",
+            "question_items": [{ "id": "q1", "text": "Prod or staging?", "options": [{ "value": "prod", "name": "Prod" }] }],
+            "origin_plugin": "slack",
+            "origin_meta": meta1,
+        }),
+    );
+    mgr.drain_outbox_once().await;
+    let _ = wait_for_posts(&seen, "/chat.postMessage", 3).await;
+
+    let wakes_before = bridge.wakes.lock().unwrap().len();
+    ws_tx
+        .send(json!({
+            "envelope_id": "env-4",
+            "type": "events_api",
+            "payload": {
+                "event": { "type": "message", "user": "U111", "channel": "C100", "ts": "200.2", "thread_ts": "200.1", "text": "Not an answer" }
+            }
+        }))
+        .unwrap();
+    for _ in 0..60 {
+        if bridge.wakes.lock().unwrap().len() > wakes_before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(bridge.question_replies.lock().unwrap().is_empty(), "thread 200.1 must not answer 100.1 question");
+    assert_eq!(bridge.wake_metas.lock().unwrap()[wakes_before].2.as_ref().unwrap()["threadTs"], "200.1");
+
+    ws_tx
+        .send(json!({
+            "envelope_id": "env-5",
+            "type": "events_api",
+            "payload": {
+                "event": { "type": "message", "user": "U111", "channel": "C100", "ts": "100.2", "thread_ts": "100.1", "text": "1" }
+            }
+        }))
+        .unwrap();
+    let mut answered = false;
+    for _ in 0..60 {
+        if !bridge.question_replies.lock().unwrap().is_empty() {
+            answered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(answered, "thread 100.1 reply must answer the question posted in 100.1");
+    assert_eq!(bridge.question_replies.lock().unwrap()[0], ("slack".into(), main_sid, "1".into()));
 
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);

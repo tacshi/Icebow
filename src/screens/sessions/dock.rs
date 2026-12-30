@@ -117,7 +117,7 @@ fn bar_actions_for(desk: Desk, host: Host, items: Vec<PluginDockItem>) -> Vec<Ba
         .into_iter()
         .map(|item| {
             let surface = dock_surface_id(&item);
-            let checked = stage.is_surface_open(&surface);
+            let checked = stage.has_visible_tab(&surface);
             let name = dock_button_label(&item);
             let key: SharedString = format!("plugin-dock:{}", item.key()).into();
             let glyph = Icon::of_plugin(item.icon);
@@ -157,7 +157,7 @@ pub(super) fn side_foot_dock(desk: Desk) -> impl IntoElement {
                 let cur = item_sig.get_untracked();
                 desk.open_dock_item(&desk.current(), &cur.plugin, &cur.canvas);
             };
-            let is_open = move || item_sig.with(|it| desk.stage().is_surface_open(&dock_surface_id(it)));
+            let is_open = move || item_sig.with(|it| desk.stage().has_visible_tab(&dock_surface_id(it)));
             let badge = move || item_sig.with(|it| it.badge.clone());
             let name = move || item_sig.with(dock_button_label);
             let nav_order = 25_u16.saturating_add(idx.get_untracked() as u16);
@@ -192,7 +192,7 @@ pub(super) fn side_foot_dock(desk: Desk) -> impl IntoElement {
         };
         let open = move || {
             let stage = desk.stage();
-            partition.with(|p| p.overflow.iter().any(|it| stage.is_surface_open(&dock_surface_id(it))))
+            partition.with(|p| p.overflow.iter().any(|it| stage.has_visible_tab(&dock_surface_id(it))))
         };
         let badge = move || partition.with(|p| aggregate_badge(&p.overflow));
         let actions = move || {
@@ -230,7 +230,7 @@ pub(super) fn corner_foot_dock(desk: Desk) -> impl IntoElement {
             };
             let open = move || {
                 let stage = desk.stage();
-                all_items.with(|items| items.iter().any(|it| stage.is_surface_open(&dock_surface_id(it))))
+                all_items.with(|items| items.iter().any(|it| stage.has_visible_tab(&dock_surface_id(it))))
             };
             let badge = move || all_items.with(|items| aggregate_badge(items));
             let actions = move || bar_actions_for(desk, desk.current(), all_items.get());
@@ -260,7 +260,7 @@ pub(super) fn mobile_dock_open(desk: Desk) -> bool {
         .map(|s| enabled_dock_items(&s))
         .unwrap_or_default()
         .iter()
-        .any(|it| stage.is_surface_open(&dock_surface_id(it)))
+        .any(|it| stage.has_visible_tab(&dock_surface_id(it)))
 }
 
 /// Phone & tablet floating capsule / collapsed bar launcher: collapses all enabled plugin dock
@@ -278,7 +278,7 @@ pub(super) fn mobile_dock_button(desk: Desk) -> BarButton {
         .open_while(
             move || {
                 let stage = desk.stage();
-                items_of().iter().any(|it| stage.is_surface_open(&dock_surface_id(it)))
+                items_of().iter().any(|it| stage.has_visible_tab(&dock_surface_id(it)))
             },
             "puzzlepiece.extension.fill",
         )

@@ -278,6 +278,7 @@ pub(crate) struct PluginSessionCreate<'a> {
     /// When `true`, unknown or unavailable agent/model/effort values return an error instead of
     /// falling back to host/agent defaults.
     pub(crate) strict_model: bool,
+    pub(crate) origin_meta: Option<&'a Value>,
 }
 
 /// Request from a plugin (`sessions.send`) to send a follow-up turn to an existing session.
@@ -286,6 +287,7 @@ pub(crate) struct PluginSessionSend<'a> {
     pub(crate) model: Option<&'a str>,
     pub(crate) effort: Option<&'a str>,
     pub(crate) strict_model: bool,
+    pub(crate) origin_meta: Option<&'a Value>,
 }
 
 /// Request from a plugin (`sessions.set_model`) to update model/effort preferences on an existing
@@ -337,11 +339,11 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         json!({ "default_agent": "", "agents": [] })
     }
 
-    fn set_session_origin(&self, _session: &SessionId, _plugin: Option<&str>) -> Result<()> {
+    fn set_session_origin(&self, _session: &SessionId, _plugin: Option<&str>, _meta: Option<&Value>) -> Result<()> {
         Ok(())
     }
 
-    fn session_origin(&self, _session: &SessionId) -> Result<Option<String>> {
+    fn session_origin(&self, _session: &SessionId) -> Result<Option<(String, Option<Value>)>> {
         Ok(None)
     }
 
@@ -1355,6 +1357,7 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             let model = params["model"].as_str().map(str::trim).filter(|s| !s.is_empty());
             let effort = params["effort"].as_str().map(str::trim).filter(|s| !s.is_empty());
             let strict_model = params["strict_model"].as_bool().unwrap_or(true);
+            let origin_meta = sanitize_origin_meta(params.get("origin_meta"))?;
             {
                 let mut scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
                 if scope.in_self_origin_hook() {
@@ -1365,7 +1368,15 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
                 }
                 scope.try_consume_wake_budget(&ctx.plugin_id)?;
             }
-            let req = PluginSessionCreate { prompt, folders: &folders, agent, model, effort, strict_model };
+            let req = PluginSessionCreate {
+                prompt,
+                folders: &folders,
+                agent,
+                model,
+                effort,
+                strict_model,
+                origin_meta: origin_meta.as_ref(),
+            };
             let created = ctx.bridge.session_create(&ctx.plugin_id, &req)?;
             Ok(json!({ "session": created.0 }))
         }
@@ -1383,6 +1394,7 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             let model = params["model"].as_str().map(str::trim).filter(|s| !s.is_empty());
             let effort = params["effort"].as_str().map(str::trim).filter(|s| !s.is_empty());
             let strict_model = params["strict_model"].as_bool().unwrap_or(true);
+            let origin_meta = sanitize_origin_meta(params.get("origin_meta"))?;
             {
                 let mut scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
                 if scope.in_self_origin_hook() {
@@ -1393,7 +1405,7 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
                 }
                 scope.try_consume_wake_budget(&ctx.plugin_id)?;
             }
-            let req = PluginSessionSend { prompt, model, effort, strict_model };
+            let req = PluginSessionSend { prompt, model, effort, strict_model, origin_meta: origin_meta.as_ref() };
             let sent = ctx.bridge.session_send(&ctx.plugin_id, &SessionId(session_raw.to_owned()), &req)?;
             Ok(json!({ "session": sent.0 }))
         }
@@ -1494,6 +1506,23 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
         }
         _ => bail!("Unhandled host method `{method}`."),
     }
+}
+
+const MAX_ORIGIN_META_BYTES: usize = 4 * 1024;
+
+fn sanitize_origin_meta(raw: Option<&Value>) -> Result<Option<Value>> {
+    let Some(val) = raw else { return Ok(None) };
+    if val.is_null() {
+        return Ok(None);
+    }
+    if !val.is_object() {
+        bail!("`origin_meta` must be a JSON object.");
+    }
+    let encoded = serde_json::to_string(val).context("invalid `origin_meta` JSON")?;
+    if encoded.len() > MAX_ORIGIN_META_BYTES {
+        bail!("`origin_meta` exceeds the {MAX_ORIGIN_META_BYTES}-byte limit.");
+    }
+    Ok(Some(val.clone()))
 }
 
 pub(in crate::host::plugins) fn sanitize_plugin_link(

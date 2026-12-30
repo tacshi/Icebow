@@ -1,4 +1,5 @@
 mod built_in;
+mod chat_models;
 mod connected;
 mod forge;
 mod haptics;
@@ -45,7 +46,7 @@ pub(super) struct RecordedModelSwitch {
 #[derive(Default)]
 pub(super) struct FakeBridge {
     pub(super) canvases: Mutex<HashMap<(CanvasScope, String, String), Canvas>>,
-    pub(super) session_origins: Mutex<HashMap<SessionId, String>>,
+    pub(super) session_origins: Mutex<HashMap<SessionId, (String, Option<Value>)>>,
     pub(super) session_last_replies: Mutex<HashMap<SessionId, Value>>,
     pub(super) question_replies: Mutex<Vec<(String, String, String)>>,
     pub(super) answer_questions: Mutex<bool>,
@@ -60,6 +61,7 @@ pub(super) struct FakeBridge {
     pub(super) cards: Mutex<Vec<(SessionId, icebow_proto::Item)>>,
     pub(super) links: Mutex<Vec<(SessionId, PluginLink)>>,
     pub(super) wakes: Mutex<Vec<(String, String, String)>>,
+    pub(super) wake_metas: Mutex<Vec<(String, String, Option<Value>)>>,
     pub(super) quotas: Mutex<HashMap<String, icebow_proto::AgentQuota>>,
     pub(super) approval_answer: Mutex<bool>,
     pub(super) approval_prompts: Mutex<Vec<PluginApprovalPrompt>>,
@@ -195,11 +197,11 @@ impl HostBridge for FakeBridge {
         self.host_agents.lock().unwrap().clone().unwrap_or_else(|| json!({ "default_agent": "", "agents": [] }))
     }
 
-    fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>) -> Result<()> {
+    fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>, meta: Option<&Value>) -> Result<()> {
         let mut map = self.session_origins.lock().unwrap();
         match plugin {
             Some(p) => {
-                map.insert(session.clone(), p.to_owned());
+                map.insert(session.clone(), (p.to_owned(), meta.cloned()));
             }
             None => {
                 map.remove(session);
@@ -208,7 +210,7 @@ impl HostBridge for FakeBridge {
         Ok(())
     }
 
-    fn session_origin(&self, session: &SessionId) -> Result<Option<String>> {
+    fn session_origin(&self, session: &SessionId) -> Result<Option<(String, Option<Value>)>> {
         Ok(self.session_origins.lock().unwrap().get(session).cloned())
     }
 
@@ -237,6 +239,7 @@ impl HostBridge for FakeBridge {
         let mut wakes = self.wakes.lock().unwrap();
         let id = format!("w{}", wakes.len() + 100);
         wakes.push((plugin.to_owned(), id.clone(), req.prompt.to_owned()));
+        self.wake_metas.lock().unwrap().push((plugin.to_owned(), id.clone(), req.origin_meta.cloned()));
         let sid = SessionId(id);
         self.created_folders.lock().unwrap().insert(sid.clone(), req.folders.to_vec());
         self.created_options.lock().unwrap().insert(
@@ -253,6 +256,7 @@ impl HostBridge for FakeBridge {
 
     fn session_send(&self, plugin: &str, session: &SessionId, req: &PluginSessionSend<'_>) -> Result<SessionId> {
         self.wakes.lock().unwrap().push((plugin.to_owned(), session.0.clone(), req.prompt.to_owned()));
+        self.wake_metas.lock().unwrap().push((plugin.to_owned(), session.0.clone(), req.origin_meta.cloned()));
         self.sent_options.lock().unwrap().push(RecordedSendOptions {
             session: session.clone(),
             model: req.model.map(str::to_owned),
@@ -1952,7 +1956,7 @@ rl.on('line', async (line) => {
     mgr.add_from_dir(&src).await.unwrap();
 
     let sid = SessionId("w-loop".into());
-    mgr.set_session_turn_origin(&sid, Some("loop-demo"));
+    mgr.set_session_turn_origin(&sid, Some("loop-demo"), None);
 
     // Self-origin hook must block all re-entrant session wake calls via the host loop guard.
     mgr.emit_hook("session.turn.after", Some(&sid), json!({ "turn": 1, "origin_plugin": "loop-demo" }));

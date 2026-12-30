@@ -12,7 +12,7 @@ use nsh_core::{
 
 use super::{
     button::NavFocusable,
-    icons::{Icon, character, icon, icon_of, svg_layer},
+    icons::{Emblem, Icon, character, icon, icon_of, svg_layer},
     motion,
     text::{Type, label},
     tokens::{self, Ink, tile_radius},
@@ -725,15 +725,25 @@ pub fn session_mark(
 const BADGE: f32 = 18.0;
 const RING: f32 = 12.0;
 
-pub fn session_badge_on(
+/// Leading 18pt session badge with its state ring on the corner: wears `plugin`'s emblem tile
+/// when the session runs with no project folder (Row 3 · Service Badge), while project-bound
+/// sessions keep their project tile.
+pub fn session_badge_with_plugin(
     folders: impl Fn() -> Vec<SharedString> + Copy + 'static,
+    plugin: impl Fn() -> Option<Emblem> + Copy + 'static,
     state: impl Fn() -> SessionState + Copy + 'static,
     surface: impl Fn() -> AdaptiveColor + Copy + 'static,
 ) -> View {
-    let (marks, shown) = (computed(folders), computed(state));
+    let (marks, service, shown) = (computed(folders), computed(plugin), computed(state));
     view().w(px(GLYPH_SLOT)).flex_shrink_0().items_center().label(move || spoken(state())).child(dynamic(move || {
-        let (all, now) = (marks.get(), shown.get());
-        untracked(|| badge(&all, surface).child(corner(now, RING, surface)))
+        let (all, service, now) = (marks.get(), service.get(), shown.get());
+        untracked(|| {
+            let lead = match (all.is_empty(), service) {
+                (true, Some(emblem)) => emblem.tile(BADGE),
+                _ => badge(&all, surface),
+            };
+            lead.child(corner(now, RING, surface))
+        })
     }))
 }
 

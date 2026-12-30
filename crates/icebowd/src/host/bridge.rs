@@ -171,11 +171,11 @@ impl HostBridge for HostPluginBridge {
         sessions.plugin_agents_list()
     }
 
-    fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>) -> Result<()> {
-        self.shared.store().set_session_plugin_origin(session, plugin)
+    fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>, meta: Option<&Value>) -> Result<()> {
+        self.shared.store().set_session_plugin_origin(session, plugin, meta)
     }
 
-    fn session_origin(&self, session: &SessionId) -> Result<Option<String>> {
+    fn session_origin(&self, session: &SessionId) -> Result<Option<(String, Option<Value>)>> {
         self.shared.store().session_plugin_origin(session)
     }
 

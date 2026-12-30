@@ -777,27 +777,70 @@ const MOBILE_BLUR_RADIUS: f32 = 16.0;
 const MOBILE_BLUR_TINT: f32 = 0.80;
 
 /// What a bar names at its middle: a title, and optionally the project it belongs to, whose
-/// prefix (`Icebow/`) wears that project's colour (or a Rex server prefix with a Rex mark).
+/// prefix (`Icebow/`) wears that project's colour (or a Rex server prefix with a Rex mark, or a
+/// plugin emblem when the session came from a bot plugin with no project).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BarTitle {
     pub project: Option<SharedString>,
     pub text: SharedString,
     pub rex: bool,
     pub rex_icon: Option<Icon>,
+    pub emblem: Option<crate::ui::icons::Emblem>,
+    pub emblem_label: Option<SharedString>,
     pub loading: bool,
 }
 
 impl BarTitle {
     pub fn plain(text: impl Into<SharedString>) -> Self {
-        Self { project: None, text: text.into(), rex: false, rex_icon: None, loading: false }
+        Self {
+            project: None,
+            text: text.into(),
+            rex: false,
+            rex_icon: None,
+            emblem: None,
+            emblem_label: None,
+            loading: false,
+        }
+    }
+
+    pub fn with_emblem(
+        emblem: crate::ui::icons::Emblem,
+        emblem_label: impl Into<SharedString>,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            project: None,
+            text: text.into(),
+            rex: false,
+            rex_icon: None,
+            emblem: Some(emblem),
+            emblem_label: Some(emblem_label.into()),
+            loading: false,
+        }
     }
 
     pub fn loading(text: impl Into<SharedString>) -> Self {
-        Self { project: None, text: text.into(), rex: false, rex_icon: None, loading: true }
+        Self {
+            project: None,
+            text: text.into(),
+            rex: false,
+            rex_icon: None,
+            emblem: None,
+            emblem_label: None,
+            loading: true,
+        }
     }
 
     pub fn in_project(project: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
-        Self { project: Some(project.into()), text: text.into(), rex: false, rex_icon: None, loading: false }
+        Self {
+            project: Some(project.into()),
+            text: text.into(),
+            rex: false,
+            rex_icon: None,
+            emblem: None,
+            emblem_label: None,
+            loading: false,
+        }
     }
 
     pub fn rex(host: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
@@ -807,7 +850,15 @@ impl BarTitle {
     pub fn rex_with_icon(host: impl Into<SharedString>, text: impl Into<SharedString>, glyph: Icon) -> Self {
         let host: SharedString = host.into();
         let project = (!host.is_empty()).then_some(host);
-        Self { project, text: text.into(), rex: true, rex_icon: Some(glyph), loading: false }
+        Self {
+            project,
+            text: text.into(),
+            rex: true,
+            rex_icon: Some(glyph),
+            emblem: None,
+            emblem_label: None,
+            loading: false,
+        }
     }
 
     pub fn full(&self) -> SharedString {
@@ -877,6 +928,8 @@ fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'stat
     let project = computed(move || title.with(|title| title.project.clone()));
     let is_rex = computed(move || title.with(|title| title.rex));
     let rex_glyph = computed(move || title.with(|title| title.rex_icon.unwrap_or(Icon::Rex)));
+    let emblem = computed(move || title.with(|title| title.emblem));
+    let emblem_label = computed(move || title.with(|title| title.emblem_label.clone()));
     let is_loading = computed(move || title.with(|title| title.loading));
     let prefix =
         text(move || project.get().unwrap_or_default()).style_with(move |s| match (is_rex.get(), project.get()) {
@@ -922,7 +975,22 @@ fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'stat
                     .into_element()
             }));
         }
-        project.get().map(|project| untracked(|| status::project_mark(&project, bar_tile(step)).into_element()))
+        if let Some(project) = project.get() {
+            return Some(untracked(|| status::project_mark(&project, bar_tile(step)).into_element()));
+        }
+        emblem.get().map(|emblem| {
+            let spoken = emblem_label
+                .get()
+                .filter(|name| !name.is_empty())
+                .map(|name| crate::i18n::tr_args("sessions.turn.said.via_plugin", &[("plugin", &name)]));
+            untracked(move || {
+                let mut tile = emblem.tile(bar_tile(step));
+                if let Some(spoken) = spoken {
+                    tile = tile.accessible(true).label(spoken);
+                }
+                tile.into_element()
+            })
+        })
     });
     view().flex_row().items_center().gap_2().flex_shrink(1.0).min_w_0().child(mark).child(words)
 }

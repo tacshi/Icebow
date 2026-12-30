@@ -275,6 +275,7 @@ pub(crate) enum Ask {
         files: Vec<PathBuf>,
         chosen: Vec<(String, String)>,
         origin_plugin: Option<String>,
+        origin_meta: Option<Box<serde_json::Value>>,
     },
     Choose(Vec<(String, String)>),
     Steer {

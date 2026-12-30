@@ -110,8 +110,7 @@ impl Surface for SessionSurface {
                         if let Some(role) = &s.role {
                             return role.label.clone().into();
                         }
-                        let t = s.title.trim();
-                        if t.is_empty() { s.id.0.into() } else { t.to_owned().into() }
+                        s.display_title().to_owned().into()
                     },
                 )
             }),
@@ -170,8 +169,7 @@ impl Surface for SessionSurface {
                     if let Some(role) = &s.role {
                         return role.label.clone().into();
                     }
-                    let t = s.title.trim();
-                    if t.is_empty() { s.id.0.into() } else { t.to_owned().into() }
+                    s.display_title().to_owned().into()
                 },
             )
         };
@@ -187,10 +185,7 @@ impl Surface for SessionSurface {
             let parent_name = desk
                 .resolve_sidecar_parent_host(host, role)
                 .and_then(|ph| ph.session(&role.parent))
-                .map(|p| {
-                    let t = p.title.trim();
-                    if t.is_empty() { p.id.0 } else { t.to_owned() }
-                })
+                .map(|p| p.display_title().to_owned())
                 .unwrap_or_else(|| role.parent.0.clone());
             tr_args("app.sessions_beside.sidecar_for_parent_name", &[("parent_name", &parent_name)])
         };

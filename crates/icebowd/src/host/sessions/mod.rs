@@ -40,6 +40,7 @@ use icebow_proto::{
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
+use self::gates::TurnOrigin;
 use self::rewind::{FileLocks, Rewinds};
 use super::{
     activity::Activity,
@@ -103,34 +104,6 @@ enum QueueMode<'a, 'b> {
     Live,
     Release(&'b mut QueueClaim<'a>),
     Steer(&'a str),
-}
-
-/// Who initiated a turn sent into a session, so automated/plugin wakes never masquerade as
-/// direct user input (resetting CI-fix/team wake caps or erasing unsent drafts).
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TurnOrigin {
-    User,
-    Automated,
-    Plugin(String),
-}
-
-impl TurnOrigin {
-    fn plugin(&self) -> Option<&str> {
-        match self {
-            Self::Plugin(plugin) => Some(plugin.as_str()),
-            Self::User | Self::Automated => None,
-        }
-    }
-
-    fn from_held(sent: &Value) -> Self {
-        if let Some(plugin) = sent["origin_plugin"].as_str() {
-            Self::Plugin(plugin.to_owned())
-        } else if sent["automated"].as_bool() == Some(true) {
-            Self::Automated
-        } else {
-            Self::User
-        }
-    }
 }
 
 impl Sent {
@@ -600,8 +573,19 @@ impl Sessions {
         self.send_inner_titled(said, Screen::Own, QueueMode::Live, TurnOrigin::Automated, Some(title))
     }
 
-    pub(super) fn send_from_plugin(self: &Arc<Self>, said: &Saying, plugin: &str) -> Result<Sent> {
-        self.send_inner_titled(said, Screen::Own, QueueMode::Live, TurnOrigin::Plugin(plugin.to_owned()), None)
+    pub(super) fn send_from_plugin(
+        self: &Arc<Self>,
+        said: &Saying,
+        plugin: &str,
+        origin_meta: Option<Value>,
+    ) -> Result<Sent> {
+        self.send_inner_titled(
+            said,
+            Screen::Own,
+            QueueMode::Live,
+            TurnOrigin::Plugin { plugin: plugin.to_owned(), meta: origin_meta },
+            None,
+        )
     }
 
     fn send_inner(
@@ -623,6 +607,7 @@ impl Sessions {
         explicit_title: Option<&str>,
     ) -> Result<Sent> {
         let origin_plugin = origin.plugin().map(str::to_owned);
+        let origin_meta = origin.meta().cloned();
         let is_user_turn = matches!(origin, TurnOrigin::User) && said.from.is_none();
         if is_user_turn && let Some(session) = &said.session {
             let _ = self.store().mark_schedule_run_taken_over(session);
@@ -975,9 +960,11 @@ impl Sessions {
             let turn = turn.inspect_err(|why| {
                 let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
             })?;
-            self.ask(&session, &asked, files, Some(of), origin_plugin.clone()).inspect_err(|why| {
-                let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
-            })?;
+            self.ask(&session, &asked, files, Some(of), origin_plugin.clone(), origin_meta.clone()).inspect_err(
+                |why| {
+                    let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
+                },
+            )?;
             if let Some(telling) = &telling {
                 self.commit_telling(telling);
             }
@@ -996,7 +983,8 @@ impl Sessions {
             };
             self.store().set_pending_prepare(&session, &pending).map_err(fail_back)?;
         }
-        let (turn_of, ask) = self.turn_ask(&session, &asked, files, of, origin_plugin).map_err(fail_back)?;
+        let (turn_of, ask) =
+            self.turn_ask(&session, &asked, files, of, origin_plugin, origin_meta).map_err(fail_back)?;
         self.hand(&session, turn_of, ask, prepare).map_err(fail_back)?;
         if let Some(telling) = &telling {
             self.commit_telling(telling);
@@ -1009,6 +997,7 @@ impl Sessions {
         let sent = json!({
             "own": screen == Screen::Own,
             "origin_plugin": origin.plugin(),
+            "origin_meta": origin.meta(),
             "automated": matches!(origin, TurnOrigin::Automated),
             "call": sent,
         });
@@ -1030,7 +1019,7 @@ impl Sessions {
                     if !names.is_empty() { attached::listed(&names) } else { String::new() }
                 }
             }
-            text => text.to_owned(),
+            text => icebow_proto::clean_plugin_title(text).to_owned(),
         };
         let Some((held, event)) = self.store().hold(session, &shown, sent)? else { return Ok(None) };
         self.tell(Change::Shell(event));
@@ -1334,8 +1323,9 @@ impl Sessions {
         files: Vec<PathBuf>,
         of: Option<u64>,
         origin_plugin: Option<String>,
+        origin_meta: Option<Value>,
     ) -> Result<()> {
-        let (turn, ask) = self.turn_ask(session, text, files, of, origin_plugin)?;
+        let (turn, ask) = self.turn_ask(session, text, files, of, origin_plugin, origin_meta)?;
         self.hand(session, turn, ask, None)
     }
 
@@ -1346,11 +1336,23 @@ impl Sessions {
         files: Vec<PathBuf>,
         of: Option<u64>,
         origin_plugin: Option<String>,
+        origin_meta: Option<Value>,
     ) -> Result<(u64, Ask)> {
         let turn = self.store().turn(session)?;
         let agent = self.setup.taking_for(session).map(|(name, _)| name).unwrap_or_default();
         let chosen = self.chosen(session, &agent)?;
-        Ok((turn, Ask::Turn { turn, of, text: text.to_owned(), files, chosen, origin_plugin }))
+        Ok((
+            turn,
+            Ask::Turn {
+                turn,
+                of,
+                text: text.to_owned(),
+                files,
+                chosen,
+                origin_plugin,
+                origin_meta: origin_meta.map(Box::new),
+            },
+        ))
     }
 
     fn hand(self: &Arc<Self>, session: &SessionId, turn: u64, ask: Ask, prepare: Option<PrepareSpec>) -> Result<()> {

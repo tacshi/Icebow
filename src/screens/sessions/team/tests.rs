@@ -985,15 +985,27 @@ fn team_button_closes_and_reopens_panel_on_teammate_and_archived_lead_sessions()
             view()
                 .flex_1()
                 .child(
-                    view().h(px(40.0)).flex_row().items_center().gap_2().child(toolbar_button(desk)).child(
-                        nsh_base::button()
-                            .test_id("open-archived-lead")
-                            .on_press({
-                                let root = root_btn.clone();
-                                move || host.open(&root)
-                            })
-                            .child(text("Open archived lead")),
-                    ),
+                    view()
+                        .h(px(40.0))
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(toolbar_button(desk))
+                        .child(
+                            nsh_base::button()
+                                .test_id("open-archived-lead")
+                                .on_press({
+                                    let root = root_btn.clone();
+                                    move || host.open(&root)
+                                })
+                                .child(text("Open archived lead")),
+                        )
+                        .child(
+                            nsh_base::button()
+                                .test_id("glance-over-team")
+                                .on_press(move || desk.set_glancing(true))
+                                .child(text("Glance")),
+                        ),
                 )
                 .child(view().flex_1().flex_row().child(view().flex_1()).child(crate::screens::stage::docked(
                     desk,
@@ -1011,6 +1023,12 @@ fn team_button_closes_and_reopens_panel_on_teammate_and_archived_lead_sessions()
     // Teammate session auto-opens the Team panel, closes it, AND reopens it via team-button.
     app.wait_for("id:team-roster").unwrap();
     app.press("id:team-button").unwrap();
+    assert!(app.screen().layout("id:team-roster").unwrap().is_none());
+    app.press("id:team-button").unwrap();
+    app.wait_for("id:team-roster").unwrap();
+
+    // Out of sight under Glance, the open panel shows again rather than closing unseen.
+    app.press("id:glance-over-team").unwrap();
     assert!(app.screen().layout("id:team-roster").unwrap().is_none());
     app.press("id:team-button").unwrap();
     app.wait_for("id:team-roster").unwrap();

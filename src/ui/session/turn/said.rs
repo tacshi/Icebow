@@ -7,6 +7,7 @@ use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 
 use super::{
     Marks,
+    plugin_card::PluginEmblems,
     prose::{Raised, numbered_code_blocks, quotable},
     words,
 };
@@ -15,7 +16,7 @@ use crate::{
     timeline::{PictureLoad, Said, SentFile, SentPicture, is_video},
     ui::{
         button::{NavFocusable, focus_ring},
-        icons::{Icon, icon},
+        icons::{Emblem, Icon, emblem_of, icon},
         line::{Along, Fill, Shown, went_along},
         motion,
         status::muted_ring,
@@ -32,9 +33,24 @@ pub(super) fn said(
     acts: View,
     shown: Signal<bool>,
 ) -> impl IntoElement {
-    let words = move || of().text;
+    let raw_words = move || of().text;
     let about = move || of().about;
     let from = move || of().from;
+    let plugin_id = move || {
+        from().is_none().then(|| {
+            let raw = raw_words();
+            icebow_proto::parse_plugin_message(&raw).map(|(id, _)| SharedString::from(id.to_owned()))
+        })?
+    };
+    let words = move || {
+        let raw = raw_words();
+        if from().is_none()
+            && let Some((_, body)) = icebow_proto::parse_plugin_message(&raw)
+        {
+            return SharedString::from(body.to_owned());
+        }
+        raw
+    };
     let is_sending = move || of().sending;
     let along = move || {
         let said = of();
@@ -85,6 +101,39 @@ pub(super) fn said(
             .child(muted_ring(11.0))
             .child(label(Tr("app.host.sending"), Type::Micro).text_color(crate::ui::paint::MUTED_FG))
     });
+    let emblems = use_context::<PluginEmblems>();
+    let plugin_eyebrow = when(
+        move || plugin_id().is_some(),
+        move || {
+            let emblems_for_icon = emblems.clone();
+            let emblems_for_name = emblems.clone();
+            let emblem = move || {
+                let id = plugin_id().unwrap_or_default();
+                emblems_for_icon.as_ref().and_then(|all| all.emblem(id.as_ref())).unwrap_or(Emblem::Glyph(Icon::Plugin))
+            };
+            let name = move || {
+                let id = plugin_id().unwrap_or_default();
+                emblems_for_name
+                    .as_ref()
+                    .map(|all| all.name(id.as_ref()))
+                    .unwrap_or_else(|| SharedString::from(icebow_proto::plugin_short_name(id.as_ref())))
+            };
+            let via = computed(move || tr_args("sessions.turn.said.via_plugin", &[("plugin", &name())]));
+            view()
+                .test_id("said-plugin-eyebrow")
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .pr_1()
+                .max_w(relative(BUBBLE))
+                .accessible(true)
+                .label(move || via.get())
+                .child(emblem_of(emblem, 14.0))
+                .child(
+                    label(move || via.get(), Type::Meta).number_of_lines(1_u32).text_color(crate::ui::paint::MUTED_FG),
+                )
+        },
+    );
     let ready_acts = view().style_when(is_sending, |s| s.hidden()).child(acts);
     let should_enter = animate_enter || untracked(is_sending);
     let turn = view()
@@ -106,6 +155,7 @@ pub(super) fn said(
                 .text_color(crate::ui::paint::MUTED_FG)
             },
         ))
+        .child(plugin_eyebrow)
         .child(sent_pictures(move || of().pictures, on_look, ring))
         .child(
             view()
@@ -597,5 +647,36 @@ mod tests {
             sent_picture_label("Pasted image.png", &PictureLoad::Ready("http://h/a.png".into())),
             "Look at Pasted image.png"
         );
+    }
+
+    #[test]
+    fn plugin_message_renders_quiet_eyebrow_and_strips_raw_prefix() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        use crate::ui::icons::ProviderLogo;
+
+        #[component]
+        fn PluginSaidHarness() -> impl IntoElement {
+            let body = || {
+                provide_context(PluginEmblems::new(|id| match id {
+                    "discord" => Some((Emblem::Logo(ProviderLogo::Discord), SharedString::from("Discord"))),
+                    _ => None,
+                }));
+                let msg = || Said { text: "[Plugin `discord`]\n\nCan you hear me?".into(), ..Said::default() };
+                view().w(px(480.0)).child(said(msg, false, |_| {}, |_, _| {}, view(), signal(false)))
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(body)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<PluginSaidHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(600.0), Points(320.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:said-plugin-eyebrow").unwrap();
+        app.wait_for("text:/via Discord/").unwrap();
+        app.wait_for("text:/Can you hear me\\?/").unwrap();
+        assert_eq!(app.screen().count("text:/\\[Plugin/").unwrap(), 0, "raw [Plugin ...] prefix must never render");
     }
 }

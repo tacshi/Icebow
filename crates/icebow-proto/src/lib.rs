@@ -75,6 +75,7 @@ pub use rex::{
 };
 pub use session::error as session_error;
 pub use session::notice;
+pub use session::plugin_message::{clean_plugin_title, parse_plugin_message, plugin_short_name, session_plugin_origin};
 pub use session::routing;
 pub use session::sidecar::{
     ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,

@@ -3350,7 +3350,8 @@
         "session": "会话",
         "session_on": "会话 · %{on}",
         "uploading_named": "正在上传 %{name}",
-        "uploading_picture": "正在上传图片"
+        "uploading_picture": "正在上传图片",
+        "via_plugin": "来自 %{plugin}"
       },
       "step": {
         "arguments": "参数",

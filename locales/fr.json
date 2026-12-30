@@ -3350,7 +3350,8 @@
         "session": "Session",
         "session_on": "Session · %{on}",
         "uploading_named": "Envoi de %{name}",
-        "uploading_picture": "Envoi de l’image"
+        "uploading_picture": "Envoi de l’image",
+        "via_plugin": "via %{plugin}"
       },
       "step": {
         "arguments": "PARAMÈTRES",

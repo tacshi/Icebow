@@ -421,20 +421,25 @@ fn group_session_threads_promotes_parent_flattens_chains_resolves_cross_host_and
     ];
 
     let no_sidecars = HashMap::new();
-    let threads = group_session_threads(&items, &no_sidecars, |(child_host, _), asker| {
-        let on = asker.on.trim();
-        let target_host = if on.is_empty() {
-            *child_host
-        } else if on == "RockyMac" {
-            "RockyMac"
-        } else if on == "ROCKYPC" {
-            "ROCKYPC"
-        } else {
-            return None;
-        };
-        let target_id = items.iter().find(|((h, id), _)| *h == target_host && *id == asker.session.0.as_str())?.0.1;
-        Some((target_host, target_id))
-    });
+    let threads = group_session_threads(
+        &items,
+        &no_sidecars,
+        |(child_host, _), asker| {
+            let on = asker.on.trim();
+            let target_host = if on.is_empty() {
+                *child_host
+            } else if on == "RockyMac" {
+                "RockyMac"
+            } else if on == "ROCKYPC" {
+                "ROCKYPC"
+            } else {
+                return None;
+            };
+            let target_id = items.iter().find(|((h, id), _)| *h == target_host && *id == asker.session.0.as_str())?.0.1;
+            Some((target_host, target_id))
+        },
+        |_, _| None,
+    );
 
     let by_root = |id: &str| threads.iter().find(|t| t.root.1 == id).cloned();
 
@@ -472,7 +477,7 @@ fn group_session_threads_promotes_parent_flattens_chains_resolves_cross_host_and
 fn team_root_promotes_bucket_and_formats_single_row_summary() {
     use crate::desk::order::team_inbox_summary;
     let bucket_of = |session: &SessionSummary| {
-        group_session_threads(&[(("Mac", session.id.0.as_str()), session)], &HashMap::new(), |_, _| None)
+        group_session_threads(&[(("Mac", session.id.0.as_str()), session)], &HashMap::new(), |_, _| None, |_, _| None)
             .into_iter()
             .next()
             .map(|t| t.bucket)
@@ -625,10 +630,15 @@ fn sidecar_working_and_needs_you_propagate_to_parent_bucket_state_and_summary() 
         Some((parent_host, parent_id))
     });
 
-    let threads = group_session_threads(&items, &sidecars, |(child_host, _), asker| {
-        let parent_id = items.iter().find(|((h, id), _)| h == child_host && *id == asker.session.0.as_str())?.0.1;
-        Some((*child_host, parent_id))
-    });
+    let threads = group_session_threads(
+        &items,
+        &sidecars,
+        |(child_host, _), asker| {
+            let parent_id = items.iter().find(|((h, id), _)| h == child_host && *id == asker.session.0.as_str())?.0.1;
+            Some((*child_host, parent_id))
+        },
+        |_, _| None,
+    );
     let bucket_of = |id: &str| threads.iter().find(|t| t.root.1 == id).map(|t| t.bucket);
 
     assert_eq!(bucket_of("w-done"), Some(InboxBucket::Working));
@@ -828,10 +838,15 @@ fn thread_standing_covers_team_children_offers_sidecars_and_remote_members() {
             for kid in kids {
                 items.push((("Mac", kid.id.0.as_str()), *kid));
             }
-            let spec = group_session_threads(&items, sidecars, |(h, _), asker| {
-                let target = items.iter().find(|((ih, id), _)| ih == h && *id == asker.session.0.as_str())?.0.1;
-                Some((*h, target))
-            })
+            let spec = group_session_threads(
+                &items,
+                sidecars,
+                |(h, _), asker| {
+                    let target = items.iter().find(|((ih, id), _)| ih == h && *id == asker.session.0.as_str())?.0.1;
+                    Some((*h, target))
+                },
+                |_, _| None,
+            )
             .into_iter()
             .find(|t| t.root == ("Mac", lead.id.0.as_str()))
             .expect("lead thread");

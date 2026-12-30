@@ -582,25 +582,19 @@ fn changed_count(desk: Desk) -> u32 {
         .map_or(0, |changes| changes.files)
 }
 
-fn is_files_open(desk: Desk) -> bool {
+/// Whether the Files surface is in front with the open session's folders, under Glance or not.
+fn is_files_in_front(desk: Desk) -> bool {
     let stage = desk.stage();
-    stage.is_surface_visible(&SurfaceId::files())
+    stage.is_surface_in_front(&SurfaceId::files())
         && spoken_to(desk).is_some_and(|open| stage.opened_folder() == Some(open))
 }
 
-/// Shows or puts away `tab` of the Files surface for the open session, and gives the line back
-/// its focus when the surface goes away on a computer.
-fn toggle(desk: Desk, field: Option<LineField>, tab: FilesTab) -> bool {
-    let Some((host, session)) = untracked(|| spoken_to(desk)) else { return false };
-    if !desk.stage().toggle_files_tab(host, &session, tab)
-        && is_desktop()
-        && let Some(field) = field
-    {
-        field.focus();
-    }
-    true
+fn is_files_open(desk: Desk) -> bool {
+    desk.stage().is_visible() && is_files_in_front(desk)
 }
 
+/// Shows the open session's Files, or puts them away while they are seen, which gives the line back
+/// its focus on a computer. Under Glance they show again as they were, on the tab they were on.
 fn toggle_files_surface(desk: Desk, field: Option<LineField>) -> bool {
     let stage = desk.stage();
     if untracked(|| is_files_open(desk)) {
@@ -612,7 +606,13 @@ fn toggle_files_surface(desk: Desk, field: Option<LineField>) -> bool {
         }
         return true;
     }
-    toggle(desk, field, FilesTab::Folder)
+    if untracked(|| is_files_in_front(desk)) {
+        stage.reveal(SurfaceId::files());
+        return true;
+    }
+    let Some((host, session)) = untracked(|| spoken_to(desk)) else { return false };
+    stage.show_files_tab(host, &session, FilesTab::Folder);
+    true
 }
 
 /// Lets the Files shortcut show or put away the open session's folders from anywhere.

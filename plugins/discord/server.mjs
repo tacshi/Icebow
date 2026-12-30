@@ -1,4 +1,22 @@
-import { formatThreadModelSwitch, hostCall, resolveChatFollowup, resolveChatNewSession, serve } from './sdk.mjs';
+import {
+  buildSessionCreateArgs,
+  chunkMessage,
+  createBridgeStore,
+  createKeyedQueue,
+  createSerialLock,
+  formatApprovalNotice,
+  formatQuestionNotice,
+  formatThreadModelSwitch,
+  getLiveSession,
+  hostCall,
+  isSessionLive,
+  resolveChatFollowup,
+  resolveChatNewSession,
+  resolveExplicitProjectWithModel,
+  resolveHookTarget,
+  resolveTurnReplyText,
+  serve,
+} from './sdk.mjs';
 
 const DISCORD_API_URL = (process.env.DISCORD_API_URL || 'https://discord.com/api/v10').replace(/\/+$/, '');
 const DISCORD_GATEWAY_OVERRIDE = (process.env.DISCORD_GATEWAY_URL || '').trim();
@@ -23,12 +41,18 @@ let config = {
   reply_model: {},
   create_threads: true,
 };
-let storageLoaded = false;
-let bindings = { byChannel: {}, bySession: {} };
-const handledSeqs = new Set();
+const bridge = createBridgeStore({
+  targetMapKey: 'byChannel',
+  maxBindings: MAX_BINDINGS,
+  maxHandledSeqs: MAX_HANDLED_SEQS,
+  label: 'Discord',
+});
 const debounceQueues = new Map();
-const flushChains = new Map();
-const sendChains = new Map();
+const withMainSessionLock = createSerialLock();
+const enqueueFlush = createKeyedQueue();
+const enqueueSend = createKeyedQueue((channelId, err) => {
+  process.stderr.write(`Discord outbound send failed for channel ${channelId}: ${err?.message || err}\n`);
+});
 const typingTimers = new Map();
 
 const gw = {
@@ -125,99 +149,6 @@ function cleanSnowflake(raw, label) {
   return id;
 }
 
-async function ensureStorage() {
-  if (storageLoaded) return;
-  storageLoaded = true;
-  try {
-    const saved = await hostCall('storage.get', { key: 'bindings' });
-    if (saved?.value && typeof saved.value === 'object') {
-      bindings = {
-        byChannel: saved.value.byChannel && typeof saved.value.byChannel === 'object' ? saved.value.byChannel : {},
-        bySession: saved.value.bySession && typeof saved.value.bySession === 'object' ? saved.value.bySession : {},
-      };
-    }
-  } catch {
-    bindings = { byChannel: {}, bySession: {} };
-  }
-  try {
-    const seqs = await hostCall('storage.get', { key: 'handled_seqs' });
-    if (Array.isArray(seqs?.value)) {
-      for (const s of seqs.value) {
-        if (typeof s === 'number') handledSeqs.add(s);
-      }
-    }
-  } catch {
-    // Ignore missing seq log.
-  }
-}
-
-async function saveBindings() {
-  const entries = Object.entries(bindings.bySession).sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
-  if (entries.length > MAX_BINDINGS) {
-    const nextBySession = {};
-    const nextByChannel = {};
-    for (const [sid, info] of entries.slice(0, MAX_BINDINGS)) {
-      nextBySession[sid] = info;
-      if (info?.channelId) nextByChannel[info.channelId] = { ...info, sessionId: sid };
-    }
-    bindings = { byChannel: nextByChannel, bySession: nextBySession };
-  }
-  try {
-    await hostCall('storage.set', { key: 'bindings', value: bindings });
-  } catch (err) {
-    process.stderr.write(`Could not save Discord thread bindings: ${err?.message || err}\n`);
-  }
-}
-
-async function recordHandledSeq(seq) {
-  if (typeof seq !== 'number') return true;
-  if (handledSeqs.has(seq)) return false;
-  handledSeqs.add(seq);
-  while (handledSeqs.size > MAX_HANDLED_SEQS) {
-    const oldest = handledSeqs.values().next().value;
-    if (oldest === undefined) break;
-    handledSeqs.delete(oldest);
-  }
-  try {
-    await hostCall('storage.set', { key: 'handled_seqs', value: [...handledSeqs] });
-  } catch {
-    // Best effort persistence; in-memory set still deduplicates within this process.
-  }
-  return true;
-}
-
-function bindChannelSession(channelId, sessionId, extra = {}) {
-  const updatedAt = Date.now();
-  const prev = bindings.byChannel[channelId] || {};
-  const record = { ...prev, ...extra, channelId, sessionId, updatedAt };
-  bindings.byChannel[channelId] = record;
-  bindings.bySession[sessionId] = record;
-}
-
-function chunkMessage(text, maxLen = 1950) {
-  const clean = String(text || '').trim();
-  if (!clean) return [];
-  if (clean.length <= maxLen) return [clean];
-  const chunks = [];
-  let rest = clean;
-  while (rest.length > maxLen) {
-    let splitAt = rest.lastIndexOf('\n\n', maxLen);
-    if (splitAt < maxLen * 0.4) splitAt = rest.lastIndexOf('\n', maxLen);
-    if (splitAt < maxLen * 0.4) splitAt = rest.lastIndexOf(' ', maxLen);
-    if (splitAt < maxLen * 0.2) splitAt = maxLen;
-    let piece = rest.slice(0, splitAt).trimEnd();
-    rest = rest.slice(splitAt).trimStart();
-    const fenceCount = (piece.match(/```/g) || []).length;
-    if (fenceCount % 2 === 1 && piece.length + 4 <= 2000) {
-      piece += '\n```';
-      rest = '```\n' + rest;
-    }
-    if (piece) chunks.push(piece);
-  }
-  if (rest) chunks.push(rest);
-  return chunks;
-}
-
 function startTyping(sessionId, channelId) {
   stopTyping(sessionId);
   const startedAt = Date.now();
@@ -246,23 +177,9 @@ function stopTyping(sessionId) {
   }
 }
 
-function enqueueSend(channelId, fn) {
-  const prev = sendChains.get(channelId) || Promise.resolve();
-  const next = prev
-    .then(fn, fn)
-    .catch((err) => {
-      process.stderr.write(`Discord outbound send failed for channel ${channelId}: ${err?.message || err}\n`);
-    })
-    .finally(() => {
-      if (sendChains.get(channelId) === next) sendChains.delete(channelId);
-    });
-  sendChains.set(channelId, next);
-  return next;
-}
-
 async function postToChannelNow(channelId, text, replyToId = '') {
   const auth = await requireAuth(true);
-  const chunks = chunkMessage(text, 1950);
+  const chunks = chunkMessage(text, 1950, 2000);
   for (let i = 0; i < chunks.length; i += 1) {
     if (i > 0 && CHUNK_PACE_MS > 0) await sleep(CHUNK_PACE_MS);
     const body = {
@@ -281,13 +198,7 @@ function postToChannel(channelId, text, replyToId = '') {
 }
 
 function scheduleFlush(channelId) {
-  const prev = flushChains.get(channelId) || Promise.resolve();
-  const next = prev
-    .then(() => flushQueuedMessages(channelId), () => flushQueuedMessages(channelId))
-    .finally(() => {
-      if (flushChains.get(channelId) === next) flushChains.delete(channelId);
-    });
-  flushChains.set(channelId, next);
+  enqueueFlush(channelId, () => flushQueuedMessages(channelId));
 }
 
 async function flushQueuedMessages(channelId) {
@@ -297,45 +208,85 @@ async function flushQueuedMessages(channelId) {
   const promptText = item.parts.join('\n').trim();
   if (!promptText || !config.listen_enabled || !ownsHost) return;
 
-  await ensureStorage();
-  const existing = bindings.byChannel[channelId];
+  await bridge.ensureLoaded();
+  const existing = bridge.bindings.byChannel[channelId];
   let sessionId = existing?.sessionId || '';
   let sessionSummary = null;
   if (sessionId) {
-    try {
-      const info = await hostCall('sessions.get', { session: sessionId });
-      const sess = info?.session;
-      if (!sess || sess.archived || sess.settled) {
-        sessionId = '';
-      } else {
-        sessionSummary = sess;
-      }
-    } catch {
+    sessionSummary = await getLiveSession(sessionId);
+    if (!sessionSummary) {
       sessionId = '';
     }
   }
 
+  const originMeta = {
+    channelId,
+    lastMessageId: item.lastMessageId || '',
+    isThread: Boolean(item.isThread),
+    parentChannelId: item.parentChannelId || existing?.parentChannelId || '',
+  };
+  const replyTo = item.isThread ? '' : item.lastMessageId;
+
   try {
+    // If a channel is bound to the shared main chat and the person explicitly tags `[project]`,
+    // launch an isolated project side-chat without hijacking the channel's main-chat binding.
+    if (sessionId && existing?.isMain) {
+      const explicit = await resolveExplicitProjectWithModel(promptText, config);
+      if (explicit) {
+        if (explicit.error) {
+          void postToChannel(channelId, explicit.error, replyTo);
+          return;
+        }
+        if (explicit.prompt) {
+          const created = await hostCall('sessions.create', buildSessionCreateArgs(explicit, originMeta));
+          const sideSessionId = created?.session || '';
+          if (sideSessionId) {
+            bridge.bind(channelId, sideSessionId, originMeta, { isMain: false }, { bindTarget: item.isThread });
+            if (!item.isThread && bridge.bindings.byChannel[channelId]) {
+              bridge.bindings.byChannel[channelId].lastSideSessionId = sideSessionId;
+            }
+            await bridge.save();
+            startTyping(sideSessionId, channelId);
+          }
+          return;
+        }
+      }
+    }
+
+    // Only answer an open question on a recent side-chat if the question was posted to this channel.
+    if (
+      !item.isThread &&
+      existing?.lastSideSessionId &&
+      existing.lastSideSessionId !== sessionId &&
+      bridge.hasOpenQuestion(existing.lastSideSessionId, channelId) &&
+      (await isSessionLive(existing.lastSideSessionId))
+    ) {
+      const replyResult = await bridge.tryReplyOpenQuestion(existing.lastSideSessionId, channelId, promptText);
+      if (replyResult.error) {
+        void postToChannel(channelId, replyResult.error, replyTo);
+        return;
+      }
+      if (replyResult.handled) {
+        startTyping(existing.lastSideSessionId, channelId);
+        return;
+      }
+    }
+
     if (sessionId) {
-      try {
-        const answered = await hostCall('sessions.reply_question', { session: sessionId, text: promptText });
-        if (answered?.answered) {
-          bindChannelSession(channelId, sessionId, {
-            lastMessageId: item.lastMessageId,
-            isThread: item.isThread,
-          });
-          await saveBindings();
+      if (bridge.hasOpenQuestion(sessionId, channelId)) {
+        const replyResult = await bridge.tryReplyOpenQuestion(sessionId, channelId, promptText);
+        if (replyResult.error) {
+          void postToChannel(channelId, replyResult.error, replyTo);
+          return;
+        }
+        if (replyResult.handled) {
           startTyping(sessionId, channelId);
           return;
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        void postToChannel(channelId, msg, item.isThread ? '' : item.lastMessageId);
-        return;
       }
       const followup = await resolveChatFollowup(promptText, sessionSummary);
       if (followup.error) {
-        void postToChannel(channelId, followup.error, item.isThread ? '' : item.lastMessageId);
+        void postToChannel(channelId, followup.error, replyTo);
         return;
       }
       if (followup.switchOnly) {
@@ -344,48 +295,81 @@ async function flushQueuedMessages(channelId) {
         if (followup.model) switchArgs.model = followup.model;
         if (followup.effort) switchArgs.effort = followup.effort;
         const switched = await hostCall('sessions.set_model', switchArgs);
-        void postToChannel(channelId, formatThreadModelSwitch(switched), item.isThread ? '' : item.lastMessageId);
+        void postToChannel(channelId, formatThreadModelSwitch(switched), replyTo);
         return;
       }
       if (!followup.prompt) return;
       if (followup.reset) {
         await hostCall('sessions.set_model', { session: sessionId, reset: true });
       }
-      const sendArgs = { session: sessionId, prompt: followup.prompt };
+      const sendArgs = { session: sessionId, prompt: followup.prompt, origin_meta: originMeta };
       if (followup.model) sendArgs.model = followup.model;
       if (followup.effort) sendArgs.effort = followup.effort;
       if (followup.model || followup.effort) sendArgs.strict_model = true;
       await hostCall('sessions.send', sendArgs);
-    } else {
-      const resolved = await resolveChatNewSession(promptText, config);
-      if (resolved.error) {
-        void postToChannel(channelId, resolved.error, item.isThread ? '' : item.lastMessageId);
-        return;
-      }
-      if (!resolved.prompt) return;
-      const createArgs = { prompt: resolved.prompt, folders: resolved.folders };
-      if (resolved.agent) createArgs.agent = resolved.agent;
-      if (resolved.model) createArgs.model = resolved.model;
-      if (resolved.effort) createArgs.effort = resolved.effort;
-      if (resolved.agent || resolved.model || resolved.effort) {
-        createArgs.strict_model = resolved.strictModel;
-      }
-      const created = await hostCall('sessions.create', createArgs);
-      sessionId = created?.session || '';
+      bridge.bind(channelId, sessionId, originMeta, { isMain: Boolean(existing?.isMain) });
+      await bridge.save();
+      startTyping(sessionId, channelId);
+      return;
     }
-    if (sessionId) {
-      bindChannelSession(channelId, sessionId, {
-        lastMessageId: item.lastMessageId,
-        isThread: item.isThread,
-        parentChannelId: item.parentChannelId || existing?.parentChannelId || '',
+
+    const resolved = await resolveChatNewSession(promptText, config);
+    if (resolved.error) {
+      void postToChannel(channelId, resolved.error, replyTo);
+      return;
+    }
+    if (!resolved.prompt) return;
+
+    // Muse-style hybrid: general chats (no project targeted and no per-message model override)
+    // share one persistent Discord main session; `[project]`, `default_project`, or explicit
+    // `[agent/model]` tasks get their own isolated session.
+    if (resolved.folders.length === 0 && !resolved.hasModelOverride) {
+      await withMainSessionLock(async () => {
+        let mainId = bridge.bindings.mainSessionId || '';
+        if (mainId && !(await isSessionLive(mainId, { requireNoProject: true }))) {
+          mainId = '';
+          bridge.bindings.mainSessionId = '';
+        }
+        if (mainId) {
+          if (bridge.hasOpenQuestion(mainId, channelId)) {
+            const replyResult = await bridge.tryReplyOpenQuestion(mainId, channelId, resolved.prompt);
+            if (replyResult.error) {
+              void postToChannel(channelId, replyResult.error, replyTo);
+              return;
+            }
+            if (replyResult.handled) {
+              startTyping(mainId, channelId);
+              return;
+            }
+          }
+          await hostCall('sessions.send', { session: mainId, prompt: resolved.prompt, origin_meta: originMeta });
+        } else {
+          const created = await hostCall('sessions.create', buildSessionCreateArgs(resolved, originMeta));
+          mainId = created?.session || '';
+          if (mainId) {
+            bridge.bindings.mainSessionId = mainId;
+          }
+        }
+        if (mainId) {
+          bridge.bind(channelId, mainId, originMeta, { isMain: true });
+          await bridge.save();
+          startTyping(mainId, channelId);
+        }
       });
-      await saveBindings();
+      return;
+    }
+
+    const created = await hostCall('sessions.create', buildSessionCreateArgs(resolved, originMeta));
+    sessionId = created?.session || '';
+    if (sessionId) {
+      bridge.bind(channelId, sessionId, originMeta, { isMain: false });
+      await bridge.save();
       startTyping(sessionId, channelId);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     process.stderr.write(`Discord wake failed for channel ${channelId}: ${msg}\n`);
-    void postToChannel(channelId, `Could not start Icebow session: ${msg}`, item.isThread ? '' : item.lastMessageId);
+    void postToChannel(channelId, `Could not start Icebow session: ${msg}`, replyTo);
   }
 }
 
@@ -398,11 +382,11 @@ async function handleInboundMessage(msg) {
   const allowedUsers = parseIdSet(config.allowed_user_ids);
   if (allowedUsers.size === 0 || !allowedUsers.has(authorId)) return;
 
-  await ensureStorage();
+  await bridge.ensureLoaded();
   const channelId = String(msg.channel_id || '');
   if (!channelId) return;
 
-  const existingBinding = bindings.byChannel[channelId];
+  const existingBinding = bridge.bindings.byChannel[channelId];
   const isDm = !msg.guild_id;
   const isBoundThread = Boolean(existingBinding?.isThread);
   const allowedChannels = parseIdSet(config.allowed_channels);
@@ -739,67 +723,44 @@ function reconcileGateway() {
   }
 }
 
-function formatQuestionNotice(items) {
-  const lines = ['Icebow has a question for you (reply here to answer):'];
-  for (const q of items) {
-    const header = q.header ? `**${q.header}** — ` : '';
-    lines.push(`\n${header}${q.text || ''}`);
-    if (Array.isArray(q.options) && q.options.length > 0) {
-      q.options.forEach((opt, idx) => {
-        lines.push(`${idx + 1}. ${opt.name || opt.value}`);
-      });
-    }
-  }
-  return lines.join('\n');
-}
-
 async function handleHook({ seq, event, session, payload }) {
   if (!session || !config.listen_enabled || !ownsHost) return { ok: true };
   // Only relay turns originated by this Discord plugin — never leak human-typed Icebow turns.
   if (payload?.origin_plugin !== 'discord') return { ok: true };
 
-  await ensureStorage();
-  const binding = bindings.bySession[session];
-  if (!binding?.channelId) return { ok: true };
-  if (!(await recordHandledSeq(seq))) return { ok: true };
+  await bridge.ensureLoaded();
+  const binding = bridge.bindings.bySession[session];
+  const target = resolveHookTarget(payload, binding, 'channelId');
+  if (!target?.channelId) return { ok: true };
+  if (!(await bridge.recordHandledSeq(seq))) return { ok: true };
 
-  const replyTo = binding.isThread ? '' : binding.lastMessageId || '';
+  const targetChannelId = String(target.channelId);
+  const replyTo = target.isThread ? '' : String(target.lastMessageId || '');
 
   if (event === 'session.turn.after') {
     stopTyping(session);
-    let reply = '';
-    if (payload?.finished === false) {
-      const says = typeof payload?.says === 'string' ? payload.says.trim() : '';
-      reply = `Session paused: ${says || 'turn did not finish.'}`;
-    } else {
-      reply = typeof payload?.reply === 'string' ? payload.reply.trim() : '';
-      if (!reply && typeof payload?.turn === 'number') {
-        try {
-          const fetched = await hostCall('sessions.last_reply', { session, turn: payload.turn });
-          if (fetched?.reply?.turn === payload.turn && typeof fetched?.reply?.reply === 'string') {
-            reply = fetched.reply.reply.trim();
-          }
-        } catch {
-          // Fallback below.
-        }
-      }
-      if (!reply) {
-        const says = typeof payload?.says === 'string' ? payload.says.trim() : '';
-        reply = says || 'Done.';
-      }
+    if (bridge.clearOpenQuestion(session)) {
+      await bridge.save();
     }
+    const reply = await resolveTurnReplyText(session, payload);
     // Acknowledge hook immediately; send chunks asynchronously with rate-limit backoff.
-    void postToChannel(binding.channelId, reply, replyTo);
+    void postToChannel(targetChannelId, reply, replyTo);
   } else if (event === 'session.asked') {
     stopTyping(session);
     const items = Array.isArray(payload?.question_items) ? payload.question_items : [];
     if (items.length > 0) {
-      void postToChannel(binding.channelId, formatQuestionNotice(items), replyTo);
+      bridge.setOpenQuestion(session, targetChannelId, target, payload?.request_id);
+      await bridge.save();
+      void postToChannel(
+        targetChannelId,
+        formatQuestionNotice(items, {
+          heading: 'Icebow has a question for you (reply here to answer):',
+          bold: '**',
+        }),
+        replyTo,
+      );
     } else {
-      const title = String(payload?.title || 'Approval needed').trim();
-      const what = typeof payload?.what === 'string' ? payload.what.trim() : '';
-      const detail = what && what.toLowerCase() !== title.toLowerCase() ? `\n> ${what.slice(0, 300)}` : '';
-      void postToChannel(binding.channelId, `Waiting for your approval in Icebow: **${title}**${detail}`, replyTo);
+      void postToChannel(targetChannelId, formatApprovalNotice(payload, { bold: '**' }), replyTo);
     }
   }
   return { ok: true };
@@ -833,8 +794,8 @@ async function handleTool(tool, args = {}) {
     const channelId = cleanSnowflake(args.channel_id, 'channel ID');
     const allowedChannels = parseIdSet(config.allowed_channels);
     if (allowedChannels.size > 0) {
-      await ensureStorage();
-      const bound = bindings.byChannel[channelId];
+      await bridge.ensureLoaded();
+      const bound = bridge.bindings.byChannel[channelId];
       const allowedThread = Boolean(bound?.isThread && (!bound.parentChannelId || allowedChannels.has(bound.parentChannelId)));
       if (!allowedChannels.has(channelId) && !allowedThread) {
         throw new Error(`Channel ${channelId} is not in Allowed channel IDs.`);

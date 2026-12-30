@@ -1244,7 +1244,8 @@ fn inline_canvas_card(
     let view_url = move || canvas_meta.get().and_then(|(_, _, _, _, url)| url);
 
     let stage_sid = surface_id.clone();
-    let in_stage = computed(move || desk.stage().is_surface_visible(&stage_sid));
+    // Under Glance too: the canvas stays alive on the Stage, and must not load again here.
+    let in_stage = computed(move || desk.stage().is_surface_in_front(&stage_sid));
 
     let open_stage_id = surface_id.clone();
     let open_stage = Rc::new(move || {
