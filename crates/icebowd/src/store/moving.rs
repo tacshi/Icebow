@@ -59,6 +59,9 @@ const SESSION: &[&str] = &[
     "schedule_meta",
 ];
 const ITEMS: Kind = Kind { table: "items", of: "session_id", columns: &["seq", "body", "at_ms"], order: "seq" };
+/// What the person said while a turn ran that may not have been answered yet.
+const STEERS: Kind =
+    Kind { table: "session_steers", of: "session_id", columns: &["seq", "saw_step_done"], order: "seq" };
 const TURNS: Kind = Kind {
     table: "turns",
     of: "session_id",
@@ -120,6 +123,7 @@ const CANVAS_EVENTS: Kind = Kind {
 pub(crate) struct PackedSession {
     session: Row,
     items: Vec<Row>,
+    steers: Vec<Row>,
     turns: Vec<Row>,
     links: Vec<Row>,
     plugin_links: Vec<Row>,
@@ -469,6 +473,7 @@ impl Store {
         Ok(PackedSession {
             session: self.db.query_row(&asked, [id], |row| read_row(row, SESSION))?,
             items: read_rows(&self.db, &ITEMS, &id)?,
+            steers: read_rows(&self.db, &STEERS, &id)?,
             turns: read_rows(&self.db, &TURNS, &id)?,
             links: read_rows(&self.db, &LINKS, &id)?,
             plugin_links: read_rows(&self.db, &PLUGIN_LINKS, &id)?,
@@ -514,6 +519,7 @@ impl Store {
             params![id, agent.name, agent.choice, agent.session],
         )?;
         write_rows(&tx, &ITEMS, &id, &packed.items)?;
+        write_rows(&tx, &STEERS, &id, &packed.steers)?;
         write_rows(&tx, &TURNS, &id, &packed.turns)?;
         write_rows(&tx, &LINKS, &id, &packed.links)?;
         write_rows(&tx, &PLUGIN_LINKS, &id, &packed.plugin_links)?;
@@ -642,6 +648,8 @@ mod tests {
                      SELECT id, 1, 0, 'tides', '/there/tides', 'a', 'b' FROM sessions;
                  INSERT INTO session_github_links (session_id, kind, repo, number, title, url, state, linked_ms)
                      SELECT id, 'issue', 'ada/tides', 7, 'Ebb', '', 'open', 1 FROM sessions;
+                 INSERT INTO session_steers (session_id, seq, saw_step_done)
+                     SELECT session_id, max(seq), 1 FROM items GROUP BY session_id;
                  UPDATE sessions SET schedule_meta = '{\"title\":\"Every morning\"}';",
             )
             .unwrap();
@@ -669,18 +677,23 @@ mod tests {
         assert_eq!(there.agent_session(&id).unwrap().as_deref(), Some("s-1"));
         assert_eq!(said(&there, &id), ["Read /here/tides/a.txt"]);
         assert_eq!(linked_and_ended(&there), (vec![7], Some("b".into())));
+        assert_eq!(there.unanswered_steers(&id).unwrap().len(), 1);
         assert_eq!(there.came_in(&id).unwrap().as_deref(), Some("p1"));
 
         // What the copy says once the session has left gives way to what comes back, and so does what
         // was unlinked or done over there.
         here.append_any(&id, &step("Noticed something late")).unwrap();
         there.append_any(&id, &step("Went on there")).unwrap();
-        there.db.execute_batch("DELETE FROM session_github_links; UPDATE turns SET after = 'c'").unwrap();
+        there
+            .db
+            .execute_batch("DELETE FROM session_github_links; DELETE FROM session_steers; UPDATE turns SET after = 'c'")
+            .unwrap();
         let mut back = there.pack_session(&id).unwrap();
         back.repath(&Repath::default().folder("/here/tides", "/there/tides"));
         here.put_in_session(&id, &back, &[], &agent(None), &at(MoveStage::Came), "p2").unwrap();
         assert_eq!(said(&here, &id), ["Read /there/tides/a.txt", "Went on there"]);
         assert_eq!(linked_and_ended(&here), (vec![], Some("c".into())));
+        assert_eq!(here.unanswered_steers(&id).unwrap(), []);
         // Which parcel it came in is known even once nothing is said of the move any more.
         here.forget_move(&id).unwrap();
         assert_eq!(here.came_in(&id).unwrap().as_deref(), Some("p2"));

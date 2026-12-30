@@ -1435,11 +1435,14 @@ test tides ... ok
             self.says("**Wound down.**");
             answer(&prompt, json!({ "stopReason": "end_turn" }));
         }
+        let asked = params["prompt"][0]["text"].as_str().unwrap_or("");
+        if self.waiting.is_some() && asked.contains("answer later") {
+            return answer(id, json!({ "outcome": "injected" }));
+        }
         let Some(prompt) = self.waiting.take() else {
             return answer(id, json!({ "outcome": "promptRequired", "reason": "noRunningTurn" }));
         };
         answer(id, json!({ "outcome": "injected" }));
-        let asked = params["prompt"][0]["text"].as_str().unwrap_or("");
         let last = asked.rsplit("\n\n").next().unwrap_or_default();
         let said = if last.contains("echo prompt") { asked } else { last };
         if let Some((_, name)) = last.split_once("call it ") {

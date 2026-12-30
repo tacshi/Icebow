@@ -986,21 +986,7 @@ impl Sessions {
                     files.push(path);
                 }
             }
-            asked = if asked.trim().is_empty() {
-                format!(
-                    "This is Icebow: before the previous turn stopped, the person also sent the \
-                     following message(s) that may not have been answered yet (oldest \
-                     first):\n\n{steers_text}\n\nAddress them if you have not already, along with \
-                     the files attached now."
-                )
-            } else {
-                format!(
-                    "This is Icebow: before the previous turn stopped, the person also sent the \
-                     following message(s) that may not have been answered yet (oldest \
-                     first):\n\n{steers_text}\n\nAddress them if you have not already, along with \
-                     their new message now:\n{asked}"
-                )
-            };
+            asked = recover::told_before(&steers_text, &asked);
         }
         let turn = self.store().turn(&session);
         let turn = turn.map_err(fail_back)?;

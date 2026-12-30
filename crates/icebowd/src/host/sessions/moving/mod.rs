@@ -61,13 +61,20 @@ impl Sessions {
     }
 
     /// Goes on with the turn of `session` that was stopped for a move, `told` of that when it is
-    /// somewhere else now.
+    /// somewhere else now, and of what the person said while it ran that may wait for an answer yet.
     fn go_on_by_itself(self: &Arc<Self>, session: &SessionId, moment: &str, told: Option<&str>) -> Result<()> {
         let hops = self.store().hops(session)?;
+        let (unanswered, files) = self.unanswered_user_steers(session)?.unzip();
         let moment = Item::Step { text: moment.to_owned(), moment: true, detail: None };
         self.again(session, moment, hops, None, false)?;
-        let asked = told.map_or_else(|| GO_ON.to_owned(), |told| format!("{told}\n\n{GO_ON}"));
-        self.ask(session, &asked, Vec::new(), None, None, None)
+        let unanswered = unanswered.map(|said| {
+            format!(
+                "While that turn ran, the person sent the following message(s) that may not have been answered \
+                 yet (oldest first):\n\n{said}\n\nAddress these message(s) first if you have not already."
+            )
+        });
+        let asked: Vec<&str> = told.into_iter().chain(unanswered.as_deref()).chain([GO_ON]).collect();
+        self.ask(session, &asked.join("\n\n"), files.unwrap_or_default(), None, None, None)
     }
 
     /// The person's name for this computer.

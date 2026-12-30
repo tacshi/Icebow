@@ -317,6 +317,10 @@ fn a_move_waits_for_the_turn_or_stops_it_to_go_on_with_it_there() {
     mac.when(&session, |known| known.moving.is_none() && known.state == SessionState::Running);
     assert!(pc.known(&session).is_none());
 
+    // What was said to the turn that is stopped, and not answered, is not lost on the way.
+    mac.told(&session, "Run sleep 600");
+    assert!(mac.device.send("echo prompt: and the neap tides? You can answer later", &[], Some(&session), None));
+    mac.told(&session, "and the neap tides?");
     mac.moves(&session, &pc, false).unwrap();
     mac.moved(&session, MoveStage::Waits);
     mac.moves(&session, &pc, true).unwrap();
@@ -325,6 +329,9 @@ fn a_move_waits_for_the_turn_or_stops_it_to_go_on_with_it_there() {
     assert_eq!(there.moving.unwrap().stage, MoveStage::Came);
     let told = pc.told(&session, "Moved here from RockyMac");
     assert!(told.iter().any(|(_, text)| text == "Moved here from RockyMac"), "{told:?}");
+    let told = pc.told(&session, "may not have been answered yet");
+    let asked = "(oldest first):\n\necho prompt: and the neap tides? You can answer later\n\nAddress these";
+    assert!(told.iter().any(|(_, text)| text.contains(asked)), "{told:?}");
 }
 
 #[test]
