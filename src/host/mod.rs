@@ -28,7 +28,7 @@ use crate::{
     looking::Looking,
     simulator::Simulators,
     terminal::{Shells, Start},
-    timeline::{self, Block, Folds, Going, Now},
+    timeline::{self, Block, Folds, Going, HostClock, Now},
 };
 
 #[cfg(test)]
@@ -1283,6 +1283,11 @@ impl Host {
         self.sessions_heard.get()
     }
 
+    /// The clock the times this host tells are of.
+    pub(crate) fn clock(&self) -> HostClock {
+        HostClock::new(self.clock_ahead_ms)
+    }
+
     pub(crate) fn has_host(&self) -> bool {
         self.link.with(|link| *link != Link::Unpaired)
     }
@@ -1476,200 +1481,6 @@ impl Host {
             }
             taken
         })
-    }
-
-    pub(super) fn remove_pending_role(&self, parent: &SessionId, seq: u64) {
-        let mut changed = false;
-        self.pending_roles.update(|all| {
-            if let Some(entries) = all.get_mut(parent) {
-                let before = entries.len();
-                entries.retain(|entry| entry.seq != seq);
-                if entries.len() != before {
-                    changed = true;
-                }
-                if entries.is_empty() {
-                    all.remove(parent);
-                }
-            }
-        });
-        if changed {
-            self.bump_timeline_rev(parent);
-        }
-    }
-
-    pub(super) fn mark_pending_role_taken(&self, parent: SessionId, seq: u64) {
-        let exists = self
-            .pending_roles
-            .with_untracked(|all| all.get(&parent).is_some_and(|entries| entries.iter().any(|entry| entry.seq == seq)));
-        if !exists {
-            return;
-        }
-        // New sidecar thread: keep the optimistic card briefly so `hear_steps` can morph it into
-        // the real `By::Role` block in place without a 1-frame gap, then clean up as a safety net.
-        let host = *self;
-        self.task(async move {
-            timer(Duration::from_millis(600)).await;
-            host.remove_pending_role(&parent, seq);
-        });
-    }
-
-    pub(super) fn add_pending_sidecar_message(&self, session: &SessionId, text: String, busy: SharedString) -> u64 {
-        let seq = self.pending_role_seq.with(|s| {
-            *s += 1;
-            *s
-        });
-        let person_steps_before = self.steps_signal(session).with_untracked(|steps| {
-            steps.as_ref().map(|all| all.iter().filter(|s| s.by == icebow_client::By::Person).count())
-        });
-        let entry = PendingSidecarMessage {
-            seq,
-            text: SharedString::from(text),
-            at_ms: self.clock().now_ms() as u64,
-            busy,
-            person_steps_before,
-        };
-        batch(|| {
-            self.pending_sidecar_messages.update(|all| {
-                all.entry(session.clone()).or_default().push(entry);
-            });
-            self.bump_timeline_rev(session);
-        });
-        seq
-    }
-
-    pub(super) fn remove_pending_sidecar_message(&self, session: &SessionId, seq: u64) {
-        let mut changed = false;
-        self.pending_sidecar_messages.update(|all| {
-            if let Some(entries) = all.get_mut(session) {
-                let before = entries.len();
-                entries.retain(|entry| entry.seq != seq);
-                if entries.len() != before {
-                    changed = true;
-                }
-                if entries.is_empty() {
-                    all.remove(session);
-                }
-            }
-        });
-        if changed {
-            self.bump_timeline_rev(session);
-        }
-    }
-
-    pub(super) fn mark_pending_sidecar_message_taken(&self, session: SessionId, seq: u64) {
-        let exists = self.pending_sidecar_messages.with_untracked(|all| {
-            all.get(&session).is_some_and(|entries| entries.iter().any(|entry| entry.seq == seq))
-        });
-        if !exists {
-            return;
-        }
-        // Keep the optimistic message until `hear_steps` delivers the real `By::Person` step,
-        // with a generous safety net in case the remote sidecar was stale and replaced.
-        let host = *self;
-        self.task(async move {
-            timer(Duration::from_millis(2_500)).await;
-            host.remove_pending_sidecar_message(&session, seq);
-        });
-    }
-
-    pub(super) fn add_pending_follow_up_message(
-        &self,
-        session: &SessionId,
-        taken: &Unsent,
-        uploading: bool,
-    ) -> Option<u64> {
-        if taken.editing.is_some()
-            || (taken.draft.trim().is_empty() && taken.quotes.is_empty() && taken.attached.is_empty())
-        {
-            return None;
-        }
-        let seq = self.pending_role_seq.with(|s| {
-            *s += 1;
-            *s
-        });
-        let (person_steps_before, compacted_steps_before) =
-            self.steps_signal(session).with_untracked(|steps| match steps.as_ref() {
-                Some(all) => (
-                    Some(all.iter().filter(|s| s.by == icebow_client::By::Person).count()),
-                    Some(all.iter().filter(|s| s.by == icebow_client::By::Compacted).count()),
-                ),
-                None => (None, None),
-            });
-        let held_ids_before = self.sessions.with_untracked(|all| {
-            all.iter()
-                .find(|s| s.id == *session)
-                .map(|s| s.held.iter().map(|h| h.id.clone()).collect())
-                .unwrap_or_default()
-        });
-        let items = Self::local_attachments(&taken.attached);
-        let entry = PendingFollowUpMessage {
-            seq,
-            text: SharedString::from(taken.draft.clone()),
-            about: taken.quotes.clone(),
-            items,
-            uploading,
-            at_ms: self.clock().now_ms() as u64,
-            person_steps_before,
-            compacted_steps_before,
-            held_ids_before,
-        };
-        batch(|| {
-            self.pending_follow_up_messages.update(|all| {
-                all.entry(session.clone()).or_default().push(entry);
-            });
-            self.bump_timeline_rev(session);
-        });
-        Some(seq)
-    }
-
-    pub(super) fn finish_pending_follow_up_upload(&self, session: &SessionId, seq: u64) {
-        let mut changed = false;
-        self.pending_follow_up_messages.update(|all| {
-            if let Some(entries) = all.get_mut(session)
-                && let Some(entry) = entries.iter_mut().find(|entry| entry.seq == seq && entry.uploading)
-            {
-                entry.uploading = false;
-                changed = true;
-            }
-        });
-        if changed {
-            self.bump_timeline_rev(session);
-        }
-    }
-
-    pub(super) fn remove_pending_follow_up_message(&self, session: &SessionId, seq: u64) {
-        let mut changed = false;
-        self.pending_follow_up_messages.update(|all| {
-            if let Some(entries) = all.get_mut(session) {
-                let before = entries.len();
-                entries.retain(|entry| entry.seq != seq);
-                if entries.len() != before {
-                    changed = true;
-                }
-                if entries.is_empty() {
-                    all.remove(session);
-                }
-            }
-        });
-        if changed {
-            self.bump_timeline_rev(session);
-        }
-    }
-
-    pub(super) fn mark_pending_follow_up_message_taken(&self, session: SessionId, seq: u64) {
-        let exists = self.pending_follow_up_messages.with_untracked(|all| {
-            all.get(&session).is_some_and(|entries| entries.iter().any(|entry| entry.seq == seq))
-        });
-        if !exists {
-            return;
-        }
-        // Keep the optimistic message until `hear_steps` or `hear_sessions` reconciles it, with a
-        // safety-net timeout so an unrecognized slash command never leaves a stale bubble behind.
-        let host = *self;
-        self.task(async move {
-            timer(Duration::from_millis(8_000)).await;
-            host.remove_pending_follow_up_message(&session, seq);
-        });
     }
 
     /// Invokes a `@provider` sidecar bound to the open session, or creates a new draft session

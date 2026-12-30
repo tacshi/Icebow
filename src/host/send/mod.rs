@@ -4,7 +4,6 @@ use super::files::tree::{Browse, Browser};
 use super::pending::{record_pending_send, rollback_pending_send};
 use super::*;
 use crate::i18n::{plugin_command_description, plugin_name, tr, tr_args_string, tr_string};
-use crate::timeline::HostClock;
 
 /// Whether the session is in a turn, also one that waits on the person's answer.
 fn works(session: &SessionSummary) -> bool {
@@ -1066,38 +1065,6 @@ impl Host {
         }
     }
 
-    pub(super) fn local_attachments(files: &[crate::drafts::DraftAttachment]) -> Vec<timeline::LocalAttachment> {
-        files
-            .iter()
-            .map(|item| match item {
-                crate::drafts::DraftAttachment::Local(path) => {
-                    let name = item.name();
-                    let about = device_files::about(path);
-                    let is_dir = about.as_ref().is_some_and(|about| about.folder);
-                    let bytes = about.as_ref().filter(|about| !about.folder).map(|about| about.bytes);
-                    let is_picture = !is_dir && timeline::is_picture(&name);
-                    timeline::LocalAttachment {
-                        name,
-                        local_path: about.map(|about| about.shown).unwrap_or_default().into(),
-                        bytes,
-                        is_dir,
-                        is_picture,
-                    }
-                }
-                crate::drafts::DraftAttachment::Remote(remote) => {
-                    let is_picture = !remote.is_dir && timeline::is_picture(&remote.name);
-                    timeline::LocalAttachment {
-                        name: remote.name.clone(),
-                        local_path: SharedString::default(),
-                        bytes: remote.bytes,
-                        is_dir: remote.is_dir,
-                        is_picture,
-                    }
-                }
-            })
-            .collect()
-    }
-
     /// Shows `session` as working on what was just said to it, before the host says so. False when
     /// it works already.
     fn expect_follow_up(&self, session: &SessionId) -> bool {
@@ -1735,11 +1702,6 @@ impl Host {
 
     pub(crate) fn tz_offset_mins(&self) -> i16 {
         self.settings.with(|s| s.as_ref().map_or(0, |st| st.tz_offset_mins))
-    }
-
-    /// The clock the times this host tells are of.
-    pub(crate) fn clock(&self) -> HostClock {
-        HostClock::new(self.clock_ahead_ms)
     }
 
     fn enabled_plugins(&self) -> Vec<PluginSummary> {
