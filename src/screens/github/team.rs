@@ -60,7 +60,7 @@ pub(in crate::screens) fn pulls_of(desk: Desk, root_host: Host, member: &TeamMem
 
 /// The pull requests of the team `id` leads, merged and closed ones too, without those `id` lists
 /// as its own.
-fn pulls_led_by(desk: Desk, host: Host, id: &SessionId) -> Vec<TeamPull> {
+pub(in crate::screens) fn pulls_led_by(desk: Desk, host: Host, id: &SessionId) -> Vec<TeamPull> {
     let Some(root) = host.session(id).filter(|session| session.team.as_ref().is_some_and(|team| team.is_root)) else {
         return Vec::new();
     };
@@ -155,14 +155,14 @@ fn chips_among(
 
 /// The team's pull requests under the Line of the session that leads it: a chip each, and once there
 /// are too many for that, one that counts the rest and opens the team.
-pub(in crate::screens) fn under_line(
+pub(in crate::screens) fn under_line_chips(
     desk: Desk,
     host: Host,
     gh: Open,
     id: impl Fn() -> SessionId + Copy + 'static,
+    pulls: Memo<Vec<TeamPull>>,
     enabled: impl Fn() -> bool + Copy + 'static,
 ) -> [AnyElement; 2] {
-    let pulls = computed(move || pulls_led_by(desk, host, &id()));
     // Without a team there is no panel for a chip that counts them to open.
     let split = move || {
         if leads_team(host, &id()) { split_under_line(pulls.get()) } else { (pulls.get(), Vec::new()) }
@@ -194,6 +194,18 @@ pub(in crate::screens) fn under_line(
         },
     );
     [chips_among(gh, own, pulls, NavZone::Session, enabled).into_element(), count_chip.into_element()]
+}
+
+#[cfg(test)]
+fn under_line(
+    desk: Desk,
+    host: Host,
+    gh: Open,
+    id: impl Fn() -> SessionId + Copy + 'static,
+    enabled: impl Fn() -> bool + Copy + 'static,
+) -> [AnyElement; 2] {
+    let pulls = computed(move || pulls_led_by(desk, host, &id()));
+    under_line_chips(desk, host, gh, id, pulls, enabled)
 }
 
 #[cfg(test)]

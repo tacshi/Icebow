@@ -72,6 +72,8 @@ struct Underneath {
     beside: Signal<Option<Memo<bool>>>,
     /// How far into the window what the pane holds starts, which the frame says.
     pane_from: Signal<Option<Memo<f32>>>,
+    /// Bottom composer container (`below`) animated via [`motion::line_moves`].
+    below: Stored<Option<ElementRef>>,
 }
 
 /// How far down the system's bar reaches over the pages (phones, tablets): where the content of a
@@ -145,6 +147,7 @@ pub fn leave_room_underneath() {
         accessory: signal(0.0),
         beside: signal(None),
         pane_from: signal(None),
+        below: stored(None),
     });
     provide_context(Overhead(signal(0.0)));
 }
@@ -1607,13 +1610,7 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
     let mobile_blur = mobile_composer_blur(hide_mobile_blur);
     let lifted = element_ref();
     if let Some(room) = room {
-        let was = std::cell::Cell::new(false);
-        effect(move || {
-            let up = room.lift.get() > 0.0;
-            if was.replace(up) != up {
-                motion::line_moves(lifted);
-            }
-        });
+        hinge::bind_below(room, lifted);
     }
     let stage_beside = {
         let open = swipes.stage_open.clone();
@@ -1959,7 +1956,7 @@ mod stage_scroll;
 pub use bar::{BarAction, BarButton, capsule, capsule_button, foot_menu_button};
 pub(crate) use hinge::INBOX;
 use hinge::Shelf;
-pub use hinge::{book_split_in, docks_beside, fold_gutter, room_below, spans_fold_when};
+pub use hinge::{book_split_in, docks_beside, fold_gutter, line_glider, room_below, spans_fold_when};
 pub use lists::*;
 pub use menu::{anchored_menu, system_menu};
 pub use pages::*;

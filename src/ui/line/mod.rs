@@ -69,7 +69,7 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     pub talking: Option<Signal<bool>>,
     pub voice_level: Option<Signal<f32>>,
     pub stop: Option<Stop>,
-    pub over: Option<AnyElement>,
+    pub over: Vec<AnyElement>,
     /// Whether non-text payload (attached files, goal lead start, etc.) allows sending with an empty draft.
     pub has_files: Option<Box<dyn Fn() -> bool>>,
     pub on_files: Option<Box<dyn Fn(Given)>>,
@@ -326,7 +326,7 @@ struct LineInner {
     talking: Option<Signal<bool>>,
     voice_level: Option<Signal<f32>>,
     stop: Option<Stop>,
-    over: Option<AnyElement>,
+    over: Vec<AnyElement>,
     has_files: Option<Box<dyn Fn() -> bool>>,
     on_files: Option<Box<dyn Fn(Given)>>,
     on_choose_files: Option<Box<dyn Fn()>>,
@@ -337,6 +337,7 @@ struct LineInner {
     adds: Option<AnyElement>,
     agent: Option<AnyElement>,
     scope: Option<AnyElement>,
+    under: Option<AnyElement>,
     capsule: bool,
 }
 
@@ -354,22 +355,29 @@ where
         agent: Option<G>,
         scope: Option<S>,
     ) -> View {
-        self.build_inner(adds, agent, scope, false)
+        self.build_inner(adds, agent, scope, None::<View>, false)
     }
 
     /// Compact phone capsule Line: a single-row pill matching the bottom tools [`super::capsule`]
     /// height beside an external circular `+` button (`plus`), with any active `top_scope` (such
-    /// as new-session folder/branch chips) tucked above the capsule and zero extra chrome
-    /// underneath.
-    pub fn build_capsule<P: IntoElement, S: IntoElement>(self, plus: Option<P>, top_scope: Option<S>) -> View {
-        self.build_inner(plus, None::<View>, top_scope, true)
+    /// as new-session folder/branch chips) tucked above the capsule and any active `under` (such
+    /// as running-task, dev-server, sidecar, or pull-request chips) tucked underneath only when
+    /// present.
+    pub fn build_capsule<P: IntoElement, S: IntoElement, U: IntoElement>(
+        self,
+        plus: Option<P>,
+        top_scope: Option<S>,
+        under: Option<U>,
+    ) -> View {
+        self.build_inner(plus, None::<View>, top_scope, under, true)
     }
 
-    fn build_inner<A: IntoElement, G: IntoElement, S: IntoElement>(
+    fn build_inner<A: IntoElement, G: IntoElement, S: IntoElement, U: IntoElement>(
         self,
         adds: Option<A>,
         agent: Option<G>,
         scope: Option<S>,
+        under: Option<U>,
         capsule: bool,
     ) -> View {
         let Self {
@@ -416,6 +424,7 @@ where
             adds: adds.map(IntoElement::into_element),
             agent: agent.map(IntoElement::into_element),
             scope: scope.map(IntoElement::into_element),
+            under: under.map(IntoElement::into_element),
             capsule,
         })
     }
@@ -445,6 +454,7 @@ fn build_line(inner: LineInner) -> View {
         adds,
         agent,
         scope,
+        under,
         capsule,
     } = inner;
     let predicts = move || predicts.get()();
@@ -895,8 +905,7 @@ fn build_line(inner: LineInner) -> View {
         let pill = line.test_id("phone-composer-capsule").gap(px(capsule_pad)).child(about).child(inner_row);
         let plus = adds.map(|plus| view().flex_shrink_0().child(plus));
         let row = view().flex_row().items_end().gap_2().child(plus).child(pill);
-        let scope_row = scope.map(|scope| view().flex_row().items_center().min_w(px(0.0)).px_1().child(scope));
-        return view().gap_1p5().child(over).child(scope_row).child(row);
+        return view().gap_1p5().children(over).child(scope).child(row).child(under);
     }
     // On a touch screen a press beside the buttons is still in the Line: it puts the keyboard
     // in the field rather than away, as a press anywhere else does.
@@ -908,7 +917,7 @@ fn build_line(inner: LineInner) -> View {
     let actions =
         view().flex_row().flex_shrink_0().items_center().gap_2().child(listening_pill).child(talk_extra).child(commit);
     let controls = view().flex_row().items_center().gap_1().child(adds).child(agent).child(between).child(actions);
-    let line = line.gap_1().child(about).child(over).child(field).child(controls);
+    let line = line.gap_1().child(about).children(over).child(field).child(controls);
     match scope {
         Some(scope) => {
             let scope_height = super::layout::line_scope_height_signal();
