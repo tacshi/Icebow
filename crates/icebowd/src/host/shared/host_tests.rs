@@ -1010,3 +1010,59 @@ async fn scheduled_new_commits_gate_history_pruning_and_live_watcher() {
     host.plugins.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// A host that asks for its store while it has it stops for good, so each is stopped beside the test.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_stopped_while_its_folder_is_made_or_its_tasks_run_and_the_host_goes_on() {
+    use icebow_proto::{Branching, Event, SessionState, Task, TaskState};
+
+    let tmp = std::env::temp_dir().join(format!("icebow-host-stops-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let terminals = Arc::new(Terminals::default());
+    let host = Host::open(&tmp, Duration::from_millis(50), None, Vec::new(), Vec::new(), None, terminals).unwrap();
+    let begun = || {
+        let taken = crate::store::Taken { agent: "Quill", choice: "quill-acp", hops: 0 };
+        let begun = host.shared.store().start("Fix the tides", "Starting", &[], taken, None).unwrap();
+        let Event::Session { session, .. } = begun else { panic!("a session begins") };
+        session.id
+    };
+    let stops = |session: &SessionId| {
+        let (tell, told) = std::sync::mpsc::channel();
+        let (asked, here, call) =
+            (Arc::clone(&host), tokio::runtime::Handle::current(), Call::Stop { session: session.clone() });
+        std::thread::spawn(move || tell.send(here.block_on(asked.answer_on(call, None, Screen::Own)).map(drop)));
+        told.recv_timeout(Duration::from_secs(20)).expect("the host still answers").unwrap();
+        host.shared.store().summary(session).unwrap().unwrap()
+    };
+
+    let preparing = begun();
+    let pending = crate::store::PendingPrepare {
+        repos: Vec::new(),
+        branching: Branching::Here,
+        preferred_base: None,
+        prompt: "Fix the tides".into(),
+        files: Vec::new(),
+        turn: None,
+    };
+    host.shared.store().set_pending_prepare(&preparing, &pending).unwrap();
+    let known = stops(&preparing);
+    assert_eq!(known.state, SessionState::Stopped);
+    assert_eq!(known.prepare_failure.unwrap().message, "Stopped while preparing the repository.");
+
+    let working = begun();
+    let task = Task {
+        id: "t1".into(),
+        name: "Watch the ebb".into(),
+        kind: String::new(),
+        state: TaskState::Running,
+        says: String::new(),
+        since_ms: 1,
+        ended_ms: 0,
+        can_stop: true,
+    };
+    host.shared.store().keep_tasks(&working, &[task]).unwrap();
+    let known = stops(&working);
+    assert_eq!((known.state, known.tasks[0].state), (SessionState::Stopped, TaskState::Stopped));
+    let _ = std::fs::remove_dir_all(tmp);
+}

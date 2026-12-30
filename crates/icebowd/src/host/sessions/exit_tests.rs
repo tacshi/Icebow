@@ -1339,3 +1339,41 @@ async fn plugin_held_messages_preserve_origin_meta_clean_preview_and_fork_strips
     drop(host);
     let _ = std::fs::remove_dir_all(home);
 }
+
+/// A host that asks for its store while it has it never finishes starting, so it starts beside the test.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_was_quit_while_a_folder_was_made_starts_again() {
+    let home = std::env::temp_dir().join(format!("icebow-quit-preparing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let starts = || {
+        let (tell, told) = std::sync::mpsc::channel();
+        let (here, home) = (tokio::runtime::Handle::current(), home.clone());
+        std::thread::spawn(move || {
+            let _here = here.enter();
+            let terminals = Arc::new(Terminals::default());
+            tell.send(crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, terminals))
+        });
+        told.recv_timeout(Duration::from_secs(20)).expect("the host starts").unwrap()
+    };
+
+    let host = starts();
+    let session = host.sessions.begin("Fix the tides", "", &[], AGENT_AUTO, 0, &Saying::default()).unwrap();
+    let pending = crate::store::PendingPrepare {
+        repos: Vec::new(),
+        branching: icebow_proto::Branching::Here,
+        preferred_base: None,
+        prompt: "Fix the tides".into(),
+        files: Vec::new(),
+        turn: None,
+    };
+    host.sessions.store().set_pending_prepare(&session, &pending).unwrap();
+    drop(host);
+
+    let host = starts();
+    let known = host.sessions.store().summary(&session).unwrap().unwrap();
+    assert_eq!(known.state, SessionState::Stopped);
+    assert_eq!(known.prepare_failure.unwrap().message, "Icebow restarted while preparing this repository.");
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
