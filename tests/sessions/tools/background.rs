@@ -44,7 +44,7 @@ fn what_an_agent_leaves_running_keeps_its_session_working_and_can_be_looked_at_a
     app.wait_for("id:dialog >> text:/^Background Tasks$/")?;
     app.wait_for("id:dialog >> text:Build the app")?;
     app.wait_for("id:dialog >> text:/Linking/")?;
-    app.press("id:dialog >> text:/^Stop$/")?;
+    app.press("id:dialog >> label:/^Stop: Build the app$/")?;
     app.wait_for("id:dialog >> text:/^Stopped/")?;
     app.press("id:dialog >> label:Close")?;
     app.wait_for_gone("id:dialog", GONE)?;
@@ -110,7 +110,7 @@ fn a_watch_the_agent_left_says_only_the_agent_sees_it_and_stops_it() -> Result<(
     app.wait_for("id:dialog >> text:/^Watching/")?;
     app.wait_for("id:dialog >> text:What this one notices goes to the agent alone.")?;
     app.wait_for("id:dialog >> text:Only the agent can stop it.")?;
-    assert_eq!(app.screen().count("id:dialog >> text:/^Stop$/")?, 0);
+    assert_eq!(app.screen().count("id:dialog >> label:/^Stop: /")?, 0);
     assert_eq!(app.screen().count("id:dialog >> text:/^Looking/")?, 0);
     Ok(())
 }
@@ -188,7 +188,7 @@ fn the_to_dos_left_stay_above_the_line_while_what_the_agent_started_runs_in_the_
     app.wait_for("id:todos >> nth=1")?;
     app.wait_for("label:/^To-dos, 0 of 1 done/ >> nth=1")?;
     app.press("id:in-background")?;
-    app.press("id:dialog >> text:/^Stop$/")?;
+    app.press("id:dialog >> label:/^Stop: Build the app$/")?;
     app.wait_for("id:dialog >> text:/^Stopped/")?;
     app.press("id:dialog >> label:Close")?;
     app.wait_for_gone("id:in-background", GONE)?;
