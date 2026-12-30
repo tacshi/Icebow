@@ -16,7 +16,6 @@ mod tests;
 pub(crate) mod upload;
 
 use self::stage::{TabDragBridge, body};
-pub(in crate::screens) use self::status::folder_name;
 pub(crate) use self::status::open_command_click;
 #[cfg(test)]
 pub(crate) use self::status::terminal_url_at;
@@ -25,6 +24,7 @@ use self::status::{
     PaneWaitingState, disambiguate_titles, screen, terminal_quote_text, waiting_state, waiting_tab_name,
 };
 use self::status::{active_status_dot, program_status_dot, resolved_titles, surface_badge_for, tab_title};
+pub(in crate::screens) use self::status::{folder_name, short_folder};
 #[cfg(test)]
 use crate::ui::pane_stage::SPLIT_GUTTER;
 use crate::{
@@ -197,13 +197,14 @@ pub(crate) fn name(stage: Stage, shells: Shells) -> SharedString {
 const DOUBLE_TAP_MS: f64 = 400.0;
 
 fn tab(
-    host_key: SharedString,
+    host: Host,
     shells: Shells,
     head: ReadSignal<TabHead>,
     shown: impl Fn() -> usize + Copy + 'static,
     titles: Memo<Vec<SharedString>>,
     tab_drag: TabDragBridge,
 ) -> impl IntoElement {
+    let host_key = host.key();
     let pane_id = head.get_untracked().first;
     let at = move || head.get().at;
     let selected = move || shown() == at();
@@ -212,7 +213,7 @@ fn tab(
         titles.with(|all| all.get(index).cloned()).unwrap_or_else(|| {
             let head = head.get();
             let shell = head.shell.as_ref().and_then(|id| shells.shell(id));
-            tab_title(shell.as_ref(), head.panes)
+            tab_title(shell.as_ref(), head.panes, |path| host.written(path).to_string())
         })
     };
     let editing = signal(false);
@@ -891,7 +892,6 @@ fn leading_bar(
         .child(dynamic(move || {
             let host = active_host.get();
             untracked(|| {
-                let host_key = host.key();
                 let shells = host.shells();
                 let heads = move || shells.heads();
                 let titles = computed(move || resolved_titles(host, shells));
@@ -908,7 +908,7 @@ fn leading_bar(
                     .child(each(
                         heads,
                         |head: &TabHead| head.first,
-                        move |head, _| tab(host_key.clone(), shells, head, shown, titles, tab_drag),
+                        move |head, _| tab(host, shells, head, shown, titles, tab_drag),
                     ))
                     .into_element()
             })

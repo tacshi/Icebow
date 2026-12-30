@@ -1,7 +1,9 @@
-use std::{fmt::Write as _, num::NonZeroU16};
+use std::{fmt::Write as _, num::NonZeroU16, path::PathBuf};
 
 use icebow_proto::{Bytes, Cells, MAX_FRAME, ProgramStatus};
 use vt100::{Callbacks, Color, Parser, Screen};
+
+use super::whereabouts;
 
 /// Maximum number of output bytes to wait for an incomplete escape/UTF-8 sequence to return to
 /// ground before applying a deferred resize anyway, so an unterminated OSC/DCS cannot pin the
@@ -42,6 +44,8 @@ pub(crate) struct Asked {
     /// Program status change reported via OSC 7501: `Some(Some(status))` sets an active status,
     /// `Some(None)` clears back to idle.
     pub program_status: Option<Option<ProgramStatus>>,
+    /// The folder a shell said it is in, the last if it said more than one.
+    pub folder: Option<PathBuf>,
 }
 
 impl Asks {
@@ -607,6 +611,12 @@ impl Callbacks for Listening {
             self.asked.copied = Some(text);
         }
     }
+
+    fn unhandled_osc(&mut self, _: &mut Screen, params: &[&[u8]]) {
+        if let Some(folder) = whereabouts::folder_said(params) {
+            self.asked.folder = Some(folder);
+        }
+    }
 }
 
 /// Where the cursor is, from 1, on the screen's last column while it waits to wrap.
@@ -1119,7 +1129,7 @@ mod tests {
         // Kitty's keyboard, the background's color, reading the clipboard, the terminal's name: a
         // program that asks learns it has none of them from the answer to the DA1 it asks with them.
         let asks = "\x1b[?u\x1b]11;?\x1b\\\x1b]52;c;?\x07\x1b[>q\x1b[c";
-        assert_eq!(heard((80, 24), asks), Asked { answers: PRIMARY.into(), copied: None, program_status: None });
+        assert_eq!(heard((80, 24), asks), Asked { answers: PRIMARY.into(), ..Asked::default() });
     }
 
     #[test]

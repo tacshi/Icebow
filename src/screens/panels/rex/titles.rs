@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use super::{RexPaneRow, RexWindowView, layout::is_default_window_label, sidebar::sidebar_pane_title};
 use crate::{
     i18n::tr_string,
-    screens::terminal::folder_name,
+    screens::terminal::short_folder,
     ui::{is_shell_command, looks_like_shell_prompt_title},
 };
 
@@ -74,11 +74,6 @@ fn running_program(pane: &RexPaneRow) -> Option<String> {
     pane.process_display_name()
         .or_else(|| pane.process.as_deref().map(|process| process.trim().to_owned()))
         .filter(|name| !name.is_empty() && !is_shell_command(name))
-}
-
-/// The last part of a path, or all of it for the root, which has none.
-fn short_folder(path: &str) -> String {
-    Some(folder_name(path)).filter(|name| !name.is_empty()).unwrap_or_else(|| path.to_owned())
 }
 
 /// Numbers the names that more than one tab has (`Icebow 1`, `Icebow 2`).
