@@ -38,8 +38,8 @@ use objc2_ui_kit::{
     UIApplicationDidReceiveMemoryWarningNotification, UIDevice, UIDeviceOrientation,
     UIInterfaceOrientation, UIInterfaceOrientationMask, UIPopoverArrowDirection,
     UIStatusBarAnimation, UIStatusBarStyle, UITextField, UITextFieldTextDidChangeNotification,
-    UITextInput, UITraitEnvironment, UIUserInterfaceIdiom, UIUserInterfaceSizeClass,
-    UIUserInterfaceStyle, UIView, UIViewController, UIWindowSceneGeometryPreferencesIOS,
+    UITextInput, UIUserInterfaceIdiom, UIUserInterfaceStyle, UIView, UIViewController,
+    UIWindowSceneGeometryPreferencesIOS,
 };
 
 use crate::image::{ImageCaches, Trim};
@@ -685,7 +685,7 @@ pub(crate) fn show_dialog(
         // the tint.
         let dark = match appearance() {
             UIUserInterfaceStyle::Unspecified => {
-                let traits = view.traitCollection();
+                let traits = objc2_ui_kit::UITraitEnvironment::traitCollection(view);
                 (unsafe { traits.userInterfaceStyle() }) == UIUserInterfaceStyle::Dark
             }
             style => style == UIUserInterfaceStyle::Dark,
@@ -701,17 +701,9 @@ pub(crate) fn show_dialog(
         .input
         .as_ref()
         .is_some_and(|i| i.select_all && !dialog.sheet);
-    // A regular phone window can host a popover. In compact layouts
-    // setting a source on iOS 26 would force the sheet into a popover
-    // and hide its cancel action, including on landscape phones.
-    let popover_sheet = dialog.sheet
-        && (UIDevice::currentDevice(mtm).userInterfaceIdiom() != UIUserInterfaceIdiom::Phone
-            || unsafe {
-                let traits = view.traitCollection();
-                traits.horizontalSizeClass() == UIUserInterfaceSizeClass::Regular
-                    && traits.verticalSizeClass() == UIUserInterfaceSizeClass::Regular
-            });
-    if popover_sheet
+    let phone = UIDevice::currentDevice(mtm).userInterfaceIdiom() == UIUserInterfaceIdiom::Phone;
+    if dialog.sheet
+        && !phone
         && !dialog
             .buttons
             .iter()
@@ -730,14 +722,16 @@ pub(crate) fn show_dialog(
         );
         alert.addAction(&action);
     }
-    if popover_sheet && let Some(popover) = alert.popoverPresentationController() {
+    // iPad and Mac: an action sheet is a popover; anchor it at the bottom
+    // center of the surface, without an arrow. Not on iPhone: since iOS 26
+    // an iPhone sheet has a popover controller too, and once it has a source
+    // it is drawn as a popover from it, without its cancel action.
+    if !phone && let Some(popover) = alert.popoverPresentationController() {
         let bounds = view.bounds();
-        let anchor_x = (bounds.size.width / 2.0).max(1.0);
-        let anchor_y = (bounds.size.height - 1.0).max(1.0);
         popover.setSourceView(Some(view));
         popover.setSourceRect(CGRect::new(
-            CGPoint::new(anchor_x, anchor_y),
-            CGSize::new(1.0, 1.0),
+            CGPoint::new(bounds.size.width / 2.0, bounds.size.height),
+            CGSize::ZERO,
         ));
         popover.setPermittedArrowDirections(UIPopoverArrowDirection::empty());
     }
