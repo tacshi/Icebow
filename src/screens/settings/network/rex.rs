@@ -1219,7 +1219,8 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                             .min_by_key(|t| (!t.host.connected(), t.host.elsewhere()));
                         let can_edit = edit_source.is_some();
                         let can_remove = can_edit;
-                        let (title, effective_icon, is_local) = rex_host_presentation(desk, primary_host, host_item);
+                        let (title, effective_icon, runs_on) = rex_host_presentation(desk, primary_host, host_item);
+                        let is_local = runs_on == Some(primary_host);
                         let effective_icon = effective_icon.or_else(|| {
                             Some(icebow_proto::suggest_rex_host_icon(&host_item.host, &title, is_local).to_owned())
                         });

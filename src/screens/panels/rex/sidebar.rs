@@ -1,4 +1,4 @@
-//! Rex-inspired pill-card server, session, and tab rows for the `Rex` sidebar and mobile list.
+//! Server captions and session and tab rows for the `Rex` sidebar and mobile list.
 
 use crate::i18n::tr_string;
 use crate::i18n::{Tr, tr, tr_args};
@@ -9,12 +9,13 @@ use std::{
 };
 
 use icebow_proto::RexAddMode;
-use nsh_base::{MenuButtonItem, PopoverEvent, input, popover, theme};
+use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, input, popover, theme};
 use nsh_core::{Haptic, HapticImpact, element::watch_measure, prelude::*};
 
 use super::{
     DEFAULT_READ_LINES, Open, RexFilter, RexPaneRow, RexRowState, RexServerGroup, RexSessionRow, RexTabRow,
-    continue_in_icebow, host_icon, pane_title,
+    continue_in_icebow, host_icon,
+    titles::{RowTitle, row_titles, sidebar_session_title},
 };
 use crate::{
     desk::Desk,
@@ -23,18 +24,16 @@ use crate::{
     screens::settings,
     ui::{
         Act, Icon, Ink, NavFocusable, RexIconBadge, RexTabFace, RexTabTone, RowSwipes, STRONG, SwipeAct, SwipeTone,
-        Type, animate_popover, fingers, frosted_interactive, icon, ink, label, looks_like_shell_prompt_title, offering,
-        panes, press_scale, pressable, rex_empty_pill, rex_pill_card, rex_pill_divider, rex_pill_inner_radius,
-        rex_server_header, rex_session_add_button, rex_session_header, rex_tab_row, small_icon_button, system_menu,
-        touch_target,
+        Type, animate_popover, fingers, frosted_interactive, icon, ink, label, offering, panes, press_scale, pressable,
+        rex_empty_row, rex_row_button, rex_row_menu, rex_server_header, rex_session_caption, rex_session_header,
+        rex_tab_row, rex_tab_tree, small_icon_button, touch_target,
     },
 };
 
 /// Callback allowing `inbox.rs` to attach keyboard/remote navigation focus wrappers to each
 /// rendered Rex tab row without exposing `NavKey` outside `inbox`.
-/// Arguments: `(rex_host_id, session_id, block_id, is_first_in_card, is_last_in_card, element)`.
-pub(in crate::screens) type WrapTabNav =
-    Rc<dyn Fn(String, String, String, Rc<dyn Fn() -> bool>, Rc<dyn Fn() -> bool>, AnyElement) -> AnyElement>;
+/// Arguments: `(rex_host_id, session_id, block_id, element)`.
+pub(in crate::screens) type WrapTabNav = Rc<dyn Fn(String, String, String, AnyElement) -> AnyElement>;
 
 /// Target highlighted while dragging the unified Rex `+` button onto a session card or host header.
 #[derive(Clone, PartialEq)]
@@ -441,7 +440,7 @@ impl RexPlusDrag {
         haptic(Haptic::Impact(HapticImpact::Light));
         match target {
             RexDropTarget::Session { host, rex_host_id, session_id, anchor, cwd, .. } => {
-                open.set_session_collapsed(host, rex_host_id.clone(), session_id.clone(), false);
+                open.unfold_session(host, rex_host_id.clone(), session_id.clone());
                 host.rex_add_pane(rex_host_id, session_id, anchor, cwd, RexAddMode::Window);
             }
             RexDropTarget::Host { host, rex_host_id, .. } => {
@@ -482,24 +481,29 @@ pub(in crate::screens) fn rex_plus_drag_overlay() -> impl IntoElement {
     )
 }
 
+/// Opens a new tab in `session`, in the folder its foremost pane is in, with its tabs in view.
+fn add_tab(host: Host, open: Open, session: &RexSessionRow) {
+    let primary = session.primary_pane();
+    open.unfold_session(host, session.host_id.clone(), session.session_id.clone());
+    host.rex_add_pane(
+        session.host_id.clone(),
+        session.session_id.clone(),
+        primary.map(|p| p.target.block_id.clone()),
+        primary.and_then(|p| p.pwd.clone()),
+        RexAddMode::Window,
+    );
+}
+
 fn add_tab_to_preferred_session(desk: Desk, open: Open) {
     if let Some((host, target)) = untracked(|| open.picked()) {
-        open.set_session_collapsed(host, target.host_id.clone(), target.session_id.clone(), false);
+        open.unfold_session(host, target.host_id.clone(), target.session_id.clone());
         host.rex_add_pane(target.host_id, target.session_id, Some(target.block_id), None, RexAddMode::Window);
         return;
     }
     let servers = super::collect_rex_servers_untracked(desk);
     for (host, group) in &servers {
         if let Some(session) = group.sessions.first() {
-            let primary = session.primary_pane();
-            open.set_session_collapsed(*host, session.host_id.clone(), session.session_id.clone(), false);
-            host.rex_add_pane(
-                session.host_id.clone(),
-                session.session_id.clone(),
-                primary.map(|p| p.target.block_id.clone()),
-                primary.and_then(|p| p.pwd.clone()),
-                RexAddMode::Window,
-            );
+            add_tab(*host, open, session);
             return;
         }
     }
@@ -843,85 +847,22 @@ pub(super) fn tab_icon_for_pane(pane: &RexPaneRow) -> (Icon, bool) {
     }
 }
 
-/// Splits a Rex tab into its crisp single-line `(primary, detail)` pair matching Rex's
-/// **`Homebrew`** `~/Code/personal/rust/Icebow` presentation without duplicating the path.
-pub(super) fn tab_primary_and_detail(tab: &RexTabRow, written_pwd: impl Fn(&str) -> String) -> (String, String, bool) {
-    let Some(primary) = tab.primary_pane() else {
-        let label = tab.window_label.trim();
-        return (
-            if super::layout::is_default_window_label(label) { "shell".to_owned() } else { label.to_owned() },
-            String::new(),
-            false,
-        );
-    };
-
-    let state = tab.aggregate_state();
-    let detail_line = primary.program_detail.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
-    let is_prompt_detail = state == RexRowState::Blocked && detail_line.is_some();
-
-    let pwd_text = primary.pwd.as_deref().map(&written_pwd).filter(|s| !s.is_empty());
-
-    let raw_primary = {
-        let win_lbl = tab.window_label.trim();
-        if !super::layout::is_default_window_label(win_lbl) {
-            win_lbl.to_owned()
-        } else {
-            let blk = primary.target.block_label.trim();
-            let clean_title =
-                primary.title.as_deref().map(str::trim).filter(|t| !t.is_empty() && !looks_like_shell_prompt_title(t));
-            if let Some(given) = primary.given_label() {
-                given.to_owned()
-            } else if let Some(proc_name) = primary.process_display_name() {
-                // Prefer the live tool/shell name (e.g. `Homebrew`, `zsh`) when OSC title is a generic
-                // `user@host:path` shell prompt or empty; preserve explicit custom program titles.
-                if let Some(title) = clean_title { title.to_owned() } else { proc_name }
-            } else if let Some(title) = clean_title {
-                title.to_owned()
-            } else if let Some(raw_title) = primary.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-                raw_title.to_owned()
-            } else if !blk.is_empty() && blk != primary.target.session_label.trim() {
-                blk.to_owned()
-            } else {
-                "shell".to_owned()
-            }
-        }
-    };
-
-    // Strip a trailing copy of the working directory from OSC titles like `zsh ~/Code/Icebow`
-    // so the bold command and muted path stay distinct without repeating the path twice.
-    let primary_text = if let Some(ref pwd) = pwd_text {
-        if let Some(stripped) = raw_primary.strip_suffix(pwd.as_str()).map(str::trim)
-            && !stripped.is_empty()
-        {
-            stripped.trim_end_matches(&[':', '-', '\u{2014}', '\u{00b7}'][..]).trim().to_owned()
-        } else {
-            raw_primary
-        }
-    } else {
-        raw_primary
-    };
-
-    let mut detail_text = detail_line
-        .or(pwd_text)
-        .or_else(|| {
-            primary
-                .title
-                .as_deref()
-                .map(str::trim)
-                .filter(|t| !t.is_empty() && *t != primary_text)
-                .map(ToOwned::to_owned)
-        })
-        .unwrap_or_default();
-
-    if detail_text == primary_text {
-        detail_text.clear();
+/// What the row of a tab says after its name, and whether that is a question waiting for an answer.
+/// A question comes before all else. Otherwise it is `session`, for a tab that stands for its whole
+/// session, and what the program reports or, while nothing goes on in it, the folder it is in.
+pub(super) fn tab_detail(tab: &RexTabRow, state: RexRowState, session: Option<&str>, path: &str) -> (String, bool) {
+    let reported =
+        tab.primary_pane().and_then(|pane| pane.program_detail.as_deref()).map(str::trim).filter(|s| !s.is_empty());
+    if let Some(question) = reported.filter(|_| state == RexRowState::Blocked) {
+        return (question.to_owned(), true);
     }
-
-    (primary_text, detail_text, is_prompt_detail)
+    let known = reported.or((state == RexRowState::Idle).then_some(path));
+    let parts: Vec<&str> = session.into_iter().chain(known).filter(|part| !part.is_empty()).collect();
+    (parts.join(" \u{b7} "), false)
 }
 
-/// Renders one connected Rex server section: host icon + server title + `•••` server menu,
-/// followed by its collapsible session blocks (each wrapping a pill card of tab rows).
+/// Renders one connected Rex server: its caption, with a `+` for a new session and the server's
+/// menu, and the rows of its sessions.
 pub(in crate::screens) fn sidebar_server_block(
     desk: Desk,
     host: Host,
@@ -937,19 +878,9 @@ pub(in crate::screens) fn sidebar_server_block(
     let connected = move || group.with(|g| g.connected);
 
     let menu_server_id = server_id.clone();
-    let menu_btn_size = if is_desktop() { 24.0 } else { 32.0 };
-    let menu_btn_slop = ((touch_target() - menu_btn_size) / 2.0).max(0.0);
-    let menu_trigger = view()
-        .size(px(menu_btn_size))
-        .when(!is_desktop(), |v| v.hit_slop(EdgeInsets::all(px(menu_btn_slop))))
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .text_color(crate::ui::paint::MUTED_FG)
-        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
-        .child(icon(Icon::More, 16.0));
-
-    let server_menu = system_menu(
+    let menu_open = signal(false);
+    let server_menu = rex_row_menu(
+        &format!("rex-server-menu-{server_id}"),
         move || tr_args("i18n_fixes.server_actions", &[("name", &name.get())]),
         || {
             vec![MenuButtonItem::section(
@@ -973,9 +904,14 @@ pub(in crate::screens) fn sidebar_server_block(
             "settings" => desk.request_settings(Some(settings::NETWORK)),
             _ => {}
         },
-        menu_trigger,
-    )
-    .test_id(&format!("rex-server-menu-{server_id}"));
+        menu_open,
+    );
+    let new_session_on = server_id.clone();
+    let new_session = rex_row_button(Icon::Plus, move || {
+        tr_args("app.rex_sidebar.new_rex_session_on_name", &[("name", &name.get())])
+    })
+    .test_id(&format!("rex-server-new-{server_id}"))
+    .on_press(move || open.start_creating_for(desk, host, Some(new_session_on.clone())));
 
     let header_ref = element_ref();
     let drag_host_id = server_id.clone();
@@ -994,44 +930,27 @@ pub(in crate::screens) fn sidebar_server_block(
         .border_1()
         .border_color(move || if host_drop_hovered.get() { theme().ring } else { AdaptiveColor::TRANSPARENT })
         .bg(move || if host_drop_hovered.get() { theme().primary.opacity(0.10) } else { AdaptiveColor::TRANSPARENT })
-        .child(rex_server_header(glyph, move || name.get(), connected, server_menu));
+        .child(rex_server_header(
+            glyph,
+            move || name.get(),
+            connected,
+            view().child(new_session).child(server_menu),
+            move || menu_open.get(),
+        ));
 
     let add_first_server_id = server_id;
     let empty_server = when(
         move || group.with(|g| g.sessions.is_empty()),
         move || {
             let sid = add_first_server_id.clone();
-            let touch = !is_desktop();
-            rex_pill_card(
-                nsh_base::button()
-                    .w_full()
-                    .min_h(px(if touch { 50.0 } else { 36.0 }))
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .rounded(|| px(rex_pill_inner_radius()))
-                    .when(touch, |b| b.px_4())
-                    .when(!touch, |b| b.px_3())
-                    .text_color(crate::ui::paint::MUTED_FG)
-                    .hover(|s| s.bg(|| theme().muted.opacity(0.55)).text_color(crate::ui::paint::FOREGROUND))
-                    .active(|s| s.bg(|| theme().border.opacity(0.75)))
-                    .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(-2.0)))
-                    .test_id(&format!("rex-server-add-{sid}"))
-                    .accessibility_label(move || {
-                        tr_args("app.rex_sidebar.new_rex_session_on_name", &[("name", &name.get())])
-                    })
-                    .on_press(move || open.start_creating_for(desk, host, Some(sid.clone())))
-                    .child(label(Tr("app.rex_sidebar.no_sessions"), if touch { Type::Body } else { Type::Meta }))
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .text_color(crate::ui::paint::FOREGROUND)
-                            .child(icon(Icon::Plus, 14.0))
-                            .child(label(Tr("app.rex_sidebar.new"), Type::Meta).font_weight(FontWeight::MEDIUM)),
-                    ),
-            )
+            // In line with the caption and the sessions, whose borders show where a drag would land.
+            view().border_1().border_color(AdaptiveColor::TRANSPARENT).child(rex_empty_row(
+                &format!("rex-server-add-{sid}"),
+                None,
+                Tr("app.rex_sidebar.no_sessions"),
+                move || tr_args("app.rex_sidebar.new_rex_session_on_name", &[("name", &name.get())]),
+                move || open.start_creating_for(desk, host, Some(sid.clone())),
+            ))
         },
     );
 
@@ -1044,11 +963,11 @@ pub(in crate::screens) fn sidebar_server_block(
         },
     );
 
-    view().w_full().gap_2p5().child(header).child(view().w_full().gap_3().child(sessions_list)).child(empty_server)
+    view().w_full().gap_0p5().child(header).child(view().w_full().child(sessions_list)).child(empty_server)
 }
 
-/// Renders one collapsible Rex session section: header (`name`, inline `(+)` add-tab button,
-/// collapse chevron), optional inline rename editor, and the inset-grouped pill card of tabs.
+/// Renders one Rex session: a single row when it has one tab, else its own row with the tabs folded
+/// under it, and the editor of its name while that is open.
 fn sidebar_session_block(
     desk: Desk,
     host: Host,
@@ -1061,34 +980,22 @@ fn sidebar_session_block(
     let host_id = initial.host_id;
     let session_id = initial.session_id;
     let key = format!("rex-session-{host_id}-{session_id}");
-    let title_text = computed(move || row.with(|r| SharedString::from(sidebar_session_title(r))));
     let tab_count = move || row.with(|r| r.tabs.len());
-
-    let col_host = host_id.clone();
-    let col_sess = session_id.clone();
-    let expanded = computed(move || !open.is_session_collapsed(host, &col_host, &col_sess));
+    let expanded = move || row.with(|r| !open.hides_tabs(host, r));
 
     let toggle_key = stored((host_id.clone(), session_id.clone()));
     let on_toggle = move || {
         let (h, s) = toggle_key.get();
         open.toggle_session_collapsed(host, h, s);
     };
-
-    let add_host = host_id.clone();
-    let add_sess = session_id.clone();
-    let add_id = format!("rex-session-add-{host_id}-{session_id}");
-    let add_btn = rex_session_add_button(
-        &add_id,
-        move || tr_args("app.rex_sidebar.new_tab_in_name", &[("name", &title_text.get())]),
-        move || {
-            let latest = row.get_untracked();
-            let primary = latest.primary_pane();
-            let anchor = primary.map(|p| p.target.block_id.clone());
-            let cwd = primary.and_then(|p| p.pwd.clone());
-            open.set_session_collapsed(host, add_host.clone(), add_sess.clone(), false);
-            host.rex_add_pane(add_host.clone(), add_sess.clone(), anchor, cwd, RexAddMode::Window);
-        },
-    );
+    // A session down to its only tab has nothing to unfold, so that one which gets another later,
+    // from Rex itself too, shows both.
+    effect(move || {
+        if tab_count() < 2 {
+            let (h, s) = toggle_key.get();
+            open.unfold_session(host, h, s);
+        }
+    });
 
     let editing = signal(false);
     let draft = signal(String::new());
@@ -1161,11 +1068,24 @@ fn sidebar_session_block(
         }
     };
 
-    let head = offering(
-        rex_session_header(&key, move || title_text.get(), tab_count, move || expanded.get(), add_btn, on_toggle),
-        move || session_context_acts(can_ack.get()),
-        session_act,
+    let tabs = SessionTabs::new(desk, host, open, row, open_row, wrap_nav).acted_on(session_act);
+    let title_text = tabs.name;
+    let head_tabs = tabs.clone();
+    let head = when(
+        move || tab_count() > 1,
+        move || {
+            let add = head_tabs.add_button();
+            offering(
+                rex_session_header(&key, move || title_text.get(), tab_count, expanded, add, on_toggle),
+                move || session_context_acts(can_ack.get()),
+                session_act,
+            )
+        },
     );
+    let empty = when(move || tab_count() == 0, {
+        let tabs = tabs.clone();
+        move || offering(tabs.empty_row(), || session_context_acts(false), session_act)
+    });
 
     let small = if fingers() { Type::Step } else { Type::Meta };
     let wash = || if is_desktop() && panes() { ink(Ink::SidebarAccent) } else { theme().muted };
@@ -1245,41 +1165,8 @@ fn sidebar_session_block(
         },
     );
 
-    let tabs_body = when(
-        move || expanded.get(),
-        move || {
-            let wrap_nav = Rc::clone(&wrap_nav);
-            let empty = when(move || row.with(|r| r.tabs.is_empty()), || rex_empty_pill(tr("app.rex_sidebar.no_tabs")));
-            let populated = when(
-                move || row.with(|r| !r.tabs.is_empty()),
-                move || {
-                    let wrap_nav = Rc::clone(&wrap_nav);
-                    let items = each(
-                        move || row.with(|r| r.tabs.clone()),
-                        |t: &RexTabRow| t.window_id.clone(),
-                        move |tab_sig: ReadSignal<RexTabRow>, idx: ReadSignal<usize>| {
-                            let tab_memo = computed(move || tab_sig.get());
-                            let is_first: Rc<dyn Fn() -> bool> = Rc::new(move || idx.get() == 0);
-                            let is_last: Rc<dyn Fn() -> bool> =
-                                Rc::new(move || row.with(|r| idx.get() + 1 >= r.tabs.len()));
-                            let tab_el = sidebar_tab_row(
-                                desk,
-                                host,
-                                open,
-                                tab_memo,
-                                TabRowLayout { show_host: false, is_first, is_last },
-                                open_row,
-                                Rc::clone(&wrap_nav),
-                            );
-                            view().w_full().child(when(move || idx.get() > 0, rex_pill_divider)).child(tab_el)
-                        },
-                    );
-                    rex_pill_card(items)
-                },
-            );
-            view().w_full().child(empty).child(populated)
-        },
-    );
+    let only_tab = tabs.rows(true);
+    let folded_out = when(move || tab_count() > 1 && expanded(), move || rex_tab_tree(tabs.rows(false)));
 
     let session_ref = element_ref();
     let drop_host_id = host_id.clone();
@@ -1310,177 +1197,247 @@ fn sidebar_session_block(
     view()
         .element_ref(&session_ref)
         .w_full()
-        .gap_1p5()
-        .rounded(crate::ui::paint::CORNER_LG)
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
         .border_color(move || if session_drop_hovered.get() { theme().ring } else { AdaptiveColor::TRANSPARENT })
         .bg(move || if session_drop_hovered.get() { theme().primary.opacity(0.08) } else { AdaptiveColor::TRANSPARENT })
         .child(head)
+        .child(only_tab)
+        .child(empty)
         .child(edit_card)
-        .child(tabs_body)
+        .child(folded_out)
 }
 
+/// The rows of a session's tabs, in the sidebar and in what a search found.
 #[derive(Clone)]
-struct TabRowLayout {
-    show_host: bool,
-    is_first: Rc<dyn Fn() -> bool>,
-    is_last: Rc<dyn Fn() -> bool>,
-}
-
-/// Renders a single Rex tab row inside a pill card, with touch swipe actions (`Acknowledge`,
-/// `Continue`, `Close`) and context menu actions.
-fn sidebar_tab_row(
+struct SessionTabs {
     desk: Desk,
     host: Host,
     open: Open,
-    tab: Memo<RexTabRow>,
-    layout: TabRowLayout,
+    row: Memo<RexSessionRow>,
+    name: Memo<SharedString>,
+    titles: Memo<Vec<RowTitle>>,
     open_row: Signal<Option<String>>,
     wrap_nav: WrapTabNav,
-) -> AnyElement {
-    let initial = tab.get_untracked();
-    let (rex_host_id, session_id, block_id, key) = match initial.primary_pane() {
-        Some(p) => (
-            p.target.host_id.clone(),
-            p.target.session_id.clone(),
-            p.target.block_id.clone(),
-            format!("rex-tab-{}-{}-{}", p.target.host_id, p.target.session_id, initial.window_id),
-        ),
-        None => (String::new(), String::new(), initial.window_id.clone(), format!("rex-tab-{}", initial.window_id)),
-    };
-
-    let selected = move || tab.with(|t| open.is_tab_picked(host, t));
-    let state_kind = computed(move || tab.with(|t| open.effective_tab_state(host, t)));
-    let can_ack = computed(move || matches!(state_kind.get(), RexRowState::Done | RexRowState::Error));
-
-    let face = move || {
-        let kind = state_kind.get();
-        tab.with(|t| {
-            let (primary, detail, detail_attention) = tab_primary_and_detail(t, |p| host.written(p).to_string());
-            let badges = tab_badges(t);
-            let status_word = (kind != RexRowState::Idle).then(|| kind.label());
-            let host_badge = layout.show_host.then(|| {
-                let h = t.primary_pane().map_or("Rex", |p| p.target.host_display());
-                SharedString::from(if h.is_empty() { "Rex" } else { h }.to_owned())
-            });
-            let pane_count = t.panes.len();
-            let spoken = SharedString::from(if detail.is_empty() {
-                format!("{primary}, {}", kind.label())
-            } else {
-                format!("{primary}, {detail}, {}", kind.label())
-            });
-            RexTabFace {
-                primary: SharedString::from(primary),
-                detail: SharedString::from(detail),
-                detail_attention,
-                badges,
-                tone: kind.into(),
-                status_word,
-                pane_count,
-                host_badge,
-                recedes: kind == RexRowState::Idle,
-                can_ack: matches!(kind, RexRowState::Done | RexRowState::Error),
-                spoken,
-            }
-        })
-    };
-
-    let do_continue = move || {
-        let current = tab.get_untracked();
-        let Some(primary) = current.primary_pane() else { return };
-        let target = &primary.target;
-        let snap = host.rex_cache().with_untracked(|c| {
-            c.panes.get(&target.key()).cloned().or_else(|| {
-                c.pane.clone().filter(|p| {
-                    (p.host_id == target.host_id || p.host.eq_ignore_ascii_case(&target.host_label))
-                        && p.session_id == target.session_id
-                        && p.block_id == target.block_id
-                })
-            })
-        });
-        continue_in_icebow(desk, host, open, target, snap.as_ref());
-    };
-
-    let do_ack = move || {
-        let current = tab.get_untracked();
-        open.acknowledge_tab(host, &current, true);
-    };
-
-    let do_close = move || {
-        let current = tab.get_untracked();
-        open.close_tab(desk, host, &current);
-    };
-
-    let swipes = (!is_desktop()).then(|| RowSwipes {
-        open_row,
-        leading: Rc::new(move || {
-            can_ack.get_untracked().then(|| SwipeAct {
-                key: "ack",
-                label: "app.rex_sidebar.ack",
-                glyph: Icon::Settle,
-                tone: SwipeTone::Success,
-                on_press: Rc::new(do_ack),
-            })
-        }),
-        trailing: Rc::new(move || {
-            vec![
-                SwipeAct {
-                    key: "continue",
-                    label: "Icebow",
-                    glyph: Icon::MessageForward,
-                    tone: SwipeTone::Neutral,
-                    on_press: Rc::new(do_continue),
-                },
-                SwipeAct {
-                    key: "close",
-                    label: "common.close",
-                    glyph: Icon::Close,
-                    tone: SwipeTone::Danger,
-                    on_press: Rc::new(do_close),
-                },
-            ]
-        }),
-    });
-
-    let row_el = rex_tab_row(
-        &key,
-        face,
-        selected,
-        move || {
-            let latest = tab.get_untracked();
-            open.pick_tab(desk, host, &latest);
-        },
-        do_ack,
-        swipes,
-    );
-
-    let act = move |act_key: &'static str| {
-        let current = tab.get_untracked();
-        match act_key {
-            "acknowledge" => do_ack(),
-            "continue" => do_continue(),
-            "refresh" => {
-                host.rex_refresh_list(None);
-                if let Some(primary) = current.primary_pane() {
-                    host.rex_refresh_stream(
-                        primary.target.host_id.clone(),
-                        primary.target.session_id.clone(),
-                        primary.target.block_id.clone(),
-                        Some(DEFAULT_READ_LINES),
-                    );
-                }
-            }
-            "close" => do_close(),
-            _ => {}
-        }
-    };
-
-    let offered = offering(row_el, move || tab_context_acts(can_ack.get()), act).into_element();
-    wrap_nav(rex_host_id, session_id, block_id, layout.is_first, layout.is_last, offered)
+    /// Whether each row says which server it is on.
+    names_server: bool,
+    /// Renames or deletes the session, from the menu of the row that stands for it.
+    on_session: Option<Rc<dyn Fn(&'static str)>>,
 }
 
-/// Renders a matching Rex session in cross-server search results (`Found`) using the pill-card
-/// presentation.
+impl SessionTabs {
+    fn new(
+        desk: Desk,
+        host: Host,
+        open: Open,
+        row: Memo<RexSessionRow>,
+        open_row: Signal<Option<String>>,
+        wrap_nav: WrapTabNav,
+    ) -> Self {
+        let name = computed(move || row.with(|r| SharedString::from(sidebar_session_title(r))));
+        let titles = computed(move || row.with(|r| row_titles(&r.tabs, |path| host.written(path).to_string())));
+        Self { desk, host, open, row, name, titles, open_row, wrap_nav, names_server: false, on_session: None }
+    }
+
+    fn acted_on(self, on_session: impl Fn(&'static str) + 'static) -> Self {
+        Self { on_session: Some(Rc::new(on_session)), ..self }
+    }
+
+    fn naming_server(self, names_server: bool) -> Self {
+        Self { names_server, ..self }
+    }
+
+    /// The row of the only tab, which stands for the session too (`alone`), or those of several.
+    /// Nothing when the session has the other number of tabs.
+    fn rows(&self, alone: bool) -> impl IntoElement + use<> {
+        let tabs = self.clone();
+        let row = self.row;
+        each(
+            move || row.with(|r| if (r.tabs.len() == 1) == alone { r.tabs.clone() } else { Vec::new() }),
+            |tab: &RexTabRow| tab.window_id.clone(),
+            move |tab: ReadSignal<RexTabRow>, at: ReadSignal<usize>| {
+                tabs.tab_row(computed(move || tab.get()), at, alone)
+            },
+        )
+    }
+
+    fn add_id(&self) -> String {
+        self.row.with_untracked(|r| format!("rex-session-add-{}-{}", r.host_id, r.session_id))
+    }
+
+    fn add_button(&self) -> ButtonElement {
+        let Self { host, open, row, name, .. } = *self;
+        rex_row_button(Icon::Plus, move || tr_args("app.rex_sidebar.new_tab_in_name", &[("name", &name.get())]))
+            .test_id(&self.add_id())
+            .on_press(move || add_tab(host, open, &row.get_untracked()))
+    }
+
+    /// The row of the session while it has no tabs, which opens one when pressed.
+    fn empty_row(&self) -> ButtonElement {
+        let Self { host, open, row, name, .. } = *self;
+        rex_empty_row(
+            &self.add_id(),
+            Some(name),
+            Tr("app.rex_sidebar.no_tabs"),
+            move || tr_args("app.rex_sidebar.new_tab_in_name", &[("name", &name.get())]),
+            move || add_tab(host, open, &row.get_untracked()),
+        )
+    }
+
+    /// One tab's row, with touch swipe actions (`Acknowledge`, `Continue`, `Close`) and its menu.
+    fn tab_row(&self, tab: Memo<RexTabRow>, at: ReadSignal<usize>, alone: bool) -> AnyElement {
+        let Self { desk, host, open, row, titles, open_row, names_server, .. } = *self;
+        let on_session = stored(self.on_session.clone().filter(|_| alone));
+        let initial = tab.get_untracked();
+        let (rex_host_id, session_id, block_id, key) = match initial.primary_pane() {
+            Some(p) => (
+                p.target.host_id.clone(),
+                p.target.session_id.clone(),
+                p.target.block_id.clone(),
+                format!("rex-tab-{}-{}-{}", p.target.host_id, p.target.session_id, initial.window_id),
+            ),
+            None => (String::new(), String::new(), initial.window_id.clone(), format!("rex-tab-{}", initial.window_id)),
+        };
+
+        let selected = move || tab.with(|t| open.is_tab_picked(host, t));
+        let state_kind = computed(move || tab.with(|t| open.effective_tab_state(host, t)));
+        let can_ack = computed(move || matches!(state_kind.get(), RexRowState::Done | RexRowState::Error));
+
+        let face = move || {
+            let kind = state_kind.get();
+            let RowTitle { name, path } = titles.with(|t| t.get(at.get()).cloned().unwrap_or_default());
+            let session = alone.then(|| row.with(|r| r.session_label.trim().to_owned())).filter(|label| *label != name);
+            tab.with(|t| {
+                let (detail, asks) = tab_detail(t, kind, session.as_deref(), &path);
+                let host_badge = names_server.then(|| {
+                    let h = t.primary_pane().map_or("Rex", |p| p.target.host_display());
+                    SharedString::from(if h.is_empty() { "Rex" } else { h }.to_owned())
+                });
+                let spoken = SharedString::from(if detail.is_empty() {
+                    format!("{name}, {}", kind.label())
+                } else {
+                    format!("{name}, {detail}, {}", kind.label())
+                });
+                RexTabFace {
+                    primary: SharedString::from(name),
+                    detail: SharedString::from(detail),
+                    detail_attention: asks,
+                    badges: tab_badges(t),
+                    tone: kind.into(),
+                    // The question itself says that the tab is blocked.
+                    status_word: (kind != RexRowState::Idle && !asks).then(|| kind.label()),
+                    pane_count: t.panes.len(),
+                    host_badge,
+                    can_ack: matches!(kind, RexRowState::Done | RexRowState::Error),
+                    spoken,
+                }
+            })
+        };
+
+        let do_continue = move || {
+            let current = tab.get_untracked();
+            let Some(primary) = current.primary_pane() else { return };
+            let target = &primary.target;
+            let snap = host.rex_cache().with_untracked(|c| {
+                c.panes.get(&target.key()).cloned().or_else(|| {
+                    c.pane.clone().filter(|p| {
+                        (p.host_id == target.host_id || p.host.eq_ignore_ascii_case(&target.host_label))
+                            && p.session_id == target.session_id
+                            && p.block_id == target.block_id
+                    })
+                })
+            });
+            continue_in_icebow(desk, host, open, target, snap.as_ref());
+        };
+
+        let do_ack = move || {
+            let current = tab.get_untracked();
+            open.acknowledge_tab(host, &current, true);
+        };
+
+        let do_close = move || {
+            let current = tab.get_untracked();
+            open.close_tab(desk, host, &current);
+        };
+
+        let swipes = (!is_desktop()).then(|| RowSwipes {
+            open_row,
+            leading: Rc::new(move || {
+                can_ack.get_untracked().then(|| SwipeAct {
+                    key: "ack",
+                    label: "app.rex_sidebar.ack",
+                    glyph: Icon::Settle,
+                    tone: SwipeTone::Success,
+                    on_press: Rc::new(do_ack),
+                })
+            }),
+            trailing: Rc::new(move || {
+                vec![
+                    SwipeAct {
+                        key: "continue",
+                        label: "Icebow",
+                        glyph: Icon::MessageForward,
+                        tone: SwipeTone::Neutral,
+                        on_press: Rc::new(do_continue),
+                    },
+                    SwipeAct {
+                        key: "close",
+                        label: "common.close",
+                        glyph: Icon::Close,
+                        tone: SwipeTone::Danger,
+                        on_press: Rc::new(do_close),
+                    },
+                ]
+            }),
+        });
+
+        let row_el = rex_tab_row(
+            &key,
+            face,
+            selected,
+            move || {
+                let latest = tab.get_untracked();
+                open.pick_tab(desk, host, &latest);
+            },
+            do_ack,
+            alone.then(|| self.add_button()),
+            swipes,
+        );
+
+        let act = move |act_key: &'static str| {
+            let current = tab.get_untracked();
+            match act_key {
+                "acknowledge" => do_ack(),
+                "continue" => do_continue(),
+                "refresh" => {
+                    host.rex_refresh_list(None);
+                    if let Some(primary) = current.primary_pane() {
+                        host.rex_refresh_stream(
+                            primary.target.host_id.clone(),
+                            primary.target.session_id.clone(),
+                            primary.target.block_id.clone(),
+                            Some(DEFAULT_READ_LINES),
+                        );
+                    }
+                }
+                "close" => do_close(),
+                "new-tab" => add_tab(host, open, &row.get_untracked()),
+                "rename" | "delete" => {
+                    if let Some(on_session) = on_session.get() {
+                        on_session(act_key);
+                    }
+                }
+                _ => {}
+            }
+        };
+
+        let for_session = self.on_session.is_some() && alone;
+        let offered = offering(row_el, move || tab_context_acts(can_ack.get(), for_session), act).into_element();
+        (self.wrap_nav)(rex_host_id, session_id, block_id, offered)
+    }
+}
+
+/// Renders a matching Rex session in cross-server search results (`Found`), its tabs all in view.
 pub(in crate::screens) fn sidebar_search_row(
     desk: Desk,
     host: Host,
@@ -1490,45 +1447,21 @@ pub(in crate::screens) fn sidebar_search_row(
     open_row: Signal<Option<String>>,
     wrap_nav: WrapTabNav,
 ) -> impl IntoElement {
-    let title_text = computed(move || row.with(|r| SharedString::from(sidebar_session_title(r))));
-    let tabs_card = when(
-        move || row.with(|r| !r.tabs.is_empty()),
-        move || {
-            let wrap_nav = Rc::clone(&wrap_nav);
-            let items = each(
-                move || row.with(|r| r.tabs.clone()),
-                |t: &RexTabRow| t.window_id.clone(),
-                move |tab_sig: ReadSignal<RexTabRow>, idx: ReadSignal<usize>| {
-                    let tab_memo = computed(move || tab_sig.get());
-                    let is_first: Rc<dyn Fn() -> bool> = Rc::new(move || idx.get() == 0);
-                    let is_last: Rc<dyn Fn() -> bool> = Rc::new(move || row.with(|r| idx.get() + 1 >= r.tabs.len()));
-                    let tab_el = sidebar_tab_row(
-                        desk,
-                        host,
-                        open,
-                        tab_memo,
-                        TabRowLayout { show_host, is_first, is_last },
-                        open_row,
-                        Rc::clone(&wrap_nav),
-                    );
-                    view().w_full().child(when(move || idx.get() > 0, rex_pill_divider)).child(tab_el)
-                },
-            );
-            rex_pill_card(items)
-        },
-    );
-    let empty = when(move || row.with(|r| r.tabs.is_empty()), || rex_empty_pill(tr("app.rex_sidebar.no_tabs")));
+    let tabs = SessionTabs::new(desk, host, open, row, open_row, wrap_nav).naming_server(show_host);
+    let name = tabs.name;
+    let several = move || row.with(|r| r.tabs.len() > 1);
+    let head = when(several, move || rex_session_caption(move || name.get(), move || row.with(|r| r.tabs.len())));
+    let empty = when(move || row.with(|r| r.tabs.is_empty()), {
+        let tabs = tabs.clone();
+        move || tabs.empty_row()
+    });
+    let only_tab = tabs.rows(true);
     view()
         .w_full()
-        .gap_1()
-        .child(
-            label(move || title_text.get(), if fingers() { Type::Step } else { Type::Meta })
-                .font_weight(FontWeight::MEDIUM)
-                .px_1p5()
-                .text_color(crate::ui::paint::MUTED_FG),
-        )
-        .child(tabs_card)
+        .child(head)
+        .child(only_tab)
         .child(empty)
+        .child(when(several, move || rex_tab_tree(tabs.rows(false))))
 }
 
 pub(super) fn session_context_acts(can_ack: bool) -> Vec<Act> {
@@ -1542,59 +1475,31 @@ pub(super) fn session_context_acts(can_ack: bool) -> Vec<Act> {
     );
     acts.push(Act::new("rename", "app.rex_sidebar.rename_session", "pencil").with_icon(Icon::Edit));
     acts.push(Act::new("refresh", "common.refresh", "arrow.clockwise").with_icon(Icon::Refresh));
-    acts.push(Act::destructive("delete", "app.rex_sidebar.delete_session", "trash").with_icon(Icon::Close));
+    acts.push(Act::destructive("delete", "app.rex_sidebar.delete_session", "trash").with_icon(Icon::Trash));
     acts
 }
 
-pub(super) fn tab_context_acts(can_ack: bool) -> Vec<Act> {
-    let mut acts = Vec::with_capacity(4);
+/// What a tab's menu offers. The row of a session's only tab stands `for_session` too, so what can be
+/// done to the session is in its menu.
+pub(super) fn tab_context_acts(can_ack: bool, for_session: bool) -> Vec<Act> {
+    let mut acts = Vec::with_capacity(7);
     if can_ack {
         acts.push(Act::new("acknowledge", "app.rex_sidebar.acknowledge", "checkmark.circle").with_icon(Icon::Settle));
+    }
+    if for_session {
+        acts.push(Act::new("new-tab", "app.sessions_bars.new_tab", "plus").with_icon(Icon::Plus));
     }
     acts.push(
         Act::new("continue", "app.sessions_bars.continue_in_icebow", "arrow.up.right.square")
             .with_icon(Icon::MessageForward),
     );
+    if for_session {
+        acts.push(Act::new("rename", "app.rex_sidebar.rename_session", "pencil").with_icon(Icon::Edit));
+    }
     acts.push(Act::new("refresh", "common.refresh", "arrow.clockwise").with_icon(Icon::Refresh));
     acts.push(Act::destructive("close", "app.sessions_bars.close_tab", "xmark.circle").with_icon(Icon::Close));
+    if for_session {
+        acts.push(Act::destructive("delete", "app.rex_sidebar.delete_session", "trash").with_icon(Icon::Trash));
+    }
     acts
-}
-
-/// Primary title for a session-grouped sidebar Rex row: uses the Rex session name (`drifting-savanna`),
-/// falling back to the primary pane title when the session has no explicit label.
-pub(in crate::screens) fn sidebar_session_title(row: &RexSessionRow) -> String {
-    let sess = row.session_label.trim();
-    if !sess.is_empty() {
-        return sess.to_owned();
-    }
-    if let Some(primary) = row.primary_pane() {
-        let pane = sidebar_pane_title(primary);
-        if !pane.is_empty() {
-            return pane;
-        }
-    }
-    row.session_display().to_owned()
-}
-
-/// Primary title for an individual Rex pane (used for pane tabs and single-pane fallbacks).
-pub(in crate::screens) fn sidebar_pane_title(row: &RexPaneRow) -> String {
-    let blk = row.target.block_label.trim();
-    if let Some(given) = row.given_label() {
-        return given.to_owned();
-    }
-    if let Some(proc_name) = row.process_display_name() {
-        if let Some(title) =
-            row.title.as_deref().map(str::trim).filter(|t| !t.is_empty() && !looks_like_shell_prompt_title(t))
-        {
-            return title.to_owned();
-        }
-        return proc_name;
-    }
-    if !blk.is_empty() && blk != row.target.session_label.trim() {
-        return blk.to_owned();
-    }
-    if let Some(title) = row.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        return title.to_owned();
-    }
-    pane_title(row)
 }

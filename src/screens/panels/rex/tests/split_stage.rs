@@ -12,9 +12,9 @@ use super::super::{
         BlockedMode, BlockedPromptStabilizer, PromptAction, attention_caption, blocked_signature,
         classify_blocked_prompt, encode_prompt_action, select_blocked_screen,
     },
-    sidebar::{sidebar_pane_title, sidebar_session_title},
     split::{PaneHeaderActions, SPLIT_GUTTER, pane_actions_view, pane_head_height},
     status_badge,
+    titles::{sidebar_pane_title, sidebar_session_title},
     view::{
         AttentionCallbacks, FolderChoice, bind_terminal_autofocus, blocked_attention_banner, context_strip_view,
         mobile_pane_menu_items, new_pane_form, resolve_swipe_tab_step, top_bar_panes_strip,

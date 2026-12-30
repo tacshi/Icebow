@@ -1,34 +1,39 @@
-//! Reusable Rex-inspired pill-card list primitives for the `Rex` sidebar and mobile list:
+//! The rows of the `Rex` sidebar and mobile list:
 //! - Compact filter icon button + popover/menu (`All` / `Active` + `Hide empty sessions`).
-//! - Server header with host icon (`Computer` / `Cloud` / `Rex`), name, and trailing menu/actions.
-//! - Collapsible session header with inline circular `+` (add tab) and collapse chevron.
-//! - Inset-grouped pill card container (`Corner::Pill` on touch, `Corner::Large` on desktop) with
-//!   aligned inset hairline dividers, `"No tabs"` empty capsule, Rex's green `>_` terminal tile or
-//!   an agent's icon, single-line inline primary + path metadata, OSC 7501 status, and touch swipe actions.
+//! - A server's caption: its icon and name, with what can be done to it at the end.
+//! - A session's row, which folds the tabs under it. A session with one tab has none: the tab's row
+//!   stands for both.
+//! - A tab's row: Rex's green `>_` tile or the icon of what runs in it, its name, what there is to
+//!   know about it, its OSC 7501 status, and touch swipe actions.
+//!
+//! What a row offers shows under the pointer or the keyboard's focus. A finger has neither, so there
+//! a caption's and a session's buttons stay, and a tab's are in its swipes and its menu.
 
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
-use nsh_core::{element::IntoChild, prelude::*};
+use nsh_core::{
+    element::{IntoChild, StyleRefinement},
+    prelude::*,
+};
 
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{NavFocusable, focus_ring, hint_on, mobile_hit_slop, small_icon_button_sized},
+        button::{NavFocusable, focus_ring, hint_on, mobile_hit_slop, sized_icon_button},
         icons::{Icon, ToolIcon, icon, icon_of, terminal_badge, tool_badge},
         layout::system_menu,
         motion,
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Ink},
         widgets::{RowSwipes, SwipeAct},
     },
 };
 
 const SWIPE_ACT_W: f32 = 64.0;
 const LEADING_MAX: f32 = 88.0;
-const RECEDED: f32 = 0.78;
 
 /// Visual state tier of a Rex tab row in the sidebar/list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +86,6 @@ pub struct RexTabFace {
     pub status_word: Option<SharedString>,
     pub pane_count: usize,
     pub host_badge: Option<SharedString>,
-    pub recedes: bool,
     pub can_ack: bool,
     pub spoken: SharedString,
 }
@@ -373,26 +377,158 @@ pub fn rex_filter_button(
     .into_element()
 }
 
-/// Top-level Rex server header: host icon (`Computer` / `Cloud` / `Rex`), server title, subtle
-/// offline badge when disconnected, and trailing action slot (e.g. `•••` menu).
-pub fn rex_server_header<A>(
+/// Side of a button at the end of a caption or a row: all of a finger's target on touch, as what
+/// stands under a caption would take the presses that land outside it.
+fn row_button_side() -> f32 {
+    if is_desktop() { 22.0 } else { room::touch_target() }
+}
+
+/// The space between two of those buttons.
+fn row_button_gap() -> f32 {
+    if is_desktop() { 2.0 } else { 0.0 }
+}
+
+/// How far the last of those buttons is from the end of its row.
+fn row_buttons_end() -> f32 {
+    if is_desktop() { 4.0 } else { 0.0 }
+}
+
+/// How much of a row's end `count` buttons take.
+fn row_buttons_room(count: usize) -> f32 {
+    if count == 0 { 0.0 } else { row_buttons_end() + count as f32 * (row_button_side() + row_button_gap()) }
+}
+
+/// How far a row's content is from its edge.
+fn row_inset() -> f32 {
+    if is_desktop() { 8.0 } else { 10.0 }
+}
+
+/// The column of icons that the names in the list line up after.
+fn icon_slot() -> f32 {
+    if is_desktop() { 26.0 } else { 36.0 }
+}
+
+fn row_wash() -> AdaptiveColor {
+    if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted }
+}
+
+/// A small button at the end of a caption or a row, such as the `+` that adds a tab to a session.
+pub fn rex_row_button(glyph: Icon, spoken: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
+    sized_icon_button(glyph, if is_desktop() { 14.0 } else { 16.0 }, row_button_side(), 0.0, spoken)
+}
+
+/// The `...` among a caption's [`rex_row_button`]s, which opens a menu of `items`. `open` says
+/// whether that is open, where the app draws it.
+pub fn rex_row_menu(
+    test_id: &str,
+    name: impl Fn() -> SharedString + 'static,
+    items: impl Fn() -> Vec<MenuButtonItem> + 'static,
+    on_select: impl Fn(&str) + 'static,
+    open: Signal<bool>,
+) -> AnyElement {
+    let face = view().size(px(row_button_side())).items_center().justify_center().child(icon(Icon::More, 16.0));
+    system_menu(name, items, on_select, face)
+        .on_shown(move |shown: &bool| open.set(*shown))
+        .test_id(test_id)
+        .flex_shrink_0()
+        .rounded(crate::ui::paint::CORNER_SM)
+        .text_color(crate::ui::paint::MUTED_FG)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
+        .focus_visible(focus_ring)
+        .into_element()
+}
+
+/// The buttons at the end of a row (a `group()`), side by side. With a pointer they show while it is
+/// on the row or the row has the focus, and what they cover goes by the same rule ([`makes_way`]).
+fn row_buttons(buttons: View) -> View {
+    let buttons = buttons.flex_row().flex_shrink_0().items_center().gap(px(row_button_gap()));
+    if !is_desktop() {
+        return buttons;
+    }
+    buttons
+        .opacity(0.0)
+        .pointer_events(PointerEvents::None)
+        .group_hover(show_row_buttons)
+        .group_focus_within(show_row_buttons)
+}
+
+fn show_row_buttons(s: StyleRefinement) -> StyleRefinement {
+    s.opacity(1.0).pointer_events(PointerEvents::BoxNone)
+}
+
+/// Fades what a row shows where its [`row_buttons`] come.
+fn makes_way(s: StyleRefinement) -> StyleRefinement {
+    s.group_hover(|s| s.opacity(0.0)).group_focus_within(|s| s.opacity(0.0))
+}
+
+/// [`row_buttons`] over the end of a row that is a button itself, and so cannot have them inside it.
+fn row_buttons_over(buttons: View) -> View {
+    row_buttons(buttons).absolute().top(px(0.0)).bottom(px(0.0)).right(px(row_buttons_end()))
+}
+
+/// The caption above a server's sessions: its icon and name, a dot while it is offline, and the
+/// `buttons` in a view of their own, which stay while `held`.
+pub fn rex_server_header(
     glyph: impl IntoReactive<Icon>,
     name: impl IntoReactive<SharedString>,
     connected: impl Fn() -> bool + Copy + 'static,
-    actions: impl IntoChild<A>,
+    buttons: View,
+    held: impl Fn() -> bool + 'static,
 ) -> View {
     let touch = !is_desktop();
-    let title_step = if touch { Type::Title } else { Type::Step };
-    let glyph_size = if touch { 18.0 } else { 15.0 };
-    let min_h = if touch { 32.0 } else { 26.0 };
     let glyph = glyph.into_reactive();
-
     let status_dot = when(
         move || !connected(),
         || view().size(px(6.0)).flex_shrink_0().rounded_full().bg(|| theme().muted_foreground.opacity(0.5)),
     );
-
     let lead = view()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .items_center()
+        .gap_2()
+        .text_color(crate::ui::paint::MUTED_FG)
+        .child(
+            view()
+                .w(px(icon_slot()))
+                .flex_shrink_0()
+                .items_center()
+                .child(icon_of(move || glyph.get(), if touch { 17.0 } else { 14.0 })),
+        )
+        .child(
+            label(name, if touch { Type::Step } else { Type::Meta })
+                .font_weight(STRONG)
+                .number_of_lines(1_u32)
+                .flex_shrink(1.0)
+                .min_w(px(0.0)),
+        )
+        .child(status_dot);
+
+    view()
+        .group()
+        .flex_row()
+        .min_h(px(room::section_header_height().max(row_button_side())))
+        .items_center()
+        .gap_2()
+        .pl(px(row_inset()))
+        .pr(px(row_buttons_end()))
+        .child(lead)
+        .child(row_buttons(buttons).style_when(held, show_row_buttons))
+}
+
+/// What a session's row says: its `mark`, name, and how many tabs it has.
+fn session_line(
+    mark: impl IntoReactive<Icon>,
+    name: impl Fn() -> SharedString + 'static,
+    tab_count: impl Fn() -> usize + 'static,
+) -> View {
+    let touch = !is_desktop();
+    let mark = mark.into_reactive();
+    view()
         .flex_row()
         .flex_1()
         .min_w(px(0.0))
@@ -400,220 +536,147 @@ pub fn rex_server_header<A>(
         .gap_2()
         .child(
             view()
+                .w(px(icon_slot()))
                 .flex_shrink_0()
+                .items_center()
                 .text_color(crate::ui::paint::MUTED_FG)
-                .child(icon_of(move || glyph.get(), glyph_size)),
+                .child(icon_of(move || mark.get(), if touch { 15.0 } else { 13.0 })),
         )
         .child(
-            label(name, title_step)
-                .font_weight(STRONG)
-                .number_of_lines(1_u32)
-                .flex_shrink(1.0)
+            view()
+                .flex_row()
+                .flex_1()
                 .min_w(px(0.0))
-                .text_color(crate::ui::paint::FOREGROUND),
+                .items_baseline()
+                .gap_2()
+                .child(
+                    label(name, if touch { Type::Body } else { Type::Step })
+                        .font_weight(FontWeight::MEDIUM)
+                        .number_of_lines(1_u32)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .text_color(crate::ui::paint::FOREGROUND),
+                )
+                .child(
+                    label(
+                        move || SharedString::from(tab_count().to_string()),
+                        if touch { Type::Meta } else { Type::Micro },
+                    )
+                    .tabular_nums()
+                    .flex_shrink_0()
+                    .text_color(crate::ui::paint::MUTED_FG),
+                ),
         )
-        .child(status_dot);
-
-    view().flex_row().min_h(px(min_h)).items_center().justify_between().gap_2().px_1p5().child(lead).child(actions)
 }
 
-/// Compact circular `+` button used in a Rex session header to add a new tab to that session,
-/// echoing the Rex official client's inline `(+)` affordance while preserving full touch targets.
-pub fn rex_session_add_button(
-    test_id: &str,
-    spoken: impl Fn() -> SharedString + Copy + 'static,
-    on_press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
-    let touch = !is_desktop();
-    let visual = if touch { 24.0 } else { 20.0 };
-    let glyph_size = if touch { 12.0 } else { 11.0 };
-    let scale = motion::press_scale(true);
-
-    let mut btn = nsh_base::button()
-        .test_id(test_id)
-        .size(px(visual))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .border_1()
-        .border_color(|| theme().muted_foreground.opacity(0.55))
-        .text_color(crate::ui::paint::MUTED_FG)
-        .transition_all()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .hover(|s| {
-            s.border_color(crate::ui::paint::FOREGROUND)
-                .bg(crate::ui::paint::MUTED)
-                .text_color(crate::ui::paint::FOREGROUND)
-        })
-        .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
-        .focus_visible(focus_ring)
-        .accessibility_label(move || Some(spoken()))
-        .on_press(on_press)
-        .child(icon(Icon::Plus, glyph_size));
-
-    if touch {
-        let slop = mobile_hit_slop(visual, room::touch_target());
-        btn = btn.hit_slop(EdgeInsets { top: slop.top, right: px(5.0), bottom: slop.bottom, left: slop.left });
-    } else {
-        btn = btn.child(hint_on(spoken, Placement::Bottom));
-    }
-    btn
+fn session_line_height() -> f32 {
+    if is_desktop() { 28.0 } else { room::touch_target() }
 }
 
-/// Collapsible Rex session header row (`default-session` / `default`) with session title, optional
-/// collapsed tab-count hint, inline `(+)` add-tab trigger, and collapse/expand chevron.
-pub fn rex_session_header<A>(
+/// The row of a session whose tabs are all in view under it, as in what a search found.
+pub fn rex_session_caption(name: impl Fn() -> SharedString + 'static, tab_count: impl Fn() -> usize + 'static) -> View {
+    view().flex_row().w_full().min_h(px(session_line_height())).px(px(row_inset())).child(session_line(
+        Icon::Rex,
+        name,
+        tab_count,
+    ))
+}
+
+/// The row of a session with several tabs: pressing it folds or unfolds them, and `button` adds one.
+pub fn rex_session_header(
     key: &str,
     name: impl Fn() -> SharedString + Copy + 'static,
     tab_count: impl Fn() -> usize + Copy + 'static,
     expanded: impl Fn() -> bool + Copy + 'static,
-    add_action: impl IntoChild<A>,
+    button: ButtonElement,
     on_toggle: impl Fn() + Copy + 'static,
 ) -> View {
-    let touch = !is_desktop();
-    let step = if touch { Type::Step } else { Type::Meta };
-    let head_h = if touch { 30.0 } else { 24.0 };
-    let chevron_visual = if touch { 24.0 } else { 20.0 };
-    let chevron_glyph = if touch { 14.0 } else { 13.0 };
-    let toggle_id = format!("{key}-toggle");
-    let scale = motion::press_scale(true);
-
-    let collapsed_count = when(
-        move || !expanded() && tab_count() > 0,
-        move || {
-            label(move || SharedString::from(tab_count().to_string()), Type::Micro)
-                .tabular_nums()
-                .flex_shrink_0()
-                .px_1p5()
-                .py(px(1.0))
-                .rounded_full()
-                .bg(crate::ui::paint::MUTED)
-                .text_color(crate::ui::paint::MUTED_FG)
-        },
-    );
-
     let spoken = move || {
-        let state = if expanded() { tr("i18n_fixes.expanded") } else { tr("i18n_fixes.collapsed") };
-        let n = tab_count();
-        let cur_name = name();
-        if n == 1 {
-            tr_args("i18n_fixes.rex_session_spoken_one", &[("name", &cur_name), ("state", &state)])
-        } else {
-            let count_str = SharedString::from(n.to_string());
-            tr_args("i18n_fixes.rex_session_spoken", &[("name", &cur_name), ("count", &count_str), ("state", &state)])
-        }
+        let count = SharedString::from(tab_count().to_string());
+        tr_args("i18n_fixes.rex_session_spoken", &[("name", &name()), ("count", &count)])
     };
-
-    let title_btn = nsh_base::button()
+    let toggle = nsh_base::button()
+        .test_id(&format!("{key}-toggle"))
         .flex_row()
-        .flex_1()
+        .w_full()
         .min_w(px(0.0))
-        .min_h(px(head_h))
+        .min_h(px(session_line_height()))
         .items_center()
-        .gap_1p5()
-        .px_1p5()
-        .rounded(crate::ui::paint::CORNER_SM)
+        .pl(px(row_inset()))
+        .pr(px(row_buttons_room(1)))
+        .rounded(crate::ui::paint::CORNER_MD)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .when(is_desktop(), |b| b.group_hover(|s| s.bg(|| row_wash().opacity(0.6))))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(spoken()))
+        .expanded(move || Some(expanded()))
+        .on_press(on_toggle)
+        .child(session_line(
+            computed(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }),
+            name,
+            tab_count,
+        ));
+    view().w_full().relative().group().child(toggle).child(row_buttons_over(view().child(button)))
+}
+
+/// The tabs of a session, on a rail that comes down from its row's chevron.
+pub fn rex_tab_tree<M>(tabs: impl IntoChild<M>) -> View {
+    view()
+        .ml(px(row_inset() + icon_slot() / 2.0 - 1.0))
+        .pl(px(4.0))
+        .border_l(px(1.5))
+        .border_color(crate::ui::paint::BORDER)
+        .child(tabs)
+}
+
+/// The row of a session or a server with nothing in it yet, which starts it when pressed.
+pub fn rex_empty_row(
+    test_id: &str,
+    name: Option<Memo<SharedString>>,
+    says: Tr,
+    spoken: impl Fn() -> SharedString + 'static,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    let touch = !is_desktop();
+    nsh_base::button()
+        .test_id(test_id)
+        .w_full()
+        .min_h(px(row_height()))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px(px(row_inset()))
+        .rounded(crate::ui::paint::CORNER_MD)
         .text_color(crate::ui::paint::MUTED_FG)
         .transition_colors()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
-        .active(|s| s.opacity(0.75))
+        .hover(|s| s.bg(|| row_wash().opacity(0.6)).text_color(crate::ui::paint::FOREGROUND))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
-        .on_press(on_toggle)
-        .child(label(name, step).font_weight(FontWeight::MEDIUM).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)))
-        .child(collapsed_count);
-
-    let mut chevron_btn = nsh_base::button()
-        .test_id(&toggle_id)
-        .size(px(chevron_visual))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .text_color(crate::ui::paint::MUTED_FG)
-        .transition_all()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
-        .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
-        .focus_visible(focus_ring)
-        .accessibility_label(move || {
-            Some(SharedString::from(if expanded() {
-                tr_args_string("app.widgets_rex.collapse_name", &[("name", &name())])
-            } else {
-                tr_args_string("app.widgets_rex.expand_name", &[("name", &name())])
-            }))
-        })
-        .on_press(on_toggle)
-        .child(icon_of(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, chevron_glyph));
-
-    if touch {
-        let slop = mobile_hit_slop(chevron_visual, room::touch_target());
-        chevron_btn =
-            chevron_btn.hit_slop(EdgeInsets { top: slop.top, right: slop.right, bottom: slop.bottom, left: px(5.0) });
-    }
-
-    let trailing = view()
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(if touch { 12.0 } else { 8.0 }))
-        .pr_1()
-        .child(add_action)
-        .child(chevron_btn);
-
-    view().flex_row().min_h(px(head_h)).items_center().justify_between().gap_1().child(title_btn).child(trailing)
-}
-
-/// Inner corner radius of [`rex_pill_card`] inside its `1pt` border (`13pt` desktop, `23pt` touch),
-/// so inset focus outlines and single-row buttons follow the card's curve without getting clipped.
-pub fn rex_pill_inner_radius() -> f32 {
-    if is_desktop() {
-        theme().number("radius-lg").unwrap_or(14.0) - 1.0
-    } else {
-        theme().number("radius-2xl").unwrap_or(24.0) - 1.0
-    }
-}
-
-/// Inset-grouped pill card container for a Rex session's tab rows: large continuous pill corners
-/// (`Corner::Pill` = 24pt) on touch devices and crisp `Corner::Large` (14pt) card on desktop.
-pub fn rex_pill_card<M>(content: impl IntoChild<M>) -> View {
-    let touch = !is_desktop();
-    let card = view().w_full().min_w(px(0.0)).overflow_hidden().border_1().child(content);
-    if touch {
-        card.rounded(|| tokens::corner(Corner::Pill))
-            .bg(tokens::grouped_card)
-            .border_color(|| theme().border.opacity(0.6))
-    } else {
-        card.rounded(crate::ui::paint::CORNER_LG).bg(crate::ui::paint::CARD).border_color(crate::ui::paint::BORDER)
-    }
-}
-
-/// Quiet single-row pill card shown when a Rex session has no open tabs (`"No tabs"`).
-pub fn rex_empty_pill(says: impl IntoReactive<SharedString>) -> View {
-    let touch = !is_desktop();
-    let (min_h, step) = if touch { (50.0, Type::Body) } else { (36.0, Type::Meta) };
-    rex_pill_card(
-        view()
-            .w_full()
-            .min_h(px(min_h))
-            .justify_center()
-            .when(touch, |v| v.px_4())
-            .when(!touch, |v| v.px_3())
-            .child(label(says, step).text_color(crate::ui::paint::MUTED_FG)),
-    )
-}
-
-/// Inset hairline divider separating adjacent tab rows inside a [`rex_pill_card`], indented past
-/// the leading icon stack slot to align with the text spine.
-pub fn rex_pill_divider() -> View {
-    let touch = !is_desktop();
-    let (h, inset) = if touch { (0.5, 62.0) } else { (1.0, 44.0) };
-    view().w_full().pl(px(inset)).child(view().w_full().h(px(h)).bg(|| theme().border.opacity(0.75)))
+        .on_press(on_press)
+        .child(view().w(px(icon_slot())).flex_shrink_0().items_center().child(icon(Icon::Plus, 14.0)))
+        .child(
+            view()
+                .flex_row()
+                .flex_1()
+                .min_w(px(0.0))
+                .items_baseline()
+                .gap_2()
+                .child(name.map(|name| {
+                    label(move || name.get(), if touch { Type::Title } else { Type::Step })
+                        .font_weight(FontWeight::MEDIUM)
+                        .number_of_lines(1_u32)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .text_color(crate::ui::paint::FOREGROUND)
+                }))
+                .child(label(says, if touch { Type::Body } else { Type::Meta }).number_of_lines(1_u32).flex_shrink_0()),
+        )
 }
 
 const MAX_STACKED_BADGES: usize = 3;
@@ -655,7 +718,7 @@ fn rex_tab_icon_stack(
     selected: impl Fn() -> bool + Copy + 'static,
 ) -> View {
     let touch = !is_desktop();
-    let slot = if touch { 36.0 } else { 26.0 };
+    let slot = icon_slot();
     let key_owned = key.to_owned();
     let badges_memo = computed(badges);
 
@@ -677,7 +740,7 @@ fn rex_tab_icon_stack(
                 .left(px(left))
                 .p(px(pad))
                 .rounded(px(radius + pad))
-                .bg(move || row_surface_bg(selected(), touch))
+                .bg(move || row_surface_bg(selected()))
                 .transition_colors()
                 .duration(motion::INSTANT)
                 .ease_out()
@@ -733,21 +796,23 @@ fn rex_tab_icon_stack(
     }))
 }
 
-fn row_surface_bg(selected: bool, touch: bool) -> AdaptiveColor {
+fn row_surface_bg(selected: bool) -> AdaptiveColor {
     if selected {
         tokens::ink(Ink::Selection)
-    } else if touch {
-        tokens::grouped_card()
+    } else if is_desktop() && room::panes() {
+        tokens::ink(Ink::Sidebar)
     } else {
-        theme().card
+        theme().background
     }
 }
 
-/// One pill-card tab row representing a Rex window/tab inside a [`rex_pill_card`].
-///
-/// Layout: leading `>_` / agent icon tile | single-line **primary** + muted inline path/detail
-/// | optional split-pane count | accessible status indicator (dot + label when non-idle) |
-/// trailing disclosure chevron on touch (or hover-revealed Acknowledge on desktop).
+fn row_height() -> f32 {
+    if is_desktop() { 32.0 } else { 48.0 }
+}
+
+/// The row of a Rex window: the icon of what runs in it, its name, what there is to know about it,
+/// how many panes it is split into, and its status. With a pointer the status makes way for the row's
+/// buttons, Acknowledge and `add` when it stands for its whole session; a finger has `swipes`.
 #[allow(clippy::too_many_arguments)]
 pub fn rex_tab_row(
     key: &str,
@@ -755,11 +820,12 @@ pub fn rex_tab_row(
     selected: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
     on_ack: impl Fn() + Copy + 'static,
+    add: Option<ButtonElement>,
     swipes: Option<RowSwipes>,
 ) -> View {
     let face = computed(face);
     let touch = !is_desktop();
-    let min_h = if touch { 54.0 } else { 36.0 };
+    let has_add = add.is_some();
     let primary_step = if touch { Type::Title } else { Type::Step };
     let detail_step = if touch { Type::Body } else { Type::Meta };
     let status_step = if touch { Type::Meta } else { Type::Micro };
@@ -784,7 +850,8 @@ pub fn rex_tab_row(
         move || face.with(|f| !f.detail.is_empty()),
         move || {
             label(move || face.with(|f| f.detail.clone()), detail_step)
-                .flex_1()
+                .flex_grow(1.0)
+                .flex_shrink(room::GIVES_WAY)
                 .min_w(px(0.0))
                 .number_of_lines(1_u32)
                 .style_with(move |s| {
@@ -810,7 +877,11 @@ pub fn rex_tab_row(
                 .number_of_lines(1_u32)
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
-                .max_w(px(if touch { 132.0 } else { 108.0 }))
+                // A path gives way to the name; a question has to stay readable beside it.
+                .style_when(
+                    move || face.with(|f| f.detail_attention),
+                    move |s| s.max_w(px(if touch { 200.0 } else { 150.0 })),
+                )
                 .text_color(crate::ui::paint::FOREGROUND),
         )
         .child(detail_el)
@@ -839,66 +910,81 @@ pub fn rex_tab_row(
     );
 
     let can_ack = move || face.with(|f| f.can_ack);
-    let status_el = when(
-        move || face.with(|f| f.status_word.is_some()),
+    let buttons = move || if touch { 0 } else { usize::from(can_ack()) + usize::from(has_add) };
+    let status_el = move || {
+        when(
+            move || face.with(|f| f.tone != RexTabTone::Idle),
+            move || {
+                let word = when(
+                    move || face.with(|f| f.status_word.is_some()),
+                    move || {
+                        label(move || face.with(|f| f.status_word.clone().unwrap_or_default()), status_step)
+                            .number_of_lines(1_u32)
+                            .style_with(move |s| {
+                                let tone = face.with(|f| f.tone);
+                                let s = s.text_color(move || tone.text_color());
+                                if matches!(tone, RexTabTone::Blocked | RexTabTone::Working | RexTabTone::Error) {
+                                    s.font_weight(STRONG)
+                                } else {
+                                    s
+                                }
+                            })
+                    },
+                );
+                view()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .style_when(move || buttons() > 0, makes_way)
+                    .child(
+                        view()
+                            .size(px(6.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(move || face.with(|f| f.tone.dot_color())),
+                    )
+                    .child(word)
+            },
+        )
+    };
+
+    // As wide as the buttons that come over it, so that nothing moves when they do.
+    let end = when(
+        move || buttons() > 0 || face.with(|f| f.tone != RexTabTone::Idle),
         move || {
             view()
                 .flex_row()
                 .flex_shrink_0()
-                .items_center()
-                .gap_1()
-                .style_with(move |s| if !touch && can_ack() { s.group_hover(|s| s.opacity(0.0)) } else { s })
-                .child(
-                    view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || face.with(|f| f.tone.dot_color())),
-                )
-                .child(
-                    label(move || face.with(|f| f.status_word.clone().unwrap_or_default()), status_step)
-                        .number_of_lines(1_u32)
-                        .style_with(move |s| {
-                            let tone = face.with(|f| f.tone);
-                            let s = s.text_color(move || tone.text_color());
-                            if matches!(tone, RexTabTone::Blocked | RexTabTone::Working | RexTabTone::Error) {
-                                s.font_weight(STRONG)
-                            } else {
-                                s
-                            }
-                        }),
-                )
+                .justify_end()
+                .style_with(move |s| s.min_w(px((row_buttons_room(buttons()) - row_inset()).max(0.0))))
+                .child(status_el())
         },
     );
-
-    let chevron = touch.then(|| {
-        view()
-            .flex_shrink_0()
-            .text_color(|| theme().muted_foreground.opacity(0.65))
-            .child(icon(Icon::ChevronRight, 15.0))
-    });
-
-    let trailing =
-        view().flex_row().flex_shrink_0().items_center().gap_1p5().child(split_badge).child(status_el).child(chevron);
-
-    let wash = || if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted };
-    let recedes = move || face.with(|f| f.recedes) && !selected();
+    let trailing = view().flex_row().flex_shrink_0().items_center().gap_1p5().child(split_badge).child(end);
 
     let build_row_btn = move |on_click: Box<dyn Fn()>| {
         nsh_base::button()
             .w_full()
             .min_w(px(0.0))
             .overflow_hidden()
-            .min_h(px(min_h))
+            .min_h(px(row_height()))
             .flex_row()
             .items_center()
-            .when(touch, |b| b.gap_3().px_3p5().py_2p5())
-            .when(!touch, |b| b.gap_2().px_2p5().py_1p5())
-            .bg(move || row_surface_bg(selected(), touch))
+            .gap_2()
+            .px(px(row_inset()))
+            .rounded(crate::ui::paint::CORNER_MD)
+            // A swiped row slides over its actions, and has to cover them.
+            .when(touch, |b| b.bg(crate::ui::paint::BACKGROUND))
             .transition_colors()
             .duration(motion::INSTANT)
             .ease_out()
-            .when(!touch, move |b| b.hover(move |s| s.bg(move || wash().opacity(0.55))))
-            .style_when(selected, |s| s.bg(crate::ui::paint::SELECTION))
-            .style_when(recedes, |s| s.opacity(RECEDED).group_hover(|s| s.opacity(1.0)))
-            .active(|s| s.bg(|| theme().border.opacity(0.75)))
-            .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(-2.0)).opacity(1.0))
+            .when(!touch, |b| b.group_hover(|s| s.bg(|| row_wash().opacity(0.6))))
+            .style_when(selected, |s| {
+                s.bg(crate::ui::paint::SELECTION).group_hover(|s| s.bg(crate::ui::paint::SELECTION))
+            })
+            .active(|s| s.bg(crate::ui::paint::BORDER))
+            .focus_visible(focus_ring)
             .test_id(key)
             .accessibility_label(move || Some(face.with(|f| f.spoken.clone())))
             .selected(selected)
@@ -909,22 +995,15 @@ pub fn rex_tab_row(
     };
 
     let Some(swipes) = swipes.filter(|_| touch) else {
-        let row_btn = build_row_btn(Box::new(on_press));
+        let row = view().w_full().relative().group().child(build_row_btn(Box::new(on_press)));
+        if touch {
+            return row;
+        }
         let ack_test_id = format!("{key}-ack");
-        let ack_side = room::small().min(min_h - 4.0);
         let ack_btn = when(can_ack, move || {
-            small_icon_button_sized(Icon::Settle, ack_side, || tr("app.widgets_rex.acknowledge"))
-                .absolute()
-                .top(px((min_h - ack_side) / 2.0))
-                .right(px(6.0))
-                .opacity(0.0)
-                .pointer_events(PointerEvents::None)
-                .group_hover(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
-                .focus_visible(|s| s.opacity(1.0))
-                .test_id(&ack_test_id)
-                .on_press(on_ack)
+            rex_row_button(Icon::Settle, || tr("app.widgets_rex.acknowledge")).test_id(&ack_test_id).on_press(on_ack)
         });
-        return view().w_full().relative().group().child(row_btn).child(ack_btn);
+        return row.child(row_buttons_over(view().child(ack_btn).child(add)));
     };
 
     let row_id = stored(key.to_owned());
@@ -1116,6 +1195,7 @@ pub fn rex_tab_row(
         .w_full()
         .relative()
         .overflow_hidden()
+        .rounded(crate::ui::paint::CORNER_MD)
         .child(leading_tray)
         .child(trailing_tray_behind)
         .child(foreground)
@@ -1325,14 +1405,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rex_pill_card_filter_bar_collapse_and_add_tab_work_on_ios_and_desktop() -> Result<(), String> {
+    fn rex_rows_filter_bar_collapse_and_add_tab_work_on_ios_and_desktop() -> Result<(), String> {
         static PICKED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
         static ADDED: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
         let picked = PICKED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
         let added = ADDED.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
 
         #[component]
-        fn RexPillBench() -> impl IntoElement {
+        fn RexRowsBench() -> impl IntoElement {
             let active_only = signal(false);
             let hide_empty = signal(false);
             let expanded = signal(true);
@@ -1343,13 +1423,11 @@ mod tests {
                 let picked_0 = picked.clone();
                 let picked_1 = picked.clone();
                 let added_btn = added.clone();
-                let add_btn = rex_session_add_button(
-                    "rex-session-add-rockymac-default",
-                    || "New tab in default".into(),
-                    move || {
+                let add_btn = rex_row_button(Icon::Plus, || "New tab in default".into())
+                    .test_id("rex-session-add-rockymac-default")
+                    .on_press(move || {
                         added_btn.fetch_add(1, Ordering::Relaxed);
-                    },
-                );
+                    });
                 let header = rex_session_header(
                     "rex-session-rockymac-default",
                     || "default".into(),
@@ -1374,13 +1452,13 @@ mod tests {
                                 status_word: None,
                                 pane_count: 1,
                                 host_badge: None,
-                                recedes: true,
                                 can_ack: false,
                                 spoken: "zsh, ~/Code/personal/rust/Icebow, Idle".into(),
                             },
                             || false,
                             move || picked_0.lock().unwrap().push("tab-0".into()),
                             || {},
+                            None,
                             None,
                         );
                         let row1 = rex_tab_row(
@@ -1394,7 +1472,6 @@ mod tests {
                                 status_word: Some("Blocked".into()),
                                 pane_count: 2,
                                 host_badge: None,
-                                recedes: false,
                                 can_ack: false,
                                 spoken: "claude, Allow cargo test?, Blocked".into(),
                             },
@@ -1402,13 +1479,22 @@ mod tests {
                             move || picked_1.lock().unwrap().push("tab-1".into()),
                             || {},
                             None,
+                            None,
                         );
-                        rex_pill_card(view().w_full().child(row0).child(rex_pill_divider()).child(row1))
+                        rex_tab_tree([row0, row1])
                     },
                 );
                 let empty_section = when(
                     move || !hide_empty.get() && !active_only.get(),
-                    || view().test_id("empty-session").child(rex_empty_pill("No tabs")),
+                    || {
+                        rex_empty_row(
+                            "empty-session",
+                            None,
+                            Tr("app.rex_sidebar.no_tabs"),
+                            || "New tab in empty".into(),
+                            || {},
+                        )
+                    },
                 );
                 view()
                     .w(px(window().width.0))
@@ -1424,7 +1510,7 @@ mod tests {
                         move || hide_empty.update(|v| *v = !*v),
                         || true,
                     )))
-                    .child(rex_server_header(Icon::Computer, "This Mac", || true, None::<View>))
+                    .child(rex_server_header(Icon::Computer, "This Mac", || true, view(), || false))
                     .child(empty_section)
                     .child(view().w_full().gap_1p5().child(header).child(tabs_card))
             };
@@ -1436,12 +1522,12 @@ mod tests {
         }
 
         for (os, idiom, width, min_row_h) in
-            [(Os::Ios, Idiom::Phone, 390.0_f32, 54.0_f32), (Os::MacOs, Idiom::Desktop, 320.0_f32, 36.0_f32)]
+            [(Os::Ios, Idiom::Phone, 390.0_f32, 48.0_f32), (Os::MacOs, Idiom::Desktop, 320.0_f32, 32.0_f32)]
         {
             picked.lock().unwrap().clear();
             added.store(0, Ordering::Relaxed);
 
-            let mut cfg = EngineConfig::new(Root::of::<RexPillBench>());
+            let mut cfg = EngineConfig::new(Root::of::<RexRowsBench>());
             cfg.environment.os = os;
             cfg.environment.idiom = idiom;
             cfg.environment.reduce_motion = true;
@@ -1474,30 +1560,38 @@ mod tests {
             // Tapping a tab row triggers selection; tapping `+` triggers add-tab.
             app.press("id:rex-tab-1")?;
             assert_eq!(picked.lock().unwrap().as_slice(), &["tab-1"]);
+            if idiom == Idiom::Desktop {
+                app.hover("id:rex-session-rockymac-default-toggle")?;
+            }
             app.press("id:rex-session-add-rockymac-default")?;
             assert_eq!(added.load(Ordering::Relaxed), 1);
+            app.wait_for("id:rex-tab-1")?;
+            if idiom == Idiom::Phone {
+                let add = app.screen().layout("id:rex-session-add-rockymac-default")?.ok_or("missing `+`")?.bounds;
+                assert!(add.size.width.0 >= 44.0 && add.size.height.0 >= 44.0, "a finger must hit `+`: {add:?}");
+            }
 
             if idiom == Idiom::Desktop {
-                // Opening the filter popover and switching to Active hides the empty pill and lights the dot.
+                // Opening the filter popover and switching to Active hides the empty session and lights the dot.
                 assert_eq!(app.screen().count("id:rex-filter-dot")?, 0);
                 app.press("id:rex-filter-button")?;
                 app.wait_for("id:rex-filter-popover")?;
                 app.press("id:rex-filter-active")?;
                 assert_eq!(app.screen().count("id:empty-session")?, 0);
                 app.wait_for("id:rex-filter-dot")?;
-                // Re-open popover -> switch back to All -> restores pill and clears dot.
+                // Re-open popover -> switch back to All -> restores it and clears dot.
                 app.press("id:rex-filter-button")?;
                 app.wait_for("id:rex-filter-all")?;
                 app.press("id:rex-filter-all")?;
                 app.wait_for("id:empty-session")?;
                 assert_eq!(app.screen().count("id:rex-filter-dot")?, 0);
-                // Re-open popover -> toggle Hide empty sessions -> hides empty pill and lights dot.
+                // Re-open popover -> toggle Hide empty sessions -> hides it and lights dot.
                 app.press("id:rex-filter-button")?;
                 app.wait_for("id:rex-toggle-empty")?;
                 app.press("id:rex-toggle-empty")?;
                 assert_eq!(app.screen().count("id:empty-session")?, 0);
                 app.wait_for("id:rex-filter-dot")?;
-                // Re-open popover -> uncheck Hide empty sessions -> restores pill and clears dot.
+                // Re-open popover -> uncheck Hide empty sessions -> restores it and clears dot.
                 app.press("id:rex-filter-button")?;
                 app.wait_for("id:rex-toggle-empty")?;
                 app.press("id:rex-toggle-empty")?;
@@ -1505,7 +1599,7 @@ mod tests {
                 assert_eq!(app.screen().count("id:rex-filter-dot")?, 0);
             }
 
-            // Tapping the session collapse toggle hides the pill card, and tapping again restores it.
+            // Tapping the session collapse toggle hides the tabs, and tapping again restores it.
             app.press("id:rex-session-rockymac-default-toggle")?;
             assert_eq!(app.screen().count("id:rex-tab-0")?, 0);
             app.press("id:rex-session-rockymac-default-toggle")?;

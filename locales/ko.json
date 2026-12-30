@@ -1185,7 +1185,6 @@
       "cancel_rename": "이름 변경 취소",
       "delete_session": "세션 삭제",
       "network_settings": "네트워크 설정…",
-      "new": "새로 만들기",
       "new_rex_session_on_name": "%{name}에 새 Rex 세션",
       "new_tab_in_name": "%{name}에 새 탭",
       "no_sessions": "세션 없음",
@@ -2250,8 +2249,6 @@
       "active": "활성",
       "active_n": "활성(%{n})",
       "all": "전체",
-      "collapse_name": "%{name} 접기",
-      "expand_name": "%{name} 펼치기",
       "filter_rex": "Rex 필터",
       "filter_rex_active": "Rex 필터 · 활성",
       "filter_rex_active_hiding_empty": "Rex 필터 · 활성 및 빈 세션 숨김",
@@ -2761,8 +2758,6 @@
     "you_chose_choice_title": "“%{choice}” 선택 — %{title}"
   },
   "i18n_fixes": {
-    "collapsed": "접힘",
-    "expanded": "펼쳐짐",
     "index_of_total": "%{index} / %{total}",
     "invalid_mcp_command": "따옴표가 올바르게 닫힌 유효한 MCP 명령을 입력하세요.",
     "invalid_mcp_url": "유효한 http:// 또는 https:// MCP URL을 입력하세요.",
@@ -2773,8 +2768,7 @@
     "quota_item_left": "%{name} %{value} 남음",
     "quota_two_windows": "%{name} 5시간 %{five}% 남음, 주간 %{week}% 남음",
     "quota_unavailable": "%{name} 사용 불가",
-    "rex_session_spoken": "%{name}, 탭 %{count}개, %{state}",
-    "rex_session_spoken_one": "%{name}, 탭 1개, %{state}",
+    "rex_session_spoken": "%{name}, 탭 %{count}개",
     "server_actions": "%{name} 작업",
     "what_on_host": "%{what} (%{host})"
   },

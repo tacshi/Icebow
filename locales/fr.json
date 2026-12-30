@@ -1185,7 +1185,6 @@
       "cancel_rename": "Annuler le renommage",
       "delete_session": "Supprimer la session",
       "network_settings": "Réglages réseau…",
-      "new": "Nouveau",
       "new_rex_session_on_name": "Nouvelle session Rex sur %{name}",
       "new_tab_in_name": "Nouvel onglet dans %{name}",
       "no_sessions": "Aucune session",
@@ -2250,8 +2249,6 @@
       "active": "Actives",
       "active_n": "Actives (%{n})",
       "all": "Tout",
-      "collapse_name": "Réduire %{name}",
-      "expand_name": "Développer %{name}",
       "filter_rex": "Filtrer Rex",
       "filter_rex_active": "Filtrer Rex · actives",
       "filter_rex_active_hiding_empty": "Filtrer Rex · actives, vides masquées",
@@ -2761,8 +2758,6 @@
     "you_chose_choice_title": "Vous avez choisi « %{choice} » — %{title}"
   },
   "i18n_fixes": {
-    "collapsed": "réduit",
-    "expanded": "développé",
     "index_of_total": "%{index} sur %{total}",
     "invalid_mcp_command": "Saisissez une commande MCP valide avec des guillemets équilibrés.",
     "invalid_mcp_url": "Saisissez une URL MCP http:// ou https:// valide.",
@@ -2773,8 +2768,7 @@
     "quota_item_left": "%{name} %{value} restant",
     "quota_two_windows": "%{name} 5 h %{five}% restant, hebdo %{week}% restant",
     "quota_unavailable": "%{name} indisponible",
-    "rex_session_spoken": "%{name}, %{count} onglets, %{state}",
-    "rex_session_spoken_one": "%{name}, 1 onglet, %{state}",
+    "rex_session_spoken": "%{name}, %{count} onglets",
     "server_actions": "Actions pour %{name}",
     "what_on_host": "%{what} sur %{host}"
   },

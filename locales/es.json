@@ -1185,7 +1185,6 @@
       "cancel_rename": "Cancelar cambio de nombre",
       "delete_session": "Eliminar sesión",
       "network_settings": "Ajustes de red…",
-      "new": "Nuevo",
       "new_rex_session_on_name": "Nueva sesión de Rex en %{name}",
       "new_tab_in_name": "Nueva pestaña en %{name}",
       "no_sessions": "No hay sesiones",
@@ -2250,8 +2249,6 @@
       "active": "Activas",
       "active_n": "Activas (%{n})",
       "all": "Todo",
-      "collapse_name": "Contraer %{name}",
-      "expand_name": "Expandir %{name}",
       "filter_rex": "Filtrar Rex",
       "filter_rex_active": "Filtrar Rex · activas",
       "filter_rex_active_hiding_empty": "Filtrar Rex · activas y vacías ocultas",
@@ -2761,8 +2758,6 @@
     "you_chose_choice_title": "Elegiste «%{choice}» — %{title}"
   },
   "i18n_fixes": {
-    "collapsed": "contraído",
-    "expanded": "expandido",
     "index_of_total": "%{index} de %{total}",
     "invalid_mcp_command": "Introduce un comando MCP válido con comillas balanceadas.",
     "invalid_mcp_url": "Introduce una URL MCP http:// o https:// válida.",
@@ -2773,8 +2768,7 @@
     "quota_item_left": "%{name} %{value} restante",
     "quota_two_windows": "%{name} 5 h %{five}% restante, semanal %{week}% restante",
     "quota_unavailable": "%{name} no disponible",
-    "rex_session_spoken": "%{name}, %{count} pestañas, %{state}",
-    "rex_session_spoken_one": "%{name}, 1 pestaña, %{state}",
+    "rex_session_spoken": "%{name}, %{count} pestañas",
     "server_actions": "Acciones de %{name}",
     "what_on_host": "%{what} en %{host}"
   },

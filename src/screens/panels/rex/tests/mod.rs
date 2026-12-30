@@ -13,8 +13,8 @@ use super::{
     helpers::pane_shows_continue_button,
     match_project_for_pwd, matches_query, matches_session_query, pane_subtitle,
     prompt::{BlockedMode, PromptAction, attention_caption, classify_blocked_prompt, encode_prompt_action},
-    sidebar::{sidebar_pane_title, sidebar_session_title},
     status_badge,
+    titles::{sidebar_pane_title, sidebar_session_title},
     view::{FolderChoice, context_strip_view, mobile_pane_menu_items, new_pane_form, top_bar_panes_strip},
 };
 use crate::ui::{GitHubTone, Listing};
@@ -405,7 +405,7 @@ fn group_sessions_aggregates_panes_preserves_order_and_picks_blocked_primary() {
 
 #[test]
 fn rex_tabs_go_by_their_folder_and_program_and_number_only_duplicates() {
-    use super::titles::{pane_tab_titles, window_tab_titles};
+    use super::titles::{pane_tab_titles, row_titles, window_tab_titles};
 
     const ICEBOW: &str = "/Users/ada/Code/Icebow";
     let pane = |label: &str, title: Option<&str>, pwd: Option<&str>, process: Option<&str>| RexPaneRow {
@@ -467,6 +467,14 @@ fn rex_tabs_go_by_their_folder_and_program_and_number_only_duplicates() {
         window("logs", vec![shell(ICEBOW)]),
     ];
     assert_eq!(window_tab_titles(&windows, written), ["Icebow 1 +1", "Icebow 2", "logs"]);
+
+    // A row in the sidebar adds the part of the path that the name leaves out.
+    let homes = ["/Users/ada", "/"].map(|pwd| window("", vec![shell(pwd)]));
+    let tabs: Vec<_> = windows.into_iter().chain(homes).map(super::RexTabRow::from_window).collect();
+    let rows = row_titles(&tabs, written);
+    let said: Vec<_> = rows.iter().map(|row| (row.name.as_str(), row.path.as_str())).collect();
+    let shown = [("Icebow 1", "~/Code"), ("Icebow 2", "~/Code"), ("logs", "~/Code/Icebow"), ("~", ""), ("/", "")];
+    assert_eq!(said, shown);
 }
 
 #[test]

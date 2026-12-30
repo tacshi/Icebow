@@ -43,8 +43,8 @@ use crate::{
     keybindings::{ActionId, Keybindings, NavHandlers, NavMode, NavPriority, NavZone},
     timeline::brief,
     ui::{
-        Act, Face, Icon, Ink, NestedSessionRow, Origin, RowSwipes, STRONG, SessionFold, SessionRow, Size, SwipeAct,
-        SwipeTone, Tone, Type, Variant, button, fold, group, icon, ink, label, mono, nested_tree, offering,
+        Act, Face, Icon, NestedSessionRow, Origin, RowSwipes, STRONG, SessionFold, SessionRow, Size, SwipeAct,
+        SwipeTone, Tone, Type, Variant, button, fold, group, icon, label, mono, nested_tree, offering,
     },
 };
 
@@ -141,40 +141,6 @@ impl RemoteSidebarNav {
             .element_ref(&row_ref)
             .rounded(crate::ui::paint::CORNER_MD)
             .style_when(focused, |s| s.bg(crate::ui::paint::SELECTION).border_1().border_color(crate::ui::paint::LIVE))
-            .child(content)
-            .into_element()
-    }
-
-    /// Focus wrapper for rows inside an overflow-clipped `rex_pill_card`: uses an inset outline
-    /// whose outer corners reactively match the card's inner corner radius so closing the first or
-    /// last tab never leaves stale corner clipping.
-    fn wrap_in_pill(
-        self,
-        key: NavKey,
-        is_first: Rc<dyn Fn() -> bool>,
-        is_last: Rc<dyn Fn() -> bool>,
-        content: impl IntoElement,
-    ) -> AnyElement {
-        let stored_key = stored(key.clone());
-        let row_ref = self.register_ref(key);
-        let focused = move || self.is_focused(&stored_key.get());
-        let inner_r = move || px(crate::ui::rex_pill_inner_radius());
-        let first_tl = Rc::clone(&is_first);
-        let first_tr = is_first;
-        let last_bl = Rc::clone(&is_last);
-        let last_br = is_last;
-        view()
-            .element_ref(&row_ref)
-            .rounded_tl(move || if first_tl() { inner_r() } else { px(0.0) })
-            .rounded_tr(move || if first_tr() { inner_r() } else { px(0.0) })
-            .rounded_bl(move || if last_bl() { inner_r() } else { px(0.0) })
-            .rounded_br(move || if last_br() { inner_r() } else { px(0.0) })
-            .style_when(focused, |s| {
-                s.bg(crate::ui::paint::SELECTION)
-                    .outline(px(2.0))
-                    .outline_color(|| ink(Ink::Live))
-                    .outline_offset(px(-2.0))
-            })
             .child(content)
             .into_element()
     }
@@ -365,9 +331,8 @@ fn build_inbox(
             let known = item.get_untracked();
             let host_key = known.host.key().to_string();
             let row_memo = computed(move || item.with(|i| i.row.clone()));
-            let wrap: rex::WrapTabNav = Rc::new(move |rid, sid, bid, is_first, is_last, el| {
-                nav.wrap_in_pill(NavKey::Rex(host_key.clone(), rid, sid, bid), is_first, is_last, el)
-            });
+            let wrap: rex::WrapTabNav =
+                Rc::new(move |rid, sid, bid, el| nav.wrap(NavKey::Rex(host_key.clone(), rid, sid, bid), el));
             rex::sidebar_search_row(desk, known.host, rex_open, row_memo, show_host, open_row, wrap)
         }
     };
@@ -589,9 +554,8 @@ fn build_inbox(
                 let host = sv0.host;
                 let host_key = host.key().to_string();
                 let group_memo = computed(move || item.with(|s| s.group.clone()));
-                let wrap: rex::WrapTabNav = Rc::new(move |rid, sid, bid, is_first, is_last, el| {
-                    nav.wrap_in_pill(NavKey::Rex(host_key.clone(), rid, sid, bid), is_first, is_last, el)
-                });
+                let wrap: rex::WrapTabNav =
+                    Rc::new(move |rid, sid, bid, el| nav.wrap(NavKey::Rex(host_key.clone(), rid, sid, bid), el));
                 rex::sidebar_server_block(desk, host, rex_open, group_memo, open_row, wrap)
             },
         ))
@@ -937,9 +901,7 @@ fn build_inbox(
             let mut out: Vec<NavKey> = Vec::new();
             let push_rex_sessions = |list: Vec<ListedRex>, dst: &mut Vec<NavKey>, respect_collapse: bool| {
                 for item in list {
-                    if respect_collapse
-                        && rex_open.is_session_collapsed(item.host, &item.row.host_id, &item.row.session_id)
-                    {
+                    if respect_collapse && rex_open.hides_tabs(item.host, &item.row) {
                         continue;
                     }
                     let host_key = item.host.key().to_string();

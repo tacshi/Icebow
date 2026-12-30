@@ -1185,7 +1185,6 @@
       "cancel_rename": "名前の変更をキャンセル",
       "delete_session": "セッションを削除",
       "network_settings": "ネットワーク設定…",
-      "new": "新規",
       "new_rex_session_on_name": "%{name} で新規 Rex セッション",
       "new_tab_in_name": "%{name} に新規タブ",
       "no_sessions": "セッションはありません",
@@ -2250,8 +2249,6 @@
       "active": "アクティブ",
       "active_n": "アクティブ（%{n}）",
       "all": "すべて",
-      "collapse_name": "%{name} を折りたたむ",
-      "expand_name": "%{name} を展開",
       "filter_rex": "Rex を絞り込む",
       "filter_rex_active": "Rex を絞り込む · アクティブ",
       "filter_rex_active_hiding_empty": "Rex を絞り込む · アクティブ・空を非表示",
@@ -2761,8 +2758,6 @@
     "you_chose_choice_title": "「%{choice}」を選択 — %{title}"
   },
   "i18n_fixes": {
-    "collapsed": "折りたたみ済み",
-    "expanded": "展開済み",
     "index_of_total": "%{index} / %{total}",
     "invalid_mcp_command": "引用符が正しく閉じられた有効な MCP コマンドを入力してください。",
     "invalid_mcp_url": "有効な http:// または https:// の MCP URL を入力してください。",
@@ -2773,8 +2768,7 @@
     "quota_item_left": "%{name} 残り %{value}",
     "quota_two_windows": "%{name} 5時間残り %{five}%、週間残り %{week}%",
     "quota_unavailable": "%{name} 利用不可",
-    "rex_session_spoken": "%{name}、%{count} タブ、%{state}",
-    "rex_session_spoken_one": "%{name}、1 タブ、%{state}",
+    "rex_session_spoken": "%{name}、%{count} タブ",
     "server_actions": "%{name} の操作",
     "what_on_host": "%{what}（%{host}）"
   },
