@@ -332,10 +332,10 @@ impl SyncedAgentPrefs {
             changed = true;
         }
         if self.options.keys().any(|key| key.starts_with(AGY_OPTIONS_BEFORE)) {
-            self.options = by_present_names(&self.options);
+            self.options = options_by_present_names(&self.options);
             changed = true;
         }
-        let options = by_present_names(&incoming.options);
+        let options = options_by_present_names(&incoming.options);
         changed |= merge_lww_map(&mut self.options, &options, |v| v.updated_ms, |_, v| v.updated_ms > 0);
         changed |=
             merge_lww_map(&mut self.team_access, &incoming.team_access, |v| v.updated_ms, |_, v| v.updated_ms > 0);
@@ -504,8 +504,9 @@ fn is_active_instruction_piece(id: &str, piece: &SyncedPiece) -> bool {
 /// updated yet still sends them so.
 const AGY_OPTIONS_BEFORE: &str = "Antigravity:";
 
-/// `options` by the names agents go by now, the latest of each when kept under both.
-fn by_present_names(options: &BTreeMap<String, SyncedText>) -> BTreeMap<String, SyncedText> {
+/// Options keyed `"<agent_name>:<option_id>"`, by the names agents go by now: the latest choice, or
+/// clearing, of each when kept under both.
+pub fn options_by_present_names(options: &BTreeMap<String, SyncedText>) -> BTreeMap<String, SyncedText> {
     let mut named = BTreeMap::new();
     for (key, kept) in options {
         let key = key.strip_prefix(AGY_OPTIONS_BEFORE).map_or_else(|| key.clone(), |option| format!("agy:{option}"));

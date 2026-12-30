@@ -58,7 +58,7 @@ fn format_debug_info(app: &str, host: Host, hosts: &[Host]) -> String {
                 }
             };
             lines.push(format!("Proxy: {proxy_desc}"));
-            let found: Vec<&str> = settings.agents.iter().filter(|a| a.found).map(|a| a.name.as_str()).collect();
+            let found: Vec<&str> = settings.agents.iter().filter(|a| a.found).map(|a| a.called()).collect();
             if !found.is_empty() {
                 lines.push(format!("Agents: {}", found.join(", ")));
             }

@@ -227,3 +227,52 @@ fn schema_v6_migration_settles_existing_multiturn_and_sidecar_titles_only() {
     );
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn schema_v8_migration_settles_each_agy_option_kept_under_both_names_as_sync_does() {
+    // What was kept for one option: a choice, when it was made, or only when it was cleared.
+    type Kept<'a> = (Option<&'a str>, Option<u64>);
+    const NOTHING: Kept<'_> = (None, None);
+    let cases: [(&str, Kept<'_>, Kept<'_>, Kept<'_>); 9] = [
+        ("earlier-name-later", (Some("pro"), Some(300)), (Some("flash"), Some(200)), (Some("pro"), Some(300))),
+        ("new-name-later", (Some("pro"), Some(200)), (Some("flash"), Some(300)), (Some("flash"), Some(300))),
+        ("cleared-later-under-earlier-name", (None, Some(300)), (Some("flash"), Some(200)), (None, Some(300))),
+        ("cleared-later-under-new-name", (Some("pro"), Some(200)), (None, Some(300)), (None, Some(300))),
+        ("chosen-again-after-clearing", (Some("pro"), Some(300)), (None, Some(200)), (Some("pro"), Some(300))),
+        ("never-stamped", (Some("pro"), None), (Some("flash"), Some(200)), (Some("flash"), Some(200))),
+        ("same-moment", (Some("pro"), Some(200)), (Some("flash"), Some(200)), (Some("pro"), Some(200))),
+        ("only-earlier-name", (Some("pro"), None), NOTHING, (Some("pro"), Some(1))),
+        ("only-new-name", NOTHING, (Some("flash"), Some(200)), (Some("flash"), Some(200))),
+    ];
+    let (folder, store) = fresh("migrate-v8-agy-options");
+    let keep = |key: String, value: String| {
+        store.db.execute("INSERT INTO settings (key, value) VALUES (?1, ?2)", [key, value]).unwrap();
+    };
+    for (option, earlier, new, _) in cases {
+        for (name, (choice, at)) in [("Antigravity", earlier), ("agy", new)] {
+            if let Some(choice) = choice {
+                keep(format!("option:{name}:{option}"), choice.into());
+            }
+            if let Some(at) = at {
+                keep(format!("option-at:{name}:{option}"), at.to_string());
+            }
+        }
+    }
+    store.db.execute("UPDATE meta SET value = 7 WHERE key = 'schema_version'", []).unwrap();
+    drop(store);
+
+    let store = Store::open(&folder.join("state.sqlite")).unwrap();
+    let kept = |key: String| -> Option<String> {
+        store.db.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| row.get(0)).optional().unwrap()
+    };
+    for (option, _, _, (choice, at)) in cases {
+        assert_eq!(kept(format!("option:agy:{option}")).as_deref(), choice, "{option}");
+        assert_eq!(kept(format!("option-at:agy:{option}")), at.map(|at| at.to_string()), "{option}");
+    }
+    let earlier: i64 = store
+        .db
+        .query_row("SELECT count(*) FROM settings WHERE key LIKE '%Antigravity%'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(earlier, 0, "nothing is left under the earlier name");
+    let _ = std::fs::remove_dir_all(&folder);
+}
