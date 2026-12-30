@@ -193,7 +193,7 @@ impl Sessions {
         }
         let Some(root) = &repo.root else { return Ok(None) };
         let paths = projects.into_iter().map(|project| PathBuf::from(project.path));
-        Ok(paths.into_iter().find(|path| carry::first_commit(path).as_ref() == Some(root)))
+        Ok(paths.into_iter().find(|path| files::first_commit(path).as_ref() == Some(root)))
     }
 
     async fn fetch_repository(&self, remote: &icebow_proto::ForgeRemote) -> Result<()> {
@@ -319,7 +319,7 @@ impl Sessions {
             crate::host_log!("what changed in {} since it left is kept at {kept}", worktree.at.display());
         }
         for path in &sent.brought {
-            if let Err(why) = carry::bring(&into.join(sent.left_out()), &worktree.at, path) {
+            if let Err(why) = worktree.bring(&into.join(sent.left_out()), path) {
                 crate::host_log!("{path} did not come along: {why:#}");
                 left_behind.push(path.clone());
             }

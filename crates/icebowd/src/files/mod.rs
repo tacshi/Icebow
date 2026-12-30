@@ -22,9 +22,9 @@ mod ship;
 mod worktree;
 
 pub(crate) use branch::{
-    Branch, RepoRefs, branch_created_since, branches, checked_out, delete_left, fast_forward_trunk, git_state,
-    git_work, has_commits, is_managed_origin, is_trunk, left_of, on_branch, on_trunk, schedule_head_commit, sync_trunk,
-    trunk,
+    Branch, RepoRefs, branch_created_since, branches, checked_out, delete_left, fast_forward_trunk, first_commit,
+    git_state, git_work, has_commits, is_managed_origin, is_trunk, left_of, on_branch, on_trunk, schedule_head_commit,
+    sync_trunk, trunk,
 };
 pub(crate) use carry::repath::Repath;
 pub(crate) use find::{changed_within, find};
@@ -386,6 +386,45 @@ fn word(git: &mut Command) -> Result<String> {
     Ok(String::from_utf8_lossy(&out(git)?).trim().to_owned())
 }
 
+/// What git says to `args` when told `input`.
+fn fed(folder: &Path, args: &[&str], input: &str) -> Result<Vec<u8>> {
+    let mut child = git(folder)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("git could not be run")?;
+    let mut stdin = child.stdin.take().context("git takes what it is told")?;
+    let input = input.to_owned();
+    // Told from beside: git may answer before it has heard it all.
+    let telling = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, input.as_bytes()));
+    let done = child.wait_with_output().context("git could not be run")?;
+    let _ = telling.join();
+    if !done.status.success() {
+        bail!("git said: {}", String::from_utf8_lossy(&done.stderr).trim());
+    }
+    Ok(done.stdout)
+}
+
+/// The object each of `names` stands for in `folder`, if it is there. They are asked for together: on
+/// Windows it takes git far longer to start than to answer.
+fn objects(folder: &Path, names: &[String]) -> Result<Vec<Option<String>>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A name is a line of its own, and none that git knows holds a space.
+    let asked = |name: &String| if name.contains(char::is_whitespace) { "\n".to_owned() } else { format!("{name}\n") };
+    let told = fed(folder, &["cat-file", "--batch-check=%(objectname)"], &names.iter().map(asked).collect::<String>())?;
+    let told = String::from_utf8_lossy(&told).into_owned();
+    let found = |line: &str| bundle::is_valid_commit_hash(line).then(|| line.to_owned());
+    let found: Vec<_> = told.lines().map(found).collect();
+    if found.len() != names.len() {
+        bail!("git did not say what each name is in {}", folder.display());
+    }
+    Ok(found)
+}
+
 fn tree(folder: &Path, index: &Path) -> Result<String> {
     out(git(folder).env("GIT_INDEX_FILE", index).args(["add", "--all", "--", "."]))?;
     word(git(folder).env("GIT_INDEX_FILE", index).arg("write-tree"))
@@ -398,7 +437,13 @@ fn scratch_index(scratch: &Path) -> Result<PathBuf> {
     Ok(scratch.join(format!("index-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed))))
 }
 
+/// Keeps the files of `folder` as they are, committed or not, at `name`, and says which commit holds them.
 pub(crate) fn record(scratch: &Path, folder: &Path, name: &str) -> Result<String> {
+    keep(folder, &files_of(scratch, folder)?, name)
+}
+
+/// The tree that names the files of `folder` as they are, committed or not.
+fn files_of(scratch: &Path, folder: &Path) -> Result<String> {
     let git_dir = PathBuf::from(word(git(folder).args(["rev-parse", "--absolute-git-dir"]))?);
     let index = scratch_index(scratch)?;
     let seeded = std::fs::copy(git_dir.join("index"), &index).is_ok();
@@ -410,7 +455,7 @@ pub(crate) fn record(scratch: &Path, folder: &Path, name: &str) -> Result<String
         tree(folder, &index)
     });
     let _ = std::fs::remove_file(&index);
-    keep(folder, &made?, name)
+    made
 }
 
 /// Keeps the files `tree` names at `name`, and says which commit holds them.
@@ -626,6 +671,24 @@ pub(crate) mod tests {
         assert_eq!(said(&repo, &["log", "--oneline"]).lines().count(), 1);
         assert_eq!(said(&repo, &["for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags"]), "refs/heads/main");
         assert_eq!(std::fs::read_dir(home.join("tmp")).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn names_are_looked_up_together_and_each_that_is_not_there_is_known_as_such() {
+        let (home, repo) = repository("objects");
+        let head = word(git(&repo).args(["rev-parse", "HEAD"])).unwrap();
+        let tree = word(git(&repo).args(["rev-parse", "HEAD^{tree}"])).unwrap();
+        let none = "0123456789abcdef0123456789abcdef01234567";
+        let asked = ["HEAD^{commit}", "refs/heads/none", "", "HEAD\nHEAD", none, "HEAD^{tree}"].map(str::to_owned);
+        let found = objects(&repo, &asked).unwrap();
+        assert_eq!(found, [Some(head), None, None, None, None, Some(tree)]);
+        assert_eq!(objects(&repo, &[]).unwrap(), []);
+
+        let empty = home.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        run(&empty, &["init", "--quiet"]);
+        assert_eq!(objects(&empty, &asked[..1]).unwrap(), [None], "nothing is committed yet");
         let _ = std::fs::remove_dir_all(home);
     }
 

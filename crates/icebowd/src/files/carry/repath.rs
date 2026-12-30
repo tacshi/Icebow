@@ -137,7 +137,7 @@ impl Repath {
     }
 
     /// Changes all the words of `value`, the names of its parts too, and says whether any changed.
-    pub(crate) fn value(&self, value: &mut Value) -> bool {
+    fn value(&self, value: &mut Value) -> bool {
         match value {
             Value::String(text) => {
                 let named = self.text(text);

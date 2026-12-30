@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use icebow_proto::{BranchLeft, Branches, GitWork, KnownBranch, ProjectId};
 
 use super::{
-    git,
+    git, git_output,
     github::{BranchPr, MergedBranch, same_commit},
     out, word,
 };
@@ -338,6 +338,12 @@ pub(crate) fn is_dirty(folder: &Path) -> bool {
 
 pub(crate) fn has_commits(folder: &Path) -> bool {
     succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", "HEAD"]))
+}
+
+/// The first commit of a repository, which its copies share.
+pub(crate) fn first_commit(repo: &Path) -> Option<String> {
+    let roots = git_output(repo, &["rev-list", "--max-parents=0", "HEAD"])?;
+    roots.lines().last().map(str::to_owned)
 }
 
 /// Inspects `folder` for unshipped local git work (uncommitted changes or unpushed commits on its

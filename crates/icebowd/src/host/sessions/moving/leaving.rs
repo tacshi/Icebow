@@ -278,7 +278,7 @@ impl Sessions {
                 let repo = MovedRepo {
                     name: kept.name,
                     remote: host.forge.detect_remote(&origin),
-                    root: carry::first_commit(&origin),
+                    root: files::first_commit(&origin),
                     branch,
                 };
                 let made = worktree.is_some_and(|worktree| worktree.made);

@@ -2,13 +2,13 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use super::{Worktree, validate_branch};
 use crate::files::{
     branch::{succeeds, trunk, worktree_of},
     carry::Carried,
-    git, git_output, keep_after, on_branch, out, record, word,
+    files_of, git, git_output, keep_after, on_branch, out, word,
 };
 
 /// How many names a branch of the session's own is looked for under before giving up.
@@ -60,6 +60,28 @@ impl Worktree {
         Ok(aside)
     }
 
+    /// Brings `path`, a file git leaves out, from the folder `from` into this worktree, in place of what
+    /// is there.
+    pub(crate) fn bring(&self, from: &Path, path: &str) -> Result<()> {
+        let within = |path: &Path| path.components().all(|part| matches!(part, std::path::Component::Normal(_)));
+        let path = Path::new(path);
+        if path.as_os_str().is_empty() || !within(path) || path.starts_with(".git") {
+            bail!("{} is not a file of the project", path.display());
+        }
+        let at = self.at.join(path);
+        if let Some(folder) = at.parent() {
+            std::fs::create_dir_all(folder).with_context(|| format!("could not make {}", folder.display()))?;
+            if !folder.canonicalize()?.starts_with(self.at.canonicalize()?) {
+                bail!("{} leads out of the project", path.display());
+            }
+        }
+        if std::fs::symlink_metadata(&at).is_ok_and(|about| !about.is_file()) {
+            bail!("{} is not a file here", path.display());
+        }
+        std::fs::copy(from.join(path), &at).with_context(|| format!("could not bring {}", path.display()))?;
+        Ok(())
+    }
+
     /// Takes the branch the session was on, moved to `head`, or else one of the session's own.
     fn settle_on_a_branch(&mut self, session: &str, head: &str, left: Option<&Carried>) -> Result<()> {
         let own = (1..NAMES_TRIED).map(|n| if n == 1 { session.to_owned() } else { format!("{session}-{n}") });
@@ -71,7 +93,7 @@ impl Worktree {
                 return Ok(());
             }
         }
-        anyhow::bail!("could not find a branch for it in {}", self.origin.display())
+        bail!("could not find a branch for it in {}", self.origin.display())
     }
 
     /// Whether this worktree can go on at `head` on the branch `name` without losing work on it: it has
@@ -93,15 +115,13 @@ impl Worktree {
 
     /// Keeps what this worktree holds now, commits and all, unless it is as the session left it.
     fn set_aside(&self, scratch: &Path, session: &str, left: Option<&Carried>) -> Result<Option<String>> {
-        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_millis());
-        let name = format!("refs/icebow/turns/{session}/aside/{at}");
-        let kept = record(scratch, &self.at, &name)?;
-        let files = word(git(&self.at).args(["rev-parse", &format!("{kept}^{{tree}}")]))?;
+        let files = files_of(scratch, &self.at)?;
         let head = word(git(&self.at).args(["rev-parse", "HEAD"]))?;
         if left.is_some_and(|left| left.files == files && left.head == head) {
-            out(git(&self.at).args(["update-ref", "-d", &name]))?;
             return Ok(None);
         }
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_millis());
+        let name = format!("refs/icebow/turns/{session}/aside/{at}");
         keep_after(&self.at, &files, &name, Some(&head))?;
         Ok(Some(name))
     }
@@ -192,6 +212,21 @@ mod tests {
             Worktree { branch, ..Worktree::of(&home.join("there"), "w1", "tides", origin.to_path_buf()) };
         let aside = worktree.make_carried(&home.join("tmp"), "w1", carried, left).unwrap();
         (worktree, aside)
+    }
+
+    #[test]
+    fn what_git_leaves_out_is_brought_within_the_project_alone() {
+        let (home, repo) = repository("carried-brought");
+        std::fs::create_dir_all(repo.join("keys")).unwrap();
+        std::fs::write(repo.join("keys/local.pem"), "key").unwrap();
+        let there = Worktree::of(&home.join("there"), "w1", "tides", repo.clone());
+        std::fs::create_dir_all(&there.at).unwrap();
+        there.bring(&repo, "keys/local.pem").unwrap();
+        assert_eq!(std::fs::read_to_string(there.at.join("keys/local.pem")).unwrap(), "key");
+        for path in ["../out.txt", "/etc/hosts", ".git/config", ""] {
+            assert!(there.bring(&repo, path).is_err(), "{path}");
+        }
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
