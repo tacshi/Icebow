@@ -32,11 +32,19 @@ use crate::{
 };
 
 /// What the foot asks before it does something.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Panel {
     Merge { waits: bool },
     Changes,
     Review,
+}
+
+/// What the foot shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Showing {
+    Steps,
+    Asks(Panel),
+    UnderWay(ForgeAct),
 }
 
 impl Panel {
@@ -76,7 +84,7 @@ pub(super) fn issue_foot(host: Host, shown: Shown, issue: Memo<Option<IssueDetai
         }
         true
     };
-    framed(shown, steps, move || step_row(steps, go))
+    framed(shown, steps, || (), || None, move |_| step_row(steps, go))
 }
 
 pub(super) fn pull_foot(host: Host, shown: Shown, pull: Memo<Option<PullDetail>>) -> AnyElement {
@@ -153,35 +161,35 @@ pub(super) fn pull_foot(host: Host, shown: Shown, pull: Memo<Option<PullDetail>>
         }
         true
     };
-    framed(shown, steps, move || {
-        let asks = dynamic(move || {
-            let panel = panel.get();
-            untracked(|| {
-                let Some(pull) = pull.get() else { return view().into_element() };
-                match panel {
-                    None => resting(host, &pull, auto, step_row(steps, go)).into_element(),
-                    Some(Panel::Merge { waits }) => {
-                        let linked = move || {
-                            summary.with_untracked(|of| of.as_ref().and_then(|of| of.linked_sessions.first().cloned()))
-                        };
-                        let waiting = Waiting { asked: waits, by: waiter };
-                        merge_panel(shown, pull, waiting, linked, close).into_element()
-                    }
-                    Some(Panel::Changes) => changes_panel(shown, pull, words, close).into_element(),
-                    Some(Panel::Review) => {
-                        let title = tr_args("app.github_detail.review_number_with", &[("number", &shown.number())]);
-                        let pull = stored(pull);
-                        let start = move |agent, chosen| {
-                            pull.with(|pull| Work::on_pull(pull, pr_review_prompt(pull)))
-                                .start_with(shown, agent, chosen);
-                        };
-                        review_picker(host, title, start, close).into_element()
-                    }
+    // What is said over the steps comes and goes without them, as when what stopped is put away.
+    let told = computed(move || auto.with(|auto| (auto.agreed.is_some(), auto.stopped.clone())));
+    framed(
+        shown,
+        steps,
+        move || told.with(|_| ()),
+        move || panel.get(),
+        move |panel| {
+            let Some(pull) = pull.get_untracked() else { return view() };
+            match panel {
+                None => resting(host, &pull, auto, step_row(steps, go)),
+                Some(Panel::Merge { waits }) => {
+                    let linked = move || {
+                        summary.with_untracked(|of| of.as_ref().and_then(|of| of.linked_sessions.first().cloned()))
+                    };
+                    merge_panel(shown, pull, Waiting { asked: waits, by: waiter }, linked, close)
                 }
-            })
-        });
-        view().child(asks)
-    })
+                Some(Panel::Changes) => changes_panel(shown, pull, words, close),
+                Some(Panel::Review) => {
+                    let title = tr_args("app.github_detail.review_number_with", &[("number", &shown.number())]);
+                    let pull = stored(pull);
+                    let start = move |agent, chosen| {
+                        pull.with(|pull| Work::on_pull(pull, pr_review_prompt(pull))).start_with(shown, agent, chosen);
+                    };
+                    review_picker(host, title, start, close)
+                }
+            }
+        },
+    )
 }
 
 /// The session at it now.
@@ -195,17 +203,55 @@ fn open_worker(shown: Shown, worker: Memo<Option<SessionId>>) -> bool {
     true
 }
 
-/// The foot, once there is something to do: `asks`, or what is under way meanwhile.
-fn framed(shown: Shown, steps: Memo<Steps>, asks: impl Fn() -> View + Copy + 'static) -> AnyElement {
+/// The foot, once there is something to do: what `asks` makes of the open `panel` or of none, or what
+/// is under way meanwhile. It glides to its new height as one takes the place of the other, and as the
+/// steps or what `told` reads change.
+fn framed(
+    shown: Shown,
+    steps: Memo<Steps>,
+    told: impl Fn() + Copy + 'static,
+    panel: impl Fn() -> Option<Panel> + Copy + 'static,
+    asks: impl Fn(Option<Panel>) -> View + Copy + 'static,
+) -> AnyElement {
     let shows = computed(move || steps.with(|steps| !steps.row.is_empty()) || shown.doing().is_some());
-    let doing = computed(move || shown.doing());
+    let showing = computed(move || match shown.doing() {
+        Some(act) => Showing::UnderWay(act),
+        None => panel().map_or(Showing::Steps, Showing::Asks),
+    });
     when(
         move || shows.get(),
         move || {
-            gh_detail_foot(dynamic(move || match doing.get() {
-                Some(act) => gh_under_way(act.under_way()).into_element(),
-                None => untracked(asks).into_element(),
-            }))
+            let follows = move || {
+                showing.with(|_| ());
+                steps.with(|_| ());
+                told();
+            };
+            let asked = computed(move || match showing.get() {
+                Showing::Asks(panel) => Some(panel),
+                _ => None,
+            });
+            // Keyed, so that nothing takes over a view of what was there before and glides from its place.
+            let question = each(
+                move || Vec::from_iter(asked.get()),
+                |panel| *panel,
+                move |panel, _| untracked(|| asks(Some(panel.get()))),
+            );
+            let rest = each(
+                move || Vec::from_iter(asked.get().is_none().then(|| showing.get())),
+                |showing| *showing,
+                move |showing, _| {
+                    untracked(|| match showing.get() {
+                        Showing::UnderWay(act) => gh_under_way(act.under_way()),
+                        _ => asks(None),
+                    })
+                },
+            );
+            // While something is asked, the place of the steps waits empty over its last row, taking no
+            // room: as the foot closes, the place glides along with it and what comes there stays put.
+            let row = move || if asked.with(Option::is_some) { Size::Sm.height() } else { 0.0 };
+            let place = view().mt(move || px(-row())).mb(move || px(row())).child(rest);
+            let content = view().child(question).child(place);
+            gh_detail_foot(follows, content)
         },
     )
     .into_element()
