@@ -593,8 +593,13 @@ impl Drafts {
     /// Ignores self-echoes (`origin == self.origin`) and avoids overwriting an actively composing,
     /// rewind-editing, or locally dirty composer.
     pub(crate) fn apply_remote(&self, home: &Path, sessions: &[SessionSummary]) {
-        let known: HashSet<&SessionId> = sessions.iter().map(|s| &s.id).collect();
-        self.sync.with(|all| all.retain(|(at, id), _| at != home || known.contains(id)));
+        if self.sync.with(|all| !all.is_empty()) {
+            let known: HashSet<&SessionId> = sessions.iter().map(|s| &s.id).collect();
+            self.sync.with(|all| all.retain(|(at, id), _| at != home || known.contains(id)));
+        }
+        if !sessions.iter().any(|s| s.draft.as_ref().is_some_and(|d| d.rev > 0)) {
+            return;
+        }
 
         let my_origin = self.origin.get();
         let shown = self.shown.get();

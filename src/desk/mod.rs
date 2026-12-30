@@ -144,23 +144,127 @@ fn session_pref_key(host: &Host, session: &SessionId) -> String {
     format!("{}\t{}", host.place().home().display(), session.0)
 }
 
+type SidecarRowActivityMap = HashMap<order::SessionKey, (String, sidecars::SidecarActivityKind, usize)>;
+type RowActivityEntry<'a> = (&'a str, &'a str, icebow_proto::SessionState, bool, bool);
+
 fn make_sidecar_activity_memo(hosts: Signal<Vec<Host>>) -> Memo<HashMap<order::SessionKey, order::SidecarActivity>> {
     computed(move || {
         let all_hosts = hosts.get();
-        let mut active_sidecars: Vec<Listed> = Vec::new();
-        for &host in &all_hosts {
-            host.with_sessions(|sessions| {
-                for session in sessions {
-                    if !session.archived && session.role.is_some() {
-                        active_sidecars.push(Listed { host, session: session.clone() });
+        crate::host::with_all_sessions_sidecars(&all_hosts, |slices| {
+            let mut host_index: Option<order::HostIndex> = None;
+            let mut map: HashMap<order::SessionKey, order::SidecarActivity> = HashMap::new();
+            for (host_idx, (host, sessions)) in slices.iter().enumerate() {
+                for session in *sessions {
+                    if session.archived {
+                        continue;
+                    }
+                    let Some(role) = session.role.as_ref() else {
+                        continue;
+                    };
+                    let waiting = order::needs_you(session);
+                    let working = !waiting && order::at_work(session);
+                    if !waiting && !working {
+                        continue;
+                    }
+                    let parent_home = match role.parent_host.as_ref() {
+                        Some(_) => {
+                            let idx = host_index.get_or_insert_with(|| order::HostIndex::new(&all_hosts));
+                            let Some(parent_idx) = idx.resolve_sidecar_host(host_idx, role) else {
+                                continue;
+                            };
+                            idx.home_buf(parent_idx)
+                        }
+                        None => host.with_home(std::path::Path::to_path_buf),
+                    };
+                    let entry = map.entry((parent_home, role.parent.clone())).or_default();
+                    let handle = role.handle.trim().to_owned();
+                    if waiting {
+                        entry.waiting.push(handle);
+                    } else {
+                        entry.working.push(handle);
+                        entry.working_begun = entry.working_begun.max(begun(session));
                     }
                 }
-            });
-        }
-        let pairs: Vec<(order::SessionKey, &SessionSummary)> =
-            active_sidecars.iter().map(|item| (item.key(), &item.session)).collect();
-        order::collect_sidecar_activity(&pairs, |child_key, role| {
-            order::resolve_sidecar_parent(child_key, role, &all_hosts)
+            }
+            for entry in map.values_mut() {
+                entry.waiting.sort();
+                entry.working.sort();
+            }
+            map
+        })
+    })
+}
+
+fn make_sidecar_row_activity_memo(
+    hosts: Signal<Vec<Host>>,
+    tracker: Stored<sidecars::SidecarActivityTracker>,
+    unread_version: Signal<u64>,
+) -> Memo<SidecarRowActivityMap> {
+    computed(move || {
+        let _ = unread_version.get();
+        let all_hosts = hosts.get();
+        crate::host::with_all_sessions_sidecars(&all_hosts, |slices| {
+            let mut host_index: Option<order::HostIndex> = None;
+            let mut grouped: HashMap<order::SessionKey, Vec<RowActivityEntry<'_>>> = HashMap::new();
+            for (host_idx, (host, sessions)) in slices.iter().enumerate() {
+                let mut host_home: Option<PathBuf> = None;
+                for session in *sessions {
+                    if session.archived || session.settled {
+                        continue;
+                    }
+                    let Some(role) = session.role.as_ref() else {
+                        continue;
+                    };
+                    let state = session.state;
+                    let has_req = session.request.is_some();
+                    let is_unread = if state == icebow_proto::SessionState::Waiting
+                        || has_req
+                        || state == icebow_proto::SessionState::Running
+                    {
+                        false
+                    } else {
+                        let home = host_home.get_or_insert_with(|| host.with_home(std::path::Path::to_path_buf));
+                        tracker.with(|t| t.is_unread_parts(home.as_path(), &session.id))
+                    };
+                    if state != icebow_proto::SessionState::Waiting
+                        && !has_req
+                        && state != icebow_proto::SessionState::Running
+                        && !is_unread
+                    {
+                        continue;
+                    }
+                    let parent_home = match role.parent_host.as_ref() {
+                        Some(_) => {
+                            let idx = host_index.get_or_insert_with(|| order::HostIndex::new(&all_hosts));
+                            let Some(parent_idx) = idx.resolve_sidecar_host(host_idx, role) else {
+                                continue;
+                            };
+                            idx.home_buf(parent_idx)
+                        }
+                        None => host_home.get_or_insert_with(|| host.with_home(std::path::Path::to_path_buf)).clone(),
+                    };
+                    grouped.entry((parent_home, role.parent.clone())).or_default().push((
+                        role.handle.as_str(),
+                        session.id.0.as_str(),
+                        state,
+                        has_req,
+                        is_unread,
+                    ));
+                }
+            }
+            if grouped.is_empty() {
+                return HashMap::new();
+            }
+            let mut out = HashMap::with_capacity(grouped.len());
+            for (parent_key, mut items) in grouped {
+                items.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
+                if let Some(summary) = sidecars::summarize_row_activity(
+                    items.iter().map(|&(handle, _, state, has_req, unread)| (handle, state, has_req, unread)),
+                ) {
+                    out.insert(parent_key, summary);
+                }
+            }
+            out
         })
     })
 }
@@ -169,6 +273,7 @@ fn make_sidecar_activity_memo(hosts: Signal<Vec<Host>>) -> Memo<HashMap<order::S
 pub(crate) struct Desk {
     hosts: Signal<Vec<Host>>,
     sidecar_activity: Memo<HashMap<order::SessionKey, order::SidecarActivity>>,
+    sidecar_row_activities: Memo<SidecarRowActivityMap>,
     shown: Signal<PathBuf>,
     pinned_offline: Stored<Option<PathBuf>>,
     /// Explicit computer pin in `No project` mode; `None` means auto-route across paired hosts.
@@ -244,10 +349,14 @@ impl Desk {
         let initial_sidecar_panes = load_sidecar_panes(prefs);
         let client_tsnet = tsnet::ClientTsnet::start(homes[0].clone(), true);
         let hosts = signal(hosts);
+        let sidecar_tracker = stored(sidecars::SidecarActivityTracker::default());
+        let sidecar_unread_version = signal(0);
         let sidecar_activity = make_sidecar_activity_memo(hosts);
+        let sidecar_row_activities = make_sidecar_row_activity_memo(hosts, sidecar_tracker, sidecar_unread_version);
         let desk = Self {
             hosts,
             sidecar_activity,
+            sidecar_row_activities,
             shown,
             pinned_offline: stored(None),
             pinned_machine: signal(None),
@@ -277,8 +386,8 @@ impl Desk {
             team_next_uid: stored(1),
             team_setup_for: signal(None),
             sidecar_panes: signal(initial_sidecar_panes),
-            sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
-            sidecar_unread_version: signal(0),
+            sidecar_tracker,
+            sidecar_unread_version,
             replies: stored(HashMap::new()),
             seen_closed_sidecar: stored(0),
             asked: signal(None),
@@ -315,10 +424,14 @@ impl Desk {
         let initial_sidecar_panes = load_sidecar_panes(prefs);
         let client_tsnet = tsnet::ClientTsnet::start(home.clone(), false);
         let hosts = signal(hosts);
+        let sidecar_tracker = stored(sidecars::SidecarActivityTracker::default());
+        let sidecar_unread_version = signal(0);
         let sidecar_activity = make_sidecar_activity_memo(hosts);
+        let sidecar_row_activities = make_sidecar_row_activity_memo(hosts, sidecar_tracker, sidecar_unread_version);
         Self {
             hosts,
             sidecar_activity,
+            sidecar_row_activities,
             shown,
             pinned_offline: stored(None),
             pinned_machine: signal(None),
@@ -348,8 +461,8 @@ impl Desk {
             team_next_uid: stored(1),
             team_setup_for: signal(None),
             sidecar_panes: signal(initial_sidecar_panes),
-            sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
-            sidecar_unread_version: signal(0),
+            sidecar_tracker,
+            sidecar_unread_version,
             replies: stored(HashMap::new()),
             seen_closed_sidecar: stored(0),
             asked: signal(None),
@@ -386,10 +499,14 @@ impl Desk {
         let initial_shared_config = load_shared_config(&home);
         let client_tsnet = tsnet::ClientTsnet::start(home.clone(), own_now);
         let hosts = signal(hosts);
+        let sidecar_tracker = stored(sidecars::SidecarActivityTracker::default());
+        let sidecar_unread_version = signal(0);
         let sidecar_activity = make_sidecar_activity_memo(hosts);
+        let sidecar_row_activities = make_sidecar_row_activity_memo(hosts, sidecar_tracker, sidecar_unread_version);
         let desk = Self {
             hosts,
             sidecar_activity,
+            sidecar_row_activities,
             shown,
             pinned_offline: stored(None),
             pinned_machine: signal(None),
@@ -419,8 +536,8 @@ impl Desk {
             team_next_uid: stored(1),
             team_setup_for: signal(None),
             sidecar_panes: signal(initial_sidecar_panes),
-            sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
-            sidecar_unread_version: signal(0),
+            sidecar_tracker,
+            sidecar_unread_version,
             replies: stored(HashMap::new()),
             seen_closed_sidecar: stored(0),
             asked: signal(None),
@@ -562,7 +679,7 @@ impl Desk {
             let current = self.current();
             let _ = current.line_of();
             for host in &hosts {
-                host.with_sessions(|_| ());
+                host.with_sessions_sidecars(|_| ());
             }
             let _ = self.sidecar_panes.get();
             let _ = self.stage.closed_sidecar();
@@ -838,20 +955,13 @@ impl Desk {
         parent_host: Host,
         parent_id: &SessionId,
     ) -> Option<(String, sidecars::SidecarActivityKind, usize)> {
-        let _ = self.sidecar_unread_version.get();
-        let bound = self.sidecars_for(parent_host, parent_id);
-        let items: Vec<(String, icebow_proto::SessionState, bool, bool)> = bound
-            .into_iter()
-            .filter(|entry| !entry.session.archived && !entry.session.settled)
-            .map(|entry| {
-                let key = (entry.host.place().home().clone(), entry.session.id.clone());
-                let unread = self.sidecar_tracker.with(|t| t.is_unread(&key));
-                (entry.sidecar.handle, entry.session.state, entry.session.request.is_some(), unread)
-            })
-            .collect();
-        sidecars::summarize_row_activity(
-            items.iter().map(|(h, state, req, unread)| (h.as_str(), *state, *req, *unread)),
-        )
+        self.sidecar_row_activities.with(|map| {
+            if map.is_empty() {
+                return None;
+            }
+            let key = (parent_host.with_home(std::path::Path::to_path_buf), parent_id.clone());
+            map.get(&key).cloned()
+        })
     }
 
     /// What is being written in the Stage to session `(host, id)`, kept while the Stage shows
@@ -917,14 +1027,31 @@ impl Desk {
         self.sidecar_activity.get()
     }
 
+    pub(crate) fn with_sidecar_activity<R>(
+        &self,
+        f: impl FnOnce(&HashMap<order::SessionKey, order::SidecarActivity>) -> R,
+    ) -> R {
+        self.sidecar_activity.with(f)
+    }
+
     pub(crate) fn sidecar_activity_for(&self, host: Host, session: &SessionId) -> order::SidecarActivity {
-        let key = (host.place().home().clone(), session.clone());
-        self.sidecar_activity.with(|map| map.get(&key).cloned().unwrap_or_default())
+        self.sidecar_activity.with(|map| {
+            if map.is_empty() {
+                return order::SidecarActivity::default();
+            }
+            let key = (host.with_home(std::path::Path::to_path_buf), session.clone());
+            map.get(&key).cloned().unwrap_or_default()
+        })
     }
 
     pub(crate) fn has_active_sidecars(&self, host: Host, session: &SessionId) -> bool {
-        let key = (host.place().home().clone(), session.clone());
-        self.sidecar_activity.with(|map| map.contains_key(&key))
+        self.sidecar_activity.with(|map| {
+            if map.is_empty() {
+                return false;
+            }
+            let key = (host.with_home(std::path::Path::to_path_buf), session.clone());
+            map.contains_key(&key)
+        })
     }
 
     /// Resolves the host owning `sidecar.parent` (which differs from `child_host` when a parent
@@ -1248,8 +1375,8 @@ impl Desk {
     }
 
     pub(crate) fn current(&self) -> Host {
-        let shown = self.shown.get();
-        self.hosts.with(|all| all.iter().copied().find(|host| *host.place().home() == shown).unwrap_or(all[0]))
+        self.shown
+            .with(|shown| self.hosts.with(|all| all.iter().copied().find(|host| host.home_eq(shown)).unwrap_or(all[0])))
     }
 
     /// Whether `session` on `host` is the session currently open in the main pane.
@@ -1344,22 +1471,6 @@ impl Desk {
         all
     }
 
-    /// Non-sidecar sessions across all hosts, skipping sidecar clones before sorting.
-    pub(crate) fn inbox_sessions(&self) -> Vec<Listed> {
-        let mut all: Vec<Listed> = Vec::new();
-        for host in self.hosts.get() {
-            host.with_sessions(|sessions| {
-                for session in sessions {
-                    if session.role.is_none() {
-                        all.push(Listed { host, session: session.clone() });
-                    }
-                }
-            });
-        }
-        all.sort_by_key(|listed| std::cmp::Reverse(listed.session.updated_ms));
-        all
-    }
-
     pub(crate) fn has_sessions(&self) -> bool {
         self.hosts.get().iter().any(Host::has_sessions)
     }
@@ -1375,7 +1486,7 @@ impl Desk {
     }
 
     pub(crate) fn is_muted(&self, host: &Host, session: &SessionId) -> bool {
-        self.prefs.is_muted(&session_pref_key(host, session))
+        host.with_home(|home| self.prefs.is_muted_for(home, &session.0))
     }
 
     pub(crate) fn toggle_mute(&self, host: &Host, session: &SessionId) {

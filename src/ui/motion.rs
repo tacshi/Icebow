@@ -336,12 +336,24 @@ pub fn sending_dot(delay_ms: f32) -> MotionSpec {
 
 /// Smooth 30 Hz ambient rotation for small progress/activity rings so idle ProMotion displays
 /// step down from 120 Hz while agents work.
-pub fn spin_ambient() -> MotionSpec {
+/// Smooth continuous rotation at `hz` frames per second for tiny working rings (`Arc`).
+pub fn spin_ambient_hz(hz: f32) -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(900.0).easing(Easing::Linear).infinite().frame_rate(AMBIENT_HZ);
+    let timing = KeyframeTiming::new(900.0).easing(Easing::Linear).infinite().frame_rate(hz);
     MotionSpec::new(timing).values(MotionChannel::Rotate, [0.0, 360.0])
+}
+
+/// Target frame rate for ambient spinners given current app lifecycle: full rate while focused,
+/// reduced rate while visible behind other windows (keeping unfocused desktop windows live without
+/// waking CoreAnimation 30×/s), and stopped in background.
+pub fn ambient_spin_hz() -> Option<f32> {
+    match lifecycle() {
+        nsh_core::platform::Lifecycle::Active => Some(SPIN_ACTIVE_HZ),
+        nsh_core::platform::Lifecycle::Inactive => Some(SPIN_INACTIVE_HZ),
+        nsh_core::platform::Lifecycle::Background => None,
+    }
 }
 
 /// Refresh icon spin timings (clockwise 360°): lead-in accelerates smoothly from rest to
@@ -456,7 +468,10 @@ impl RefreshSpin {
                 }
                 let _ = self.angle.keyframes(
                     [Keyframe::new(180.0), Keyframe::new(540.0)],
-                    KeyframeTiming::new(REFRESH_SPIN_LOOP_MS).easing(Easing::Linear).infinite(),
+                    KeyframeTiming::new(REFRESH_SPIN_LOOP_MS)
+                        .easing(Easing::Linear)
+                        .infinite()
+                        .frame_rate(SPIN_ACTIVE_HZ),
                 );
                 return;
             }
@@ -553,9 +568,11 @@ pub fn broadcast_arc(outer: bool) -> MotionSpec {
     MotionSpec::new(timing).values(MotionChannel::Opacity, opacities)
 }
 
-/// Target frame rate for ambient infinite status/glyph animations so ProMotion displays step down
-/// from 120 Hz to 30 Hz instead of waking the CPU/GPU every 8.3 ms.
-const AMBIENT_HZ: f32 = 30.0;
+/// Target frame rate for gentle ambient breaths/pulses (1.2s–2.1s cycles) so ProMotion displays
+/// step down from 120 Hz instead of waking the CPU/GPU every 8.3 ms.
+const AMBIENT_HZ: f32 = 20.0;
+const SPIN_ACTIVE_HZ: f32 = 30.0;
+const SPIN_INACTIVE_HZ: f32 = 12.0;
 const BLINK_HZ: f32 = 10.0;
 const STEP_ORBIT_STEPS: usize = 24;
 const STEP_ORBIT_MS: f32 = 1920.0;

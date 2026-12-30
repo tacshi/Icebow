@@ -44,6 +44,22 @@ const BROADCAST_OUTER_SVG: &str = r#"<path d="M5.6 5.6a9 9 0 0 0 0 12.8"/><path 
 const COMMAND_CHEVRON_SVG: &str = r#"<polyline points="4 17 10 11 4 5"/>"#;
 const COMMAND_CURSOR_SVG: &str = r#"<line x1="12" x2="20" y1="19" y2="19"/>"#;
 
+/// Plays `spec` on `handle` only while its enclosing pane is active and the app is not
+/// backgrounded, stopping immediately when hidden so infinite glyphs never tick offscreen.
+fn play_while_visible(handle: Motion, spec: impl Fn() -> MotionSpec + 'static) {
+    let pane_active = crate::keybindings::PaneActive::current();
+    let should_play = computed(move || {
+        pane_active.is_none_or(|gate| gate.get()) && lifecycle() != nsh_core::platform::Lifecycle::Background
+    });
+    effect(move || {
+        if should_play.get() {
+            let _ = handle.play(spec());
+        } else {
+            handle.stop();
+        }
+    });
+}
+
 /// Crisp solid live core with an outward-expanding hairline radar ring (C2 dev server chip).
 /// Settles to a steady core with a quiet static outer ring under reduced motion.
 pub fn radar_beacon(ink: Ink, size: f32) -> View {
@@ -70,7 +86,7 @@ pub fn radar_beacon(ink: Ink, size: f32) -> View {
             .child(dot);
     }
     let ping = motion();
-    let _ = ping.play(motion::radar_ring());
+    play_while_visible(ping, motion::radar_ring);
     slot.child(
         view()
             .absolute()
@@ -119,8 +135,8 @@ pub fn broadcast_arcs(ink: Ink, size: f32) -> View {
     }
     let inner = motion();
     let outer = motion();
-    let _ = inner.play(motion::broadcast_arc(false));
-    let _ = outer.play(motion::broadcast_arc(true));
+    play_while_visible(inner, || motion::broadcast_arc(false));
+    play_while_visible(outer, || motion::broadcast_arc(true));
     slot.child(svg_layer(BROADCAST_CORE_SVG, size))
         .child(
             view()
@@ -157,7 +173,7 @@ pub fn blinking_terminal(ink: Ink, size: f32) -> View {
         return slot.child(icon(Icon::Terminal, size));
     }
     let cursor = motion();
-    let _ = cursor.play(motion::step_command_cursor());
+    play_while_visible(cursor, motion::step_command_cursor);
     slot.child(svg_layer(COMMAND_CHEVRON_SVG, size)).child(
         view()
             .absolute()
@@ -195,7 +211,7 @@ pub fn live_globe(ink: Ink, size: f32) -> View {
             .child(icon(Icon::Globe, size));
     }
     let ping = motion();
-    let _ = ping.play(motion::globe_ping());
+    play_while_visible(ping, motion::globe_ping);
     slot.child(
         view()
             .absolute()
@@ -250,8 +266,8 @@ pub fn live_screen(ink: Ink, size: f32) -> View {
     }
     let dot = motion();
     let halo = motion();
-    let _ = dot.play(motion::step_remote_dot());
-    let _ = halo.play(motion::step_remote_halo());
+    play_while_visible(dot, motion::step_remote_dot);
+    play_while_visible(halo, motion::step_remote_halo);
     slot.child(icon(Icon::Computer, size))
         .child(
             view()
@@ -313,13 +329,12 @@ pub(super) fn ring_when(
         return slot.child(view().size(px(size)).text_color(color).child(icon(Icon::Arc, size)));
     }
     let spin = motion();
-    let should_spin = computed(move || active() && lifecycle() != nsh_core::platform::Lifecycle::Background);
-    effect(move || {
-        if should_spin.get() {
-            let _ = spin.play(motion::spin_ambient());
-        } else {
-            spin.stop();
+    let spin_hz = computed(move || if active() { motion::ambient_spin_hz() } else { None });
+    effect(move || match spin_hz.get() {
+        Some(hz) => {
+            let _ = spin.play(motion::spin_ambient_hz(hz));
         }
+        None => spin.stop(),
     });
     slot.child(view().bind_motion(&spin).size(px(size)).text_color(color).child(icon(Icon::Arc, size)))
 }
@@ -671,29 +686,28 @@ fn badge(folders: &[SharedString], surface: impl Fn() -> AdaptiveColor + Copy + 
 /// A session's state on the corner of its mark, in a ring `ring` across, cut out against `surface`.
 fn corner(state: SessionState, ring: f32, surface: impl Fn() -> AdaptiveColor + Copy + 'static) -> Option<View> {
     let spin = ring * 0.75;
-    let mark = match state {
-        SessionState::Running => {
-            let turn = motion();
-            if !reduce_motion() {
-                let pane_active = crate::keybindings::PaneActive::current();
-                let should_spin = computed(move || {
-                    pane_active.is_none_or(|gate| gate.get())
-                        && lifecycle() != nsh_core::platform::Lifecycle::Background
-                });
-                effect(move || {
-                    if should_spin.get() {
-                        let _ = turn.play(motion::spin_ambient());
-                    } else {
-                        turn.stop();
-                    }
-                });
+    let mark =
+        match state {
+            SessionState::Running => {
+                let turn = motion();
+                if !reduce_motion() {
+                    let pane_active = crate::keybindings::PaneActive::current();
+                    let spin_hz = computed(move || {
+                        if pane_active.is_none_or(|gate| gate.get()) { motion::ambient_spin_hz() } else { None }
+                    });
+                    effect(move || match spin_hz.get() {
+                        Some(hz) => {
+                            let _ = turn.play(motion::spin_ambient_hz(hz));
+                        }
+                        None => turn.stop(),
+                    });
+                }
+                view().bind_motion(&turn).size(px(spin)).text_color(crate::ui::paint::LIVE).child(icon(Icon::Arc, spin))
             }
-            view().bind_motion(&turn).size(px(spin)).text_color(crate::ui::paint::LIVE).child(icon(Icon::Arc, spin))
-        }
-        SessionState::Waiting => view().size(px(ring * 2.0 / 3.0)).rounded_full().bg(crate::ui::paint::ATTENTION),
-        SessionState::Stopped => view().size(px(ring / 2.0)).rounded(px(ring / 8.0)).bg(crate::ui::paint::MUTED_FG),
-        SessionState::Done => return None,
-    };
+            SessionState::Waiting => view().size(px(ring * 2.0 / 3.0)).rounded_full().bg(crate::ui::paint::ATTENTION),
+            SessionState::Stopped => view().size(px(ring / 2.0)).rounded(px(ring / 8.0)).bg(crate::ui::paint::MUTED_FG),
+            SessionState::Done => return None,
+        };
     Some(
         view()
             .absolute()

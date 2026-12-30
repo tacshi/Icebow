@@ -8,8 +8,9 @@ use super::data_url;
 /// app's icon, to stay legible at a tile's size.
 const MARKUP: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 904 904"><defs><linearGradient id="ice" gradientUnits="userSpaceOnUse" x1="0" y1="336" x2="0" y2="740"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#A9C8FF"/></linearGradient></defs><g transform="translate(-60 -116)"><path d="M228 740V620A284 284 0 0 1 796 620V740Z" fill="#7FA9F5" stroke="#7FA9F5" stroke-width="36"/><path d="M228 740V620A284 284 0 0 1 796 620V740Z" fill="url(#ice)"/><ellipse cx="472" cy="554" rx="38" ry="64" fill="#2A1878"/><ellipse cx="602" cy="554" rx="38" ry="64" fill="#2A1878"/><rect x="150" y="724" width="724" height="48" rx="24" fill="#6FA6FF"/><ellipse cx="316" cy="750" rx="72" ry="58" fill="#FFFFFF" stroke="#7FA9F5" stroke-width="20"/><ellipse cx="708" cy="750" rx="72" ry="58" fill="#FFFFFF" stroke="#7FA9F5" stroke-width="20"/></g></svg>"##;
 
-pub(super) fn source() -> String {
-    data_url(MARKUP)
+pub(super) fn source() -> nsh_core::prelude::SharedString {
+    static CACHED: std::sync::OnceLock<nsh_core::prelude::SharedString> = std::sync::OnceLock::new();
+    CACHED.get_or_init(|| nsh_core::prelude::SharedString::from(data_url(MARKUP))).clone()
 }
 
 #[cfg(test)]

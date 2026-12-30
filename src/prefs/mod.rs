@@ -1328,8 +1328,17 @@ impl Prefs {
         self.keep(|chosen| chosen.terminal_cmd_key = on);
     }
 
-    pub(crate) fn is_muted(&self, key: &str) -> bool {
-        self.chosen.with(|chosen| chosen.muted.iter().any(|entry| entry == key))
+    pub(crate) fn is_muted_for(&self, home: &std::path::Path, session_id: &str) -> bool {
+        self.chosen.with(|chosen| {
+            if chosen.muted.is_empty() {
+                return false;
+            }
+            let home_str = home.to_string_lossy();
+            chosen
+                .muted
+                .iter()
+                .any(|entry| entry.split_once('\t').is_some_and(|(h, s)| s == session_id && h == home_str.as_ref()))
+        })
     }
 
     pub(crate) fn toggle_mute(&self, key: &str) {

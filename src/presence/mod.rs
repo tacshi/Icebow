@@ -74,7 +74,7 @@ fn watch_widgets(desk: crate::desk::Desk) {
         // Read every host so changes to any of their settings rerun this effect.
         let mut any_settings = false;
         for host in &hosts {
-            any_settings |= host.settings().is_some();
+            any_settings |= host.with_settings(|s| s.is_some());
         }
         if !any_settings {
             return;
@@ -124,18 +124,22 @@ fn watch_widgets(desk: crate::desk::Desk) {
     });
 }
 
-fn gather_tray_state_with_limit(desk: crate::desk::Desk, visible: bool, max_sessions: usize) -> tray::TrayState {
+fn gather_tray_state_with_limit(
+    desk: crate::desk::Desk,
+    visible: bool,
+    max_sessions: usize,
+    agents: &[icebow_proto::AgentOffer],
+) -> tray::TrayState {
     let own = desk.own();
     let primary = own.unwrap_or_else(|| desk.current());
     let hosts = desk.hosts();
     let connected = primary.connected() || hosts.iter().any(|h| h.elsewhere() && h.connected());
     let host_name = primary.host_name().unwrap_or_default();
-    let keep_awake = primary.settings().map(|s| s.keep_awake).unwrap_or_default();
-    let agents = desk.fleet_quota_offers();
+    let keep_awake = primary.with_settings(|s| s.map(|s| s.keep_awake).unwrap_or_default());
     let mut sessions = Vec::new();
     for host in hosts {
-        let home = host.place().home().to_path_buf();
-        host.with_sessions(|list| {
+        let home = host.with_home(std::path::Path::to_path_buf);
+        host.with_sessions_structural(|list| {
             for session in list {
                 if tray::is_relevant(session) {
                     sessions.push((home.clone(), session.clone()));
@@ -149,7 +153,7 @@ fn gather_tray_state_with_limit(desk: crate::desk::Desk, visible: bool, max_sess
         connected,
         own.is_some(),
         keep_awake,
-        &agents,
+        agents,
         &sessions,
         unix_ms(),
         max_sessions,
@@ -160,10 +164,13 @@ fn watch_dock(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
     if os() != Os::MacOs || !is_desktop() {
         return;
     }
+    let quota_offers = computed(move || desk.fleet_quota_offers());
     let snapshot = computed(move || {
         let _ = desk.prefs().language();
         let _ = locale();
-        dock::DockSnapshot::from_tray(&gather_tray_state_with_limit(desk, true, dock::MAX_DOCK_SESSIONS))
+        quota_offers.with(|agents| {
+            dock::DockSnapshot::from_tray(&gather_tray_state_with_limit(desk, true, dock::MAX_DOCK_SESSIONS, agents))
+        })
     });
     effect(move || {
         let _ = desk.prefs().language();
@@ -208,16 +215,19 @@ fn watch_tray(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
             }
         }
     });
+    let quota_offers = computed(move || desk.fleet_quota_offers());
     effect(move || {
         let visible = desk.prefs().tray_icon();
         if !visible {
-            tray::update(untracked(|| gather_tray_state_with_limit(desk, false, 0)));
+            tray::update(untracked(|| gather_tray_state_with_limit(desk, false, 0, &[])));
             return;
         }
         let _ = tick.get();
         let _ = desk.prefs().language();
         let _ = locale();
-        tray::update(gather_tray_state_with_limit(desk, visible, tray::MAX_MENU_SESSIONS));
+        quota_offers.with(|agents| {
+            tray::update(gather_tray_state_with_limit(desk, visible, tray::MAX_MENU_SESSIONS, agents));
+        });
     });
     if let Some(mut actions) = tray::take_actions() {
         spawn(async move {

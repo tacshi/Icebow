@@ -302,7 +302,7 @@ fn fold_toggle_button(key: &str, fold: SessionFold, fingers: bool) -> impl IntoE
                     }
                 }
             })
-            .transition_all()
+            .transition_colors()
             .duration(motion::INSTANT)
             .ease_out()
             .hover(move |s| {

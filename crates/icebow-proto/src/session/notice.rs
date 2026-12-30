@@ -65,25 +65,44 @@ impl<K: Clone + Eq + Hash> Seen<K> {
         parent: Option<K>,
         has_external_running_child: bool,
     ) -> Option<(News, Notice)> {
+        self.heard_with_ref(&key, session, parent.as_ref(), has_external_running_child)
+    }
+
+    /// Borrowed-key variant of [`Self::heard_with`] that avoids cloning `key`, `parent`, or
+    /// allocating a [`Stands`] snapshot when a session's notice-relevant fields have not changed.
+    pub fn heard_with_ref(
+        &mut self,
+        key: &K,
+        session: &SessionSummary,
+        parent: Option<&K>,
+        has_external_running_child: bool,
+    ) -> Option<(News, Notice)> {
         match parent {
             Some(parent) => {
-                self.parents.insert(key.clone(), parent);
+                if self.parents.get(key) != Some(parent) {
+                    self.parents.insert(key.clone(), parent.clone());
+                }
             }
             None => {
-                self.parents.remove(&key);
+                if self.parents.contains_key(key) {
+                    self.parents.remove(key);
+                }
             }
         }
-        let now = Stands::of(session);
-        let before = self.stood.insert(key.clone(), now.clone())?;
-        // Running children only hold back a `Done` notice, so scan for them (a walk over every
-        // seen session) only when this session just finished. Desktop's notice watcher hears
-        // every session on each host update, and scanning for all of them saturated the UI
-        // thread with `PathBuf` comparisons once a host had many sessions.
-        let finishing =
-            matches!(before.state, SessionState::Running | SessionState::Waiting) && now.state == SessionState::Done;
-        let has_running_child = finishing && (has_external_running_child || self.has_running_children(&key));
-        let news = before.news(&now, has_running_child)?;
-        Some((news, notice(news, session)))
+        if let Some(before) = self.stood.get_mut(key) {
+            if before.matches(session) {
+                return None;
+            }
+            let now = Stands::of(session);
+            let prev = std::mem::replace(before, now.clone());
+            let finishing =
+                matches!(prev.state, SessionState::Running | SessionState::Waiting) && now.state == SessionState::Done;
+            let has_running_child = finishing && (has_external_running_child || self.has_running_children(key));
+            let news = prev.news(&now, has_running_child)?;
+            return Some((news, notice(news, session)));
+        }
+        self.stood.insert(key.clone(), Stands::of(session));
+        None
     }
 
     /// Whether any non-archived descendant session of `key` is currently running, waiting, or
@@ -218,6 +237,27 @@ impl Stands {
             retrying: session.retrying(),
             gave_up: session.gave_up(),
         }
+    }
+
+    fn matches(&self, session: &SessionSummary) -> bool {
+        let pr_watched = session.pr_watch.is_some();
+        let ci_failed = !pr_watched && session.ci.as_ref().is_some_and(|ci| ci.state == CiState::Failed);
+        let offered = session.pr_watch.as_ref().is_some_and(|watch| watch.pending_offer.is_some());
+        let pr_conflicts = session.pr_watch.as_ref().is_some_and(|watch| watch.conflicts);
+        let auto_merging = session.pr_watch.as_ref().filter(|watch| watch.auto_merge.is_some()).map(|w| w.number);
+        let auto_merge_stopped = session.pr_watch.as_ref().is_some_and(|watch| watch.auto_merge_stopped.is_some());
+        self.state == session.state
+            && self.request.as_deref() == session.request.as_ref().map(|r| r.id.as_str())
+            && self.ci_failed == ci_failed
+            && self.offered == offered
+            && self.pr_conflicts == pr_conflicts
+            && self.auto_merging == auto_merging
+            && self.auto_merge_stopped == auto_merge_stopped
+            && self.in_background == has_background_jobs(session)
+            && self.archived == session.archived
+            && self.retrying == session.retrying()
+            && self.gave_up == session.gave_up()
+            && self.merged.iter().copied().eq(merged_pulls(session))
     }
 
     fn is_active_child(&self) -> bool {

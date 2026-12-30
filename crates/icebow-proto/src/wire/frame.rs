@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub const MAX_FRAME: usize = 1024 * 1024;
@@ -76,7 +79,9 @@ impl Reader {
         self.pending.extend_from_slice(bytes);
     }
 
-    pub fn next_frame(&mut self) -> Result<Option<Value>, FrameError> {
+    /// Returns the raw (decompressed if needed) JSON bytes of the next framed message without
+    /// allocating an intermediate [`serde_json::Value`].
+    pub fn next_raw_frame(&mut self) -> Result<Option<Cow<'_, [u8]>>, FrameError> {
         let unread = &self.pending[self.cursor..];
         let Some(head) = unread.first_chunk::<4>() else {
             return Ok(None);
@@ -94,19 +99,33 @@ impl Reader {
         let start = self.cursor + 4;
         let end = start + length;
         self.cursor = end;
-        let slice = &self.pending[start..end];
-        let parsed = if compressed {
-            match miniz_oxide::inflate::decompress_to_vec_with_limit(slice, MAX_FRAME) {
-                Ok(plain) => serde_json::from_slice(&plain).map(Some).map_err(|_| FrameError::NotJson),
-                Err(_) => Err(FrameError::NotJson),
+        if compressed {
+            let plain = miniz_oxide::inflate::decompress_to_vec_with_limit(&self.pending[start..end], MAX_FRAME)
+                .map_err(|_| FrameError::NotJson)?;
+            if self.cursor == self.pending.len() {
+                self.reset();
             }
+            Ok(Some(Cow::Owned(plain)))
         } else {
-            serde_json::from_slice(slice).map(Some).map_err(|_| FrameError::NotJson)
+            Ok(Some(Cow::Borrowed(&self.pending[start..end])))
+        }
+    }
+
+    /// Reads and deserializes the next framed JSON message directly into `T`, avoiding an
+    /// intermediate [`serde_json::Value`] allocation.
+    pub fn next_frame_typed<T: DeserializeOwned>(&mut self) -> Result<Option<T>, FrameError> {
+        let Some(bytes) = self.next_raw_frame()? else {
+            return Ok(None);
         };
+        let parsed = serde_json::from_slice(&bytes).map(Some).map_err(|_| FrameError::NotJson);
         if self.cursor == self.pending.len() {
             self.reset();
         }
         parsed
+    }
+
+    pub fn next_frame(&mut self) -> Result<Option<Value>, FrameError> {
+        self.next_frame_typed()
     }
 }
 
@@ -189,5 +208,25 @@ mod tests {
         let mut reader = Reader::default();
         reader.feed(&[0, 0, 0, 3, b'n', b'o', b'!']);
         assert_eq!(reader.next_frame(), Err(FrameError::NotJson));
+    }
+
+    #[test]
+    fn next_frame_typed_decodes_compressed_and_plain_directly() {
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct Msg {
+            kind: String,
+            payload: String,
+        }
+        let plain_val = json!({ "kind": "small", "payload": "ok" });
+        let big_val = json!({ "kind": "big", "payload": "a".repeat(2048) });
+        let wire = [try_encode_wire(&plain_val, true).unwrap(), try_encode_wire(&big_val, true).unwrap()].concat();
+        let mut reader = Reader::default();
+        reader.feed(&wire);
+        assert_eq!(reader.next_frame_typed::<Msg>().unwrap(), Some(Msg { kind: "small".into(), payload: "ok".into() }));
+        assert_eq!(
+            reader.next_frame_typed::<Msg>().unwrap(),
+            Some(Msg { kind: "big".into(), payload: "a".repeat(2048) })
+        );
+        assert_eq!(reader.next_frame_typed::<Msg>().unwrap(), None);
     }
 }

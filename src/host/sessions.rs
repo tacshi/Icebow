@@ -26,6 +26,151 @@ impl WordsSaid {
     }
 }
 
+/// Returns whether a [`SessionSummary`] change affects any input read by [`Host::timeline`].
+/// Ignoring pure status-line fields (`says`, `updated_ms`, `turns`, `ci`, `changes`, etc.) avoids
+/// rebuilding the full conversation timeline on every streaming tick.
+pub(super) fn session_timeline_inputs_changed(prev: Option<&SessionSummary>, next: Option<&SessionSummary>) -> bool {
+    match (prev, next) {
+        (None, None) => false,
+        (Some(_), None) | (None, Some(_)) => true,
+        (Some(a), Some(b)) => {
+            a.id != b.id
+                || a.state != b.state
+                || has_live_timeline_tasks(a) != has_live_timeline_tasks(b)
+                || a.created_ms != b.created_ms
+                || a.since_ms != b.since_ms
+                || a.attached.as_ref().map_or(0, |at| at.files) != b.attached.as_ref().map_or(0, |at| at.files)
+                || a.forks != b.forks
+                || a.asked.as_deref().unwrap_or(&a.title) != b.asked.as_deref().unwrap_or(&b.title)
+        }
+    }
+}
+
+fn has_live_timeline_tasks(session: &SessionSummary) -> bool {
+    session.tasks.iter().any(|task| {
+        matches!(task.state, icebow_proto::TaskState::Running | icebow_proto::TaskState::Paused)
+            && matches!(task.kind.as_str(), "" | "agent" | "subagent" | "local_agent")
+    })
+}
+
+/// Returns whether a [`SessionSummary`] diff touches ONLY volatile streaming/detail fields on a
+/// non-archived, non-settled, non-sidecar, non-plugin session (such as `says`, `turns`,
+/// `changes`, `context_usage`, or `updated_ms` on an already-`Running` session).
+///
+/// Whole-list structural subscribers (`all_threads`, `sync_targets`, `notices`, `glance`, `tray`)
+/// do not read those fields, so skipping `sessions_structure_rev` keeps them completely dormant
+/// during high-frequency agent streaming while per-session `session_by_id` signals still deliver
+/// immediate updates to the affected row and open feed.
+pub(super) fn is_streaming_only_summary_change(prev: &SessionSummary, next: &SessionSummary) -> bool {
+    if prev.role.is_some()
+        || next.role.is_some()
+        || icebow_proto::session_plugin_origin(prev).is_some()
+        || icebow_proto::session_plugin_origin(next).is_some()
+    {
+        return false;
+    }
+    if prev.updated_ms != next.updated_ms && (prev.state != SessionState::Running || prev.archived || prev.settled) {
+        return false;
+    }
+    prev.id == next.id
+        && prev.state == next.state
+        && prev.archived == next.archived
+        && prev.settled == next.settled
+        && prev.pinned == next.pinned
+        && prev.from == next.from
+        && prev.team == next.team
+        && prev.request == next.request
+        && prev.tasks == next.tasks
+        && prev.ci == next.ci
+        && prev.pr_watch == next.pr_watch
+        && prev.paused == next.paused
+        && prev.recovery == next.recovery
+        && prev.projects == next.projects
+        && prev.links == next.links
+        && prev.plugin_links == next.plugin_links
+        && prev.since_ms == next.since_ms
+        && prev.created_ms == next.created_ms
+        && prev.title == next.title
+        && prev.asked == next.asked
+        && prev.agent == next.agent
+        && prev.agents == next.agents
+}
+
+/// Returns whether a [`SessionSummary`] diff can affect sidecar activity, badges, or pane cleanup.
+pub(super) fn is_sidecar_relevant_change(prev: &SessionSummary, next: &SessionSummary) -> bool {
+    prev.role.is_some() || next.role.is_some() || prev.archived != next.archived
+}
+
+enum HostSlices<'a> {
+    End,
+    Cons(&'a Host, &'a [SessionSummary], &'a HostSlices<'a>),
+}
+
+#[derive(Clone, Copy)]
+enum SessionSubscription {
+    All,
+    Structural,
+    Sidecars,
+}
+
+fn with_all_sessions_mode<R>(
+    hosts: &[Host],
+    mode: SessionSubscription,
+    f: impl FnOnce(&[(Host, &[SessionSummary])]) -> R,
+) -> R {
+    fn walk<R>(
+        remaining: &[Host],
+        mode: SessionSubscription,
+        seen: &mut Vec<Host>,
+        tail: &HostSlices<'_>,
+        f: impl FnOnce(&[(Host, &[SessionSummary])]) -> R,
+    ) -> R {
+        let Some((host, rest)) = remaining.split_first() else {
+            let mut ordered = Vec::with_capacity(seen.len());
+            let mut cur = tail;
+            while let HostSlices::Cons(h, slice, next) = cur {
+                ordered.push((**h, *slice));
+                cur = next;
+            }
+            ordered.reverse();
+            return f(&ordered);
+        };
+        if seen.contains(host) {
+            return walk(rest, mode, seen, tail, f);
+        }
+        seen.push(*host);
+        let run = |slice: &[SessionSummary]| {
+            let node = HostSlices::Cons(host, slice, tail);
+            walk(rest, mode, seen, &node, f)
+        };
+        match mode {
+            SessionSubscription::All => host.with_sessions(run),
+            SessionSubscription::Structural => host.with_sessions_structural(run),
+            SessionSubscription::Sidecars => host.with_sessions_sidecars(run),
+        }
+    }
+    let mut seen = Vec::with_capacity(hosts.len());
+    walk(hosts, mode, &mut seen, &HostSlices::End, f)
+}
+
+/// Borrows every unique host's session slice simultaneously without cloning [`SessionSummary`],
+/// subscribing to each host's full `sessions` signal.
+pub(crate) fn with_all_sessions<R>(hosts: &[Host], f: impl FnOnce(&[(Host, &[SessionSummary])]) -> R) -> R {
+    with_all_sessions_mode(hosts, SessionSubscription::All, f)
+}
+
+/// Like [`with_all_sessions`], but subscribes only to `sessions_structure_rev` so callers do not
+/// rerun on volatile streaming updates (`says`, `turns`, `updated_ms` on running sessions).
+pub(crate) fn with_all_sessions_structural<R>(hosts: &[Host], f: impl FnOnce(&[(Host, &[SessionSummary])]) -> R) -> R {
+    with_all_sessions_mode(hosts, SessionSubscription::Structural, f)
+}
+
+/// Like [`with_all_sessions`], but subscribes only to `sidecars_rev` so callers rerun only when
+/// session membership, sidecars, or archived status changes.
+pub(crate) fn with_all_sessions_sidecars<R>(hosts: &[Host], f: impl FnOnce(&[(Host, &[SessionSummary])]) -> R) -> R {
+    with_all_sessions_mode(hosts, SessionSubscription::Sidecars, f)
+}
+
 /// The signals of `table`, one a session, that `picks` picks by what they tell.
 fn picked<T: 'static>(
     table: Stored<HashMap<SessionId, Signal<T>>>,
@@ -38,6 +183,20 @@ fn picked<T: 'static>(
 }
 
 impl Host {
+    /// Borrows this host's session slice while subscribing only to structural/status changes
+    /// (`sessions_structure_rev`).
+    pub(crate) fn with_sessions_structural<R>(&self, f: impl FnOnce(&[SessionSummary]) -> R) -> R {
+        let _ = self.sessions_structure_rev.get();
+        self.sessions.with_untracked(|sessions| f(sessions))
+    }
+
+    /// Borrows this host's session slice while subscribing only to sidecar/membership/archive
+    /// changes (`sidecars_rev`).
+    pub(crate) fn with_sessions_sidecars<R>(&self, f: impl FnOnce(&[SessionSummary]) -> R) -> R {
+        let _ = self.sidecars_rev.get();
+        self.sessions.with_untracked(|sessions| f(sessions))
+    }
+
     pub(super) fn session_signal(&self, session: &SessionId) -> Signal<Option<SessionSummary>> {
         if let Some(kept) = self.session_by_id.with(|all| all.get(session).copied()) {
             return kept;
@@ -81,6 +240,30 @@ impl Host {
         });
     }
 
+    /// Fast-path signal sync when `sessions` kept the exact same IDs in order and only `changed`
+    /// indices differ from the previous snapshot.
+    pub(super) fn sync_changed_session_signals(&self, sessions: &[SessionSummary], changed: &[usize]) {
+        let updates: Vec<(SessionId, Signal<Option<SessionSummary>>, SessionSummary, bool)> =
+            self.session_by_id.with(|all| {
+                changed
+                    .iter()
+                    .filter_map(|&idx| {
+                        let next = &sessions[idx];
+                        let &sig = all.get(&next.id)?;
+                        let timeline_changed =
+                            sig.with_untracked(|prev| session_timeline_inputs_changed(prev.as_ref(), Some(next)));
+                        Some((next.id.clone(), sig, next.clone(), timeline_changed))
+                    })
+                    .collect()
+            });
+        for (id, sig, next, timeline_changed) in updates {
+            sig.set(Some(next));
+            if timeline_changed {
+                self.bump_timeline_rev(&id);
+            }
+        }
+    }
+
     pub(super) fn sync_session_signals(&self, sessions: &[SessionSummary]) {
         let ids_changed = self.session_ids.with_untracked(|prev| {
             prev.len() != sessions.len() || sessions.iter().any(|session| !prev.contains(&session.id))
@@ -89,19 +272,28 @@ impl Host {
             self.session_ids.set(sessions.iter().map(|session| session.id.clone()).collect());
         }
         let by_id: HashMap<&SessionId, &SessionSummary> = sessions.iter().map(|s| (&s.id, s)).collect();
-        let updates: Vec<(SessionId, Signal<Option<SessionSummary>>, Option<SessionSummary>)> =
-            self.session_by_id.with(|all| {
-                all.iter()
-                    .filter_map(|(id, sig)| {
-                        let next = by_id.get(id).copied();
-                        let changed = sig.with_untracked(|prev| prev.as_ref() != next);
-                        changed.then(|| (id.clone(), *sig, next.cloned()))
-                    })
-                    .collect()
-            });
-        for (id, sig, next) in updates {
+        type SignalUpdate = (SessionId, Signal<Option<SessionSummary>>, Option<SessionSummary>, bool);
+        let updates: Vec<SignalUpdate> = self.session_by_id.with(|all| {
+            all.iter()
+                .filter_map(|(id, sig)| {
+                    let next = by_id.get(id).copied();
+                    let (changed, timeline_changed) = sig.with_untracked(|prev| {
+                        let prev_ref = prev.as_ref();
+                        if prev_ref == next {
+                            (false, false)
+                        } else {
+                            (true, session_timeline_inputs_changed(prev_ref, next))
+                        }
+                    });
+                    changed.then(|| (id.clone(), *sig, next.cloned(), timeline_changed))
+                })
+                .collect()
+        });
+        for (id, sig, next, timeline_changed) in updates {
             sig.set(next);
-            self.bump_timeline_rev(&id);
+            if timeline_changed {
+                self.bump_timeline_rev(&id);
+            }
         }
     }
 
@@ -112,7 +304,7 @@ impl Host {
         self.starting.with(|starting| starting.as_ref().is_some_and(|p| p.summary.id == *session))
     }
 
-    pub(super) fn steps_signal(&self, session: &SessionId) -> Signal<Option<Vec<Step>>> {
+    pub(super) fn steps_signal(&self, session: &SessionId) -> Signal<Option<Arc<Vec<Step>>>> {
         if let Some(kept) = self.steps.with(|all| all.get(session).copied()) {
             return kept;
         }
@@ -178,10 +370,7 @@ impl Host {
 
     fn timeline_now(&self, session: &SessionSummary) -> Now {
         let fleeting = self.fleeting_signal(&session.id).get();
-        let has_live_tasks = session.tasks.iter().any(|task| {
-            matches!(task.state, icebow_proto::TaskState::Running | icebow_proto::TaskState::Paused)
-                && matches!(task.kind.as_str(), "" | "agent" | "subagent" | "local_agent")
-        });
+        let has_live_tasks = has_live_timeline_tasks(session);
         Now {
             live: session.state == SessionState::Running,
             waiting: session.state == SessionState::Waiting,
@@ -223,7 +412,7 @@ impl Host {
         let first = Self::initial_said(session);
         let mut blocks = self
             .steps_signal(&session.id)
-            .with(|steps| timeline::build(steps.as_deref().unwrap_or_default(), now, Some(first)));
+            .with(|steps| timeline::build(steps.as_deref().map(Vec::as_slice).unwrap_or_default(), now, Some(first)));
         self.pending_follow_up_messages.with(|pending| {
             if let Some(entries) = pending.get(&session.id) {
                 for entry in entries {
@@ -286,7 +475,8 @@ impl Host {
 
     /// The to-dos pinned over the Line, as `timeline::pinned_todos` chooses them.
     pub(crate) fn todos_of(&self, session: &SessionId, turn: bool) -> Vec<icebow_proto::Todo> {
-        self.steps_signal(session).with(|steps| timeline::pinned_todos(steps.as_deref().unwrap_or_default(), turn))
+        self.steps_signal(session)
+            .with(|steps| timeline::pinned_todos(steps.as_deref().map(Vec::as_slice).unwrap_or_default(), turn))
     }
 
     /// Number of completed context compactions recorded in `session`'s timeline.
@@ -314,7 +504,7 @@ impl Host {
         let live = session.state == SessionState::Running;
         let busy = self.fleeting_signal(&session.id).with(|now| now.busy.clone());
         self.steps_signal(&session.id).with(|steps| {
-            let steps = steps.as_deref().unwrap_or_default();
+            let steps = steps.as_deref().map(Vec::as_slice).unwrap_or_default();
             timeline::glimpse(steps, live, busy.as_deref())
         })
     }
@@ -326,13 +516,14 @@ impl Host {
     }
 
     pub(crate) fn shows_pictures(&self, session: &SessionId) -> bool {
-        self.steps_signal(session).with(|steps| steps.as_deref().is_some_and(timeline::shows_pictures))
+        self.steps_signal(session).with(|steps| steps.as_deref().is_some_and(|list| timeline::shows_pictures(list)))
     }
 
     /// Read-only permission blocks recorded in `session`'s latest turn (since the most recent
     /// person message), if any.
     pub(crate) fn read_only_blocks(&self, session: &SessionId) -> Option<ReadOnlyBlocks> {
-        self.steps_signal(session).with(|steps| latest_read_only_blocks(steps.as_deref().unwrap_or_default()))
+        self.steps_signal(session)
+            .with(|steps| latest_read_only_blocks(steps.as_deref().map(Vec::as_slice).unwrap_or_default()))
     }
 
     /// The stretches of the session's work the person opened to their steps or folded, by their
@@ -428,5 +619,136 @@ mod read_only_block_tests {
         let mut after_reply = steps;
         after_reply.push(step(By::Person, "Try again", 6));
         assert_eq!(latest_read_only_blocks(&after_reply), None);
+    }
+
+    fn summary(id: &str, state: SessionState, turns: u64) -> SessionSummary {
+        SessionSummary {
+            id: SessionId(id.into()),
+            title: format!("Session {id}"),
+            asked: None,
+            projects: Vec::new(),
+            state,
+            says: String::new(),
+            updated_ms: 1_000,
+            settled: false,
+            next: None,
+            request: None,
+            changes: None,
+            handed: None,
+            attached: None,
+            chosen: Vec::new(),
+            held: Vec::new(),
+            agent: "Antigravity".into(),
+            agents: Vec::new(),
+            since_ms: 1_000,
+            turns,
+            archived: false,
+            created_ms: 1_000,
+            tasks: Vec::new(),
+            ci: None,
+            forks: false,
+            worktree_branch: None,
+            claims: Vec::new(),
+            links: Vec::new(),
+            plugin_links: Vec::new(),
+            pr_watch: None,
+            paused: None,
+            from: None,
+            role: None,
+            team: None,
+            pinned: false,
+            context_usage: None,
+            draft: None,
+            recovery: None,
+            stall_warning: None,
+            prepare_failure: None,
+            git_work: None,
+            project_paths: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn coalesce_updates_collapses_superseded_snapshots_without_crossing_barriers() {
+        let w1 = SessionId("w1".into());
+        let w2 = SessionId("w2".into());
+        let updates = vec![
+            Update::Sessions(vec![summary("w1", SessionState::Running, 1)]),
+            Update::Saying { session: w1.clone(), text: "a".into() },
+            Update::Saying { session: w1.clone(), text: "b".into() },
+            Update::Sessions(vec![summary("w1", SessionState::Running, 2)]),
+            Update::Steps { session: w1.clone(), steps: Vec::new() },
+            Update::Steps { session: w2.clone(), steps: Vec::new() },
+            Update::Steps { session: w1.clone(), steps: Vec::new() },
+            Update::Link(Link::Connected),
+            Update::Sessions(vec![summary("w1", SessionState::Done, 3)]),
+            Update::Saying { session: w1.clone(), text: "after-link".into() },
+        ];
+        let coalesced = hear::coalesce_updates(updates);
+        assert_eq!(coalesced.len(), 7, "earlier Saying(w1), Sessions, and Steps(w1) before Link must collapse");
+        assert!(matches!(&coalesced[0], Update::Saying { session, text } if *session == w1 && text == "b"));
+        assert!(matches!(&coalesced[1], Update::Sessions(list) if list[0].turns == 2));
+        assert!(matches!(&coalesced[2], Update::Steps { session, .. } if *session == w2));
+        assert!(matches!(&coalesced[3], Update::Steps { session, .. } if *session == w1));
+        assert!(matches!(&coalesced[4], Update::Link(Link::Connected)));
+        assert!(matches!(&coalesced[5], Update::Sessions(list) if list[0].turns == 3));
+        assert!(matches!(&coalesced[6], Update::Saying { session, text } if *session == w1 && text == "after-link"));
+    }
+
+    #[test]
+    fn streaming_only_summary_updates_skip_structure_sidecars_and_timeline_revs() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn StreamingIsolationHarness() -> impl IntoElement {
+            let home = std::env::temp_dir().join(format!("icebow-streaming-iso-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&home);
+            std::fs::create_dir_all(&home).unwrap();
+            let shared = Shared::new(signal(home.clone()));
+            let host = Host::start_test(Place::Here(home.clone()), shared);
+
+            let mut running = summary("w1", SessionState::Running, 1);
+            running.says = "Reading file A".into();
+            running.updated_ms = 1_000;
+            let done = summary("w2", SessionState::Done, 2);
+            host.hear_for_test(Update::Sessions(vec![running.clone(), done.clone()]));
+
+            let _ = untracked(|| host.session(&SessionId("w1".into())));
+            let struct_before = host.sessions_structure_rev.get_untracked();
+            let sidecar_before = host.sidecars_rev.get_untracked();
+            let tl_before = untracked(|| host.session_timeline_rev(&SessionId("w1".into())));
+
+            let mut streamed = running.clone();
+            streamed.says = "Editing file B".into();
+            streamed.updated_ms = 2_000;
+            streamed.turns = 3;
+            host.hear_for_test(Update::Sessions(vec![streamed.clone(), done.clone()]));
+
+            assert_eq!(host.sessions_structure_rev.get_untracked(), struct_before, "skips structure_rev");
+            assert_eq!(host.sidecars_rev.get_untracked(), sidecar_before, "skips sidecars_rev");
+            assert_eq!(untracked(|| host.session_timeline_rev(&SessionId("w1".into()))), tl_before, "skips timeline");
+            assert_eq!(
+                untracked(|| host.session(&SessionId("w1".into()))).map(|s| s.says),
+                Some("Editing file B".to_owned()),
+                "per-session signal still receives streaming update immediately"
+            );
+
+            let mut finished = streamed;
+            finished.state = SessionState::Done;
+            host.hear_for_test(Update::Sessions(vec![finished, done]));
+            assert_ne!(host.sessions_structure_rev.get_untracked(), struct_before, "state change bumps structure_rev");
+            assert_ne!(untracked(|| host.session_timeline_rev(&SessionId("w1".into()))), tl_before, "bumps timeline");
+            assert_eq!(host.sidecars_rev.get_untracked(), sidecar_before, "non-sidecar completion skips sidecars_rev");
+
+            host.end();
+            let _ = std::fs::remove_dir_all(&home);
+            view().child(text("streaming-isolation-ok"))
+        }
+
+        let mut cfg = EngineConfig::new(Root::of::<StreamingIsolationHarness>());
+        cfg.environment.reduce_motion = true;
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("text:streaming-isolation-ok")?;
+        Ok(())
     }
 }
