@@ -2804,7 +2804,7 @@
     "this_computer_did_not_say_which_copies_i": "이 컴퓨터가 어떤 복사본을 가지고 있는지 알려주지 않았습니다",
     "this_installs_a_background_service_windo": "백그라운드 서비스를 설치합니다. Windows에서 한 번 확인을 요청합니다.",
     "tidying_up_after_a_merge": "병합 후 정리",
-    "to_antigravity_sessions_in_a_git_reposit": "git 저장소의 Antigravity 세션에 전달",
+    "to_agy_sessions_in_a_git_repository": "git 저장소의 agy 세션에 전달",
     "to_sessions_in_a_git_repository": "git 저장소의 세션에 전달",
     "to_sessions_with_icebows_tools": "Icebow 도구가 있는 세션에 전달",
     "turn_on_the_switch_next_to_called": "**%{called}** 옆의 스위치 켜기",
@@ -3562,7 +3562,7 @@
         "300k_about": "할당량을 절약하며 더 자주 요약합니다.",
         "500k": "500K 토큰",
         "500k_about": "매우 긴 세션만 제한합니다.",
-        "about": "긴 Claude Code, Codex, Antigravity 세션은 할당량을 빠르게 소모합니다. 에이전트 자체 또는 프로필 제한이 우선 적용되며, 다음 에이전트 시작 시 반영됩니다.",
+        "about": "긴 Claude Code, Codex, agy 세션은 할당량을 빠르게 소모합니다. 에이전트 자체 또는 프로필 제한이 우선 적용되며, 다음 에이전트 시작 시 반영됩니다.",
         "default": "에이전트 기본값",
         "default_about": "각 에이전트가 결정합니다. Icebow는 제한을 두지 않습니다.",
         "title": "세션 압축 기준"

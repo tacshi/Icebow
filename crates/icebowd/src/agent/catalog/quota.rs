@@ -1000,7 +1000,7 @@ fn antigravity_group_label(group_name: &str) -> &str {
     } else if trimmed.eq_ignore_ascii_case("Gemini 4 Argon") {
         "Argon"
     } else if trimmed.is_empty() {
-        "Antigravity"
+        "agy"
     } else {
         trimmed
     }

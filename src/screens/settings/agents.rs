@@ -19,8 +19,9 @@ use crate::{
     timeline,
     ui::{
         AgentRow, Icon, NavFocusable, Pick, PickStyle, STRONG, Type, UseTicketAction, agent_split, dialog_frame,
-        file_size, glyph_tile, group_of, icon, kept_field, label, listed, note, pick, quota_details_with, refresh_spin,
-        row_button, rule, setting, settings_input, small_icon_button, small_refresh_button, tile_row, toggle,
+        file_size, glyph_tile, group_of, icon, introduced, kept_field, label, listed, note, pick, product_name,
+        quota_details_with, refresh_spin, row_button, rule, setting, settings_input, small_icon_button,
+        small_refresh_button, tile_row, toggle,
     },
 };
 
@@ -78,7 +79,7 @@ pub(super) fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow
         AgentRow {
             key: agent.id.clone().into(),
             glyph: Icon::of_agent(&agent.name),
-            name: agent.name.clone().into(),
+            name: agent.called().to_owned().into(),
             version: if active == AgentSource::Managed {
                 agent.version.clone().into()
             } else {
@@ -309,7 +310,7 @@ fn merged_catalog_rows(desk: Desk, hosts: &[Host]) -> Vec<AgentRow> {
                 .unwrap_or(&[]);
             let synced_model = prefs
                 .options
-                .get(&format!("{}:model", rep.name))
+                .get(&format!("{}:model", rep.called()))
                 .filter(|v| v.updated_ms > 0 && !v.text.is_empty())
                 .map(|v| {
                     model_opt
@@ -331,7 +332,7 @@ fn merged_catalog_rows(desk: Desk, hosts: &[Host]) -> Vec<AgentRow> {
             Some(AgentRow {
                 key: id.clone().into(),
                 glyph: Icon::of_agent(&rep.name),
-                name: rep.name.clone().into(),
+                name: rep.called().to_owned().into(),
                 version: SharedString::default(),
                 says: merged_agent_says(&entries).into(),
                 usual: default_id == id && any_found_enabled,
@@ -608,7 +609,8 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                             AgentTeamAccess::Ask => tr("settings.agents.failover.skipped_ask"),
                             AgentTeamAccess::ManualOnly => tr("settings.agents.failover.skipped_manual_only"),
                         };
-                        listed(Icon::of_agent(&agent.name), agent.name, under, || false, controls).into_element()
+                        listed(Icon::of_agent(&agent.name), agent.called().to_owned(), under, || false, controls)
+                            .into_element()
                     })
                     .collect();
                 let add_back = (!excluded.is_empty()).then(|| {
@@ -619,7 +621,7 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                             let id = agent.id.clone();
                             let ids_nav = ids.clone();
                             let id_nav = id.clone();
-                            let name = agent.name;
+                            let name = agent.called().to_owned();
                             row_button(move || tr_args("settings.agents.failover.include", &[("name", &name)]), false)
                                 .on_press(move || set_order(add_to_order(&ids, &id)))
                                 .nav_focus_in_trap(2, 35, false, move || {
@@ -828,7 +830,7 @@ fn available_to_add(desk: Desk, hosts: &[Host], pinned: &[String]) -> Vec<Availa
                 .any(|(h, hs)| h.connected() && hs.agents.iter().any(|a| a.id == agent.id && a.installable));
             out.push(AvailableAgent {
                 id: agent.id.clone(),
-                name: agent.name.clone(),
+                name: agent.called().to_owned(),
                 install_host,
                 installable_anywhere,
             });
@@ -866,7 +868,10 @@ fn add_agent_modal(
         let q = query.get();
         let available: Vec<AvailableAgent> = available_to_add(desk, &hosts(), &pinned.get())
             .into_iter()
-            .filter(|a| matches_agent_query(&q, &a.name, &a.id))
+            .filter(|a| {
+                let product = product_name(&a.id).unwrap_or_default();
+                matches_agent_query(&q, &format!("{} {product}", a.name), &a.id)
+            })
             .collect();
         let custom_title = tr("settings.agents.another_agent");
         let custom_about = tr("settings.agents.another_agent_about");
@@ -881,18 +886,19 @@ fn add_agent_modal(
                     let id_pick = agent.id.clone();
                     let id_nav = agent.id.clone();
                     let name = SharedString::from(agent.name.clone());
-                    let subtitle = if agent.install_host.is_some() || agent.installable_anywhere {
+                    let comes = if agent.install_host.is_some() || agent.installable_anywhere {
                         tr("settings.agents.picker_installable")
                     } else {
                         tr("settings.agents.picker_local_only")
                     };
+                    let subtitle = introduced(&agent.id, comes);
                     let lead = glyph_tile(Icon::of_agent(&agent.name));
                     let tid = format!("agents-add-{}", agent.id);
                     if let Some(host) = agent.install_host {
                         let id_install = agent.id.clone();
                         let id_install_nav = agent.id.clone();
                         let install_spoken = SharedString::from(format!("{} {}", tr("common.install"), agent.name));
-                        let pick_row = tile_row(lead, name, note(subtitle).number_of_lines(1), view())
+                        let pick_row = tile_row(lead, name, note(subtitle).number_of_lines(2), view())
                             .test_id(&tid)
                             .on_press(move || on_pick(id_pick.clone()))
                             .nav_focus_in_trap(0, focus, false, move || {
@@ -926,7 +932,7 @@ fn add_agent_modal(
                             .flex_shrink_0()
                             .text_color(crate::ui::paint::MUTED_FG)
                             .child(icon(Icon::ChevronRight, 14.0));
-                        let pick_row = tile_row(lead, name, note(subtitle).number_of_lines(1), end)
+                        let pick_row = tile_row(lead, name, note(subtitle).number_of_lines(2), end)
                             .test_id(&tid)
                             .on_press(move || on_pick(id_pick.clone()))
                             .nav_focus_in_trap(0, focus, false, move || {
@@ -1001,7 +1007,7 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
             .filter_map(|h| h.settings())
             .flat_map(|s| s.agents)
             .find(|a| *a.id == *key.get())
-            .map(|a| a.name)
+            .map(|a| a.called().to_owned())
             .unwrap_or_default()
     };
     let startable_anywhere = move || {
@@ -1449,7 +1455,7 @@ fn install_source_section(host: Host, key: Stored<SharedString>, changes: bool) 
 fn managed_copy_section(host: Host, key: Stored<SharedString>, changes: bool) -> AnyElement {
     let settings = move || host.settings().unwrap_or_default();
     let offer = move || settings().agents.into_iter().find(|agent| *agent.id == *key.get());
-    let named = move || offer().map(|agent| agent.name).unwrap_or_default();
+    let named = move || offer().map(|agent| agent.called().to_owned()).unwrap_or_default();
     let confirming_uninstall = signal(false);
     let show_managed_copy = move || {
         changes
@@ -1606,7 +1612,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
         if custom {
             settings().taking.filter(|_| usual()).unwrap_or_else(|| tr_string("app.settings_sessions.it"))
         } else {
-            offer().map(|agent| agent.name).unwrap_or_default()
+            offer().map(|agent| agent.called().to_owned()).unwrap_or_default()
         }
     };
     let disabled = move || !custom && offer().is_some_and(|agent| agent.disabled);
@@ -1788,7 +1794,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                         let name = if agent.name.is_empty() {
                             tr_string("settings.agents.this_agent")
                         } else {
-                            agent.name.clone()
+                            agent.called().to_owned()
                         };
                         note(move || tr_args("settings.agents.quota.unsupported", &[("name", &name)])).into_element()
                     }

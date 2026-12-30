@@ -127,7 +127,7 @@ pub use sync::{
     MAX_INSTRUCTION_CHARS, MAX_PINNED_SPELLS, MAX_TEMPLATE_CHARS, ProviderInstructions, SharedConfig, SyncedAgentPrefs,
     SyncedBool, SyncedConfigValue, SyncedConnector, SyncedForge, SyncedOAuthApp, SyncedPiece, SyncedPlugin,
     SyncedPluginSource, SyncedRexHost, SyncedSecretMeta, SyncedStringList, SyncedText, SyncedU64,
-    normalize_pinned_spells, valid_pinned_spell,
+    normalize_pinned_spells, options_by_present_names, valid_pinned_spell,
 };
 pub use terminal::{Cells, DevServer, ProgramStatus, Ran, Shell, TerminalId, compact_viewport_repaints};
 pub use wire::{

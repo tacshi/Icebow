@@ -1222,7 +1222,7 @@ fn fleet_providers_lists_only_enabled_reported_providers() {
     assert_eq!(
         fleet_providers_of(&[Some(mac_closed_qwen.clone())]),
         vec![
-            TeamProvider { id: "agy".into(), name: "Antigravity".into() },
+            TeamProvider { id: "agy".into(), name: "agy".into() },
             TeamProvider { id: "grok".into(), name: "Grok Build".into() },
         ]
     );
@@ -1231,7 +1231,7 @@ fn fleet_providers_lists_only_enabled_reported_providers() {
     assert_eq!(
         fleet_providers_of(&[Some(mac_closed_qwen.clone()), Some(pc_without_qwen)]),
         vec![
-            TeamProvider { id: "agy".into(), name: "Antigravity".into() },
+            TeamProvider { id: "agy".into(), name: "agy".into() },
             TeamProvider { id: "grok".into(), name: "Grok Build".into() },
         ]
     );
@@ -1244,7 +1244,7 @@ fn fleet_providers_lists_only_enabled_reported_providers() {
     assert_eq!(
         fleet_providers_of(&[Some(mac_closed_qwen.clone()), Some(pc_with_qwen)]),
         vec![
-            TeamProvider { id: "agy".into(), name: "Antigravity".into() },
+            TeamProvider { id: "agy".into(), name: "agy".into() },
             TeamProvider { id: "grok".into(), name: "Grok Build".into() },
             TeamProvider { id: "qwen".into(), name: "Qwen Code".into() },
         ]
@@ -1254,7 +1254,7 @@ fn fleet_providers_lists_only_enabled_reported_providers() {
     assert_eq!(
         fleet_providers_of(&[Some(mac_closed_qwen), None]),
         vec![
-            TeamProvider { id: "agy".into(), name: "Antigravity".into() },
+            TeamProvider { id: "agy".into(), name: "agy".into() },
             TeamProvider { id: "grok".into(), name: "Grok Build".into() },
         ]
     );
@@ -1341,7 +1341,7 @@ fn teams_settings_hides_disabled_provider_with_manual_only_access_and_restores_w
     config.viewport = nsh_core::Size { width: px(900.0), height: px(760.0) };
     let mut app = Headless::start(config).unwrap();
 
-    app.wait_for("text:Antigravity").unwrap();
+    app.wait_for("text:agy").unwrap();
     app.wait_for("text:Grok Build").unwrap();
     app.wait_for_gone("text:Qwen Code", std::time::Duration::from_secs(2)).unwrap();
     app.wait_for_gone("text:Codex", std::time::Duration::from_secs(2)).unwrap();
@@ -1349,4 +1349,76 @@ fn teams_settings_hides_disabled_provider_with_manual_only_access_and_restores_w
     app.press("id:reenable-qwen").unwrap();
     app.wait_for("text:Qwen Code").unwrap();
     app.wait_for("text:/Refuses agent start and consult calls/").unwrap();
+}
+
+#[test]
+fn agy_on_a_computer_that_still_names_it_antigravity_goes_by_agy_with_its_synced_options() -> Result<(), String> {
+    use icebow_client::{Link, Update};
+    use icebow_proto::{AgentOption, OptionChoice};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::desk::Desk;
+
+    #[component]
+    fn OlderComputerBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("icebow-settings-agy-older-{}", std::process::id()));
+            let homes = [root.join("mac"), root.join("pc")];
+            for home in &homes {
+                let _ = std::fs::create_dir_all(home);
+            }
+            let desk = Desk::test_with_homes(&homes);
+            let hosts = untracked(|| desk.hosts());
+            let (mac, pc) = (hosts[0], hosts[1]);
+            let choice = |value: &str, name: &str| OptionChoice {
+                value: value.into(),
+                name: name.into(),
+                ..OptionChoice::default()
+            };
+            let model = AgentOption {
+                id: "model".into(),
+                name: "Model".into(),
+                category: "model".into(),
+                choices: vec![choice("flash", "Gemini Flash"), choice("pro", "Gemini Pro")],
+                chosen: "flash".into(),
+                ..AgentOption::default()
+            };
+            let older = AgentOffer { options: vec![model], ..agent_offer("agy", "Antigravity", true, false) };
+            mac.hear_for_test(Update::Link(Link::Connected));
+            pc.hear_for_test(Update::Link(Link::Connected));
+            pc.hear_for_test(Update::Host("ROCKYPC".into()));
+            mac.hear_for_test(Update::Settings(Box::new(HostSettings {
+                name: "RockyMac".into(),
+                agents: vec![agent_offer("agy", "agy", false, false)],
+                ..HostSettings::default()
+            })));
+            pc.hear_for_test(Update::Settings(Box::new(HostSettings {
+                name: "ROCKYPC".into(),
+                agents: vec![older],
+                ..HostSettings::default()
+            })));
+            desk.update_agent_prefs(|p| {
+                p.options.insert("agy:model".into(), SyncedText { updated_ms: 500, text: "pro".into() });
+            });
+            cleanup(move || {
+                mac.end();
+                pc.end();
+                let _ = std::fs::remove_dir_all(&root);
+            });
+            super::agents::agent(desk, signal(Some(super::AGENT)))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<OlderComputerBench>());
+    config.environment.os = Os::MacOs;
+    config.viewport = nsh_core::Size { width: px(1100.0), height: px(1400.0) };
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+
+    app.wait_for("id:agents-detail-header >> text:/^agy$/")?;
+    app.wait_for("text:Gemini Pro")?;
+    let screen = app.screen();
+    assert_eq!(screen.count("text:Antigravity")?, 0);
+    assert_eq!(screen.count("label:/^Antigravity/")?, 0);
+    Ok(())
 }

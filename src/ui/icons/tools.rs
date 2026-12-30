@@ -118,7 +118,7 @@ impl ToolIcon {
         match self {
             Self::Claude => "Claude",
             Self::Codex => "Codex",
-            Self::Antigravity => "Antigravity",
+            Self::Antigravity => "agy",
             Self::OpenCode => "OpenCode",
             Self::Gemini => "Gemini",
             Self::Grok => "Grok",

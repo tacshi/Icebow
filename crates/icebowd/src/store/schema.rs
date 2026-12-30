@@ -356,3 +356,20 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
 );
 CREATE INDEX IF NOT EXISTS schedule_runs_by_schedule ON schedule_runs (schedule_id, begun_ms DESC, id DESC);
 CREATE INDEX IF NOT EXISTS schedule_runs_by_session ON schedule_runs (session_id);";
+
+/// Calls agy by the name it goes by now wherever its earlier one, Antigravity, was kept to be matched
+/// or shown: sessions and their sidecars, team members, and what it offers. What was said in a session
+/// stays as it was said, and `migrate_agy_options` moves what a person chose for it.
+pub(super) const CALL_AGY_BY_ITS_NAME: &str = r#"
+UPDATE sessions SET agent = 'agy' WHERE agent = 'Antigravity';
+UPDATE sessions SET agents = replace(agents, '"Antigravity"', '"agy"') WHERE agents IS NOT NULL;
+UPDATE sessions SET paused = replace(paused, '"name":"Antigravity"', '"name":"agy"') WHERE paused IS NOT NULL;
+UPDATE sessions SET title = 'agy (@agy)' WHERE title = 'Antigravity (@antigravity)' AND role_meta IS NOT NULL;
+UPDATE sessions SET role_meta = replace(replace(role_meta,
+    '"handle":"antigravity"', '"handle":"agy"'), '"label":"Antigravity"', '"label":"agy"')
+    WHERE role_meta IS NOT NULL;
+UPDATE team_members SET remote_agent_name = 'agy' WHERE remote_agent_name = 'Antigravity';
+UPDATE OR IGNORE settings SET key = replace(key, ':Antigravity', ':agy')
+    WHERE key IN ('offers:Antigravity', 'commands:Antigravity', 'logins:Antigravity');
+DELETE FROM settings WHERE key IN ('offers:Antigravity', 'commands:Antigravity', 'logins:Antigravity');
+"#;

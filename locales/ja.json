@@ -2804,7 +2804,7 @@
     "this_computer_did_not_say_which_copies_i": "このコンピュータがどのコピーを持っているか応答しませんでした",
     "this_installs_a_background_service_windo": "バックグラウンドサービスをインストールします。Windows が一度だけ確認します。",
     "tidying_up_after_a_merge": "マージ後の後片付け",
-    "to_antigravity_sessions_in_a_git_reposit": "git リポジトリ内の Antigravity セッション向け",
+    "to_agy_sessions_in_a_git_repository": "git リポジトリ内の agy セッション向け",
     "to_sessions_in_a_git_repository": "git リポジトリ内のセッション向け",
     "to_sessions_with_icebows_tools": "Icebow のツールがあるセッション向け",
     "turn_on_the_switch_next_to_called": "**%{called}** の横のスイッチをオンにする",
@@ -3562,7 +3562,7 @@
         "300k_about": "クォータ消費を抑えつつ、より頻繁に要約します。",
         "500k": "500K トークン",
         "500k_about": "非常に長いセッションのみ制限します。",
-        "about": "長時間の Claude Code、Codex、Antigravity セッションはクォータを速く消費します。エージェント側やプロファイルの上限が優先され、次回起動時から適用されます。",
+        "about": "長時間の Claude Code、Codex、agy セッションはクォータを速く消費します。エージェント側やプロファイルの上限が優先され、次回起動時から適用されます。",
         "default": "エージェントのデフォルト",
         "default_about": "各エージェントに任せます。Icebow は上限を設定しません。",
         "title": "セッション要約の上限"

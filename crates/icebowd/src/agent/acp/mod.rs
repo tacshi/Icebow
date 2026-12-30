@@ -1826,7 +1826,7 @@ pub(super) async fn run(
                 let raw_why = format!("{why:#}");
                 let clean_why = icebow_proto::session_error::parse_stopped_error(&raw_why)
                     .filter(|err| err.host.is_some())
-                    .map(|err| err.summary_for(is_antigravity.then_some("Antigravity")))
+                    .map(|err| err.summary_for(is_antigravity.then_some("agy")))
                     .unwrap_or(raw_why);
                 Did::Failed { why: clean_why, retryable: wire::worth_retrying(&why) }
             }

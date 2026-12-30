@@ -433,6 +433,14 @@ pub struct AgentOffer {
     pub pinned: Option<PinnedRelease>,
 }
 
+impl AgentOffer {
+    /// What to call it on screen, and what its options are kept under across computers. A computer
+    /// not updated yet still names agy Antigravity, and matches its own sessions by that `name`.
+    pub fn called(&self) -> &str {
+        if self.id == "agy" { "agy" } else { &self.name }
+    }
+}
+
 /// A release of the program an ACP adapter drives, chosen in place of the one it was built with,
 /// as Claude Code's comes in each Claude Agent SDK release.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

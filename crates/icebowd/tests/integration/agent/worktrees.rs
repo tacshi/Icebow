@@ -867,7 +867,7 @@ fn antigravity_is_told_to_run_git_outside_its_sandbox_in_a_repository_and_in_a_w
         home: home.clone(),
         pace: std::time::Duration::ZERO,
         agent: None,
-        agents: vec![known("agy", "Antigravity", &["--antigravity"]), known("quill-acp", "Quill", &[])],
+        agents: vec![known("agy", "agy", &["--antigravity"]), known("quill-acp", "Quill", &[])],
         editors: Vec::new(),
         tool: None,
         link: false,

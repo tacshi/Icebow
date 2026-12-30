@@ -2804,7 +2804,7 @@
     "this_computer_did_not_say_which_copies_i": "這台電腦沒有說明它有哪些副本",
     "this_installs_a_background_service_windo": "這會安裝一個背景服務。Windows 會要求你確認一次。",
     "tidying_up_after_a_merge": "合併後清理",
-    "to_antigravity_sessions_in_a_git_reposit": "傳給 git 儲存庫中的 Antigravity 工作階段",
+    "to_agy_sessions_in_a_git_repository": "傳給 git 儲存庫中的 agy 工作階段",
     "to_sessions_in_a_git_repository": "傳給 git 儲存庫中的工作階段",
     "to_sessions_with_icebows_tools": "傳給具有 Icebow 工具的工作階段",
     "turn_on_the_switch_next_to_called": "打開 **%{called}** 旁的開關",
@@ -3562,7 +3562,7 @@
         "300k_about": "有助於節省額度，壓縮頻率較高。",
         "500k": "500K token",
         "500k_about": "僅限制超長工作階段。",
-        "about": "較長的 Claude Code、Codex 和 Antigravity 工作階段會很快消耗額度。代理本身或設定檔中的限制優先。將於下次啟動代理時生效。",
+        "about": "較長的 Claude Code、Codex 和 agy 工作階段會很快消耗額度。代理本身或設定檔中的限制優先。將於下次啟動代理時生效。",
         "default": "使用代理預設值",
         "default_about": "由各代理自行決定，Icebow 不設限制。",
         "title": "工作階段壓縮門檻"

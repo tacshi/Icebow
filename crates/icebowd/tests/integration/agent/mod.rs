@@ -626,7 +626,7 @@ fn antigravity_confirms_model_on_new_session_and_recovers_from_missing_plan_mode
     let failed = started(&updates);
     let stopped = ended(&updates, &failed, SessionState::Stopped);
     assert!(stopped.says.contains("plan model not specified"), "got: {}", stopped.says);
-    assert!(stopped.says.contains("Antigravity"), "expected specific error message, got: {}", stopped.says);
+    assert!(stopped.says.contains("agy"), "expected specific error message, got: {}", stopped.says);
 }
 
 #[test]

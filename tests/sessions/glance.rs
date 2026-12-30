@@ -105,7 +105,7 @@ fn a_session_that_finishes_while_glanced_at_takes_its_tile_away() -> Result<(), 
 }
 
 /// The box of the agent beside a session, on the session's tile.
-const BESIDE: &str = "id:glance >> id:glance-sidecar-antigravity";
+const BESIDE: &str = "id:glance >> id:glance-sidecar-agy";
 const STAGE: &str = "id:stage-session-body";
 
 /// A session that finished, with the agent asked beside it still at work, and its Stage closed.
@@ -175,7 +175,7 @@ fn what_an_agent_beside_a_session_asks_is_on_its_box_and_only_the_box_waits() ->
     app.press(GLANCE)?;
     app.wait_for(&format!("{BESIDE} >> text:/^npm install lru-cache$/"))?;
     app.wait_for("id:glance >> text:/^Done$/")?;
-    app.wait_for("id:glance >> text:/^@antigravity needs you$/")?;
+    app.wait_for("id:glance >> text:/^@agy needs you$/")?;
     app.wait_for("text:/^1 needs you$/")?;
     Ok(())
 }

@@ -62,7 +62,10 @@ pub(super) fn agent_rows(
 ) -> View {
     let agents = move || {
         let usual = (String::new(), tr_string("settings.schedules.usual_agent"));
-        picks(std::iter::once(usual).chain(host.agents().into_iter().map(|agent| (agent.id, agent.name))))
+        picks(
+            std::iter::once(usual)
+                .chain(host.agents().iter().map(|agent| (agent.id.clone(), agent.called().to_owned()))),
+        )
     };
     let agent = pick(
         PickStyle::Standard,

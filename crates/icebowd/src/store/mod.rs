@@ -1,12 +1,13 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
     Asker, Branching, Ci, Event, ForgeKind, ForgeRemote, Handed, HandedFile, Held, Item, PrepareFailure, Project,
-    ProjectId, Request, Seq, SessionId, SessionSidecar, SessionState, SessionSummary,
+    ProjectId, Request, Seq, SessionId, SessionSidecar, SessionState, SessionSummary, SyncedText,
+    options_by_present_names,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -40,7 +41,7 @@ pub(crate) use team::{
     posts_at_once,
 };
 
-use schema::SCHEMA;
+use schema::{CALL_AGY_BY_ITS_NAME, SCHEMA};
 pub(crate) use words::{
     PastChange, PastChanges, PastFailure, PastFound, PastRead, PastSaid, PastSession, Reach, past_changed, past_failed,
     past_found, past_read, said_in,
@@ -414,6 +415,37 @@ fn migrate_push_tokens_kind(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Moves the options kept for agy under its earlier name to the one it goes by now. A paired computer
+/// that had the new name first may have synced some under that already, so each is settled as sync
+/// settles it: the later choice, or clearing, stands.
+fn migrate_agy_options(tx: &Transaction<'_>) -> Result<()> {
+    const OF_AGY: &str = "key GLOB 'option:Antigravity:*' OR key GLOB 'option-at:Antigravity:*'
+        OR key GLOB 'option:agy:*' OR key GLOB 'option-at:agy:*'";
+    let mut kept: BTreeMap<String, SyncedText> = BTreeMap::new();
+    let mut rows = tx.prepare(&format!("SELECT key, value FROM settings WHERE {OF_AGY}"))?;
+    for row in rows.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
+        let (key, value) = row?;
+        // One never stamped is older than any that was, as sync reads it.
+        let unstamped = SyncedText { updated_ms: 1, text: String::new() };
+        if let Some(option) = key.strip_prefix("option:") {
+            kept.entry(option.to_owned()).or_insert(unstamped).text = value;
+        } else if let Some(option) = key.strip_prefix("option-at:")
+            && let Ok(updated_ms) = value.parse()
+        {
+            kept.entry(option.to_owned()).or_insert(unstamped).updated_ms = updated_ms;
+        }
+    }
+    tx.execute(&format!("DELETE FROM settings WHERE {OF_AGY}"), [])?;
+    let mut keep = tx.prepare("INSERT INTO settings (key, value) VALUES (?1, ?2)")?;
+    for (option, choice) in options_by_present_names(&kept) {
+        if !choice.text.is_empty() {
+            keep.execute(params![format!("option:{option}"), choice.text])?;
+        }
+        keep.execute(params![format!("option-at:{option}"), choice.updated_ms.to_string()])?;
+    }
+    Ok(())
+}
+
 pub(super) fn state_name(state: SessionState) -> &'static str {
     match state {
         SessionState::Running => "running",
@@ -673,7 +705,7 @@ pub(super) fn changed(tx: &Transaction<'_>, id: i64) -> Result<Event> {
     Ok(Event::Session { seq: bump(tx)?, session: Box::new(session) })
 }
 
-const CURRENT_SCHEMA_VERSION: i64 = 7;
+const CURRENT_SCHEMA_VERSION: i64 = 8;
 
 fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
     let pragma = match table {
@@ -813,6 +845,11 @@ fn migrate(tx: &Transaction<'_>) -> Result<()> {
 
     if version < 7 && !table_has_column(tx, "session_plugin_origins", "meta")? {
         tx.execute("ALTER TABLE session_plugin_origins ADD COLUMN meta TEXT", [])?;
+    }
+
+    if version < 8 {
+        tx.execute_batch(CALL_AGY_BY_ITS_NAME)?;
+        migrate_agy_options(tx)?;
     }
 
     if version < CURRENT_SCHEMA_VERSION {

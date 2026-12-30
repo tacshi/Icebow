@@ -2804,7 +2804,7 @@
     "this_computer_did_not_say_which_copies_i": "this computer did not say which copies it has",
     "this_installs_a_background_service_windo": "This installs a background service. Windows asks you to confirm once.",
     "tidying_up_after_a_merge": "Tidying up after a merge",
-    "to_antigravity_sessions_in_a_git_reposit": "To Antigravity sessions in a git repository",
+    "to_agy_sessions_in_a_git_repository": "To agy sessions in a git repository",
     "to_sessions_in_a_git_repository": "To sessions in a git repository",
     "to_sessions_with_icebows_tools": "To sessions with Icebow’s tools",
     "turn_on_the_switch_next_to_called": "Turn on the switch next to **%{called}**",
@@ -3562,7 +3562,7 @@
         "300k_about": "Can use less quota. Summarizes more often.",
         "500k": "500K tokens",
         "500k_about": "Limits only very long sessions.",
-        "about": "Long Claude Code, Codex, and Antigravity sessions use up quota fast. A limit set in the agent itself or in a profile comes first. Applies when an agent next starts.",
+        "about": "Long Claude Code, Codex, and agy sessions use up quota fast. A limit set in the agent itself or in a profile comes first. Applies when an agent next starts.",
         "default": "Agent’s default",
         "default_about": "Each agent decides. Icebow sets no limit.",
         "title": "Compact sessions at"

@@ -58,7 +58,7 @@ impl KnownAgent {
         vec![
             listed("claude-agent-acp", "Claude Code", &["claude-agent-acp"], registry("claude-acp")),
             listed("codex-acp", "Codex", &["codex-acp"], registry("codex-acp")),
-            listed("agy", "Antigravity", &["agy", "acp"], agy),
+            listed("agy", "agy", &["agy", "acp"], agy),
             listed("opencode", "OpenCode", &["opencode", "acp"], registry("opencode")),
             listed("grok", "Grok Build", &["grok", "agent", "stdio"], registry("grok-build")),
             listed("copilot", "GitHub Copilot", &["copilot", "--acp"], registry("github-copilot-cli")),
@@ -1185,9 +1185,9 @@ mod tests {
     fn a_command_line_is_known_by_the_id_it_names_as_a_word_of_its_own() {
         let agents = Agents::open(&std::env::temp_dir().join("icebow-known-called"), KnownAgent::known());
         let called = |line: &str| agents.called(line);
-        assert_eq!(called("agy acp").as_deref(), Some("Antigravity"));
-        assert_eq!(called("/Users/me/.local/bin/agy acp").as_deref(), Some("Antigravity"));
-        assert_eq!(called("/opt/homebrew/bin/agy acp --add-dir /code/api").as_deref(), Some("Antigravity"));
+        assert_eq!(called("agy acp").as_deref(), Some("agy"));
+        assert_eq!(called("/Users/me/.local/bin/agy acp").as_deref(), Some("agy"));
+        assert_eq!(called("/opt/homebrew/bin/agy acp --add-dir /code/api").as_deref(), Some("agy"));
         assert_eq!(called("npx @agentclientprotocol/codex-acp@2.12.1").as_deref(), Some("Codex"));
         assert_eq!(called("/opt/claude-agent-acp/claude-agent-acp").as_deref(), Some("Claude Code"));
         assert_eq!(called("droid exec --output-format acp-daemon").as_deref(), Some("Factory Droid"));
@@ -1215,7 +1215,7 @@ mod tests {
         }
         let agent = KnownAgent {
             id: "agy".into(),
-            name: "Antigravity".into(),
+            name: "agy".into(),
             command: vec!["/usr/local/bin/agy".into(), "acp".into()],
             found: true,
             listed: None,

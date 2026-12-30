@@ -149,8 +149,8 @@ struct QuotaSnapshot: Codable, Equatable {
                 WidgetAgent(
                     id: "agy",
                     provider: "antigravity",
-                    name: "Antigravity",
-                    shortName: "Antigravity",
+                    name: "agy",
+                    shortName: "agy",
                     remainingPct: 92,
                     resetsAtMs: now + 4 * 3_600_000 + 10 * 60_000,
                     spent: false,
@@ -455,7 +455,7 @@ struct WidgetAgent: Codable, Equatable, Identifiable {
     /// Compact display name when tight card width needs extra breathing room.
     var compactCardName: String {
         switch agentProvider {
-        case .antigravity: return "Antigravity"
+        case .antigravity: return "agy"
         case .claude: return "Claude"
         case .codex: return "Codex"
         case .gemini: return "Gemini"

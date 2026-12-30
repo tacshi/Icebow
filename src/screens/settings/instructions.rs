@@ -80,7 +80,8 @@ fn choices(desk: Desk, provider: &str) -> Vec<Pick> {
         let usual = settings.usual_agent();
         if provider.is_empty() {
             for agent in settings.agents.into_iter().filter(|a| a.found && !a.disabled) {
-                names.insert(agent.id, agent.name);
+                let name = agent.called().to_owned();
+                names.insert(agent.id, name);
             }
             if !settings.command.trim().is_empty() || usual == AGENT_CUSTOM {
                 names.insert(AGENT_CUSTOM.to_owned(), tr_string("settings.agents.another_agent"));
