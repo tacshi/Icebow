@@ -106,7 +106,7 @@ fn terminal_screen_command_click_opens_links_on_apple_and_ctrl_click_on_windows(
 
     #[component]
     fn TerminalLinkBench() -> impl IntoElement {
-        emulators();
+        crate::terminal::emulator::provide_for_host_shells();
         nsh_core::element::desktop::window().id("main").open(true).content(|| {
             let term = component_ref::<nsh_base::Terminal>();
             // Mirrors `shell_view` inside a positioned Stage pane: offset from window origin
@@ -254,7 +254,7 @@ fn terminal_shows_remote_offline_state_and_local_fallback_pty_when_icebowd_fails
 
     #[component]
     fn TerminalFallbackBench() -> impl IntoElement {
-        emulators();
+        crate::terminal::emulator::provide_for_host_shells();
         nsh_core::element::desktop::window().id("main").open(true).content(|| {
             let root = std::env::temp_dir().join(format!("icebow-term-fallback-{}", std::process::id()));
             let mac_home = root.join("mac");
@@ -408,7 +408,7 @@ fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() 
 
     #[component]
     fn TerminalRexParityBench() -> impl IntoElement {
-        emulators();
+        crate::terminal::emulator::provide_for_host_shells();
         nsh_core::element::desktop::window().id("main").open(true).content(|| {
             let root = std::env::temp_dir().join(format!("icebow-term-rex-parity-{}", std::process::id()));
             let mac_home = root.join("mac");
@@ -698,7 +698,7 @@ fn terminal_auto_scrolls_on_output_viewport_shrink_and_reveal_unless_scrolled_up
 
     #[component]
     fn AutoScrollBench() -> impl IntoElement {
-        crate::screens::terminal::emulators();
+        crate::terminal::emulator::provide_for_host_shells();
         let term = component_ref::<nsh_base::Terminal>();
         let keyboard_open = signal(false);
         let hidden = signal(false);
@@ -917,7 +917,7 @@ fn desktop_dragging_terminal_tab_into_pane_shows_preview_and_merges_without_remo
 
     #[component]
     fn TerminalTabDragBench() -> impl IntoElement {
-        emulators();
+        crate::terminal::emulator::provide_for_host_shells();
         nsh_core::element::desktop::window().id("main").open(true).content(|| {
             let root = std::env::temp_dir().join(format!("icebow-term-tab-drag-{}", std::process::id()));
             let mac_home = root.join("mac");
@@ -1190,7 +1190,7 @@ fn terminal_cursor_blinks_when_focused_and_respects_modes_focus_prefs_and_reduce
 
     #[component]
     fn CursorBlinkBench() -> impl IntoElement {
-        emulators();
+        crate::terminal::emulator::provide_for_host_shells();
         let root = std::env::temp_dir().join(format!(
             "icebow-term-blink-{}",
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
@@ -1377,7 +1377,7 @@ fn remote_terminal_failure_leaves_starting_state_and_untagged_open_binds_waiting
 
     #[component]
     fn RemoteStartBench() -> impl IntoElement {
-        emulators();
+        crate::terminal::emulator::provide_for_host_shells();
         let root = std::env::temp_dir().join(format!("icebow-term-remote-start-{}", std::process::id()));
         let mac_home = root.join("mac");
         let pc_home = root.join("pc");

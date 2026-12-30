@@ -1174,7 +1174,7 @@ fn opening_taller_rex_snapshot_on_phone_keeps_prompt_and_caret_visible() -> Resu
     use std::sync::{Mutex, OnceLock};
 
     use ghostty_vt::terminal::{Options, Terminal as GhosttyTerm};
-    use nsh_base::{TerminalApi, TerminalEvent};
+    use nsh_base::TerminalEvent;
     use nsh_core::{geometry::Points, platform::Os};
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
@@ -1190,14 +1190,13 @@ fn opening_taller_rex_snapshot_on_phone_keeps_prompt_and_caret_visible() -> Resu
 
     #[component]
     fn RexSnapshotBench() -> impl IntoElement {
-        crate::screens::terminal::emulators();
         let term_ref = component_ref::<nsh_base::Terminal>();
+        let remote = crate::terminal::emulator::RemoteTerminal::new(term_ref);
+        remote.provide();
         let restored = std::cell::Cell::new(false);
         view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(
             nsh_base::terminal()
                 .component_ref(&term_ref)
-                .answers(false)
-                .auto_resize(false)
                 .scrollback(5000)
                 .font_size(px(13.0))
                 .line_height(px(17.0))
@@ -1209,10 +1208,10 @@ fn opening_taller_rex_snapshot_on_phone_keeps_prompt_and_caret_visible() -> Resu
                 .on_resize(move |ev: &TerminalEvent| {
                     if matches!(ev, TerminalEvent::Resize(cols, rows) if *cols > 0 && *rows > 0)
                         && !restored.replace(true)
-                        && let Some(api) = term_ref.api::<TerminalApi>()
+                        && let Some(screen) = remote.screen()
                     {
                         let bytes = SNAPSHOT_BYTES.get().unwrap().lock().unwrap().clone();
-                        let consumed = api.restore_snapshot(&bytes).unwrap();
+                        let consumed = screen.restore(&bytes).unwrap();
                         assert_eq!(consumed, Some(bytes.len()));
                     }
                 }),

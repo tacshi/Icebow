@@ -17,11 +17,9 @@ mod tray;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub(crate) use notices::hear as hear_notices;
 pub(crate) use sessions::sessions;
-#[cfg(test)]
-pub(crate) use terminal::emulators as terminal_emulators;
 
 pub(crate) fn start_with(show: impl Fn() + Copy + 'static, options: crate::StartOptions) -> crate::desk::Desk {
-    terminal::emulators();
+    crate::terminal::emulator::provide_for_host_shells();
     let desk = crate::desk::Desk::start_with(options);
     crate::ui::tell_projects_apart(move || desk.hosts().iter().flat_map(crate::host::Host::project_names).collect());
     crate::ui::show_project_logos(move || desk.hosts().iter().flat_map(crate::host::Host::project_logos).collect());

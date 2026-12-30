@@ -1,3 +1,4 @@
+pub(crate) mod emulator;
 mod layout;
 mod local;
 

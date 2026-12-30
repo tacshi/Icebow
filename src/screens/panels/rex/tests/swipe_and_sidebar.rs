@@ -1381,13 +1381,14 @@ fn rex_terminal_cursor_blinks_after_ghostty_snapshot_restore_and_respects_live_m
 
     #[component]
     fn RexCursorBlinkBench() -> impl IntoElement {
-        crate::screens::terminal::emulators();
         let root = std::env::temp_dir().join(format!(
             "icebow-rex-blink-{}",
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
         ));
         let prefs = crate::prefs::Prefs::start(root.clone());
         let term = component_ref::<nsh_base::Terminal>();
+        let remote = crate::terminal::emulator::RemoteTerminal::new(term);
+        remote.provide();
         let status = signal(String::from("init"));
         let refresh = move || {
             let blinking = term.api::<TerminalApi>().is_some_and(|api| api.cursor_blinking());
@@ -1399,6 +1400,7 @@ fn rex_terminal_cursor_blinks_after_ghostty_snapshot_restore_and_respects_live_m
             let _ = std::fs::remove_dir_all(&cleanup_root);
         });
         nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let (shell, hidden) = (remote.clone(), remote.clone());
             view()
                 .w(px(640.0))
                 .h(px(280.0))
@@ -1409,9 +1411,8 @@ fn rex_terminal_cursor_blinks_after_ghostty_snapshot_restore_and_respects_live_m
                         .gap_1()
                         .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("rex-restore-shell").on_press(
                             move || {
-                                if let Some(api) = term.api::<TerminalApi>() {
-                                    let snap = encode_snap(b"zsh% ");
-                                    let _ = api.restore_snapshot(&snap);
+                                if let (Some(api), Some(screen)) = (term.api::<TerminalApi>(), shell.screen()) {
+                                    let _ = screen.restore(&encode_snap(b"zsh% "));
                                     api.focus();
                                 }
                                 refresh();
@@ -1419,9 +1420,8 @@ fn rex_terminal_cursor_blinks_after_ghostty_snapshot_restore_and_respects_live_m
                         ))
                         .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("rex-restore-hidden").on_press(
                             move || {
-                                if let Some(api) = term.api::<TerminalApi>() {
-                                    let snap = encode_snap(b"\x1b[?25l> \x1b[7m \x1b[0m");
-                                    let _ = api.restore_snapshot(&snap);
+                                if let (Some(api), Some(screen)) = (term.api::<TerminalApi>(), hidden.screen()) {
+                                    let _ = screen.restore(&encode_snap(b"\x1b[?25l> \x1b[7m \x1b[0m"));
                                     api.focus();
                                 }
                                 refresh();
@@ -1452,8 +1452,6 @@ fn rex_terminal_cursor_blinks_after_ghostty_snapshot_restore_and_respects_live_m
                 .child(
                     nsh_base::terminal()
                         .component_ref(&term)
-                        .answers(false)
-                        .auto_resize(false)
                         .scrollback(5000)
                         .font_size(px(13.0))
                         .line_height(px(17.0))

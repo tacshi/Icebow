@@ -6,22 +6,17 @@ use ghostty_vt::{
     terminal::{Event, Mode, Options, Point, PointCoordinate, Terminal},
 };
 use nsh_base::{
-    TerminalColor, TerminalCursor, TerminalEmulator, TerminalEmulatorEvent, TerminalEmulatorFactory, TerminalLine,
-    TerminalModes, TerminalRun, TerminalSize, TerminalStyle,
+    TerminalColor, TerminalCursor, TerminalEmulator, TerminalEmulatorEvent, TerminalLine, TerminalModes, TerminalRun,
+    TerminalSize, TerminalStyle,
 };
+
+use super::Restore;
 
 const CELL_WIDTH: u32 = 8;
 const CELL_HEIGHT: u32 = 17;
 const BYTES_A_LINE: usize = 256;
 const SNAPSHOT_MAGIC: &[u8; 8] = b"GHOSTSNP";
 const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
-
-pub(crate) fn factory() -> TerminalEmulatorFactory {
-    TerminalEmulatorFactory::new(|size, scrollback| match Ghostty::new(size, scrollback) {
-        Some(ghostty) => Box::new(ghostty) as Box<dyn TerminalEmulator>,
-        None => Box::new(nsh_base::VtEmulator::new(size, scrollback)),
-    })
-}
 
 #[derive(Default)]
 struct Kept {
@@ -155,7 +150,7 @@ impl CursorBlinkTracker {
     }
 }
 
-struct Ghostty {
+pub(super) struct Ghostty {
     term: Terminal,
     size: TerminalSize,
     max_scrollback: usize,
@@ -165,7 +160,7 @@ struct Ghostty {
 }
 
 impl Ghostty {
-    fn new(size: TerminalSize, scrollback: usize) -> Option<Self> {
+    pub(super) fn new(size: TerminalSize, scrollback: usize) -> Option<Self> {
         let options = Options { cols: size.cols, rows: size.rows, max_scrollback: scrollback * BYTES_A_LINE };
         let mut term = Terminal::new(options).ok()?;
         term.set_scrollback_max_lines(Some(scrollback)).ok()?;
@@ -382,8 +377,10 @@ impl TerminalEmulator for Ghostty {
         modes.alternate_screen = self.term.active_screen().is_ok_and(|screen| screen == Screen::Alternate);
         modes
     }
+}
 
-    fn restore_snapshot(&mut self, bytes: &[u8]) -> Result<Option<usize>, ()> {
+impl Restore for Ghostty {
+    fn restore(&mut self, bytes: &[u8]) -> Result<Option<usize>, ()> {
         if bytes.len() < SNAPSHOT_MAGIC.len() {
             return if SNAPSHOT_MAGIC.starts_with(bytes) { Ok(None) } else { Err(()) };
         }
@@ -511,15 +508,15 @@ mod tests {
 
         let mut dst = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
         // Non-snapshot bytes fail immediately.
-        assert_eq!(dst.restore_snapshot(b"plain vt output"), Err(()));
+        assert_eq!(dst.restore(b"plain vt output"), Err(()));
         // Partial magic and truncated snapshot ask for more bytes.
-        assert_eq!(dst.restore_snapshot(&snap[..4]), Ok(None));
-        assert_eq!(dst.restore_snapshot(&snap[..snap.len() - 4]), Ok(None));
+        assert_eq!(dst.restore(&snap[..4]), Ok(None));
+        assert_eq!(dst.restore(&snap[..snap.len() - 4]), Ok(None));
 
         // Complete snapshot followed by trailing live PTY output reports exact boundary.
         let mut combined = snap.as_ref().to_vec();
         combined.extend_from_slice(b"ls\r\n");
-        let consumed = dst.restore_snapshot(&combined).unwrap().unwrap();
+        let consumed = dst.restore(&combined).unwrap().unwrap();
         assert_eq!(consumed, snap.len());
         assert_eq!(dst.line(0).text(), "first");
         assert_eq!(dst.line(1).text(), "green");
@@ -540,7 +537,7 @@ mod tests {
         // Restoring a 46x18 server snapshot into a 150x46 desktop emulator must preserve 46x18
         // so cursor-up after a 2-row wrapped prompt stays on the prompt instead of jumping up.
         let mut desktop = Ghostty::new(TerminalSize::new(150, 46), 100).unwrap();
-        let consumed = desktop.restore_snapshot(snap.as_ref()).unwrap().unwrap();
+        let consumed = desktop.restore(snap.as_ref()).unwrap().unwrap();
         assert_eq!(consumed, snap.len());
         assert_eq!(desktop.screen_size(), Some(TerminalSize::new(46, 18)));
         // Move up 1 row (from wrapped continuation row back to prompt start row) and verify row 1.
@@ -595,7 +592,7 @@ mod tests {
 
         let snap = ghostty_vt::snapshot::encode(&server.term).unwrap();
         let mut client = Ghostty::new(TerminalSize::new(48, 12), 100).unwrap();
-        let consumed = client.restore_snapshot(snap.as_ref()).unwrap().unwrap();
+        let consumed = client.restore(snap.as_ref()).unwrap().unwrap();
         assert_eq!(consumed, snap.len());
         assert!(client.cursor().is_none(), "restored snapshot must keep DECTCEM hidden");
         assert!(client.line(1).text().ends_with("high"));
@@ -631,7 +628,7 @@ mod tests {
         server.feed(b"$ \x1b[?1049h\x1b[2 q");
         let snap = ghostty_vt::snapshot::encode(&server.term).unwrap();
         let mut client = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
-        client.restore_snapshot(snap.as_ref()).unwrap().unwrap();
+        client.restore(snap.as_ref()).unwrap().unwrap();
         client.feed(b"\x1b[2 q\x1b[?1049l");
         assert_eq!(client.cursor().unwrap().blinking, None);
     }
@@ -669,7 +666,7 @@ mod tests {
         plain_server.feed(b"$ ");
         let plain_snap = ghostty_vt::snapshot::encode(&plain_server.term).unwrap();
         let mut client = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
-        client.restore_snapshot(plain_snap.as_ref()).unwrap().unwrap();
+        client.restore(plain_snap.as_ref()).unwrap().unwrap();
         assert_eq!(client.cursor().unwrap().blinking, None);
 
         // Live DECSCUSR after snapshot overrides and resets cleanly.
@@ -682,7 +679,7 @@ mod tests {
         blinking_server.feed(b"\x1b[5 q$ ");
         let blinking_snap = ghostty_vt::snapshot::encode(&blinking_server.term).unwrap();
         let mut client2 = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
-        client2.restore_snapshot(blinking_snap.as_ref()).unwrap().unwrap();
+        client2.restore(blinking_snap.as_ref()).unwrap().unwrap();
         assert_eq!(client2.cursor().unwrap().blinking, Some(true));
     }
 }

@@ -375,6 +375,9 @@ fn shell_view(
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
     let is_local = shells.is_local(&id);
+    if is_local {
+        crate::terminal::emulator::provide_for_local_shell();
+    }
     let view_of = component_ref::<nsh_base::Terminal>();
     let mount_id = shells.mounted(&id, view_of);
     let alive = Rc::new(Cell::new(true));
@@ -503,7 +506,6 @@ fn shell_view(
             })
             .child(
                 screen()
-                    .answers(is_local)
                     .component_ref(&view_of)
                     .absolute()
                     .top_0()
