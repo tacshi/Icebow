@@ -1,5 +1,6 @@
 //! What a session leaves to look at: the files its agent handed over or was given, and its changes,
-//! each behind a door of its own, and opened in the person's editor.
+//! each behind a door of its own, and opened in the person's editor. Also what was said and done in it,
+//! where it is found by its words (`words`).
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -17,6 +18,7 @@ use icebow_proto::{
 use serde_json::{Value, json};
 
 mod edits;
+mod words;
 
 use super::shared::{Change, Screen, Settings, Shared};
 use crate::{

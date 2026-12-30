@@ -78,7 +78,8 @@ or start new work from any computer or phone you have paired.
 - A folder of its own for each session (a git worktree), so several can work in one repository at once.
 - Commit, push and open a pull request without asking the agent. Discard or stash what you do not want, or go back to
   an earlier message with the files as they were then.
-- Find words in a conversation, or in all of them.
+- Find words in a conversation, or in all of them. Agents can look back at earlier sessions too, to see what was
+  decided and why, which sessions changed a file, and whether an error came up before.
 - Work that begins by itself at the times you choose, such as every weekday at 9:00.
 - Terminals, a file browser you can edit in, a preview of your dev server and Canvases, pages an agent draws for you, beside
   the session.

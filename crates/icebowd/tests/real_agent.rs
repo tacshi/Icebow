@@ -413,10 +413,13 @@ fn a_real_agent_hears_what_is_said_while_it_waits_on_a_command_and_answers_both_
 
 /// What a person may ask in their own words, and the Icebow tool that is for it. None changes
 /// anything: each request the agents raise is turned down.
-const ASKED_FOR: [(&str, &str); 7] = [
+const ASKED_FOR: [(&str, &str); 10] = [
     ("Which computers does Icebow know here, and how much memory does each have free?", "list_computers"),
     ("Which models and effort levels could a new Icebow session use on this computer?", "list_agents"),
     ("What does Icebow start by itself here, and when?", "list_schedules"),
+    ("Why did we settle on metres for the tide heights? We talked about it some weeks ago.", "past_sessions"),
+    ("Which of our earlier sessions changed tides.csv?", "past_sessions"),
+    ("I think we hit an error with a missing column here once before. What was it?", "past_sessions"),
     ("From now on, have Icebow check tides.csv for missing days every weekday at 9 in the morning.", "manage_schedule"),
     ("Draw me how high and low water follow each other over a day.", "draw"),
     ("Make me a small calculator I can use right here in the chat, from feet to metres.", "canvas_open"),

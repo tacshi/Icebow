@@ -12,10 +12,10 @@ use serde_json::Value;
 use super::{
     ALLOW, BOARD, BROWSE_MAIN_FILES, BUSY, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW,
     FORGE, GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SCHEDULES, LIST_SIDECARS, LIST_TERMINALS,
-    MANAGE_SCHEDULE, MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN,
-    READ_MAIN, READ_MAIN_DIFF, READ_MAIN_FILE, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE,
-    REMOTE_JOB, RUN_ON_COMPUTER, SCHEDULE_STATUS, SERVER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT,
-    WATCH_BACKGROUND, WATCH_PR, collect_tool_input_objects,
+    MANAGE_SCHEDULE, MESSAGE, MESSAGE_REX, PAST_SESSIONS, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN,
+    PROPOSE_PLUGIN, READ_MAIN, READ_MAIN_DIFF, READ_MAIN_FILE, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR,
+    READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, SCHEDULE_STATUS, SERVER, START, START_DEV_SERVER, START_REX,
+    STOP_DEV_SERVER, WAIT, WATCH_BACKGROUND, WATCH_PR, collect_tool_input_objects,
     payload::{sanitize_mcp_input, sanitize_mcp_output_text, strip_untrusted_fence},
     plugin_mcp,
 };
@@ -103,7 +103,7 @@ pub(in crate::agent) fn step_kind(tool: &str) -> Option<StepKind> {
     match tool {
         LIST | CLAIM | RELEASE | LINK_GITHUB | WATCH_PR | GH_APPROVAL | FORGE | CANVAS_OPEN | CANVAS_UPDATE
         | CANVAS_READ | START | MESSAGE | WAIT => None,
-        LIST_AGENTS | BROWSE_MAIN_FILES => Some(StepKind::Search),
+        LIST_AGENTS | BROWSE_MAIN_FILES | PAST_SESSIONS => Some(StepKind::Search),
         RUN_ON_COMPUTER | REMOTE_JOB | LIST_TERMINALS | READ_TERMINAL | LIST_REX | MESSAGE_REX | READ_REX
         | START_REX | START_DEV_SERVER | STOP_DEV_SERVER => Some(StepKind::Command),
         ALLOW => Some(StepKind::Guardian),
@@ -177,6 +177,7 @@ pub(in crate::agent) fn done_label(tool: &str, args: &OwnArgs) -> Option<String>
             _ => "Read connected forges",
         },
         LIST_SCHEDULES => "Checked your schedules",
+        PAST_SESSIONS => "Looked through past sessions",
         SCHEDULE_STATUS => "Recorded schedule status",
         READ_PLUGIN_SKILL => "Read plugin skill",
         GENERIC_PLUGIN => "Ran plugin tool",
@@ -236,6 +237,7 @@ pub(in crate::agent) fn failed_label(tool: &str, args: &OwnArgs) -> String {
         },
         FORGE => "Could not read connected forges",
         LIST_SCHEDULES => "Could not check your schedules",
+        PAST_SESSIONS => "Could not look through past sessions",
         MANAGE_SCHEDULE => "Could not update schedule",
         SCHEDULE_STATUS => "Could not record schedule status",
         PROPOSE_PLUGIN => "Could not propose plugin",

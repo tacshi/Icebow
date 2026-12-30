@@ -18,7 +18,7 @@ pub use items::{
 };
 use items::{default_canvas_producer, is_false};
 pub use schedule_act::{ScheduleAct, ScheduleWords};
-pub use search::SessionMatch;
+pub use search::{PastLook, PastSeek, SessionMatch};
 
 use std::collections::BTreeMap;
 
@@ -1220,6 +1220,10 @@ pub enum Call {
     /// Asks where words were said in this host's sessions, which `matches` answers.
     #[serde(rename = "sessions.search")]
     SearchSessions { query: String },
+    /// Looks back at this host's earlier sessions for the agent of `session`, told in words. Only an
+    /// agent on this computer asks it.
+    #[serde(rename = "sessions.past")]
+    PastSessions { session: SessionId, look: PastLook },
     #[serde(rename = "files.find")]
     Find {
         #[serde(default)]

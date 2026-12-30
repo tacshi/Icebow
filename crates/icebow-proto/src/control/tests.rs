@@ -1115,6 +1115,21 @@ fn what_a_person_does_themselves_goes_as_the_protocol_document_shows_it() {
             "schedules.reportOutcome",
             json!({ "session": "w1", "quiet": true, "summary": "All checks green." }),
         ),
+        (
+            Call::PastSessions {
+                session: session(),
+                look: crate::PastLook::Find {
+                    seek: crate::PastSeek::Changed("src/tide.rs".into()),
+                    project: None,
+                    since: Some("2026-12-01".into()),
+                },
+            },
+            "sessions.past",
+            json!({
+                "session": "w1",
+                "look": { "look": "find", "seek": { "changed": "src/tide.rs" }, "since": "2026-12-01" }
+            }),
+        ),
         (Call::RemoveSchedule { id: "a1".into() }, "schedules.remove", json!({ "id": "a1" })),
         (
             Call::SaveSchedule { schedule: schedule.clone() },

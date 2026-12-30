@@ -22,23 +22,30 @@ fn shell(folder: &str, ended: Option<u32>) -> Shell {
 
 #[test]
 fn a_tab_is_named_by_its_folder_and_says_how_many_panes_more_and_when_it_ended() {
-    assert_eq!(tab_title(Some(&shell("/Users/ada/storefront/", None)), 1), "storefront");
-    assert_eq!(tab_title(Some(&shell(r"C:\Users\ada\receipts", None)), 3), "receipts +2");
-    assert_eq!(tab_title(Some(&shell("/Users/ada/notes", Some(0))), 1), "notes (ended)");
-    assert_eq!(tab_title(None, 1), "Starting\u{2026}");
+    let titled = |shell: Option<&Shell>, panes| {
+        tab_title(shell, panes, |path| path.replacen("/Users/ada", "~", 1).replacen(r"C:\Users\ada", "~", 1))
+    };
+    assert_eq!(titled(Some(&shell("/Users/ada/storefront/", None)), 1), "storefront");
+    assert_eq!(titled(Some(&shell(r"C:\Users\ada\receipts", None)), 3), "receipts +2");
+    assert_eq!(titled(Some(&shell("/Users/ada/notes", Some(0))), 1), "notes (ended)");
+    // As in Rex, the home folder goes by `~` and the root by its path.
+    assert_eq!(titled(Some(&shell("/Users/ada", None)), 1), "~");
+    assert_eq!(titled(Some(&shell(r"C:\Users\ada", None)), 1), "~");
+    assert_eq!(titled(Some(&shell("/", None)), 1), "/");
+    assert_eq!(titled(None, 1), "Starting\u{2026}");
     let agent = Shell { agent: true, title: "Agent".into(), ..shell("/Users/ada/storefront", None) };
-    assert_eq!(tab_title(Some(&agent), 1), "Agent \u{b7} storefront");
+    assert_eq!(titled(Some(&agent), 1), "Agent \u{b7} storefront");
     let run = |command: &str, ended| Shell { command: Some(command.into()), ..shell("/Users/ada/notes", ended) };
-    assert_eq!(tab_title(Some(&run("rm -rf /tmp/old", Some(0))), 1), "rm -rf /tmp/old (ended)");
+    assert_eq!(titled(Some(&run("rm -rf /tmp/old", Some(0))), 1), "rm -rf /tmp/old (ended)");
     let long = run("cargo test --workspace --all-features", None);
-    assert_eq!(tab_title(Some(&long), 1), "cargo test --workspace --al\u{2026}");
-    assert_eq!(tab_title(Some(&run("cd app\nnpm test", None)), 1), "cd app\u{2026}");
+    assert_eq!(titled(Some(&long), 1), "cargo test --workspace --al\u{2026}");
+    assert_eq!(titled(Some(&run("cd app\nnpm test", None)), 1), "cd app\u{2026}");
     let dev = Shell {
         dev_server: Some(icebow_proto::DevServer { name: Some("web".into()), port: Some(5173), url: None }),
         command: Some("npm run dev".into()),
         ..shell("/Users/ada/storefront", None)
     };
-    assert_eq!(tab_title(Some(&dev), 1), "web \u{b7} :5173");
+    assert_eq!(titled(Some(&dev), 1), "web \u{b7} :5173");
 }
 
 #[test]

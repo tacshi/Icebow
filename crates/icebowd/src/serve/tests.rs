@@ -173,6 +173,10 @@ fn agent_local_call_allowlist_blocks_self_approval_and_host_mutation_while_allow
         },
         Call::ForgeQuery { session: SessionId("w1".into()), query: icebow_proto::ForgeQuery::Hosts },
         Call::ListSchedules { computer: String::new(), id: None },
+        Call::PastSessions {
+            session: SessionId("w1".into()),
+            look: icebow_proto::PastLook::Read { of: SessionId("w2".into()), at: None },
+        },
         Call::ActOnSchedule {
             session: SessionId("w1".into()),
             computer: String::new(),
@@ -218,4 +222,21 @@ fn watched_sessions_evict_least_recently_touched_and_keep_mru_first() {
     assert!(watched.contains(&s("w4")));
     assert_eq!(watched.get(&s("w1")), Some(Seq(4)));
     assert_eq!(watched.snapshot(), vec![(s("w4"), Seq(5)), (s("w1"), Seq(4)), (s("w3"), Seq(3))]);
+}
+
+#[tokio::test]
+async fn a_paired_device_does_not_look_back_at_past_sessions_as_an_agent_here_does() {
+    let home = std::env::temp_dir().join(format!("icebow-past-elsewhere-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let terminals = Arc::new(Terminals::default());
+    let host = Host::open(&home, Duration::ZERO, None, Vec::new(), Vec::new(), None, terminals.clone()).unwrap();
+    let look =
+        icebow_proto::PastLook::Find { seek: icebow_proto::PastSeek::Said("tide".into()), project: None, since: None };
+    let call = Call::PastSessions { session: SessionId("w1".into()), look };
+    assert!(Connection::call_spawns(&call));
+    let device = Some(DeviceId("phone".into()));
+    let refused = Connection::answer_async(host, terminals, device, None, Screen::Elsewhere, false, true, call).await;
+    assert!(refused.unwrap_err().to_string().contains("Only an agent on this computer"));
+    let _ = std::fs::remove_dir_all(&home);
 }

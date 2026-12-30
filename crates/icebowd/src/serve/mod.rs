@@ -143,6 +143,7 @@ fn is_allowed_agent_local_call(call: &Call) -> bool {
             | Call::Survey { .. }
             | Call::ListAgents { .. }
             | Call::ListSchedules { .. }
+            | Call::PastSessions { .. }
             | Call::ActOnSchedule { .. }
             | Call::ReportScheduleOutcome { .. }
             | Call::Errand { .. }
@@ -1265,6 +1266,7 @@ impl Connection {
                 | Call::Kept { .. }
                 | Call::Find { .. }
                 | Call::SearchSessions { .. }
+                | Call::PastSessions { .. }
                 | Call::Fork { .. }
                 | Call::Rewind { .. }
                 | Call::GitStatus { .. }
@@ -1486,6 +1488,12 @@ impl Connection {
             Call::ListSchedules { computer, id } => {
                 errands_only()?;
                 Ok(json!({ "told": errand::schedules::list(&host, &computer, id.as_deref()).await? }))
+            }
+            Call::PastSessions { session, look } => {
+                if errands.is_none() {
+                    bail!("Only an agent on this computer looks back at its sessions.")
+                }
+                host.past(session, look).await
             }
             Call::ActOnSchedule { session, computer, act, wait } => {
                 errands_only()?;

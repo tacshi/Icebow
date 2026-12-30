@@ -598,6 +598,10 @@ impl Host {
         self.sessions.answer_team_call(call, self.home(), from, agent_peer, ui_client).await
     }
 
+    pub(crate) async fn past(&self, asking: SessionId, look: icebow_proto::PastLook) -> Result<Value> {
+        self.results.past(asking, look).await
+    }
+
     pub(crate) async fn consult_on(&self, req: ConsultSidecar, screen: Screen, agent_peer: bool) -> Result<Value> {
         if let Some(ref parent) = req.session {
             self.reject_if_sidecar(parent, "consult")?;
@@ -770,7 +774,7 @@ impl Host {
                     )
                     .await
             }
-            Call::SearchSessions { query } => sessions.search(query).await,
+            Call::SearchSessions { query } => results.search(query).await,
             Call::Find { session, projects, query } => sessions.find(session.as_ref(), &projects, query).await,
             Call::Patch { session, turn, all_turns, project, file } => {
                 results.patched(&session, turn, all_turns, project, file).await
