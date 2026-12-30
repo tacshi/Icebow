@@ -44,7 +44,10 @@ pub(super) use pulls::{
 };
 pub(super) use state::{DetailMode, Open, cached_detail, open_link, parse_github_repo_slug, toggle_auto_wake};
 pub(in crate::screens) use surface::GitHubSurface;
-pub(super) use team::{pull_chips as team_pull_chips, pulls_of as team_pulls_of, under_line as team_pulls_under_line};
+pub(super) use team::{
+    TeamPull, pull_chips as team_pull_chips, pulls_led_by as team_pulls_led_by, pulls_of as team_pulls_of,
+    under_line_chips as team_pulls_under_line_chips,
+};
 
 use detail::item_detail_view;
 use empty::{empty_state, quiet};

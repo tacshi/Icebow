@@ -106,7 +106,7 @@ fn a_long_model_name_on_a_phone_shrinks_inside_the_line_without_pushing_send_out
             talking: None,
             voice_level: None,
             stop: None,
-            over: None,
+            over: Vec::new(),
             has_files: None,
             on_files: None,
             on_choose_files: None,
@@ -159,7 +159,7 @@ fn on_ipad_software_return_adds_a_new_line_and_magic_keyboard_enter_sends() {
             talking: None,
             voice_level: None,
             stop: None,
-            over: None,
+            over: Vec::new(),
             has_files: None,
             on_files: None,
             on_choose_files: None,
@@ -294,7 +294,7 @@ fn on_ipad_software_return_picks_the_chosen_mention_instead_of_adding_a_line() {
             talking: None,
             voice_level: None,
             stop: None,
-            over: Some(view().child(over).into_element()),
+            over: vec![over.into_element()],
             has_files: None,
             on_files: None,
             on_choose_files: None,
@@ -370,7 +370,7 @@ fn phone_line_toggles_voice_dictation_and_keeps_dictated_draft_for_send() {
             talking: Some(listening),
             voice_level: Some(voice_level),
             stop: None,
-            over: None,
+            over: Vec::new(),
             has_files: None,
             on_files: None,
             on_choose_files: None,
@@ -492,7 +492,7 @@ fn phone_voice_task_spawned_from_talk_press_survives_talk_button_unmount() {
             talking: Some(listening),
             voice_level: Some(voice_level),
             stop: None,
-            over: None,
+            over: Vec::new(),
             has_files: None,
             on_files: None,
             on_choose_files: None,
@@ -590,7 +590,7 @@ fn phone_talk_beside_stop_matches_stop_size_and_fits_narrow_width() {
             talking: Some(signal(false)),
             voice_level: Some(signal(0.0_f32)),
             stop: Some(Stop { going: Box::new(|| true), on_stop: Box::new(|| {}) }),
-            over: None,
+            over: Vec::new(),
             has_files: None,
             on_files: None,
             on_choose_files: None,
@@ -659,7 +659,7 @@ fn bare_files_enable_send_without_text() {
                 talking: None,
                 voice_level: None,
                 stop: None,
-                over: None,
+                over: Vec::new(),
                 has_files: Some(Box::new(move || has_files.get())),
                 on_files: None,
                 on_choose_files: None,
@@ -730,7 +730,7 @@ fn desktop_clicking_tab_hint_and_double_clicking_blank_composer_accept_predictio
                 talking: None,
                 voice_level: None,
                 stop: None,
-                over: None,
+                over: Vec::new(),
                 has_files: None,
                 on_files: None,
                 on_choose_files: None,
@@ -844,7 +844,7 @@ fn sending_accepted_prediction_immediately_switches_to_working_placeholder() {
                 talking: None,
                 voice_level: None,
                 stop: None,
-                over: None,
+                over: Vec::new(),
                 has_files: None,
                 on_files: None,
                 on_choose_files: None,
@@ -902,7 +902,7 @@ fn fast_typing_before_enter_does_not_lose_trailing_characters() {
                 talking: None,
                 voice_level: None,
                 stop: None,
-                over: None,
+                over: Vec::new(),
                 has_files: None,
                 on_files: None,
                 on_choose_files: None,
@@ -984,7 +984,7 @@ fn tv_remote_preset_shows_remote_right_hint_on_ghost_prediction() {
                 talking: None,
                 voice_level: None,
                 stop: None,
-                over: None,
+                over: Vec::new(),
                 has_files: None,
                 on_files: None,
                 on_choose_files: None,
@@ -1086,7 +1086,7 @@ fn phone_capsule_matches_tools_dock_height_with_external_plus_and_compact_action
             talking: Some(signal(false)),
             voice_level: Some(signal(0.0_f32)),
             stop: Some(Stop { going: Box::new(|| true), on_stop: Box::new(|| {}) }),
-            over: None,
+            over: Vec::new(),
             has_files: None,
             on_files: None,
             on_choose_files: None,
@@ -1095,7 +1095,7 @@ fn phone_capsule_matches_tools_dock_height_with_external_plus_and_compact_action
             picture_at: None,
             spell_check: None,
         }
-        .build_capsule(Some(plus), None::<View>)
+        .build_capsule(Some(plus), None::<View>, None::<View>)
         .test_id("the-line");
         view().w_full().p_4().gap_4().child(tools).child(line).child(
             nsh_base::button()
@@ -1192,7 +1192,7 @@ fn phone_capsule_voice_dictation_keeps_tools_height_and_sends() {
             talking: Some(listening),
             voice_level: Some(signal(0.5_f32)),
             stop: None,
-            over: None,
+            over: Vec::new(),
             has_files: None,
             on_files: None,
             on_choose_files: None,
@@ -1201,7 +1201,7 @@ fn phone_capsule_voice_dictation_keeps_tools_height_and_sends() {
             picture_at: None,
             spell_check: None,
         }
-        .build_capsule(None::<View>, None::<View>);
+        .build_capsule(None::<View>, None::<View>, None::<View>);
         view()
             .w_full()
             .p_4()
@@ -1260,7 +1260,7 @@ fn phone_capsule_quote_banner_is_concentric_and_aligned_with_capsule_actions() {
             talking: Some(signal(false)),
             voice_level: Some(signal(0.0_f32)),
             stop: None,
-            over: None,
+            over: Vec::new(),
             has_files: None,
             on_files: None,
             on_choose_files: None,
@@ -1269,7 +1269,7 @@ fn phone_capsule_quote_banner_is_concentric_and_aligned_with_capsule_actions() {
             picture_at: None,
             spell_check: None,
         }
-        .build_capsule(None::<View>, None::<View>);
+        .build_capsule(None::<View>, None::<View>, None::<View>);
         view().w_full().p_4().child(line)
     }
 

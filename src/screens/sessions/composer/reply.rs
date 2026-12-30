@@ -50,9 +50,9 @@ pub(in crate::screens::sessions) fn reply_bar(desk: Desk, host: Host, id: Sessio
             }),
             on_stop: Box::new(move || host.stop(&id.get())),
         }),
-        over: Some(
+        over: vec![
             attached_row(move || host, move || reply.attached(), move |key| desk.take_off(&to(), key)).into_element(),
-        ),
+        ],
         has_files: Some(Box::new(move || reply.has_attached())),
         on_files: Some(Box::new(move |given: Given| desk.attach_given(to(), given))),
         on_choose_files: Some(Box::new(move || desk.choose_attachment(to(), AttachKind::Files))),

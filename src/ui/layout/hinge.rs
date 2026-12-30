@@ -317,3 +317,34 @@ pub(super) fn follows_fold(body: ElementRef) {
         }
     });
 }
+
+/// Registers the frame's bottom composer container (`lifted`) on `room` and glides it whenever
+/// `room.lift` transitions between bottom-anchored and home-centered.
+pub(super) fn bind_below(room: Underneath, lifted: ElementRef) {
+    room.below.replace(Some(lifted));
+    cleanup(move || {
+        let _ = room.below.try_with(|cell| {
+            if *cell == Some(lifted) {
+                *cell = None;
+            }
+        });
+    });
+    let was = std::cell::Cell::new(false);
+    effect(move || {
+        let up = room.lift.get() > 0.0;
+        if was.replace(up) != up {
+            motion::line_moves(lifted);
+        }
+    });
+}
+
+/// Returns a callback that glides the bottom composer container (`below`: blur, overlays, and
+/// foot) in the next layout commit via [`motion::line_moves`].
+pub fn line_glider() -> impl Fn() + Copy + 'static {
+    let room = use_context::<Underneath>();
+    move || {
+        if let Some(el) = room.and_then(|room| room.below.try_with(|el| *el).flatten()) {
+            motion::line_moves(el);
+        }
+    }
+}
