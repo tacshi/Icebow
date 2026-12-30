@@ -9,7 +9,7 @@
 use icebow_proto::{RexHostState, RexListSnapshot};
 
 use super::{
-    RexServerGroup, rex_host_presentation, rex_host_presentation_untracked, server_group_from_detail_with,
+    RexHome, RexServerGroup, rex_host_presentation, rex_host_presentation_untracked, server_group_from_detail_with,
     sort_server_groups,
 };
 use crate::{
@@ -104,12 +104,12 @@ fn collect_list_candidates(
             host_idx,
             detail_idx,
         );
-        let (display_label, effective_icon, is_local) = if untracked_read {
+        let (display_label, effective_icon, runs_on) = if untracked_read {
             rex_host_presentation_untracked(desk, host, detail)
         } else {
             rex_host_presentation(desk, host, detail)
         };
-        let group = server_group_from_detail_with(detail, &display_label, effective_icon, is_local);
+        let group = server_group_from_detail_with(detail, &display_label, effective_icon, RexHome::of(runs_on));
         out.push(DedupCandidate { priority, identity, value: (host, group) });
     }
 }

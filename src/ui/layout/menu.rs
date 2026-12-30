@@ -7,6 +7,7 @@ use nsh_base::{MenuButtonItem, MenuEvent, MenuPresentation, SubmenuElement};
 use nsh_core::{element::IntoChild, platform::Os, prelude::*};
 
 use crate::ui::{
+    button::focus_ring,
     icons::{Icon, data_url, icon},
     room,
     text::{STRONG, Type, label},
@@ -87,6 +88,8 @@ fn drawn(
     let sheet = || !is_desktop() && room::compact();
     let cover = nsh_base::button()
         .size_full()
+        .rounded(crate::ui::paint::CORNER_SM)
+        .focus_visible(focus_ring)
         .accessibility_label(move || Some(name.get()))
         .disabled(move || disabled.get() || latest.with(Vec::is_empty));
     of_the_app(sheet)

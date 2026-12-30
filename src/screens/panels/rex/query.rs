@@ -6,7 +6,7 @@ use crate::i18n::{tr_args_string, tr_string};
 use icebow_proto::{ProjectId, RexHostDetail, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd};
 
 use super::{
-    RexPaneRow, RexServerGroup, RexSessionRow, RexTabRow, RexTarget, is_terminal_block, layout,
+    RexHome, RexPaneRow, RexServerGroup, RexSessionRow, RexTabRow, RexTarget, is_terminal_block, layout,
     rex_detail_display_label, session_windows,
 };
 use crate::{
@@ -221,14 +221,15 @@ pub(in crate::screens) fn group_sessions(list: &RexListSnapshot) -> Vec<RexSessi
 
 #[cfg(test)]
 pub(super) fn server_group_from_detail(host: &RexHostDetail) -> RexServerGroup {
-    server_group_from_detail_with(host, &host.label, host.icon.clone(), host.is_local)
+    let home = if host.is_local { RexHome::ThisComputer } else { RexHome::Elsewhere };
+    server_group_from_detail_with(host, &host.label, host.icon.clone(), home)
 }
 
 pub(super) fn server_group_from_detail_with(
     host: &RexHostDetail,
     host_label: &str,
     host_icon: Option<String>,
-    is_local: bool,
+    home: RexHome,
 ) -> RexServerGroup {
     let mut sessions = Vec::new();
     for sess in &host.sessions {
@@ -257,18 +258,17 @@ pub(super) fn server_group_from_detail_with(
         host_id: host.id.clone(),
         host_label: host_label.to_owned(),
         host_icon,
-        is_local,
+        home,
         connected: true,
         sessions,
     }
 }
 
+/// Puts servers in the order every device lists them: by whose computer they run on, then by name.
 pub(super) fn sort_server_groups(groups: &mut [(Host, RexServerGroup)]) {
-    groups.sort_by(|(host_a, a), (host_b, b)| {
-        let a_this_computer = !host_a.elsewhere() && a.is_local;
-        let b_this_computer = !host_b.elsewhere() && b.is_local;
-        b_this_computer
-            .cmp(&a_this_computer)
+    groups.sort_by(|(_, a), (_, b)| {
+        a.home
+            .cmp(&b.home)
             .then_with(|| a.display_name().to_lowercase().cmp(&b.display_name().to_lowercase()))
             .then_with(|| a.host_id.cmp(&b.host_id))
     });

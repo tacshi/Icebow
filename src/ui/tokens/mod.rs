@@ -223,7 +223,6 @@ pub enum Corner {
     Medium,
     Large,
     Largest,
-    Pill,
 }
 
 pub fn corner(which: Corner) -> Length {
@@ -232,7 +231,6 @@ pub fn corner(which: Corner) -> Length {
         Corner::Medium => theme().radius.into(),
         Corner::Large => px(theme().number("radius-lg").unwrap_or(14.0)).into(),
         Corner::Largest => px(theme().number("radius-xl").unwrap_or(20.0)).into(),
-        Corner::Pill => px(theme().number("radius-2xl").unwrap_or(24.0)).into(),
     }
 }
 

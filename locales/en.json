@@ -1185,7 +1185,6 @@
       "cancel_rename": "Cancel rename",
       "delete_session": "Delete session",
       "network_settings": "Network settings…",
-      "new": "New",
       "new_rex_session_on_name": "New Rex session on %{name}",
       "new_tab_in_name": "New tab in %{name}",
       "no_sessions": "No sessions",
@@ -2250,8 +2249,6 @@
       "active": "Active",
       "active_n": "Active (%{n})",
       "all": "All",
-      "collapse_name": "Collapse %{name}",
-      "expand_name": "Expand %{name}",
       "filter_rex": "Filter Rex",
       "filter_rex_active": "Filter Rex · Active",
       "filter_rex_active_hiding_empty": "Filter Rex · Active & hiding empty",
@@ -2761,8 +2758,6 @@
     "you_chose_choice_title": "You chose “%{choice}” — %{title}"
   },
   "i18n_fixes": {
-    "collapsed": "collapsed",
-    "expanded": "expanded",
     "index_of_total": "%{index} of %{total}",
     "invalid_mcp_command": "Enter a valid MCP command with balanced quotes.",
     "invalid_mcp_url": "Enter a valid http:// or https:// MCP endpoint URL.",
@@ -2773,8 +2768,7 @@
     "quota_item_left": "%{name} %{value} left",
     "quota_two_windows": "%{name} 5-hour %{five}% left, weekly %{week}% left",
     "quota_unavailable": "%{name} unavailable",
-    "rex_session_spoken": "%{name}, %{count} tabs, %{state}",
-    "rex_session_spoken_one": "%{name}, 1 tab, %{state}",
+    "rex_session_spoken": "%{name}, %{count} tabs",
     "server_actions": "%{name} actions",
     "what_on_host": "%{what} on %{host}"
   },

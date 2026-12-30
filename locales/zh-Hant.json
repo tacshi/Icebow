@@ -1185,7 +1185,6 @@
       "cancel_rename": "取消重新命名",
       "delete_session": "刪除工作階段",
       "network_settings": "網路設定…",
-      "new": "新增",
       "new_rex_session_on_name": "在 %{name} 上新增 Rex 工作階段",
       "new_tab_in_name": "在 %{name} 中新增分頁",
       "no_sessions": "沒有工作階段",
@@ -2250,8 +2249,6 @@
       "active": "使用中",
       "active_n": "使用中（%{n}）",
       "all": "全部",
-      "collapse_name": "收合 %{name}",
-      "expand_name": "展開 %{name}",
       "filter_rex": "篩選 Rex",
       "filter_rex_active": "篩選 Rex · 使用中",
       "filter_rex_active_hiding_empty": "篩選 Rex · 使用中且隱藏空的",
@@ -2761,8 +2758,6 @@
     "you_chose_choice_title": "你選擇了「%{choice}」 — %{title}"
   },
   "i18n_fixes": {
-    "collapsed": "已收合",
-    "expanded": "已展開",
     "index_of_total": "第 %{index} / %{total} 項",
     "invalid_mcp_command": "請輸入引號成對的有效 MCP 指令。",
     "invalid_mcp_url": "請輸入有效的 http:// 或 https:// MCP 網址。",
@@ -2773,8 +2768,7 @@
     "quota_item_left": "%{name} 剩餘 %{value}",
     "quota_two_windows": "%{name} 5 小時剩餘 %{five}%，每週剩餘 %{week}%",
     "quota_unavailable": "%{name} 無法使用",
-    "rex_session_spoken": "%{name}，%{count} 個分頁，%{state}",
-    "rex_session_spoken_one": "%{name}，1 個分頁，%{state}",
+    "rex_session_spoken": "%{name}，%{count} 個分頁",
     "server_actions": "%{name} 動作",
     "what_on_host": "%{what} · %{host}"
   },

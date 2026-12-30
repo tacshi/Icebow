@@ -12,9 +12,9 @@ use super::super::{
         BlockedMode, BlockedPromptStabilizer, PromptAction, attention_caption, blocked_signature,
         classify_blocked_prompt, encode_prompt_action, select_blocked_screen,
     },
-    sidebar::{sidebar_pane_title, sidebar_session_title},
     split::{PaneHeaderActions, SPLIT_GUTTER, pane_actions_view, pane_head_height},
     status_badge,
+    titles::{sidebar_pane_title, sidebar_session_title},
     view::{
         AttentionCallbacks, FolderChoice, bind_terminal_autofocus, blocked_attention_banner, context_strip_view,
         mobile_pane_menu_items, new_pane_form, resolve_swipe_tab_step, top_bar_panes_strip,
@@ -370,7 +370,7 @@ fn group_by_server_preserves_empty_sessions_and_populates_tabs() {
     let ids: Vec<&str> = studio.sessions.iter().map(|s| s.session_id.as_str()).collect();
     assert_eq!(ids, vec!["sess:1", "sess:empty"]);
     assert_eq!(studio.sessions[0].tabs.len(), 3, "non-terminal blocks filtered out of tabs");
-    assert!(studio.sessions[1].is_empty(), "empty session preserved for No tabs pill");
+    assert!(studio.sessions[1].is_empty(), "empty session preserved for its No tabs row");
     assert!(studio.sessions[1].tabs.is_empty());
 }
 
@@ -384,29 +384,31 @@ fn filter_server_group_filters_active_tabs_and_hides_empty_sessions() {
         ..RexSessionInfo::default()
     });
     let studio = super::super::group_by_server(&snap).into_iter().find(|g| g.host_id == "studio").unwrap();
+    let state = |tab: &super::super::RexTabRow| super::super::AckedRexStates::default().effective_tab_state("", tab);
 
     // All + show empty -> both sessions, all 3 tabs in sess:1.
-    let all = super::super::filter_server_group(&studio, super::super::RexFilter::All, false, |t| t.aggregate_state());
+    let all = super::super::filter_server_group(&studio, super::super::RexFilter::All, false, state);
     assert_eq!(all.sessions.len(), 2);
     assert_eq!(all.sessions[0].tabs.len(), 3);
 
     // All + hide empty -> drops default-session, keeps all 3 tabs in sess:1.
-    let no_empty =
-        super::super::filter_server_group(&studio, super::super::RexFilter::All, true, |t| t.aggregate_state());
+    let no_empty = super::super::filter_server_group(&studio, super::super::RexFilter::All, true, state);
     assert_eq!(no_empty.sessions.len(), 1);
     assert_eq!(no_empty.sessions[0].tabs.len(), 3);
 
     // Active -> drops empty session AND idle tab, keeping only blocked + working tabs.
-    let active =
-        super::super::filter_server_group(&studio, super::super::RexFilter::Active, false, |t| t.aggregate_state());
+    let active = super::super::filter_server_group(&studio, super::super::RexFilter::Active, false, state);
     assert_eq!(active.sessions.len(), 1);
     let active_ids: Vec<&str> = active.sessions[0].tabs.iter().map(|t| t.window_id.as_str()).collect();
     assert_eq!(active_ids, vec!["block:blocked", "block:working"]);
 }
 
 #[test]
-fn tab_primary_detail_and_icon_resolve_shell_vs_agent_without_duplicating_pwd() {
+fn a_tab_row_says_its_folder_once_and_a_question_before_all_else() {
+    use super::super::{RexRowState, sidebar::tab_detail, titles::row_titles};
     use crate::ui::Icon;
+
+    let home = |p: &str| p.replace("/Users/shibang", "~");
 
     let shell_tab = super::super::RexTabRow {
         window_id: "w1".into(),
@@ -431,11 +433,14 @@ fn tab_primary_detail_and_icon_resolve_shell_vs_agent_without_duplicating_pwd() 
             process_ancestors: Vec::new(),
         }],
     };
-    let (primary, detail, attention) =
-        super::super::sidebar::tab_primary_and_detail(&shell_tab, |p| p.replace("/Users/shibang", "~"));
-    assert_eq!(primary, "zsh");
-    assert_eq!(detail, "~/Code/personal/rust/Icebow");
-    assert!(!attention);
+    let title = row_titles(std::slice::from_ref(&shell_tab), home).remove(0);
+    assert_eq!((title.name.as_str(), title.path.as_str()), ("Icebow", "~/Code/personal/rust"));
+    let says = |state, session| tab_detail(&shell_tab, state, session, &title.path);
+    assert_eq!(says(RexRowState::Idle, None), ("~/Code/personal/rust".into(), false));
+    // The only tab of a session names the session too, and its status takes the place of the folder.
+    assert_eq!(says(RexRowState::Idle, Some("Local")), ("Local \u{b7} ~/Code/personal/rust".into(), false));
+    assert_eq!(says(RexRowState::Working, Some("Local")), ("Local".into(), false));
+    assert_eq!(says(RexRowState::Working, None), (String::new(), false));
     assert_eq!(super::super::sidebar::tab_icon_for_pane(&shell_tab.panes[0]), (Icon::Terminal, false));
 
     let claude_tab = super::super::RexTabRow {
@@ -461,10 +466,12 @@ fn tab_primary_detail_and_icon_resolve_shell_vs_agent_without_duplicating_pwd() 
             process_ancestors: Vec::new(),
         }],
     };
-    let (primary, detail, attention) = super::super::sidebar::tab_primary_and_detail(&claude_tab, |p| p.to_owned());
-    assert_eq!(primary, "claude");
-    assert_eq!(detail, "Allow cargo test?");
-    assert!(attention);
+    let title = row_titles(std::slice::from_ref(&claude_tab), home).remove(0);
+    assert_eq!((title.name.as_str(), title.path.as_str()), ("claude", "~/Code/Icebow"));
+    assert_eq!(
+        tab_detail(&claude_tab, RexRowState::Blocked, Some("Local"), &title.path),
+        ("Allow cargo test?".into(), true)
+    );
     assert_eq!(
         super::super::sidebar::tab_icon_for_pane(&claude_tab.panes[0]),
         (Icon::Tool(crate::ui::ToolIcon::Claude), true)
@@ -473,6 +480,7 @@ fn tab_primary_detail_and_icon_resolve_shell_vs_agent_without_duplicating_pwd() 
 
 #[test]
 fn rex_tab_badges_stack_running_tools_front_to_back_and_resolve_homebrew_title() {
+    use super::super::titles::row_titles;
     use crate::ui::{RexIconBadge, ToolIcon};
 
     let make_pane = |id: &str, process: Option<&str>, ancestors: &[&str]| RexPaneRow {
@@ -506,11 +514,11 @@ fn rex_tab_badges_stack_running_tools_front_to_back_and_resolve_homebrew_title()
         super::super::sidebar::tab_badges(&split_tab),
         vec![RexIconBadge::Tool(ToolIcon::Homebrew), RexIconBadge::Terminal]
     );
-    let (primary, detail, attention) =
-        super::super::sidebar::tab_primary_and_detail(&split_tab, |p| p.replace("/Users/shibang", "~"));
-    assert_eq!(primary, "Homebrew");
-    assert_eq!(detail, "~/Code/personal/rust/Icebow");
-    assert!(!attention);
+    let title_of = |tab: &super::super::RexTabRow| {
+        row_titles(std::slice::from_ref(tab), |p| p.replace("/Users/shibang", "~")).remove(0)
+    };
+    let title = title_of(&split_tab);
+    assert_eq!((title.name.as_str(), title.path.as_str()), ("Homebrew \u{b7} Icebow", "~/Code/personal/rust"));
 
     // Switching focus to the zsh pane lifts Terminal to the front and tucks Homebrew behind it.
     split_tab.focused_block_id = Some("b-zsh".into());
@@ -518,10 +526,7 @@ fn rex_tab_badges_stack_running_tools_front_to_back_and_resolve_homebrew_title()
         super::super::sidebar::tab_badges(&split_tab),
         vec![RexIconBadge::Terminal, RexIconBadge::Tool(ToolIcon::Homebrew)]
     );
-    let (primary, detail, _) =
-        super::super::sidebar::tab_primary_and_detail(&split_tab, |p| p.replace("/Users/shibang", "~"));
-    assert_eq!(primary, "zsh");
-    assert_eq!(detail, "~/Code/personal/rust/Icebow");
+    assert_eq!(title_of(&split_tab).name, "Icebow");
 
     // 4-pane window caps stacked badges at 3 and prefers tool siblings ahead of duplicate shells.
     let four_pane_tab = super::super::RexTabRow {
@@ -544,14 +549,169 @@ fn rex_tab_badges_stack_running_tools_front_to_back_and_resolve_homebrew_title()
 
 #[test]
 fn tab_context_menu_exposes_acknowledge_continue_refresh_and_close_tab() {
-    let idle = super::super::sidebar::tab_context_acts(false);
+    let idle = super::super::sidebar::tab_context_acts(false, false);
     let keys: Vec<&str> = idle.iter().map(|a| a.key).collect();
     assert_eq!(keys, vec!["continue", "refresh", "close"]);
     assert!(idle.last().unwrap().destructive);
 
-    let done = super::super::sidebar::tab_context_acts(true);
+    let done = super::super::sidebar::tab_context_acts(true, false);
     let keys: Vec<&str> = done.iter().map(|a| a.key).collect();
     assert_eq!(keys, vec!["acknowledge", "continue", "refresh", "close"]);
+
+    // The only tab's row stands for its session, whose own row and menu are not there.
+    let only = super::super::sidebar::tab_context_acts(false, true);
+    let keys: Vec<&str> = only.iter().map(|a| a.key).collect();
+    assert_eq!(keys, vec!["new-tab", "continue", "rename", "refresh", "close", "delete"]);
+}
+
+#[test]
+fn a_session_is_one_row_until_it_has_a_second_tab() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{rc::Rc, time::Duration};
+
+    use icebow_client::{Link, Update};
+    use icebow_proto::{RexLayoutNode, RexWindowInfo};
+    use nsh_core::{
+        geometry::Points,
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::desk::Desk;
+
+    /// A server whose only session has a tab for each of `folders`.
+    fn listing(folders: &[&str]) -> RexListSnapshot {
+        let block = |at: usize| format!("block:{at}");
+        RexListSnapshot {
+            hosts: vec![RexHostDetail {
+                id: "studio".into(),
+                label: "Studio".into(),
+                host: "studio.ts.net".into(),
+                enabled: true,
+                state: RexHostState::Connected,
+                sessions: vec![RexSessionInfo {
+                    session_id: "sess:1".into(),
+                    label: "Local".into(),
+                    blocks: (folders.iter().enumerate())
+                        .map(|(at, folder)| RexBlockInfo {
+                            block_id: block(at),
+                            label: "shell".into(),
+                            creator_name: "com.superlogical.terminal".into(),
+                            pwd: Some((*folder).into()),
+                            ..RexBlockInfo::default()
+                        })
+                        .collect(),
+                    active_window_id: Some("win:0".into()),
+                    windows: (0..folders.len())
+                        .map(|at| RexWindowInfo {
+                            window_id: format!("win:{at}"),
+                            label: format!("Window 28a2468{at}"),
+                            focused_block_id: Some(block(at)),
+                            zoomed_block_id: None,
+                            layout: Some(RexLayoutNode::Block { block_id: block(at) }),
+                            block_ids: vec![block(at)],
+                            floating_layers: Vec::new(),
+                        })
+                        .collect(),
+                }],
+                ..RexHostDetail::default()
+            }],
+            ..RexListSnapshot::default()
+        }
+    }
+
+    #[component]
+    fn MergedRowsBench() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("icebow-rex-merged-rows-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let open = super::super::Open::new();
+        host.hear_for_test(Update::Link(Link::Connected));
+        host.rex_list().set(Some(listing(&["/code/Icebow"])));
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&root);
+        });
+
+        let open_row = signal(None);
+        let body = move || {
+            let group = computed(move || super::super::collect_rex_servers(desk).remove(0).1);
+            let lists = |id: &str, folders: &'static [&'static str]| {
+                nsh_base::button()
+                    .test_id(id)
+                    .on_press(move || host.rex_list().set(Some(listing(folders))))
+                    .child(text(id.to_owned()))
+            };
+            view()
+                .w(px(window().width.0))
+                .h(px(window().height.0))
+                .child(lists("one-tab", &["/code/Icebow"]))
+                .child(lists("two-tabs", &["/code/Icebow", "/code/nsh"]))
+                .child(text(move || if open.picked().is_some() { "a tab is open" } else { "no tab is open" }))
+                .child(super::super::sidebar_server_block(
+                    desk,
+                    host,
+                    open,
+                    group,
+                    open_row,
+                    Rc::new(|_, _, _, row| row),
+                ))
+        };
+        if is_desktop() {
+            nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+        } else {
+            body().into_element()
+        }
+    }
+
+    let (first, second) = ("id:rex-tab-studio-sess:1-win:0", "id:rex-tab-studio-sess:1-win:1");
+    let (fold, add) = ("id:rex-session-studio-sess:1-toggle", "id:rex-session-add-studio-sess:1");
+    for (os, idiom, width) in [(Os::Ios, Idiom::Phone, 390.0_f32), (Os::MacOs, Idiom::Desktop, 320.0_f32)] {
+        let mut cfg = EngineConfig::new(Root::of::<MergedRowsBench>());
+        cfg.environment.os = os;
+        cfg.environment.idiom = idiom;
+        cfg.environment.reduce_motion = true;
+        cfg.viewport = nsh_core::Size::new(Points(width), Points(640.0));
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+        // The only tab's row is named by its folder and has the session's `+`, which a phone keeps in
+        // the row's menu.
+        app.wait_for(first)?;
+        app.wait_for("text:Icebow")?;
+        app.wait_for("text:Local \u{b7} /code")?;
+        let adds = usize::from(idiom == Idiom::Desktop);
+        assert_eq!((app.screen().count(fold)?, app.screen().count(add)?), (0, adds), "{os:?}");
+        if idiom == Idiom::Desktop {
+            // Under the pointer the `+` takes the press, not the row it is over.
+            app.hover(first)?;
+            app.press(add)?;
+            app.wait_for("text:no tab is open")?;
+        } else {
+            let menu = app.screen().layout("id:rex-server-menu-studio")?.ok_or("missing the server's menu")?.bounds;
+            assert!(menu.size.width.0 >= 44.0 && menu.size.height.0 >= 44.0, "a finger must hit `...`: {menu:?}");
+        }
+
+        // A second tab puts both under a row of the session's own, which has the `+` now and folds them.
+        app.press("id:two-tabs")?;
+        app.wait_for(fold)?;
+        app.wait_for(first)?;
+        app.wait_for(second)?;
+        assert_eq!(app.screen().count(add)?, 1, "{os:?}");
+        app.press(fold)?;
+        app.wait_for_gone(first, Duration::from_secs(2))?;
+        app.wait_for_gone(second, Duration::from_secs(2))?;
+
+        // Down to one tab again, a folded session still shows it, and the next one that comes.
+        app.press("id:one-tab")?;
+        app.wait_for(first)?;
+        assert_eq!(app.screen().count(fold)?, 0, "{os:?}");
+        app.press("id:two-tabs")?;
+        app.wait_for(first)?;
+        app.wait_for(second)?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -1106,7 +1266,7 @@ fn rex_server_on_a_paired_computer_goes_by_that_computers_name() -> Result<(), B
                 let servers = super::super::collect_rex_servers(desk);
                 let named = servers.iter().map(|(_, group)| {
                     let icon = group.host_icon.as_deref().unwrap_or_default();
-                    format!("{}={}/{icon}/{}", group.host_id, group.display_name(), group.is_local)
+                    format!("{}={}/{icon}/{:?}", group.host_id, group.display_name(), group.home)
                 });
                 named.collect::<Vec<_>>().join(", ")
             };
@@ -1118,11 +1278,84 @@ fn rex_server_on_a_paired_computer_goes_by_that_computers_name() -> Result<(), B
     cfg.viewport = nsh_core::Size::new(Points(900.0), Points(200.0));
     let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
     // The Mac reports `macbookpro-rex` as its own, though the address does not name it. A name someone
-    // gave, and a server on a computer that is not paired, stay as they are.
+    // gave, and a server on a computer that is not paired, stay as they are; that one comes last.
     app.wait_for(
-        "text:macbookpro-rex=RockyMac/computer/false, rockymac-rex=RockyMac/computer/false, \
-         studio-rex=studio-rex/rex/false, rockymac-rex-1=Work Rig/computer/false",
+        "text:macbookpro-rex=RockyMac/computer/PairedComputer, rockymac-rex=RockyMac/computer/PairedComputer, \
+         rockymac-rex-1=Work Rig/computer/PairedComputer, studio-rex=studio-rex/rex/Elsewhere",
     )?;
+    Ok(())
+}
+
+#[test]
+fn a_phone_lists_your_computers_before_other_servers_as_a_computer_does() -> Result<(), Box<dyn std::error::Error>> {
+    use icebow_client::{Link, Update};
+    use nsh_core::geometry::Points;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::desk::Desk;
+
+    /// `BWG`, a server on the internet, and the Rex of the computer that reports them.
+    fn listing() -> RexListSnapshot {
+        let server = |id: &str, host: &str, is_local: bool| RexHostDetail {
+            id: id.into(),
+            label: id.into(),
+            host: host.into(),
+            state: RexHostState::Connected,
+            is_local,
+            ..RexHostDetail::default()
+        };
+        RexListSnapshot {
+            hosts: vec![
+                server("BWG", "ssh://me@203.0.113.7", false),
+                server("Workshop", "unix:///tmp/server.sock", true),
+            ],
+            ..RexListSnapshot::default()
+        }
+    }
+
+    #[component]
+    fn ServerOrderBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("icebow-rex-server-order-{}", std::process::id()));
+            // The first is the computer the app runs on, and the second a paired one: all a phone has.
+            let homes = [root.join("own"), root.join("paired")];
+            for home in &homes {
+                let _ = std::fs::create_dir_all(home);
+            }
+            let desk = Desk::test_with_homes(&homes);
+            let hosts = untracked(|| desk.hosts());
+            let (own, paired) = (hosts[0], hosts[1]);
+            for host in [own, paired] {
+                host.hear_for_test(Update::Link(Link::Connected));
+            }
+            cleanup(move || {
+                own.end();
+                paired.end();
+                let _ = std::fs::remove_dir_all(&root);
+            });
+            let asked = signal(false);
+            effect(move || {
+                let (lists, not) = if asked.get() { (own, paired) } else { (paired, own) };
+                not.rex_list().set(None);
+                lists.rex_list().set(Some(listing()));
+            });
+            let shown = move || {
+                let servers = super::super::collect_rex_servers(desk);
+                let ids = servers.iter().map(|(_, group)| format!("{}/{:?}", group.host_id, group.home));
+                ids.collect::<Vec<_>>().join(", ")
+            };
+            let on_the_computer = nsh_base::button().test_id("on-the-computer").on_press(move || asked.set(true));
+            view().child(on_the_computer.child(text("on the computer"))).child(text(shown))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<ServerOrderBench>());
+    cfg.viewport = nsh_core::Size::new(Points(900.0), Points(200.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("text:Workshop/PairedComputer, BWG/Elsewhere")?;
+    app.press("id:on-the-computer")?;
+    app.wait_for("text:Workshop/ThisComputer, BWG/Elsewhere")?;
     Ok(())
 }
 

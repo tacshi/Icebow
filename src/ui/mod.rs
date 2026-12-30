@@ -147,9 +147,9 @@ pub(crate) use widgets::quota::{
     quota_subtitle_for,
 };
 pub(crate) use widgets::rex::{
-    RexIconBadge, RexSettingsTone, RexTabFace, RexTabTone, rex_empty_pill, rex_filter_button, rex_pill_card,
-    rex_pill_divider, rex_pill_inner_radius, rex_server_header, rex_session_add_button, rex_session_header,
-    rex_settings_header, rex_settings_icon_button, rex_settings_server_row, rex_tab_row,
+    RexIconBadge, RexSettingsTone, RexTabFace, RexTabTone, rex_empty_row, rex_filter_button, rex_row_button,
+    rex_row_menu, rex_server_header, rex_session_caption, rex_session_header, rex_settings_header,
+    rex_settings_icon_button, rex_settings_server_row, rex_tab_row, rex_tab_tree,
 };
 #[cfg(test)]
 pub(crate) use widgets::terminal::PAGER_PAGE_GAP;

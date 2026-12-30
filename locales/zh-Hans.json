@@ -1185,7 +1185,6 @@
       "cancel_rename": "取消重命名",
       "delete_session": "删除会话",
       "network_settings": "网络设置…",
-      "new": "新建",
       "new_rex_session_on_name": "在 %{name} 上新建 Rex 会话",
       "new_tab_in_name": "在 %{name} 中新建标签页",
       "no_sessions": "没有会话",
@@ -2250,8 +2249,6 @@
       "active": "活跃",
       "active_n": "活跃（%{n}）",
       "all": "全部",
-      "collapse_name": "折叠 %{name}",
-      "expand_name": "展开 %{name}",
       "filter_rex": "筛选 Rex",
       "filter_rex_active": "筛选 Rex · 活跃",
       "filter_rex_active_hiding_empty": "筛选 Rex · 活跃且隐藏空会话",
@@ -2761,8 +2758,6 @@
     "you_chose_choice_title": "你选择了“%{choice}” — %{title}"
   },
   "i18n_fixes": {
-    "collapsed": "已折叠",
-    "expanded": "已展开",
     "index_of_total": "第 %{index} / %{total} 项",
     "invalid_mcp_command": "请输入引号匹配的合法 MCP 命令。",
     "invalid_mcp_url": "请输入有效的 http:// 或 https:// MCP 地址。",
@@ -2773,8 +2768,7 @@
     "quota_item_left": "%{name} 剩余 %{value}",
     "quota_two_windows": "%{name} 5 小时剩余 %{five}%，每周剩余 %{week}%",
     "quota_unavailable": "%{name} 不可用",
-    "rex_session_spoken": "%{name}，%{count} 个标签页，%{state}",
-    "rex_session_spoken_one": "%{name}，1 个标签页，%{state}",
+    "rex_session_spoken": "%{name}，%{count} 个标签页",
     "server_actions": "%{name} 操作",
     "what_on_host": "%{what} · %{host}"
   },

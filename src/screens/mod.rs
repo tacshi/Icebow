@@ -202,7 +202,8 @@ impl<'a> From<&'a icebow_proto::RexHostStatus> for ReportedRex<'a> {
     }
 }
 
-/// The name and icon to show for a Rex server `host` is connected to, and whether it runs on `host`.
+/// The name and icon to show for a Rex server `host` is connected to, and which computer of `desk`
+/// it runs on, if any.
 ///
 /// One that runs on another computer of `desk` goes by that computer's name, as it does there:
 /// `rockymac-rex` reached from a PC is `RockyMac`. Which computer that is, the one that reports the
@@ -211,7 +212,7 @@ pub(in crate::screens) fn rex_host_presentation<'a>(
     desk: crate::desk::Desk,
     host: crate::host::Host,
     server: impl Into<ReportedRex<'a>>,
-) -> (String, Option<String>, bool) {
+) -> (String, Option<String>, Option<crate::host::Host>) {
     let server = server.into();
     let as_run_by = |computer: crate::host::Host, discovered_from: Option<&str>, reported_local: bool| {
         let (computer_display, names) = host_machine_names(computer);
@@ -227,9 +228,9 @@ pub(in crate::screens) fn rex_host_presentation<'a>(
             reported_local,
         )
     };
-    let here = as_run_by(host, server.discovered_from, server.is_local);
-    if here.2 {
-        return here;
+    let (label, icon, runs_here) = as_run_by(host, server.discovered_from, server.is_local);
+    if runs_here {
+        return (label, icon, Some(host));
     }
     let reports_it_as_own = |computer: &crate::host::Host| {
         server.server_id.is_some_and(|id| {
@@ -239,16 +240,22 @@ pub(in crate::screens) fn rex_host_presentation<'a>(
     let others: Vec<_> = desk.hosts().into_iter().filter(|other| *other != host).collect();
     // How `host` came to know the server decides whether it counts as its own, not whose name it has.
     let there = match others.iter().copied().find(reports_it_as_own) {
-        Some(other) => Some(as_run_by(other, None, true)),
-        None => others.into_iter().map(|other| as_run_by(other, None, false)).find(|(_, _, runs_there)| *runs_there),
+        Some(other) => Some((other, as_run_by(other, None, true))),
+        None => others
+            .into_iter()
+            .map(|other| (other, as_run_by(other, None, false)))
+            .find(|(_, (_, _, runs_there))| *runs_there),
     };
-    there.map_or(here, |(label, icon, _)| (label, icon, false))
+    match there {
+        Some((other, (label, icon, _))) => (label, icon, Some(other)),
+        None => (label, icon, None),
+    }
 }
 
 pub(in crate::screens) fn rex_host_presentation_untracked<'a>(
     desk: crate::desk::Desk,
     host: crate::host::Host,
     server: impl Into<ReportedRex<'a>>,
-) -> (String, Option<String>, bool) {
+) -> (String, Option<String>, Option<crate::host::Host>) {
     nsh_core::prelude::untracked(|| rex_host_presentation(desk, host, server))
 }

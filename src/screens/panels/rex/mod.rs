@@ -56,8 +56,9 @@ pub(in crate::screens) use self::{
     },
     sidebar::{
         RexPlusDrag, WrapTabNav, filter_server_group, rex_filter_counts, rex_plus_button, rex_plus_drag_overlay,
-        sidebar_search_row, sidebar_server_block, sidebar_session_title,
+        sidebar_search_row, sidebar_server_block,
     },
+    titles::sidebar_session_title,
     view::{main_view, top_bar_panes},
 };
 use crate::{
@@ -219,13 +220,33 @@ pub(in crate::screens) enum SidebarTab {
     Rex,
 }
 
+/// Whose computer a Rex server runs on, in the order the list has them: a phone, which runs none,
+/// starts with the paired computers where a computer starts with itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::screens) enum RexHome {
+    ThisComputer,
+    PairedComputer,
+    /// A server that is not one of the computers paired here.
+    Elsewhere,
+}
+
+impl RexHome {
+    fn of(computer: Option<Host>) -> Self {
+        match computer {
+            Some(computer) if computer.elsewhere() => Self::PairedComputer,
+            Some(_) => Self::ThisComputer,
+            None => Self::Elsewhere,
+        }
+    }
+}
+
 /// One connected Rex server and its session-grouped terminal rows for the `Rex` sidebar tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::screens) struct RexServerGroup {
     pub host_id: String,
     pub host_label: String,
     pub host_icon: Option<String>,
-    pub is_local: bool,
+    pub home: RexHome,
     pub connected: bool,
     pub sessions: Vec<RexSessionRow>,
 }
@@ -245,7 +266,7 @@ pub(in crate::screens) enum RexFilter {
 }
 
 /// One Rex window/tab inside a [`RexSessionRow`], carrying its panes and split-window identity
-/// for direct tab rows in the pill-card sidebar.
+/// for the tab rows of the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::screens) struct RexTabRow {
     pub window_id: String,
@@ -282,14 +303,6 @@ impl RexTabRow {
 
     pub(in crate::screens) fn contains_block(&self, block_id: &str) -> bool {
         self.panes.iter().any(|p| p.target.block_id == block_id)
-    }
-
-    pub(in crate::screens) fn aggregate_state(&self) -> RexRowState {
-        self.panes
-            .iter()
-            .map(|p| RexRowState::from_raw(p.program_state.as_deref()))
-            .min_by_key(|s| s.rank())
-            .unwrap_or(RexRowState::Idle)
     }
 }
 
@@ -604,26 +617,23 @@ impl Open {
         self.hide_empty.update(|v| *v = !*v);
     }
 
-    pub(in crate::screens) fn is_session_collapsed(self, host: Host, host_id: &str, session_id: &str) -> bool {
-        let key = (host.key().to_string(), host_id.to_owned(), session_id.to_owned());
+    /// Whether a session's tabs are folded away in the sidebar. An only tab never is: its row stands
+    /// for the session, which has no other to fold it under.
+    pub(in crate::screens) fn hides_tabs(self, host: Host, session: &RexSessionRow) -> bool {
+        if session.tabs.len() < 2 {
+            return false;
+        }
+        let key = (host.key().to_string(), session.host_id.clone(), session.session_id.clone());
         self.collapsed_sessions.with(|set| set.contains(&key))
     }
 
-    pub(in crate::screens) fn set_session_collapsed(
-        self,
-        host: Host,
-        host_id: String,
-        session_id: String,
-        collapsed: bool,
-    ) {
+    pub(in crate::screens) fn unfold_session(self, host: Host, host_id: String, session_id: String) {
         let key = (host.key().to_string(), host_id, session_id);
-        self.collapsed_sessions.update(|set| {
-            if collapsed {
-                set.insert(key);
-            } else {
+        if self.collapsed_sessions.with_untracked(|set| set.contains(&key)) {
+            self.collapsed_sessions.update(|set| {
                 set.remove(&key);
-            }
-        });
+            });
+        }
     }
 
     pub(in crate::screens) fn toggle_session_collapsed(self, host: Host, host_id: String, session_id: String) {
