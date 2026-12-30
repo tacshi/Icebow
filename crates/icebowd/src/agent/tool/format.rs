@@ -1,17 +1,23 @@
 //! Formatting host answers (computers, agents, sessions, remote jobs, terminals, dev servers,
 //! and errands) into concise text for MCP tool responses.
 
+mod projects;
+mod sessions;
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use icebow_proto::{
-    AgentModelChoice, AgentTeamAccess, Ci, CiState, Described, DescribedAgent, DescribedConfig, Errand, ErrandState,
-    GitHubKind, GitHubLink, JobSummary, MachineInfo, MachineResources, MemoryPressure, RemoteJob, RexHostState,
-    RexHostStatus, SessionState, SessionSummary, Shell,
+    AgentModelChoice, AgentTeamAccess, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, GpuUtilization,
+    KeepAwake, MachineInfo, MachineResources, MemoryPressure, RemoteJob, RexHostState, RexHostStatus, SessionSummary,
+    Shell,
 };
 use serde_json::Value;
 
 use super::{REMOTE_JOB, WAIT};
 use crate::agent::routing;
+
+/// What stands between the folders of a path, on this computer or a paired one.
+const SEPARATORS: [char; 2] = ['/', '\\'];
 
 /// This computer's load right now, for an agent deciding whether to start heavy work such as a Rust
 /// build: its resources, and whether it is short of them.
@@ -143,6 +149,11 @@ pub(super) fn told_dev_server_stopped(answer: &Value) -> String {
     format!("Stopped dev server{}: {}.", if names.len() == 1 { "" } else { "s" }, names.join(", "))
 }
 
+/// `text` on one line.
+pub(super) fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// What icebowd said back in words, for a call that answers so.
 pub(super) fn words(answer: Value) -> String {
     answer["told"].as_str().unwrap_or_default().to_owned()
@@ -216,6 +227,7 @@ pub(super) fn told_job(job: &RemoteJob) -> String {
     }
 }
 
+/// An agent with its standing. That only the person can start it is for the line it is on to say.
 fn described_agent_line(agent: &DescribedAgent, active_sessions: usize) -> String {
     let name = if agent.name.is_empty() { &agent.id } else { &agent.name };
     let mut parts = Vec::new();
@@ -223,9 +235,8 @@ fn described_agent_line(agent: &DescribedAgent, active_sessions: usize) -> Strin
         parts.push("usual".to_owned());
     }
     match agent.team_access {
-        AgentTeamAccess::Allowed => {}
+        AgentTeamAccess::Allowed | AgentTeamAccess::ManualOnly => {}
         AgentTeamAccess::Ask => parts.push("asks first".to_owned()),
-        AgentTeamAccess::ManualOnly => parts.push("manual only".to_owned()),
     }
     if agent.signed_in == Some(false) {
         parts.push("signed out".to_owned());
@@ -268,10 +279,6 @@ pub(crate) fn format_elapsed(now_ms: u64, since_ms: u64) -> Option<String> {
     } else {
         Some(format!("{}d", secs / 86_400))
     }
-}
-
-fn is_active_session(session: &SessionSummary) -> bool {
-    matches!(session.state, SessionState::Running | SessionState::Waiting)
 }
 
 fn format_mb(mb: u64) -> String {
@@ -392,192 +399,91 @@ fn load_badge(active_sessions: usize, active_jobs: usize) -> String {
     if parts.is_empty() { "[idle]".to_owned() } else { format!("[{}]", parts.join(", ")) }
 }
 
-fn described_config_line(config: &DescribedConfig) -> String {
+/// What limits agents on a computer, or `None` when nothing does.
+fn described_limits(config: &DescribedConfig) -> Option<String> {
     let mut parts = Vec::new();
-    if config.auto_allow {
-        let models = match AgentModelChoice::of_flags(config.errand_defaults_only, config.errand_pick) {
-            AgentModelChoice::Any => "",
-            AgentModelChoice::DefaultsOnly => " (defaults only)",
-            AgentModelChoice::PersonPicks => " (person picks model)",
-        };
-        parts.push(format!("auto-allow{models}"));
+    if !config.auto_allow {
+        parts.push("asks first");
     } else {
-        parts.push("asks first".to_owned());
-    }
-    parts.push(format!("keep-awake: {}", config.keep_awake.as_str()));
-    if config.allow_tunnels {
-        parts.push("tunnels".to_owned());
-    }
-    if config.guardian {
-        parts.push("guardian".to_owned());
-    }
-    if config.auto_failover {
-        parts.push("auto-failover".to_owned());
-    }
-    parts.join(", ")
-}
-
-fn session_pr_ci(ci: Option<&Ci>, links: &[GitHubLink]) -> Option<String> {
-    if let Some(ci) = ci {
-        let pr_prefix = ci.pr.as_ref().map(|p| format!("PR #{} ", p.number)).unwrap_or_default();
-        match ci.state {
-            CiState::Failed => {
-                let failed = ci.failed.join(", ").split_whitespace().collect::<Vec<_>>().join(" ");
-                return Some(if failed.is_empty() {
-                    format!("{pr_prefix}CI failed")
-                } else {
-                    format!("{pr_prefix}CI failed: {failed}")
-                });
-            }
-            CiState::Passed => return Some(format!("{pr_prefix}CI passed")),
-            CiState::Merged => return Some(format!("{pr_prefix}merged")),
-            CiState::Running => return Some(format!("{pr_prefix}CI running")),
-            CiState::Offered | CiState::PrOffered | CiState::PrOpening | CiState::Unknown => {}
+        match AgentModelChoice::of_flags(config.errand_defaults_only, config.errand_pick) {
+            AgentModelChoice::Any => {}
+            AgentModelChoice::DefaultsOnly => parts.push("asks first for other than default models"),
+            AgentModelChoice::PersonPicks => parts.push("person picks model"),
         }
     }
-    let link = links.iter().find(|link| link.kind == GitHubKind::PullRequest)?;
-    let state = link.state.split_whitespace().collect::<Vec<_>>().join(" ");
-    Some(if state.is_empty() { format!("PR #{}", link.number) } else { format!("PR #{} {state}", link.number) })
+    match config.keep_awake {
+        KeepAwake::Always => {}
+        KeepAwake::WhileBusy => parts.push("may sleep when idle"),
+        KeepAwake::Off => parts.push("may sleep"),
+    }
+    if !config.allow_tunnels {
+        parts.push("no tunnels");
+    }
+    if !config.guardian {
+        parts.push("no guardian");
+    }
+    if config.auto_failover {
+        parts.push("paused sessions may switch agent");
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-#[derive(Clone, Copy)]
-enum ProjectDisplay<'a> {
-    Show,
-    Omit,
-    Filter(&'a str),
+/// A computer's system, hardware and capabilities, less the totals its live resources tell.
+fn described_spec(computer: &Described) -> String {
+    let mut machine = computer.machine.clone();
+    if let Some(live) = &computer.resources {
+        if live.memory_avail_mb.is_some() {
+            machine.memory_mb = 0;
+        }
+        if live.load_avg_1m_x100.is_some() {
+            machine.cores = 0;
+        }
+        let tells_total =
+            |gpu: &GpuUtilization| gpu.vram_free_mb.is_some() && gpu.vram_total_mb.is_some_and(|mb| mb > 0);
+        if live.gpus.len() == machine.gpus.len() && live.gpus.iter().all(tells_total) {
+            machine.gpus.iter_mut().for_each(|gpu| gpu.vram_mb = 0);
+        }
+    }
+    let spec = machine.summary(&computer.system);
+    if machine.capabilities.is_empty() { spec } else { format!("{spec} \u{b7} {}", machine.capabilities.join(", ")) }
+}
+
+/// The agents another agent can start there, then those only the person can.
+fn described_agents(computer: &Described) -> Vec<String> {
+    if computer.agent_details.is_empty() {
+        let agents: Vec<String> = computer
+            .agents
+            .iter()
+            .map(
+                |agent| if computer.usual.as_ref() == Some(agent) { format!("{agent} (usual)") } else { agent.clone() },
+            )
+            .collect();
+        return vec![format!("  Agents: {}", if agents.is_empty() { "none".to_owned() } else { agents.join(", ") })];
+    }
+    let load = routing::active_load_from_sessions(&computer.sessions);
+    let (manual, open): (Vec<&DescribedAgent>, Vec<&DescribedAgent>) =
+        computer.agent_details.iter().partition(|agent| agent.team_access == AgentTeamAccess::ManualOnly);
+    let mut told: Vec<String> = [("Agents", open), ("Manual only", manual)]
+        .into_iter()
+        .filter(|(_, agents)| !agents.is_empty())
+        .map(|(label, agents)| {
+            let agents: Vec<String> = agents
+                .into_iter()
+                .map(|agent| described_agent_line(agent, routing::agent_active_load(&agent.id, &agent.name, &load)))
+                .collect();
+            format!("  {label}: {}", agents.join(", "))
+        })
+        .collect();
+    if let Some((host_auto, hint)) = routing::computer_auto_route_hint(computer) {
+        let label = if host_auto { "Auto route" } else { "Auto route (agent: \"auto\")" };
+        told.push(format!("  {label}: {hint}"));
+    }
+    told
 }
 
 fn normalize_project_needle(raw: &str) -> Option<&str> {
-    let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+    let trimmed = raw.trim().trim_end_matches(SEPARATORS);
     (!trimmed.is_empty()).then_some(trimmed)
-}
-
-fn matches_project(name: &str, path: Option<&str>, needle: &str) -> bool {
-    name.eq_ignore_ascii_case(needle)
-        || path.is_some_and(|p| p.trim_end_matches(['/', '\\']).eq_ignore_ascii_case(needle))
-}
-
-fn session_matches_project(session: &SessionSummary, needle: &str) -> bool {
-    session
-        .projects
-        .iter()
-        .enumerate()
-        .any(|(i, name)| matches_project(name, session.project_paths.get(i).map(String::as_str), needle))
-        || session
-            .project_paths
-            .iter()
-            .skip(session.projects.len())
-            .any(|path| path.trim_end_matches(['/', '\\']).eq_ignore_ascii_case(needle))
-}
-
-fn shared_projects<'a>(sessions: &[&'a SessionSummary]) -> Option<&'a [String]> {
-    let first = sessions.first()?;
-    if sessions.len() < 2 || first.projects.is_empty() {
-        return None;
-    }
-    sessions[1..].iter().all(|s| s.projects == first.projects).then_some(first.projects.as_slice())
-}
-
-fn project_line(project: &icebow_proto::Project) -> String {
-    let path = project.path.trim();
-    let name = project.name.trim();
-    if path.is_empty() {
-        return format!("  - {name}");
-    }
-    let basename = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
-    if name.is_empty() || basename.eq_ignore_ascii_case(name) {
-        format!("  - {path}")
-    } else {
-        format!("  - {name}: {path}")
-    }
-}
-
-fn session_line(session: &SessionSummary, now_ms: u64, active: bool, projects: ProjectDisplay<'_>) -> String {
-    let title = session.title.split_whitespace().collect::<Vec<_>>().join(" ");
-    let says = session.says.split_whitespace().collect::<Vec<_>>().join(" ");
-    let retrying = !active && session.recovery.as_ref().is_some_and(|rec| !rec.given_up && rec.waits());
-    let mut meta = Vec::new();
-    if retrying {
-        meta.push("retrying".to_owned());
-    } else if active {
-        if session.state == SessionState::Waiting {
-            meta.push("needs person".to_owned());
-        }
-    } else if session.state == SessionState::Stopped {
-        meta.push("stopped".to_owned());
-    }
-    if let Some(paused) = &session.paused {
-        let why = paused.why.split_whitespace().collect::<Vec<_>>().join(" ");
-        if why.is_empty() {
-            meta.push("paused".to_owned());
-        } else {
-            meta.push(format!("paused: {why}"));
-        }
-    }
-    if !session.agent.is_empty() {
-        meta.push(session.agent.clone());
-    }
-    if !session.projects.is_empty() {
-        match projects {
-            ProjectDisplay::Show => meta.push(session.projects.join(" + ")),
-            ProjectDisplay::Omit => {}
-            ProjectDisplay::Filter(needle) => {
-                let extra: Vec<&str> = session
-                    .projects
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, name)| {
-                        !matches_project(name, session.project_paths.get(*i).map(String::as_str), needle)
-                    })
-                    .map(|(_, name)| name.as_str())
-                    .collect();
-                if !extra.is_empty() {
-                    meta.push(format!("+{}", extra.join(" + ")));
-                }
-            }
-        }
-    }
-    if let Some(branch) = session.worktree_branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
-        if branch == session.id.0 {
-            meta.push("worktree".to_owned());
-        } else {
-            meta.push(format!("branch {branch}"));
-        }
-    }
-    if let Some(changes) = &session.changes
-        && changes.files > 0
-    {
-        meta.push(format!("{} file{}", changes.files, if changes.files == 1 { "" } else { "s" }));
-    }
-    if let Some(pr_ci) = session_pr_ci(session.ci.as_ref(), &session.links) {
-        meta.push(pr_ci);
-    }
-    if active && let Some(elapsed) = format_elapsed(now_ms, session.since_ms) {
-        meta.push(elapsed);
-    }
-    let details = if meta.is_empty() { String::new() } else { format!(" ({})", meta.join(", ")) };
-    if says.is_empty() {
-        format!("  - {} \u{201c}{title}\u{201d}{details}", session.id.0)
-    } else {
-        format!("  - {} \u{201c}{title}\u{201d}{details}: {says}", session.id.0)
-    }
-}
-
-fn job_line(job: &JobSummary, now_ms: u64) -> String {
-    let mut meta = Vec::new();
-    if let Some(folder) = job.folder.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
-        meta.push(folder.to_owned());
-    }
-    if let Some(elapsed) = format_elapsed(now_ms, job.started_ms) {
-        meta.push(elapsed);
-    }
-    let details = if meta.is_empty() { String::new() } else { format!(" ({})", meta.join(", ")) };
-    let cmd = job.command.split_whitespace().collect::<Vec<_>>().join(" ");
-    if cmd.is_empty() {
-        format!("  - job {}{details}", job.id.0)
-    } else {
-        format!("  - job {}{details}: {cmd}", job.id.0)
-    }
 }
 
 #[cfg(test)]
@@ -608,23 +514,18 @@ fn format_online_computer(
     running_only: bool,
     project_filter: Option<&str>,
 ) -> String {
-    let total_active = computer.sessions.iter().filter(|session| is_active_session(session)).count();
-    let visible =
-        |session: &&SessionSummary| project_filter.is_none_or(|needle| session_matches_project(session, needle));
-    let active_sessions: Vec<&SessionSummary> =
-        computer.sessions.iter().filter(|session| is_active_session(session)).filter(visible).collect();
-    let recent_sessions: Vec<&SessionSummary> =
-        computer.sessions.iter().filter(|session| !is_active_session(session)).filter(visible).collect();
+    let total_active = computer.sessions.iter().filter(|session| sessions::is_active(session)).count();
+    let (active_sessions, recent_sessions): (Vec<&SessionSummary>, Vec<&SessionSummary>) = computer
+        .sessions
+        .iter()
+        .filter(|session| project_filter.is_none_or(|needle| sessions::is_of_project(session, needle)))
+        .partition(|session| sessions::is_active(session));
     let badge = load_badge(total_active, computer.jobs.len());
     let mut told = if running_only {
         vec![format!("{who} {badge}")]
     } else {
-        let spec = computer.machine.summary(&computer.system);
-        vec![format!("{who} {badge}, {spec}")]
+        vec![format!("{who} {badge}, {}", described_spec(computer))]
     };
-    if !running_only && !computer.machine.capabilities.is_empty() {
-        told.push(format!("  Capabilities: {}", computer.machine.capabilities.join(", ")));
-    }
     if let Some(resources) = computer.resources.as_ref()
         && let Some(line) = resources_line(&computer.machine, resources)
     {
@@ -635,60 +536,18 @@ fn format_online_computer(
             told.push(format!("  Note: {}", computer.machine.note.trim()));
         }
         if let Some(config) = &computer.config {
-            told.push(format!("  Config: {}", described_config_line(config)));
+            told.extend(described_limits(config).map(|limits| format!("  Config: {limits}")));
             if !computer.here && !config.plugins.is_empty() {
                 told.push(format!("  Plugins: {}", config.plugins.join(", ")));
             }
         }
-        let agent_load = routing::active_load_from_sessions(&computer.sessions);
-        if !computer.agent_details.is_empty() {
-            let agents: Vec<String> = computer
-                .agent_details
-                .iter()
-                .map(|agent| {
-                    let active = routing::agent_active_load(&agent.id, &agent.name, &agent_load);
-                    described_agent_line(agent, active)
-                })
-                .collect();
-            told.push(format!("  Agents: {}", agents.join(", ")));
-            if let Some((host_auto, hint)) = routing::computer_auto_route_hint(computer) {
-                let label = if host_auto { "Auto route" } else { "Auto route (agent: \"auto\")" };
-                told.push(format!("  {label}: {hint}"));
-            }
-        } else {
-            let agents: Vec<String> =
-                computer
-                    .agents
-                    .iter()
-                    .map(|agent| {
-                        if computer.usual.as_ref() == Some(agent) { format!("{agent} (usual)") } else { agent.clone() }
-                    })
-                    .collect();
-            told.push(match agents.as_slice() {
-                [] => "  Agents: none".to_owned(),
-                agents => format!("  Agents: {}", agents.join(", ")),
-            });
-        }
+        told.extend(described_agents(computer));
         if !computer.rex_hosts.is_empty() {
             let rex_list: Vec<String> = computer.rex_hosts.iter().map(rex_host_summary).collect();
             told.push(format!("  Rex: {}", rex_list.join(", ")));
         }
     }
-    if !active_sessions.is_empty() || !computer.jobs.is_empty() {
-        let shared =
-            (project_filter.is_none() && computer.jobs.is_empty()).then(|| shared_projects(&active_sessions)).flatten();
-        let display = match (project_filter, shared) {
-            (Some(needle), _) => ProjectDisplay::Filter(needle),
-            (None, Some(_)) => ProjectDisplay::Omit,
-            (None, None) => ProjectDisplay::Show,
-        };
-        match shared {
-            Some(projects) => told.push(format!("  Running ({}):", projects.join(" + "))),
-            None => told.push("  Running:".to_owned()),
-        }
-        told.extend(active_sessions.iter().map(|session| session_line(session, now_ms, true, display)));
-        told.extend(computer.jobs.iter().map(|job| job_line(job, now_ms)));
-    }
+    told.extend(sessions::running(&active_sessions, &computer.jobs, now_ms, project_filter));
     let claims: Vec<String> = computer
         .sessions
         .iter()
@@ -708,23 +567,8 @@ fn format_online_computer(
         told.extend(claims);
     }
     if !running_only {
-        if !computer.projects.is_empty() {
-            told.push("  Projects:".to_owned());
-            told.extend(computer.projects.iter().map(project_line));
-        }
-        if !recent_sessions.is_empty() {
-            let shared = project_filter.is_none().then(|| shared_projects(&recent_sessions)).flatten();
-            let display = match (project_filter, shared) {
-                (Some(needle), _) => ProjectDisplay::Filter(needle),
-                (None, Some(_)) => ProjectDisplay::Omit,
-                (None, None) => ProjectDisplay::Show,
-            };
-            match shared {
-                Some(projects) => told.push(format!("  Recent ({}):", projects.join(" + "))),
-                None => told.push("  Recent:".to_owned()),
-            }
-            told.extend(recent_sessions.iter().map(|session| session_line(session, now_ms, false, display)));
-        }
+        told.extend(projects::lines(&computer.projects));
+        told.extend(sessions::recent(&recent_sessions, project_filter));
     }
     told.join("\n")
 }
@@ -743,11 +587,7 @@ fn format_offline_computer(computer: &Described, who: &str, why: &str, now_ms: u
             format!("{who} [{seen}]: {}", why.trim())
         };
     }
-    let spec = computer.machine.summary(&computer.system);
-    let mut told = vec![format!("{who} [{seen}], {spec}")];
-    if !computer.machine.capabilities.is_empty() {
-        told.push(format!("  Capabilities: {}", computer.machine.capabilities.join(", ")));
-    }
+    let mut told = vec![format!("{who} [{seen}], {}", described_spec(computer))];
     if !computer.machine.note.trim().is_empty() {
         told.push(format!("  Note: {}", computer.machine.note.trim()));
     }

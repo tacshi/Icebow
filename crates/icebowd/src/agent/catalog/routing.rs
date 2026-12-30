@@ -885,7 +885,8 @@ struct RankedFleetComputer<'a> {
     note: Option<String>,
 }
 
-/// Ranks online computers into a one-line readiness summary for multi-computer `list_computers`.
+/// Ranks online computers into one line for multi-computer `list_computers`: with each, only what its
+/// own lines do not show, as a shortage or an agent other than its usual one.
 pub(crate) fn fleet_routing_summary(computers: &[Described]) -> Option<String> {
     let online: Vec<&Described> = computers.iter().filter(|c| c.unreached.is_none()).collect();
     if online.len() < 2 {
@@ -899,12 +900,9 @@ pub(crate) fn fleet_routing_summary(computers: &[Described]) -> Option<String> {
             let best = best_described_agent(computer, None, &load);
             let (tier, needs_ask, bucket, note) = match best {
                 Some(agent) => {
-                    let pct = described_glance_pct(agent);
-                    let desc = match pct {
-                        Some(p) => format!("{} {p}%", agent.name),
-                        None => agent.name.clone(),
-                    };
-                    (described_health(agent), !agent.team_access.allows_auto(), headroom_bucket(pct), Some(desc))
+                    let unusual = (!agent.usual).then(|| agent.name.clone());
+                    let bucket = headroom_bucket(described_glance_pct(agent));
+                    (described_health(agent), !agent.team_access.allows_auto(), bucket, unusual)
                 }
                 None if computer.agent_details.is_empty() => (HealthTier::Healthy, false, 1, None),
                 None => (HealthTier::Unavailable, true, 3, Some("no healthy provider".to_owned())),
@@ -929,7 +927,6 @@ pub(crate) fn fleet_routing_summary(computers: &[Described]) -> Option<String> {
         .into_iter()
         .map(|entry| {
             let mut parts = Vec::new();
-            parts.push(if entry.workload == 0 { "idle".to_owned() } else { format!("{} active", entry.workload) });
             if entry.pressure >= ResourcePressure::Constrained {
                 match entry.pressure_reason.as_deref() {
                     Some(why) => parts.push(format!("{}: {why}", entry.pressure.label())),
@@ -939,10 +936,11 @@ pub(crate) fn fleet_routing_summary(computers: &[Described]) -> Option<String> {
             if let Some(note) = entry.note {
                 parts.push(note);
             }
-            format!("{} ({})", entry.computer.name, parts.join(", "))
+            let name = &entry.computer.name;
+            if parts.is_empty() { name.clone() } else { format!("{name} ({})", parts.join(", ")) }
         })
         .collect();
-    Some(format!("Routing: {}", items.join(" > ")))
+    Some(format!("Best first: {}", items.join(", ")))
 }
 
 #[cfg(test)]
@@ -1376,8 +1374,8 @@ mod tests {
 
         // Fleet routing summary demotes the constrained host and states why.
         let summary = fleet_routing_summary(&[local, busy_remote]).unwrap();
-        assert!(summary.starts_with("Routing: StudioBox"), "{summary}");
-        assert!(summary.contains("LocalMac (idle, constrained: CPU 92%"), "{summary}");
+        assert!(summary.starts_with("Best first: StudioBox"), "{summary}");
+        assert!(summary.contains("LocalMac (constrained: CPU 92%"), "{summary}");
     }
 
     #[test]

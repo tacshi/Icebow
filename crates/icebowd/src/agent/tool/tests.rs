@@ -422,7 +422,7 @@ fn each_computer_is_told_with_its_agents_projects_and_sessions_and_one_not_reach
     };
     assert_eq!(
         listed(&[mac.clone(), pc]),
-        "The Mac (here) [idle], macOS\n  Agents: Claude Code (usual), Codex\n  Projects:\n  - /Users/me/web\n  \
+        "The Mac (here) [idle], macOS\n  Agents: Claude Code (usual), Codex\n  Projects: /Users/me/web\n  \
          Recent:\n  - w2 \u{201c}Fix the tax totals\u{201d} (Codex): Fixed them.\n\nThe studio PC [offline]: It did \
          not answer."
     );
@@ -490,11 +490,10 @@ fn list_computers_surfaces_machine_specs_capabilities_and_note() {
     let text = listed(&[workstation]);
     assert!(
         text.contains(
-            "Studio PC (here) [idle], Windows 11 24H2, x86_64 \u{b7} AMD Ryzen 9 7950X (32 cores) \u{b7} 64 GB RAM \u{b7} NVIDIA GeForce RTX 4090 (24 GB)"
+            "Studio PC (here) [idle], Windows 11 24H2, x86_64 \u{b7} AMD Ryzen 9 7950X (32 cores) \u{b7} 64 GB RAM \u{b7} NVIDIA GeForce RTX 4090 (24 GB) \u{b7} cuda, docker\n"
         ),
         "{text}"
     );
-    assert!(text.contains("  Capabilities: cuda, docker"), "{text}");
     assert!(text.contains("  Note: Primary GPU build machine"), "{text}");
 }
 
@@ -571,10 +570,15 @@ fn list_computers_formats_live_resources_including_running_only_and_omits_when_o
         "{full}"
     );
 
+    // The header leaves to the Resources line the totals that it tells.
+    let header = "Ubuntu 24.04, x86_64 \u{b7} AMD Ryzen 9 7950X \u{b7} NVIDIA GeForce RTX 4090 \u{b7} cuda, docker\n";
+    assert!(full.contains(header), "{full}");
+    assert!(full.contains("macOS 15.4, arm64 \u{b7} Apple M3 Max \u{b7} metal\n"), "{full}");
+
     // `running_only: true` keeps the live Resources line and omits static specs/capabilities.
     let running = listed_with_options(std::slice::from_ref(&busy_workstation), 1_700_000_000_000, true, true, None);
     assert!(running.contains("LinuxBox (here) [idle]\n  Resources: CPU 88%"), "{running}");
-    assert!(!running.contains("Capabilities:"), "{running}");
+    assert!(!running.contains("docker"), "{running}");
     assert!(!running.contains("Ryzen"), "{running}");
 
     // Offline peer never prints a Resources line.
@@ -712,7 +716,10 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
     let full = listed_with_options(&[studio.clone(), offline_mac.clone()], now, false, false, None);
     assert!(full.contains("Studio PC (here) [1 active, 1 job], Windows"), "{full}");
     assert!(
-        full.contains("  Config: auto-allow (defaults only), keep-awake: while_busy, tunnels, guardian, auto-failover"),
+        full.contains(
+            "  Config: asks first for other than default models, may sleep when idle, paused sessions may \
+             switch agent\n"
+        ),
         "{full}"
     );
     assert!(!full.contains("  Plugins:"), "local host plugins are already exposed via MCP tools: {full}");
@@ -720,10 +727,10 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
     assert!(full.contains("  - w7 \u{201c}Build release\u{201d} (Claude Code, Icebow, 4m): Compiling crate"), "{full}");
     assert!(full.contains(r"  - job j3-abcd1234 (C:\repo\Icebow, 2m): cargo test --workspace"), "{full}");
     assert!(full.contains("  Claimed:\n  - the screen (w7): Taking screenshot"), "{full}");
-    assert!(full.contains("  Projects:\n  - C:\\repo\\Icebow"), "{full}");
+    assert!(full.contains("  Projects: C:\\repo\\Icebow\n"), "{full}");
     assert!(full.contains("  Recent:\n  - w2 \u{201c}Old task\u{201d} (Claude Code, Icebow): All set."), "{full}");
     assert!(full.contains("MacBook Pro [offline, 2h ago], macOS 15.4, arm64"), "{full}");
-    assert!(full.contains("  Capabilities: metal, ios-sim"), "{full}");
+    assert!(full.contains("Apple M3 Max (16 cores) \u{b7} 64 GB RAM \u{b7} metal, ios-sim\n"), "{full}");
     assert!(full.contains("  Note: Travel laptop"), "{full}");
     assert!(!full.contains("  Status:"), "cached offline peer should not repeat generic Status line: {full}");
 
@@ -989,7 +996,7 @@ fn resource_aware_routing_schemas_and_fleet_summaries_surface_load_and_capabilit
     let text = listed(&[busy_mac, idle_linux]);
     assert!(text.contains("1 active"), "{text}");
     assert!(text.contains("  Auto route: Codex\n"), "{text}");
-    assert!(text.contains("Routing: GPU Box (idle, Codex 95%) > MacBook (1 active, Codex 90%)"), "{text}");
+    assert!(text.contains("Best first: GPU Box (Codex), MacBook (Codex)"), "{text}");
 
     // When a host has a pinned default (`auto_agent: false`), the hint explicitly notes `agent: "auto"`.
     let pinned_mac = Described {
@@ -1127,11 +1134,11 @@ fn list_computers_shows_recent_project_branch_changes_pr_ci_retrying_and_filters
     assert!(text.contains("- w10 \u{201c}Refactor auth\u{201d} (Codex, Icebow, branch icebow/w10, 2m)"), "{text}");
     assert!(
         text.contains(
-            "- w11 \u{201c}Ship checks\u{201d} (Codex, Icebow, 3 files, PR #401 CI failed: clippy): Opened PR."
+            "  Recent (Icebow):\n  - w11 \u{201c}Ship checks\u{201d} (Codex, 3 files, PR #401 CI failed: clippy): Opened PR."
         ),
         "{text}"
     );
-    assert!(text.contains("- w12 \u{201c}Fix lint\u{201d} (Codex, Icebow, 1 file, PR #42 open)"), "{text}");
+    assert!(text.contains("- w12 \u{201c}Fix lint\u{201d} (Codex, 1 file, PR #42 open)"), "{text}");
     assert!(text.contains("- w13 \u{201c}Other repo\u{201d} (retrying, Codex, Docs)"), "{text}");
 
     let filtered_text = listed_with_options(&computers, now, true, false, Some("icebow"));
@@ -1297,9 +1304,169 @@ fn list_computers_compacts_running_only_shared_project_own_branch_and_ac_power()
 
     // Non-matching project display name stays visible alongside its path in full mode.
     let full = listed_with_options(&[mac], now, true, false, None);
-    assert!(full.contains("  Projects:\n  - Frontend: /code/web"), "{full}");
+    assert!(full.contains("  Projects: Frontend: /code/web"), "{full}");
+    assert!(!full.contains("Config:"), "nothing limits agents there: {full}");
     assert!(!full.contains("AC (80%)"), "{full}");
     assert!(!full.contains("Inspect full model lists"), "{full}");
+}
+
+fn session(given: Value) -> SessionSummary {
+    let mut all = json!({
+        "id": "w-main", "title": "Simulator viewer", "projects": ["Icebow"], "state": "done", "updated_ms": 1,
+        "says": "", "settled": false, "agent": "Claude Code",
+    });
+    all.as_object_mut().unwrap().extend(given.as_object().unwrap().clone());
+    serde_json::from_value(all).unwrap()
+}
+
+fn sidecar(id: &str, of: &str, given: Value) -> SessionSummary {
+    let mut all = json!({
+        "id": id, "title": "agy (@agy)", "agent": "agy", "says": "Found 7 issues.",
+        "role": { "agent_id": "agy", "handle": "agy", "label": "agy", "parent": of },
+    });
+    all.as_object_mut().unwrap().extend(given.as_object().unwrap().clone());
+    session(all)
+}
+
+fn pull(number: u64, state: &str) -> Value {
+    json!({
+        "kind": "pull_request", "number": number, "state": state,
+        "url": format!("https://github.com/acme/icebow/pull/{number}"),
+    })
+}
+
+fn rows(sessions: Vec<SessionSummary>) -> Vec<String> {
+    let mac = Described { name: "Mac".into(), here: true, sessions, ..Described::default() };
+    let text = listed_with_options(&[mac], 1_000, true, false, None);
+    text.lines()
+        .skip_while(|line| !line.starts_with("  Running") && !line.starts_with("  Recent"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn list_computers_tells_merged_work_in_one_row_with_the_sidecars_that_helped() {
+    let told = rows(vec![
+        session(json!({ "id": "w-1", "says": "The pull request is open.", "links": [pull(845, "merged")] })),
+        sidecar("w-2", "w-1", json!({})),
+        sidecar("w-3", "w-1", json!({ "title": "Claude Code (@agy)", "agent": "Claude Code" })),
+        session(json!({ "id": "w-4", "title": "Rex filter", "says": "Opened it.", "links": [pull(846, "open")] })),
+        sidecar("w-5", "w-4", json!({})),
+    ]);
+    assert_eq!(
+        told,
+        [
+            "  Recent (Icebow):",
+            "  - w-1 \u{201c}Simulator viewer\u{201d} (Claude Code, PR #845 merged; agy: w-2; Claude Code: w-3)",
+            "  - w-4 \u{201c}Rex filter\u{201d} (Claude Code, PR #846 open): Opened it.",
+            "  - w-5 agy for w-4: Found 7 issues.",
+        ]
+    );
+}
+
+#[test]
+fn list_computers_keeps_what_a_merged_session_says_while_it_is_not_over() {
+    let says_still = |given: Value| {
+        let mut all = json!({ "id": "w-1", "says": "Look at this.", "links": [pull(845, "merged")] });
+        all.as_object_mut().unwrap().extend(given.as_object().unwrap().clone());
+        let told = rows(vec![session(all), sidecar("w-2", "w-1", json!({}))]);
+        told.iter().any(|row| row.ends_with(": Look at this."))
+            && told.iter().any(|row| row.contains("w-2 agy for w-1"))
+    };
+    assert!(!says_still(json!({})));
+    assert!(says_still(json!({ "state": "stopped" })));
+    assert!(says_still(json!({ "state": "running" })));
+    assert!(says_still(json!({ "links": [pull(845, "merged"), pull(850, "open")] })));
+    // Work since the merge, whether changed, pushed or still under way.
+    assert!(says_still(json!({ "git_work": { "dirty": true } })));
+    assert!(says_still(json!({ "git_work": { "unpushed": true } })));
+    assert!(says_still(json!({ "tasks": [{ "id": "t", "name": "Build", "state": "running" }] })));
+    assert!(!says_still(json!({ "tasks": [{ "id": "t", "name": "Build", "state": "completed" }] })));
+    assert!(says_still(json!({ "held": [{ "id": "h", "text": "And the docs" }] })));
+    let ci = |state: &str, number: u64| {
+        json!({ "state": state, "branch": "b", "commit": "c", "url": "", "since_ms": 1,
+                "pr": { "number": number, "url": format!("https://github.com/acme/icebow/pull/{number}") } })
+    };
+    assert!(says_still(json!({ "ci": ci("running", 850) })));
+    assert!(says_still(json!({ "ci": ci("pr_offered", 850) })));
+    // Its checks know of the merge before its link does.
+    assert!(!says_still(json!({ "ci": ci("merged", 845), "links": [pull(845, "open")] })));
+    assert!(!says_still(json!({ "ci": ci("merged", 845), "links": [] })));
+
+    // A sidecar that stopped, or that runs for a session elsewhere, is not lost in another's row.
+    let told = rows(vec![
+        session(json!({ "id": "w-1", "links": [pull(845, "merged")] })),
+        sidecar("w-2", "w-1", json!({ "state": "stopped", "says": "Out of quota." })),
+        sidecar("w-3", "w-9", json!({ "title": "Second look" })),
+    ]);
+    assert_eq!(
+        told[2..],
+        [
+            "  - w-2 agy for w-1 (stopped): Out of quota.",
+            "  - w-3 \u{201c}Second look\u{201d} (agy for w-9): Found 7 issues."
+        ]
+    );
+}
+
+#[test]
+fn list_computers_names_the_project_most_sessions_are_in_once() {
+    let told = rows(vec![
+        session(json!({ "id": "w-1" })),
+        session(json!({ "id": "w-2" })),
+        session(json!({ "id": "w-3" })),
+        session(json!({ "id": "w-4", "projects": [] })),
+        session(json!({ "id": "w-5", "projects": ["Docs"] })),
+    ]);
+    assert_eq!(told[0], "  Recent (Icebow):");
+    assert!(told[1].ends_with("(Claude Code)"), "{told:?}");
+    assert!(told[4].ends_with("(Claude Code, no project)"), "{told:?}");
+    assert!(told[5].ends_with("(Claude Code, Docs)"), "{told:?}");
+
+    let split = rows(vec![session(json!({ "id": "w-1" })), session(json!({ "id": "w-2", "projects": ["Docs"] }))]);
+    assert_eq!(split[0], "  Recent:");
+    assert!(split[1].ends_with("(Claude Code, Icebow)"), "{split:?}");
+}
+
+#[test]
+fn list_computers_drops_the_address_only_of_the_pull_request_the_row_names() {
+    let says = |says: &str| {
+        let told = rows(vec![session(json!({ "says": says, "links": [pull(84, "open"), pull(90, "open")] }))]);
+        told[1].split_once("PR #84 open): ").unwrap().1.to_owned()
+    };
+    let pulls = "https://github.com/acme/icebow/pull";
+    assert_eq!(says(&format!("Open: [#84, Fix [x] rows]({pulls}/84). Done.")), "Open: #84, Fix [x] rows. Done.");
+    assert_eq!(says(&format!("See [its files]({pulls}/84/files).")), "See its files.");
+    for kept in [
+        format!("Follows [#845]({pulls}/845)."),
+        format!("Then [a second one]({pulls}/90)."),
+        "The [suite](https://github.com/acme/icebow/actions/runs/5) runs.".to_owned(),
+        format!("Cut short: [#84]({pulls}/8\u{2026}"),
+    ] {
+        assert_eq!(says(&kept), kept);
+    }
+}
+
+#[test]
+fn list_computers_puts_the_agents_only_the_person_can_start_on_their_own_line() {
+    let agent = |name: &str, team_access| DescribedAgent {
+        id: name.to_lowercase(),
+        name: name.into(),
+        team_access,
+        ..serde_json::from_value(json!({ "id": "", "name": "" })).unwrap()
+    };
+    let (allowed, ask, manual) = (
+        icebow_proto::AgentTeamAccess::Allowed,
+        icebow_proto::AgentTeamAccess::Ask,
+        icebow_proto::AgentTeamAccess::ManualOnly,
+    );
+    let mac = Described {
+        name: "Mac".into(),
+        here: true,
+        agent_details: vec![agent("Codex", manual), agent("Claude", allowed), agent("agy", ask), agent("Grok", manual)],
+        ..Described::default()
+    };
+    let text = listed(&[mac]);
+    assert!(text.contains("  Agents: Claude, agy (asks first)\n  Manual only: Codex, Grok"), "{text}");
 }
 
 #[test]

@@ -10,7 +10,7 @@ use icebow_proto::{
 };
 use serde_json::{Value, json};
 
-use super::format::{format_elapsed, now_ms};
+use super::format::{format_elapsed, now_ms, one_line};
 
 pub(super) const FORGE: &str = "forge";
 pub(super) const FORGE_BUSY: &str = "Reading connected forges\u{2026}";
@@ -141,11 +141,6 @@ fn headed(what: &str, lines: &[String], limit: usize) -> String {
     format!("{what} ({} shown{more}):\n{}", lines.len(), lines.join("\n"))
 }
 
-/// `text` on one line.
-fn flat(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 fn clipped(text: &str, most: usize) -> String {
     let text = text.trim();
     match text.char_indices().nth(most) {
@@ -186,7 +181,7 @@ fn repo_line(repo: &ForgeRepo, now_ms: u64) -> String {
         meta.push(format!("default branch {}", repo.default_branch));
     }
     meta.extend(updated(now_ms, repo.updated_ms));
-    let about = if repo.description.is_empty() { String::new() } else { format!(": {}", flat(&repo.description)) };
+    let about = if repo.description.is_empty() { String::new() } else { format!(": {}", one_line(&repo.description)) };
     format!("- {} ({}){about} {}", repo.full_name, meta.join(", "), repo.html_url).trim_end().to_owned()
 }
 
@@ -228,11 +223,11 @@ fn labelled(labels: &[String]) -> Option<String> {
 }
 
 fn pull_line(pull: &PullSummary, now_ms: u64) -> String {
-    format!("- #{} {} ({}) {}", pull.number, flat(&pull.title), pull_meta(pull, now_ms), pull.url)
+    format!("- #{} {} ({}) {}", pull.number, one_line(&pull.title), pull_meta(pull, now_ms), pull.url)
 }
 
 fn issue_line(issue: &IssueSummary, now_ms: u64) -> String {
-    format!("- #{} {} ({}) {}", issue.number, flat(&issue.title), issue_meta(issue, now_ms), issue.url)
+    format!("- #{} {} ({}) {}", issue.number, one_line(&issue.title), issue_meta(issue, now_ms), issue.url)
 }
 
 /// What people wrote comes from outside, so an agent is told whose words follow.
@@ -256,7 +251,7 @@ fn told_issue(remote: &ForgeRemote, issue: &IssueDetail, now_ms: u64) -> String 
         "{} issue #{}: {}\n{}\n{}",
         place(remote),
         summary.number,
-        flat(&summary.title),
+        one_line(&summary.title),
         issue_meta(summary, now_ms),
         summary.url
     );
@@ -271,7 +266,7 @@ fn told_pull(remote: &ForgeRemote, pull: &PullDetail, now_ms: u64) -> String {
         place(remote),
         remote.kind.pr_term(),
         summary.number,
-        flat(&summary.title),
+        one_line(&summary.title),
         pull_meta(summary, now_ms),
         summary.url
     );

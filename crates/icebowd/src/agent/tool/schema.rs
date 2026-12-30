@@ -25,7 +25,8 @@ pub(super) fn tools() -> Value {
         {
             "name": LIST,
             "description": "Lists this computer and those paired with it: status, specs, capabilities, free RAM and \
-                            load, settings, enabled agents with quota, running work, projects and recent sessions. \
+                            load, limits, enabled agents with quota, running work, projects and recent sessions. \
+                            Config names limits; no Config line means none. Merged work has no summary (see past_sessions). \
                             For models and options call list_agents.",
             "inputSchema": {
                 "type": "object",
