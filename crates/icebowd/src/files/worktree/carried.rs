@@ -300,7 +300,9 @@ mod tests {
         };
         let (worktree, aside) = back(Some(&left));
         assert_eq!((worktree.branch.as_str(), aside), ("ebb", None));
-        assert_eq!(std::fs::read_to_string(worktree.at.join("done.txt")).unwrap(), "done there\n");
+        // Git writes line endings as it is set to on the computer, as `\r\n` on many with Windows.
+        let came_back = std::fs::read_to_string(worktree.at.join("done.txt")).unwrap();
+        assert_eq!(came_back.replace("\r\n", "\n"), "done there\n");
 
         // Changed since: what it held is kept first.
         std::fs::write(worktree.at.join("mine.txt"), "changed here meanwhile\n").unwrap();

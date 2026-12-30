@@ -241,7 +241,9 @@ fn a_session_moves_with_its_work_goes_on_there_and_moves_back() {
     pc.moved(&session, MoveStage::Left);
     let back = mac.moved(&session, MoveStage::Came);
     assert_eq!(back.turns, 2);
-    assert_eq!(std::fs::read_to_string(tree.join("there.txt")).unwrap(), "done on the other one\n");
+    // Git writes line endings as it is set to on the computer, as `\r\n` on many with Windows.
+    let came_back = std::fs::read_to_string(tree.join("there.txt")).unwrap();
+    assert_eq!(came_back.replace("\r\n", "\n"), "done on the other one\n");
     assert_eq!(std::fs::read_to_string(plan(&mac)).unwrap(), "First the flood.\n");
     let told = mac.told(&session, "Moved here from ROCKYPC");
     let asked = told.iter().filter(|(by, _)| *by == By::Person).map(|(_, text)| text.as_str());

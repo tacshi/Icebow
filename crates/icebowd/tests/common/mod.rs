@@ -99,12 +99,23 @@ impl Person for Client {
     }
 }
 
+/// The folder for what is temporary. Windows may name it in short, as `RUNNER~1` on GitHub, which no
+/// home of a person is, and what goes by a folder's real path would not find it by that name.
+fn temp() -> PathBuf {
+    let temp = std::env::temp_dir();
+    if !cfg!(windows) {
+        return temp;
+    }
+    let real = temp.canonicalize().unwrap();
+    PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"))
+}
+
 pub fn home(name: &str) -> PathBuf {
     static NEXT_HOME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let seq = NEXT_HOME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // A Mac lets the path of the host's socket be 103 characters long, and its temp folder takes 49.
     let name: String = name.chars().take(20).collect();
-    let home = std::env::temp_dir().join(format!("mf-{name}-{}-{seq}", std::process::id()));
+    let home = temp().join(format!("mf-{name}-{}-{seq}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let mut overrides = icebowd::HostOverrides::new();
     overrides.isolate_process_proxy = true;
