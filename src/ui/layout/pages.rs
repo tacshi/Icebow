@@ -632,7 +632,67 @@ pub fn toast(content: impl IntoReactive<SharedString>) -> View {
 /// What is `told`, while something is, as a [`toast`] near the lower edge of what lies over the
 /// pages: on the right page of a book.
 pub fn toast_over(told: impl Fn() -> Option<SharedString> + Copy + 'static) -> impl IntoElement {
-    toast_from(told, || hinge::columns_in(room::fold_posture(), false, false).lead)
+    toast_from(told, page_left)
+}
+
+/// A capsule that floats over the pages and any dialog on them for as long as something is `told`:
+/// `glyph`, what is told, and the buttons `acts` makes, which take the focus by
+/// [`NavFocusable::nav_focus_in_scope`]. `place` says how far from which edge it is.
+pub fn floating_pill<E: IntoElement + 'static>(
+    id: &'static str,
+    glyph: Icon,
+    told: impl Fn() -> Option<SharedString> + Copy + 'static,
+    place: impl Fn(View) -> View + Copy + 'static,
+    acts: impl Fn() -> E + Copy + 'static,
+) -> impl IntoElement {
+    let (lift, on_screen) = arriving(move || told().is_some());
+    // What was told last is still read while it leaves.
+    let words = signal(SharedString::default());
+    effect(move || {
+        if let Some(told) = told() {
+            words.set(told);
+        }
+    });
+    when(on_screen, move || {
+        place(view().absolute().left(move || px(page_left())).right_0())
+            .px_3()
+            .items_center()
+            .pointer_events(PointerEvents::BoxNone)
+            .child(
+                view()
+                    .bind_motion(&lift)
+                    .max_w(px(520.0))
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .pl_3()
+                    .pr_1p5()
+                    .py_1()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
+                    .shadow_lg()
+                    .test_id(id)
+                    .child(view().flex_shrink_0().text_color(|| tokens::ink(Ink::Live)).child(icon(glyph, 14.0)))
+                    .child(
+                        label(move || words.get(), Type::Step)
+                            .font_weight(FontWeight::MEDIUM)
+                            .number_of_lines(1)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .text_color(crate::ui::paint::FOREGROUND),
+                    )
+                    .child(crate::keybindings::floating_scope(crate::keybindings::NavZone::Session, move || {
+                        view().flex_row().flex_shrink_0().items_center().gap_2().child(acts())
+                    })),
+            )
+    })
+}
+
+/// Where what lies over the pages begins: at the right page of a book, clear of its fold.
+fn page_left() -> f32 {
+    hinge::columns_in(room::fold_posture(), false, false).lead
 }
 
 /// As [`toast_over`], in a sheet, which the system places.

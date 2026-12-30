@@ -1135,6 +1135,9 @@
       "idle": "Inactivo",
       "new_pane": "Panel nuevo"
     },
+    "plugin_sound": {
+      "stop": "Detener el sonido"
+    },
     "prefs_keybindings": {
       "desktop_keyboard_shortcuts": "Atajos de teclado de escritorio.",
       "key_is_reserved_by_the_system_why": "%{key} está reservado por el sistema (%{why})."
@@ -2069,7 +2072,6 @@
       "scroll_stage": "Desplazar el panel lateral",
       "select": "Seleccionar",
       "sidebar": "Barra lateral",
-      "some_remote_connected": "Mando de TV conectado",
       "speak": "Hablar",
       "status": "%{name} · Conectado (HID)",
       "status_mic_ready": "%{name} · Conectado (HID + micrófono BLE listo)",

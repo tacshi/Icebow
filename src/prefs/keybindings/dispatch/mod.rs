@@ -1665,6 +1665,20 @@ pub(crate) fn current_keybindings() -> Option<Keybindings> {
     use_context::<Keybindings>()
 }
 
+/// As [`focus_scope`], for what is drawn over all else: its controls are reached from an open
+/// trapping scope as well.
+pub(crate) fn floating_scope<E: IntoElement + 'static>(zone: NavZone, build: impl Fn() -> E + 'static) -> AnyElement {
+    dynamic(move || {
+        let scope = FocusScope::floating(zone);
+        provide_context(scope.clone());
+        if let Some(kb) = current_keybindings() {
+            kb.nav().register_focus_scope(scope);
+        }
+        untracked(|| build().into_element())
+    })
+    .into_element()
+}
+
 /// Wraps `build` in an isolated child owner with a [`FocusScope`] context registered on the
 /// current [`SpatialNav`].
 ///
@@ -1691,10 +1705,7 @@ pub(crate) fn focus_scope<E: IntoElement + 'static>(
             && let Some(p) = parent
             && p.trap
         {
-            (
-                FocusScope { id: p.id, zone: p.zone, enabled: combined_enabled, trap: true, on_dismiss: p.on_dismiss },
-                false,
-            )
+            (FocusScope { enabled: combined_enabled, ..p }, false)
         } else {
             (FocusScope::new(zone, combined_enabled, trap, on_dismiss.clone()), true)
         };

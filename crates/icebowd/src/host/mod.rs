@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use icebow_proto::{
     AutoMerge, Call, ConsultSidecar, DeviceId, Event, Frame, HostActivity, HostId, HostSettings, KeeperState,
     PasswordAsk, Saying, Seq, SessionId, Simulator,
@@ -276,7 +276,7 @@ impl Host {
         sessions.on_session_done(move |session, says| {
             schedules_weak.upgrade().is_some_and(|s| s.on_session_done(session, says))
         });
-        Ok(Arc::new(Self {
+        let host = Arc::new(Self {
             shared,
             schedules,
             forges,
@@ -303,7 +303,13 @@ impl Host {
             asking,
             password_ask: Mutex::default(),
             prompt_soon,
-        }))
+        });
+        let of_host = Arc::downgrade(&host);
+        plugin_bridge.attach_speakers(Box::new(move |session, device| {
+            let host = of_host.upgrade().context("The host is shutting down.")?;
+            host.speaker(session, device)
+        }));
+        Ok(host)
     }
 
     /// Starts what the host goes on doing by itself: keeping its agents up to date, telling paired

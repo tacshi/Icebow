@@ -97,7 +97,13 @@ async fn answer(mut stream: TcpStream, door: &WebDoor, host: &Host, inside: &Arc
         Asked::Site { path, accepts } => {
             tokio::task::spawn_blocking(move || site::reply(&path, &accepts)).await.ok()?
         }
-        Asked::Result { pass, path } if host.browsers().passes(&pass) => router::handed(&path).await,
+        Asked::Result { pass, path, range } if host.browsers().passes(&pass) => {
+            let whole = router::handed(&path).await;
+            match range {
+                Some(range) => whole.part(&range),
+                None => whole,
+            }
+        }
         Asked::Result { .. } => Reply::plain("403 Forbidden"),
         Asked::Speak { accept } => {
             let upgrade = format!(
@@ -124,6 +130,8 @@ enum Asked {
     Result {
         pass: String,
         path: String,
+        /// The part of it that is asked for, as the browser says it.
+        range: Option<String>,
     },
     Speak {
         accept: String,
@@ -170,7 +178,10 @@ fn asked(head: &[u8], door: &WebDoor) -> Asked {
     }
     if let Some(rest) = path.strip_prefix("/results/") {
         return match rest.split_once("/get/") {
-            Some((pass, path)) => Asked::Result { pass: pass.to_owned(), path: path.to_owned() },
+            Some((pass, path)) => {
+                let range = named("range").0.map(str::to_owned);
+                Asked::Result { pass: pass.to_owned(), path: path.to_owned(), range }
+            }
             None => refuse("404 Not Found"),
         };
     }
@@ -202,7 +213,9 @@ mod tests {
         match asked(format!("{request}\r\n\r\n").as_bytes(), &door()) {
             Asked::Refused(status) => status.to_owned(),
             Asked::Site { path, .. } => format!("site {path}"),
-            Asked::Result { pass, path } => format!("result {path} by {pass}"),
+            Asked::Result { pass, path, range } => {
+                format!("result {path} by {pass}{}", range.map(|range| format!(", {range}")).unwrap_or_default())
+            }
             Asked::Speak { .. } => "speaks".to_owned(),
         }
     }
@@ -218,6 +231,10 @@ mod tests {
         let result = "GET /results/pass/get/key/a%20b.png HTTP/1.1";
         assert_eq!(status(&format!("{result}\r\nHost: 127.0.0.1:4720")), "result key/a%20b.png by pass");
         assert_eq!(status(&format!("{result}\r\nHost: 127.0.0.1:3000")), "421 Misdirected Request");
+        assert_eq!(
+            status(&format!("{result}\r\nHost: 127.0.0.1:4720\r\nrange: bytes=0-1")),
+            "result key/a%20b.png by pass, bytes=0-1"
+        );
         assert_eq!(status("GET /results/pass/open/key HTTP/1.1\r\nHost: 127.0.0.1:4720"), "404 Not Found");
         assert_eq!(status("POST / HTTP/1.1\r\nHost: 127.0.0.1:4720"), "405 Method Not Allowed");
         assert_eq!(status("HEAD /nsh.js HTTP/1.1\r\nHost: 127.0.0.1:4720"), "site /nsh.js");

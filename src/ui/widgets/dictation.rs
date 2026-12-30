@@ -1,10 +1,9 @@
 //! Dictation held on a remote's mic button: heard by the remote's own microphone where it has one,
-//! else by this device's.
+//! else by this device's. And how what is said goes into a draft.
 
 use std::rc::Rc;
 
 use nsh_core::prelude::*;
-use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{keybindings::Keybindings, voice};
 
@@ -13,6 +12,18 @@ pub(crate) type Heard = Box<dyn Fn(&str)>;
 
 /// A mic button's press or release; `false` leaves it to whoever is next.
 pub(crate) type MicEdge = Rc<dyn Fn() -> bool>;
+
+/// Combines existing draft text `prefix` with the live dictated transcript `spoken`.
+pub(crate) fn merge_dictation(prefix: &str, spoken: &str) -> String {
+    let spoken = spoken.trim();
+    if spoken.is_empty() {
+        return prefix.to_owned();
+    }
+    if prefix.trim().is_empty() {
+        return spoken.to_owned();
+    }
+    if prefix.ends_with(char::is_whitespace) { format!("{prefix}{spoken}") } else { format!("{prefix} {spoken}") }
+}
 
 /// The press and release of a held mic, and whether it is listening. `into` is asked at each press
 /// where the words are to go, and `None` leaves the mic alone. The microphone is let go of when the
@@ -25,7 +36,7 @@ pub(crate) fn held_mic(
     let holds = stored(0_u64);
     // Whether the last press was taken here, so that its release is too.
     let taken = stored(false);
-    let drive = move |mut events: UnboundedReceiver<voice::Event>, hold: u64, heard: Heard| {
+    let drive = move |mut events: voice::Dictation, hold: u64, heard: Heard| {
         spawn(async move {
             while let Some(event) = events.recv().await {
                 if holds.with(|latest| *latest != hold) {
@@ -89,4 +100,19 @@ pub(crate) fn held_mic(
         }
     });
     (press, release, holding.read_only())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_dictation_preserves_existing_draft_spacing() {
+        assert_eq!(merge_dictation("", "fix the build"), "fix the build");
+        assert_eq!(merge_dictation("   ", "fix the build"), "fix the build");
+        assert_eq!(merge_dictation("check tests", "and clippy"), "check tests and clippy");
+        assert_eq!(merge_dictation("check tests ", "and clippy"), "check tests and clippy");
+        assert_eq!(merge_dictation("line one\n", "line two"), "line one\nline two");
+        assert_eq!(merge_dictation("existing", "   "), "existing");
+    }
 }

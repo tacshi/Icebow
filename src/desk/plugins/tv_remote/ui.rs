@@ -10,9 +10,9 @@ use crate::{
     i18n::{l, tr, tr_args},
     keybindings::{ActionId, NavMode, NavZone, Preset, focus_scope},
     ui::{
-        INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, icon, label, mono, overlay_presence,
-        palette_closes, palette_opens, pressable, remote_strip_arrives, remote_strip_moves, rule, small_icon_button,
-        status_note,
+        INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, floating_pill, icon, label, mono,
+        overlay_presence, palette_closes, palette_opens, pressable, remote_strip_arrives, remote_strip_moves, rule,
+        small_icon_button, status_note,
     },
 };
 
@@ -21,73 +21,39 @@ use super::{RemoteButton, RemoteTrigger, TV_REMOTE_PRESET_KEY, TvRemotePlugin, t
 /// Non-blocking banner shown at the bottom of the window when a native HID TV remote connects
 /// while the user is not yet on the TV Remote preset.
 pub(crate) fn remote_connected_banner(plugin: TvRemotePlugin) -> impl IntoElement {
-    when(
-        move || plugin.is_enabled() && plugin.prompt().is_some(),
+    let told = move || {
+        let info = plugin.prompt().filter(|_| plugin.is_enabled())?;
+        let says = if info.has_mic { "app.tv_remote.connected_mic_ready" } else { "app.tv_remote.connected" };
+        Some(tr_args(says, &[("name", &info.name)]))
+    };
+    floating_pill(
+        "remote-connected-banner",
+        Icon::Remote,
+        told,
+        |pill| pill.bottom_4(),
         move || {
-            let arrives = motion().entering(palette_opens());
-            let title = move || -> SharedString {
-                match plugin.prompt() {
-                    Some(info) if info.has_mic => tr_args("app.tv_remote.connected_mic_ready", &[("name", &info.name)]),
-                    Some(info) => tr_args("app.tv_remote.connected", &[("name", &info.name)]),
-                    None => tr("app.tv_remote.some_remote_connected"),
-                }
-            };
             view()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_4()
-                .px_3()
+                .flex_row()
                 .items_center()
-                .pointer_events(PointerEvents::BoxNone)
+                .gap_2()
                 .child(
-                    view()
-                        .bind_motion(&arrives)
-                        .max_w(relative(1.0))
-                        .flex_row()
-                        .items_center()
-                        .gap_2p5()
-                        .pl_3()
-                        .pr_2()
-                        .py_1p5()
+                    button(Variant::Primary, Size::Xs, l("app.tv_remote.use_tv_remote"))
+                        .test_id("remote-prompt-accept")
+                        .on_press(move || plugin.accept_prompt())
+                        .nav_focus_in_scope(90, 20, false, move || {
+                            plugin.accept_prompt();
+                            true
+                        }),
+                )
+                .child(
+                    small_icon_button(Icon::Close, l("app.screens_tray.dismiss"))
                         .rounded_full()
-                        .border_1()
-                        .border_color(crate::ui::paint::BORDER)
-                        .bg(crate::ui::paint::CARD)
-                        .shadow_lg()
-                        .test_id("remote-connected-banner")
-                        .child(
-                            view()
-                                .flex_shrink_0()
-                                .text_color(|| crate::ui::ink(Ink::Live))
-                                .child(icon(Icon::Remote, 14.0)),
-                        )
-                        .child(
-                            label(title, Type::Step)
-                                .font_weight(FontWeight::MEDIUM)
-                                .number_of_lines(1)
-                                .flex_shrink(1.0)
-                                .min_w(px(0.0))
-                                .text_color(crate::ui::paint::FOREGROUND),
-                        )
-                        .child(
-                            button(Variant::Primary, Size::Xs, l("app.tv_remote.use_tv_remote"))
-                                .test_id("remote-prompt-accept")
-                                .on_press(move || plugin.accept_prompt())
-                                .nav_focus_scoped(NavZone::Session, 90, 20, false, move || {
-                                    plugin.accept_prompt();
-                                    true
-                                }),
-                        )
-                        .child(
-                            small_icon_button(Icon::Close, l("app.screens_tray.dismiss"))
-                                .test_id("remote-prompt-dismiss")
-                                .on_press(move || plugin.dismiss_prompt())
-                                .nav_focus_scoped(NavZone::Session, 90, 21, false, move || {
-                                    plugin.dismiss_prompt();
-                                    true
-                                }),
-                        ),
+                        .test_id("remote-prompt-dismiss")
+                        .on_press(move || plugin.dismiss_prompt())
+                        .nav_focus_in_scope(90, 21, false, move || {
+                            plugin.dismiss_prompt();
+                            true
+                        }),
                 )
         },
     )
@@ -367,6 +333,12 @@ fn strip_place(plugin: TvRemotePlugin) -> SharedString {
         (NavMode::Navigate, NavZone::Stage) => NavMode::Stage.label(),
     };
     format!("{} \u{00b7} {zone}", NavMode::Navigate.label()).into()
+}
+
+/// How much of the page below the top bar [`remote_mode_hint_strip`] takes.
+pub(crate) fn remote_hint_strip_room(plugin: TvRemotePlugin, is_new_session: impl Fn() -> bool) -> f32 {
+    let expanded = plugin.show_mode_indicator() && remote_mode_expanded(plugin, is_new_session);
+    if expanded { REMOTE_HINT_STRIP_H } else { 0.0 }
 }
 
 /// Slim docked contextual D-pad hint strip placed directly below the top bar whenever TV remote

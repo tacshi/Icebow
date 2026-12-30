@@ -2,7 +2,10 @@
 //! `tv-remote`) against the host daemon's enabled plugin list & config, and mounts plugin UI
 //! slots cleanly into core screens.
 
+mod audio;
 pub(crate) mod tv_remote;
+
+use std::path::Path;
 
 use icebow_proto::PluginSummary;
 use nsh_core::prelude::*;
@@ -12,18 +15,23 @@ use crate::{
     keybindings::{ActionId, Keybindings},
 };
 
-use self::tv_remote::{RemoteButtons, TV_REMOTE_PLUGIN_ID, TvRemoteConfig, TvRemotePlugin};
+use self::{
+    audio::Sounds,
+    tv_remote::{RemoteButtons, TV_REMOTE_PLUGIN_ID, TvRemoteConfig, TvRemotePlugin},
+};
 
 /// Reactive, `Copy` handle managing desktop client plugins attached to a [`Desk`].
 #[derive(Clone, Copy)]
 pub(crate) struct DesktopPlugins {
     kb: Keybindings,
     tv_remote: TvRemotePlugin,
+    sounds: Sounds,
 }
 
 impl DesktopPlugins {
-    pub(crate) fn new(kb: Keybindings) -> Self {
-        Self { kb, tv_remote: TvRemotePlugin::new(kb) }
+    /// `home` is the app's own folder.
+    pub(crate) fn new(kb: Keybindings, home: &Path) -> Self {
+        Self { kb, tv_remote: TvRemotePlugin::new(kb), sounds: Sounds::new(home.join("sounds")) }
     }
 
     #[cfg(test)]
@@ -31,8 +39,14 @@ impl DesktopPlugins {
         self.tv_remote
     }
 
-    /// Watches host plugin state via `active_host`, syncing `tv-remote` lifecycle and config.
-    pub(crate) fn watch(self, active_host: impl Fn() -> Option<Host> + 'static) {
+    /// Watches host plugin state via `active_host`, syncing `tv-remote` lifecycle and config, and
+    /// plays what the plugins of all `hosts` ask for.
+    pub(crate) fn watch(
+        self,
+        active_host: impl Fn() -> Option<Host> + 'static,
+        hosts: impl Fn() -> Vec<Host> + 'static,
+    ) {
+        self.sounds.watch(hosts);
         effect(move || {
             let Some(host) = active_host() else {
                 self.tv_remote.set_active(false, TvRemoteConfig::default());
@@ -109,13 +123,19 @@ impl DesktopPlugins {
     }
 
     /// Full-window cover overlays contributed by active desktop plugins.
-    pub(crate) fn cover_overlays(self, ways_over: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
+    pub(crate) fn cover_overlays(
+        self,
+        ways_over: impl Fn() -> bool + Copy + 'static,
+        is_new_session: impl Fn() -> bool + Copy + 'static,
+    ) -> impl IntoElement {
+        let strip = move || tv_remote::ui::remote_hint_strip_room(self.tv_remote, is_new_session);
         view()
             .absolute()
             .inset_0()
             .pointer_events(PointerEvents::BoxNone)
             .child(tv_remote::ui::remote_hud_overlay(self.tv_remote))
             .child(when(move || !ways_over(), move || tv_remote::ui::remote_connected_banner(self.tv_remote)))
+            .child(self.sounds.playing(strip))
     }
 
     /// Extra status rows rendered inside Settings -> Shortcuts for active desktop plugins.

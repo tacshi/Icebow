@@ -53,6 +53,7 @@ const KNOWN_CAPABILITIES: &[&str] = &[
     "dock",
     "forge",
     "haptics",
+    "audio",
     "auth",
     "approvals",
     "tools",

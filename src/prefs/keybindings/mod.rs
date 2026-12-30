@@ -13,7 +13,7 @@ pub(crate) use binding::{Binding, recorded_binding};
 pub(crate) use catalog::{ActionGroup, ActionId, PluginPresetSpec, Preset};
 pub(crate) use dispatch::{
     CardHandlers, CardPriority, ExternalMicProvider, InputPluginIcon, InputPluginSpec, Keybindings, LastInput,
-    PaneActive, current_keybindings, enable_hardware_input, focus_scope, hardware_input_enabled,
+    PaneActive, current_keybindings, enable_hardware_input, floating_scope, focus_scope, hardware_input_enabled,
 };
 pub(crate) use layer::{KeysOf, OverlayKeys};
 pub(crate) use spatial::{NavAction, NavDirection, NavHandlers, NavMode, NavPriority, NavZone, current_focus_scope};

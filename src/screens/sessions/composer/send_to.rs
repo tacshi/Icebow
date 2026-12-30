@@ -13,7 +13,7 @@ use crate::{
     i18n::{tr, tr_args},
     keybindings::{ActionId, LastInput, NavHandlers, NavMode, NavPriority, NavZone, focus_scope},
     timeline::naming,
-    ui::{Icon, LineField, SendToHint, SendToList, SendToRow, SidecarOptionChoice, held_mic},
+    ui::{Icon, LineField, SendToHint, SendToList, SendToRow, SidecarOptionChoice, held_mic, merge_dictation},
     voice,
 };
 
@@ -327,7 +327,7 @@ impl SendTo {
                 ForAnother::Draft => self.desk.drafts().draft(),
             };
             let before = into.get_untracked();
-            Some(Box::new(move |spoken: &str| into.set(voice::merge_dictation(&before, spoken))))
+            Some(Box::new(move |spoken: &str| into.set(merge_dictation(&before, spoken))))
         });
         let does = |act: fn(Self)| -> Option<Rc<dyn Fn() -> bool>> {
             Some(Rc::new(move || {

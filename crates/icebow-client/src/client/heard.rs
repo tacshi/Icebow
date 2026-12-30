@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, sync::atomic::Ordering};
 
-use icebow_proto::{Call, Event, Feature, Frame, Hello, Item, SessionId};
+use icebow_proto::{Call, Event, Feature, Frame, Hello, Item, PluginAudioCommand, SessionId};
 
 use super::{
     Asking, BestEffortSend, Keeper, SubscribeMode, emit,
@@ -369,6 +369,12 @@ impl Keeper {
             Frame::Team(snapshot) => emit(&self.hear, Update::Team(snapshot)),
             Frame::BoardPost { root, post } => emit(&self.hear, Update::BoardPost { root, post }),
             Frame::PluginHaptic(command) => emit(&self.hear, Update::PluginHaptic(command)),
+            Frame::PluginAudio(mut command) => {
+                if let PluginAudioCommand::Play { from, .. } = &mut command {
+                    *from = self.reached(from).unwrap_or_default();
+                }
+                emit(&self.hear, Update::PluginAudio(command))
+            }
             Frame::Bye { reason } => return Err(reason),
             Frame::Hello(_) | Frame::Req { .. } => {}
         }

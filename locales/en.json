@@ -1135,6 +1135,9 @@
       "idle": "Idle",
       "new_pane": "New pane"
     },
+    "plugin_sound": {
+      "stop": "Stop the sound"
+    },
     "prefs_keybindings": {
       "desktop_keyboard_shortcuts": "Desktop keyboard shortcuts.",
       "key_is_reserved_by_the_system_why": "%{key} is reserved by the system (%{why})."
@@ -2069,7 +2072,6 @@
       "scroll_stage": "Scroll Stage",
       "select": "Select",
       "sidebar": "Sidebar",
-      "some_remote_connected": "TV remote connected",
       "speak": "Speak",
       "status": "%{name} · Connected (HID)",
       "status_mic_ready": "%{name} · Connected (HID + BLE Mic ready)",

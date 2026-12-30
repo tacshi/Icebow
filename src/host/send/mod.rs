@@ -1,5 +1,7 @@
 mod team;
 
+use icebow_proto::AudioState;
+
 use super::files::tree::{Browse, Browser};
 use super::pending::{record_pending_send, rollback_pending_send};
 use super::*;
@@ -1831,6 +1833,20 @@ impl Host {
     pub(crate) fn answer_app(&self, request: String, went: Result<Vec<SettingNow>, String>) {
         let (settings, error) = went.map_or_else(|why| (Vec::new(), why), |settings| (settings, String::new()));
         let _ = self.ask(Call::AppAnswer { request, settings, error });
+    }
+
+    /// What this host's plugins had to play or stop here since this was last called.
+    pub(crate) fn take_sounds(&self) -> AskedSounds {
+        let asked = self.sounds.get();
+        if asked != AskedSounds::default() {
+            self.sounds.set(AskedSounds::default());
+        }
+        asked
+    }
+
+    /// Says how far this device has come with the sound the host calls `play`.
+    pub(crate) fn report_sound(&self, play: String, state: AudioState, error: String) {
+        let _ = self.ask(Call::AudioHeard { play, state, error });
     }
 
     pub(crate) fn report_preview_status(&self, open: bool, url: Option<String>) {

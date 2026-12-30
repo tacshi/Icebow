@@ -67,6 +67,8 @@ pub enum Feature {
     /// Simulators can be turned, locked and more, and a screenshot of them taken
     /// (`simulators.screenshot`, and every `SimulatorButton` but Home and Back).
     SimulatorTools,
+    /// The app plays the sounds of plugins (`Frame::PluginAudio`, `app.audio`).
+    PluginAudio,
 }
 
 impl Feature {
@@ -94,6 +96,7 @@ impl Feature {
             Feature::FrameParts => "frame_parts",
             Feature::BoardReads => "board_reads",
             Feature::SimulatorTools => "simulator_tools",
+            Feature::PluginAudio => "plugin_audio",
         }
     }
 }
@@ -114,6 +117,7 @@ impl Hello {
             Feature::ResponseParts,
             Feature::FrameParts,
             Feature::BoardReads,
+            Feature::PluginAudio,
             Feature::Branches,
             Feature::Deflate,
             Feature::ManagedRepos,

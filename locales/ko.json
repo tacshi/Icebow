@@ -1135,6 +1135,9 @@
       "idle": "유휴",
       "new_pane": "새 창"
     },
+    "plugin_sound": {
+      "stop": "재생 중지"
+    },
     "prefs_keybindings": {
       "desktop_keyboard_shortcuts": "데스크톱 키보드 단축키.",
       "key_is_reserved_by_the_system_why": "%{key}은(는) 시스템에서 예약되어 있습니다(%{why})."
@@ -2069,7 +2072,6 @@
       "scroll_stage": "측면 패널 스크롤",
       "select": "확인",
       "sidebar": "사이드바",
-      "some_remote_connected": "TV 리모컨 연결됨",
       "speak": "말하기",
       "status": "%{name} · 연결됨(HID)",
       "status_mic_ready": "%{name} · 연결됨(HID + BLE 마이크 준비됨)",

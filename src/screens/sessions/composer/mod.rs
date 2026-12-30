@@ -29,9 +29,9 @@ use crate::{
         Emblem, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker, NavFocusable, Offer,
         OfferPin, PhoneComposerMenu, Place, ReplyNames, SessionContextPicker, SessionOffer, SessionPlace,
         SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Type, Variant, WherePicker, add_menu, afloat,
-        afloat_surface, branch_mark, button, compact, context_nudge_reason, file_size, icon_of, ink, label, offer_list,
-        offer_list_pinnable, place_mark, quota_subtitle_for, quoted, session_place_chip, short_touch,
-        small_icon_button, todos_card, where_chip, where_chip_group, worktree_check,
+        afloat_surface, branch_mark, button, compact, context_nudge_reason, file_size, icon_of, ink, label,
+        merge_dictation, offer_list, offer_list_pinnable, place_mark, quota_subtitle_for, quoted, session_place_chip,
+        short_touch, small_icon_button, todos_card, where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
@@ -879,12 +879,9 @@ pub(super) fn bar(
         desk.flush_current_draft();
     });
 
-    // Helper that consumes a `voice::Event` stream into the Line draft and handles post-dictation
+    // Helper that consumes a `voice::Dictation` into the Line draft and handles post-dictation
     // Confirm-with-OK vs Auto-Send behavior for remote walkie-talkie sessions.
-    let drive_voice = move |mut events: tokio::sync::mpsc::UnboundedReceiver<voice::Event>,
-                            prefix: String,
-                            from_remote: bool,
-                            run_id: u64| {
+    let drive_voice = move |mut events: voice::Dictation, prefix: String, from_remote: bool, run_id: u64| {
         starting.set(true);
         finishing.set(false);
         voice_level.set(0.0);
@@ -913,14 +910,14 @@ pub(super) fn bar(
                         }
                         voice::Event::Partial(spoken) => {
                             if listening.get_untracked() && !spoken.trim().is_empty() {
-                                draft.set(voice::merge_dictation(&prefix, &spoken));
+                                draft.set(merge_dictation(&prefix, &spoken));
                             }
                         }
                         voice::Event::Final(spoken) => {
                             let merged = if spoken.trim().is_empty() {
                                 draft.get_untracked()
                             } else {
-                                let merged = voice::merge_dictation(&prefix, &spoken);
+                                let merged = merge_dictation(&prefix, &spoken);
                                 draft.set(merged.clone());
                                 merged
                             };

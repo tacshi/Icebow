@@ -42,13 +42,13 @@ pub(crate) use layout::server_group;
 pub(crate) use layout::{
     BAR, BarAction, BarButton, BarTitle, PageBar, PaneSwipes, Reading, Shot, SidebarTabBadge, Top, anchored_menu,
     arriving, bar, bar_row, capsule, capsule_button, column_list, column_list_with_pull, connecting_notice,
-    dialog_frame, find_field, fold, following, following_in_stage, foot_aside_signal, foot_menu_button, for_form,
-    frame, frame_with_sub, frame_with_swipes, group, home, home_around_line, leave_room_underneath, list_ends,
-    listing_with, nav_bar_tabs, nav_bar_title, notice, overlay_presence, pane_over_picture, panel_over_picture, panes,
-    pictures, provide_keyboard_accessory, provide_window_status, quiet_search, result_frame_with, result_sheet_stack,
-    room_above, room_below, row, search_field, sheet_page_body, side_list, side_list_with_pull, side_search_with,
-    sidebar_tabs, stack, stacked, stacked_over_picture, stage_scroll, stage_scroll_when, system_menu, toast,
-    toast_over, waiting,
+    dialog_frame, find_field, floating_pill, fold, following, following_in_stage, foot_aside_signal, foot_menu_button,
+    for_form, frame, frame_with_sub, frame_with_swipes, group, home, home_around_line, leave_room_underneath,
+    list_ends, listing_with, nav_bar_tabs, nav_bar_title, notice, overlay_presence, pane_over_picture,
+    panel_over_picture, panes, pictures, provide_keyboard_accessory, provide_window_status, quiet_search,
+    result_frame_with, result_sheet_stack, room_above, room_below, row, search_field, sheet_page_body, side_list,
+    side_list_with_pull, side_search_with, sidebar_tabs, stack, stacked, stacked_over_picture, stage_scroll,
+    stage_scroll_when, system_menu, toast, toast_over, waiting,
 };
 pub(crate) use line::{
     AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, CloudRepo,
@@ -126,7 +126,7 @@ pub(crate) use tokens::{
     take_the_systems_colours,
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split, introduced, product_name};
-pub(crate) use widgets::dictation::{Heard, held_mic};
+pub(crate) use widgets::dictation::{Heard, held_mic, merge_dictation};
 pub(crate) use widgets::github::{
     GH_READING, GhCheckLogState, GhDetailTab, GhFact, GhRow, GitHubTone, LiveText, MoreItem, ReviewThreadEntry,
     gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer, gh_detail_foot, gh_detail_head,

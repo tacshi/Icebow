@@ -1554,13 +1554,17 @@ impl Connection {
             }
             Call::AppOpened {} => {
                 if self.app.is_none() && !self.is_agent_peer() && !self.is_plugin_peer() {
-                    self.app = Some(self.host.app_opened(self.device.clone()));
+                    self.app = Some(self.host.app_opened(self.device.clone(), self.takes.plugin_audio));
                 }
                 Ok(Value::Null)
             }
             Call::AppAnswer { request, settings, error } => {
                 let answered = self.app.is_some_and(|app| self.host.app_answered(app, &request, settings, error));
                 Ok(json!({ "accepted": answered }))
+            }
+            Call::AudioHeard { play, state, error } => {
+                let heard = self.app.is_some_and(|app| self.host.app_played(app, &play, state, &error));
+                Ok(json!({ "accepted": heard }))
             }
             Call::PreviewStatus { open, .. } => {
                 self.host.set_preview_open(&mut self.preview_open, open);
@@ -1802,6 +1806,11 @@ impl Connection {
                     self.send(&Frame::PluginHaptic(command)).await?;
                 }
             }
+            Change::PluginAudio { connection, command } => {
+                if self.app == Some(connection) {
+                    self.send(&Frame::PluginAudio(command)).await?;
+                }
+            }
         }
         Ok(())
     }
@@ -1866,6 +1875,9 @@ impl Connection {
 
     async fn catch_up(&mut self) -> Result<()> {
         self.check_access()?;
+        if let Some(app) = self.app {
+            self.host.app_missed(app);
+        }
         if self.shell.is_some() {
             let snapshot: Event = match &self.shell_light {
                 Some(session) => self.host.recent_snapshot(session.as_ref(), 12, false)?,
