@@ -432,6 +432,7 @@ impl PressRecognizer {
             .ok();
     }
 
+    /// Local patch for https://github.com/longbridge/nsh/issues/9190
     /// Whether this recognizer takes taps (not only long presses or pressed
     /// styles) at `touch` on `view`.
     pub(crate) fn handles_tap_at(&self, touch: &UITouch, view: &UIView) -> bool {

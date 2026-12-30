@@ -799,21 +799,14 @@ pub(crate) struct Mounter {
     mac_idiom: bool,
     /// The focused input.
     focused: Option<NodeId>,
+    /// Local patch for https://github.com/longbridge/nsh/issues/9182
     /// The inputs of the current batch that focus themselves (`autoFocus`),
     /// focused once it has laid them out ([`Mounter::focus_new_inputs`]).
     focusing: Vec<NodeId>,
-    /// Explicit `Command::Focus` targets in the current batch, applied after
-    /// the batch's style (`setHidden`) and frame updates commit so unhiding a
-    /// view and focusing its input hands off first responder in the same turn.
-    focus_commands: Vec<NodeId>,
     /// Height of the software keyboard over the surface.
     keyboard: f32,
     /// How the keyboard last moved (`LayoutCurve::Keyboard`).
     keyboard_motion: KeyboardMotion,
-    /// Timing of an in-flight animated surface resize (such as a rotation), so
-    /// frame updates from the engine animate in lockstep with UIKit's window
-    /// transition instead of snapping mid-rotation.
-    resize_motion: Option<KeyboardMotion>,
     /// The scroll view given a bottom inset to clear the keyboard.
     avoiding: Option<NodeId>,
     /// The screen, modal or surface root whose content moved up to clear
@@ -996,6 +989,7 @@ impl Mounter {
         let gpu = crate::gpu::SurfaceGpu::new(&target_for_link, &shared);
         let mut views = IdTable::new();
         root.setTag(nsh_core::ROOT_ID as isize);
+        // Local patch for https://github.com/longbridge/nsh/issues/9191
         // Taps outside every scroll view that put the keyboard away
         // ([`Mounter::keyboard_tap`]); each scroll view has its own.
         root.addGestureRecognizer(&crate::target::keyboard_tap_recognizer(mtm, &target));
@@ -1044,13 +1038,11 @@ impl Mounter {
                 == UIUserInterfaceIdiom::Mac,
             focused: None,
             focusing: Vec::new(),
-            focus_commands: Vec::new(),
             keyboard: 0.0,
             keyboard_motion: KeyboardMotion {
                 start: f64::NEG_INFINITY,
                 ..KeyboardMotion::now(0.25)
             },
-            resize_motion: None,
             avoiding: None,
             panned: None,
             keyboard_pending: false,
@@ -1145,7 +1137,6 @@ impl Mounter {
     }
 
     fn apply_batch(&mut self, batch: MountBatch) {
-        let _ = self.active_resize_motion();
         let initial_inputs = initial_input_layouts(&batch.items);
         let mut animation_changed = false;
         let mut backdrop_changed = false;
@@ -1154,7 +1145,6 @@ impl Mounter {
             animation_changed |= self.apply_item(item, &initial_inputs);
         }
         self.focus_new_inputs();
-        self.apply_focus_commands();
         if !self.dirty_sticky.is_empty() {
             let mut dirty = std::mem::take(&mut self.dirty_sticky);
             for id in dirty.drain() {
@@ -1300,20 +1290,6 @@ impl Mounter {
             self.frame_link.setPaused(false);
         }
         self.backdrop_waiting = candidate;
-    }
-
-    pub(crate) fn set_resize_motion(&mut self, motion: Option<KeyboardMotion>) {
-        self.resize_motion = motion.filter(|_| !reduce_motion());
-    }
-
-    fn active_resize_motion(&mut self) -> Option<KeyboardMotion> {
-        let motion = self.resize_motion?;
-        let elapsed = objc2_quartz_core::CACurrentMediaTime() - motion.start;
-        if reduce_motion() || !(elapsed >= 0.0 && elapsed < motion.duration) {
-            self.resize_motion = None;
-            return None;
-        }
-        Some(motion)
     }
 
     pub(crate) fn resized(&mut self, viewport: Size<Points>) {
@@ -1725,7 +1701,6 @@ impl Mounter {
                     Some((self.root_view_of(view)?, view.window()?))
                 });
                 self.remove_hosted(id);
-                self.focus_commands.retain(|&f| f != id);
                 self.tree_changed = true;
                 if let Some(prev) = self.sticky.remove(&id) {
                     self.unlink_sticky_anim_nodes(id, &prev);
@@ -1885,31 +1860,6 @@ impl Mounter {
                                 move || set_frame(&target, frame),
                                 done,
                             );
-                            true
-                        }
-                        None if !self.created.contains(&id)
-                            && view.bounds().size != CGSize::ZERO
-                            && frame_changed(view, frame)
-                            && let Some(motion) = self.resize_motion =>
-                        {
-                            let target = view.retain();
-                            let is_stack = matches!(s.native, Native::Stack(_));
-                            let block = block2::RcBlock::new(move || {
-                                set_frame(&target, frame);
-                                if is_stack {
-                                    target.layoutIfNeeded();
-                                }
-                            });
-                            motion.aligned(view, || {
-                                UIView::animateWithDuration_delay_options_animations_completion(
-                                    motion.duration,
-                                    0.0,
-                                    motion.options(),
-                                    &block,
-                                    None,
-                                    self.mtm,
-                                )
-                            });
                             true
                         }
                         _ => {
@@ -2637,19 +2587,9 @@ impl Mounter {
         if matches!(command, Command::SetSelection { .. }) && self.stale_values.contains(&id) {
             return;
         }
-        if matches!(command, Command::Focus) && id != nsh_core::ROOT_ID {
-            if self.slot(id).is_some() {
-                self.focus_commands.retain(|&f| f != id);
-                self.focus_commands.push(id);
-            }
-            return;
-        }
-        if matches!(command, Command::Blur) {
-            if id == nsh_core::ROOT_ID {
-                self.focus_commands.clear();
-            } else {
-                self.focus_commands.retain(|&f| f != id);
-            }
+        // A focus the app asks for wins over a new input's own.
+        if matches!(command, Command::Focus | Command::FocusInPlace) {
+            self.focusing.clear();
         }
         let Some(s) = self.slot(id) else { return };
         match (command, &s.native) {
@@ -2667,14 +2607,22 @@ impl Mounter {
             ) => web.command(&c),
             (Command::WebViewRequest(request), Native::Web(web)) => web.web_request(&request),
             (Command::Seek(seconds), Native::Video(video)) => video.seek(seconds),
-            (Command::FocusInPlace, Native::Input(input)) => {
+            (Command::Focus | Command::FocusInPlace, Native::Input(input)) => {
                 input.editor_view().becomeFirstResponder();
                 crate::keyboard::request_focus(input.editor_view());
             }
             (Command::Blur, Native::Input(input)) => {
                 input.editor_view().resignFirstResponder();
             }
-            // `ref.blur()` on a view that is not an input.
+            // `ref.focus()` / `ref.blur()` on a view that is not an input:
+            // the keyboard focus moves to it as Tab does, if it is a stop.
+            (Command::Focus | Command::FocusInPlace, native) if id != nsh_core::ROOT_ID => {
+                if let Some(view) = native.focus_view()
+                    && view.becomeFirstResponder()
+                {
+                    crate::keyboard::request_focus(view);
+                }
+            }
             (Command::Blur, native) if id != nsh_core::ROOT_ID => {
                 if let Some(view) = native.focus_view() {
                     if let Some(nsh_view) = view.downcast_ref::<NshView>() {
@@ -3440,29 +3388,7 @@ impl Mounter {
         }
     }
 
-    /// Runs explicit `Command::Focus` calls queued during `apply_batch`, now
-    /// that all `ViewStyle` (`setHidden`) and `Frame` updates in the batch have
-    /// been applied.
-    fn apply_focus_commands(&mut self) {
-        for id in std::mem::take(&mut self.focus_commands) {
-            let Some(s) = self.slot(id) else { continue };
-            match &s.native {
-                Native::Input(input) => {
-                    input.editor_view().becomeFirstResponder();
-                    crate::keyboard::request_focus(input.editor_view());
-                }
-                native if id != nsh_core::ROOT_ID => {
-                    if let Some(view) = native.focus_view()
-                        && view.becomeFirstResponder()
-                    {
-                        crate::keyboard::request_focus(view);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
+    /// Local patch for https://github.com/longbridge/nsh/issues/9191
     /// Whether `view` is in one of the app's scroll views (or is one).
     pub(crate) fn in_scroll(&self, view: &UIView) -> bool {
         self.scroll_of(view).is_some()
@@ -3621,6 +3547,7 @@ impl Mounter {
                 .and_then(|r| r.downcast::<UINavigationController>().ok())
                 .map(|nav| crate::navigation::back_swipes(&nav))
                 .unwrap_or_default();
+            // Local patch for https://github.com/longbridge/nsh/issues/9192
             // The view's own continuous gestures (pan, pinch, rotation,
             // pan-activation gate): a drag on a list's index inside a sheet
             // is no drag of the sheet.
@@ -5182,9 +5109,7 @@ impl Mounter {
             else {
                 continue;
             };
-            if stack.nav.viewControllers().count() > 0
-                && let Some(coordinator) = stack.nav.transitionCoordinator()
-            {
+            if let Some(coordinator) = stack.nav.transitionCoordinator() {
                 if !self.deferred_stacks.contains(&id) {
                     self.deferred_stacks.push(id);
                     // A modal presented or dismissed over the stack sets the
@@ -7125,6 +7050,7 @@ impl Mounter {
         }
     }
 
+    /// Local patch for https://github.com/longbridge/nsh/issues/9185
     /// Suspends or resumes all surface display links as the scene enters or leaves the background.
     pub(crate) fn set_background(&mut self, background: bool) {
         if self.background == background {
@@ -7964,20 +7890,6 @@ fn opaque_backdrop(frame: CGRect, viewport: CGSize, color: Color) -> Option<Colo
         && frame.origin.x + frame.size.width >= width
         && frame.origin.y + frame.size.height >= height)
         .then_some(color)
-}
-
-/// Whether `frame` differs from `view`'s current laid-out `bounds` + `center`.
-fn frame_changed(view: &UIView, frame: Bounds<Points>) -> bool {
-    let bounds = view.bounds().size;
-    let center = view.center();
-    let w = frame.size.width.0 as CGFloat;
-    let h = frame.size.height.0 as CGFloat;
-    let cx = (frame.origin.x.0 + frame.size.width.0 / 2.0) as CGFloat;
-    let cy = (frame.origin.y.0 + frame.size.height.0 / 2.0) as CGFloat;
-    (bounds.width - w).abs() > 0.01
-        || (bounds.height - h).abs() > 0.01
-        || (center.x - cx).abs() > 0.01
-        || (center.y - cy).abs() > 0.01
 }
 
 /// Sets a frame through `bounds` + `center`: `frame` is undefined for

@@ -400,6 +400,7 @@ pub(crate) struct AreaIvars {
     edit_menu: RefCell<Option<Retained<AnyObject>>>,
     /// The interaction's menu shows (its delegate hears).
     menu_shown: Cell<bool>,
+    /// Local patch for https://github.com/longbridge/nsh/issues/9194
     /// Area coordinates where a long press on empty space opened the edit menu
     /// (for areas whose `selectionMenu` exposes selection-independent actions
     /// such as Paste).
@@ -1253,6 +1254,7 @@ impl AreaResponder {
             || (!self.is_pointer(recognizer) && self.has_empty_area_menu())
     }
 
+    /// Local patch for https://github.com/longbridge/nsh/issues/9194
     /// Whether this selectable area exposes actions (such as Paste) that apply
     /// even when no text is selected, so long-pressing empty space opens the
     /// native edit menu.
@@ -1821,6 +1823,8 @@ impl AreaResponder {
     }
 }
 
+/// Local patch, not needed once NSH has
+/// https://github.com/longbridge/nsh/pull/7187 (`context_menu`, on its main).
 /// Whether an element of the system's edit menu is Copy or Select All, or
 /// a section holding either: the app's items go after it.
 fn copies_or_selects_all(element: &UIMenuElement) -> bool {

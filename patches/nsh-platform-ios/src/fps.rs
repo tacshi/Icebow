@@ -100,6 +100,7 @@ impl Fps {
         fps
     }
 
+    /// Local patch for https://github.com/longbridge/nsh/issues/9185
     /// Pauses or resumes the FPS display link when the scene backgrounds/foregrounds.
     pub(crate) fn set_suspended(&self, suspended: bool) {
         self.link.setPaused(suspended);

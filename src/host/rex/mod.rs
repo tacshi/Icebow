@@ -9,6 +9,7 @@ use self::edits::{
 };
 use self::pending::{PendingRexOp, same_host_key};
 use super::{Host, RexCache};
+use crate::terminal::emulator::RemoteTerminal;
 
 mod edits;
 mod feed;
@@ -494,12 +495,8 @@ impl Host {
         }
     }
 
-    pub(crate) fn rex_mount_terminal(
-        &self,
-        key: (String, String, String),
-        view: ComponentRef<nsh_base::Terminal>,
-    ) -> u64 {
-        self.rex_feed.with(|feed| feed.mount(key, view))
+    pub(crate) fn rex_mount_terminal(&self, key: (String, String, String), terminal: RemoteTerminal) -> u64 {
+        self.rex_feed.with(|feed| feed.mount(key, terminal))
     }
 
     pub(crate) fn rex_unmount_terminal(&self, mount_id: u64) {

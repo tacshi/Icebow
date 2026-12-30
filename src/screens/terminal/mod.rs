@@ -6,8 +6,6 @@ use icebow_proto::{Quote, SessionId, Shell};
 use nsh_base::{MenuButtonItem, PopoverEvent, input, popover, tab as base_tab, tabs as base_tabs, theme};
 use nsh_core::{geometry::Axis, prelude::*, time::unix_ms};
 
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
-mod ghostty;
 pub(crate) mod keys;
 mod stage;
 mod status;
@@ -39,11 +37,6 @@ use crate::{
         panes, sized_icon_button, small_icon_button, system_menu, terminal_stack_icon, tool_button,
     },
 };
-
-pub(crate) fn emulators() {
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
-    provide_context(ghostty::factory());
-}
 
 const HEAD: f32 = 34.0;
 

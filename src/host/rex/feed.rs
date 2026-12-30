@@ -10,9 +10,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use nsh_base::{Terminal, TerminalApi};
 use nsh_core::prelude::*;
 use serde_json::Value;
+
+use crate::terminal::emulator::{RemoteScreen, RemoteTerminal};
 
 const MAX_BUFFERED_BYTES: usize = 4 * 1024 * 1024;
 const MAX_APC_BYTES: usize = 16 * 1024;
@@ -240,7 +241,7 @@ pub(crate) struct BatchClaimOutcome {
 
 struct MountedTerminal {
     id: u64,
-    view: ComponentRef<Terminal>,
+    terminal: RemoteTerminal,
     sized: bool,
     /// True once this mounted widget has received the pane's current snapshot/replay (or mounted
     /// before any stream bytes arrived). Reset to `false` on every new mount so remounting a
@@ -364,10 +365,10 @@ impl PaneFeed {
         self.watched = true;
     }
 
-    fn mount(&mut self, id: u64, view: ComponentRef<Terminal>) {
+    fn mount(&mut self, id: u64, terminal: RemoteTerminal) {
         self.mounted = Some(MountedTerminal {
             id,
-            view,
+            terminal,
             sized: false,
             hydrated: false,
             viewport_size: None,
@@ -390,8 +391,8 @@ impl PaneFeed {
         }
     }
 
-    fn mounted_api(&self) -> Option<std::rc::Rc<TerminalApi>> {
-        self.mounted.as_ref()?.view.api::<TerminalApi>()
+    fn mounted_screen(&self) -> Option<RemoteScreen> {
+        self.mounted.as_ref()?.terminal.screen()
     }
 
     fn sized(&mut self, next: (u16, u16), can_claim: bool, is_active: bool) -> SizedOutcome {
@@ -495,9 +496,9 @@ impl PaneFeed {
     }
 
     fn take(&mut self, data: Vec<u8>, fresh: bool, nonce: Option<u64>, is_active: bool) -> RexFeedSignalDelta {
-        if let Some(api) = self.api() {
+        if let Some(screen) = self.screen() {
             let mut delta = RexFeedSignalDelta::default();
-            self.apply(&api, &data, fresh, nonce, is_active, &mut delta, true);
+            self.apply(&screen, &data, fresh, nonce, is_active, &mut delta, true);
             delta
         } else {
             if fresh {
@@ -560,7 +561,7 @@ impl PaneFeed {
         self.mounted.as_ref().and_then(|m| m.viewport_size)
     }
 
-    fn api(&self) -> Option<std::rc::Rc<TerminalApi>> {
+    fn screen(&self) -> Option<RemoteScreen> {
         if !self.watched {
             return None;
         }
@@ -568,7 +569,7 @@ impl PaneFeed {
         if !mounted.sized {
             return None;
         }
-        mounted.view.api::<TerminalApi>()
+        mounted.terminal.screen()
     }
 
     fn size_mismatch(&self) -> Option<RexSizeMismatch> {
@@ -596,7 +597,7 @@ impl PaneFeed {
 
     fn apply_pieces(
         &mut self,
-        api: &TerminalApi,
+        screen: &RemoteScreen,
         pieces: Vec<RexStreamPiece>,
         is_active: bool,
         delta: &mut RexFeedSignalDelta,
@@ -606,7 +607,7 @@ impl PaneFeed {
             match piece {
                 RexStreamPiece::Bytes(bytes) => {
                     if !bytes.is_empty() {
-                        api.write_bytes(&bytes);
+                        screen.write(&bytes);
                         wrote_bytes = true;
                         if !self.ready {
                             self.ready = true;
@@ -618,7 +619,7 @@ impl PaneFeed {
                     }
                 }
                 RexStreamPiece::Resize { cols, rows } => {
-                    api.set_grid_size(cols, rows);
+                    screen.set_grid(cols, rows);
                     self.record_server_size((cols, rows), true);
                 }
             }
@@ -631,7 +632,7 @@ impl PaneFeed {
     #[allow(clippy::too_many_arguments)]
     fn apply(
         &mut self,
-        api: &TerminalApi,
+        screen: &RemoteScreen,
         data: &[u8],
         fresh: bool,
         nonce: Option<u64>,
@@ -658,14 +659,14 @@ impl PaneFeed {
                 StreamPhase::AwaitingSnapshot { buf: Vec::new(), nonce }
             } else {
                 if let Some((cols, rows)) = self.viewport_size() {
-                    api.set_grid_size(cols, rows);
+                    screen.set_grid(cols, rows);
                     self.record_server_size((cols, rows), false);
                 }
-                api.reset();
+                screen.reset();
                 // `format: "vt"` fallback snapshots dump styled text without cursor positioning or
                 // DECTCEM visibility state, so keep the hardware cursor hidden unless the payload
                 // explicitly enables it.
-                api.write_bytes(b"\x1b[?25l");
+                screen.write(b"\x1b[?25l");
                 if data.is_empty() {
                     if !self.ready {
                         self.ready = true;
@@ -685,7 +686,7 @@ impl PaneFeed {
                 let mut apc = RexApcFilter::new(nonce);
                 let pieces = apc.push_pieces(data);
                 self.phase = StreamPhase::Streaming { apc };
-                self.apply_pieces(api, pieces, is_active, delta);
+                self.apply_pieces(screen, pieces, is_active, delta);
             }
             StreamPhase::AwaitingSnapshot { buf, nonce } => {
                 buf.extend_from_slice(data);
@@ -702,9 +703,9 @@ impl PaneFeed {
                     delta.bump_text_rev = true;
                     self.phase = StreamPhase::Unsupported;
                 } else {
-                    match api.restore_snapshot(buf) {
+                    match screen.restore(buf) {
                         Ok(Some(consumed)) => {
-                            let snap_size = api.grid_size();
+                            let snap_size = screen.grid();
                             let trailing = buf[consumed..].to_vec();
                             let mut apc = RexApcFilter::new(nonce);
                             let pieces = apc.push_pieces(&trailing);
@@ -718,21 +719,21 @@ impl PaneFeed {
                                 delta.ready = Some(true);
                             }
                             delta.bump_text_rev = true;
-                            self.apply_pieces(api, pieces, is_active, delta);
+                            self.apply_pieces(screen, pieces, is_active, delta);
                         }
                         Ok(None) => {}
                         Err(()) => {
                             if !buf.starts_with(SNAPSHOT_MAGIC) {
                                 let raw = std::mem::take(buf);
                                 if let Some((cols, rows)) = self.viewport_size() {
-                                    api.set_grid_size(cols, rows);
+                                    screen.set_grid(cols, rows);
                                     self.record_server_size((cols, rows), false);
                                 }
-                                api.reset();
+                                screen.reset();
                                 let mut apc = RexApcFilter::new(nonce);
                                 let pieces = apc.push_pieces(&raw);
                                 self.phase = StreamPhase::Streaming { apc };
-                                self.apply_pieces(api, pieces, is_active, delta);
+                                self.apply_pieces(screen, pieces, is_active, delta);
                             } else {
                                 buf.clear();
                                 if !self.unsupported {
@@ -751,7 +752,7 @@ impl PaneFeed {
             }
             StreamPhase::Streaming { apc } => {
                 let pieces = apc.push_pieces(data);
-                self.apply_pieces(api, pieces, is_active, delta);
+                self.apply_pieces(screen, pieces, is_active, delta);
             }
             StreamPhase::Unsupported => {}
         }
@@ -761,7 +762,7 @@ impl PaneFeed {
     }
 
     fn flush(&mut self, is_active: bool) -> (RexFeedSignalDelta, bool) {
-        let Some(api) = self.api() else { return (RexFeedSignalDelta::default(), false) };
+        let Some(screen) = self.screen() else { return (RexFeedSignalDelta::default(), false) };
         let queued = std::mem::take(&mut self.waiting);
         self.waiting_bytes = 0;
         let needs_hydrate = self.mounted.as_ref().is_some_and(|m| !m.hydrated);
@@ -776,10 +777,10 @@ impl PaneFeed {
                 if self.replay_has_fresh && !self.replay_overflowed {
                     let replay = self.replay.clone();
                     let nonce = self.replay_nonce;
-                    self.apply(&api, &replay, true, nonce, is_active, &mut delta, false);
+                    self.apply(&screen, &replay, true, nonce, is_active, &mut delta, false);
                 } else {
                     if let Some((cols, rows)) = self.server_size {
-                        api.set_grid_size(cols, rows);
+                        screen.set_grid(cols, rows);
                     }
                     if self.replay_overflowed || self.ready {
                         needs_refresh = true;
@@ -788,7 +789,7 @@ impl PaneFeed {
             }
         }
         for chunk in queued {
-            self.apply(&api, &chunk.data, chunk.fresh, chunk.nonce, is_active, &mut delta, true);
+            self.apply(&screen, &chunk.data, chunk.fresh, chunk.nonce, is_active, &mut delta, true);
         }
         (delta, needs_refresh)
     }
@@ -908,10 +909,10 @@ impl RexTerminalFeed {
     /// Writes `bytes` straight into the mounted terminal of `key` (test fixtures).
     #[cfg(test)]
     pub(crate) fn test_write(&self, key: &RexKey, bytes: &[u8]) -> bool {
-        let Some(api) = self.pane_for(key).and_then(PaneFeed::mounted_api) else {
+        let Some(screen) = self.pane_for(key).and_then(PaneFeed::mounted_screen) else {
             return false;
         };
-        api.write_bytes(bytes);
+        screen.write(bytes);
         true
     }
 
@@ -922,7 +923,7 @@ impl RexTerminalFeed {
         self.viewport_size_for(target)
     }
 
-    pub(crate) fn mount(&mut self, key: RexKey, view: ComponentRef<Terminal>) -> u64 {
+    pub(crate) fn mount(&mut self, key: RexKey, terminal: RemoteTerminal) -> u64 {
         let key = canonical_rex_key(&key);
         self.next_mount_id = self.next_mount_id.wrapping_add(1).max(1);
         let id = self.next_mount_id;
@@ -936,7 +937,7 @@ impl RexTerminalFeed {
             self.active_target = Some(key);
             entry.mark_watched();
         }
-        entry.mount(id, view);
+        entry.mount(id, terminal);
         id
     }
 
@@ -1032,7 +1033,7 @@ impl RexTerminalFeed {
     }
 
     pub(crate) fn terminal_text_for(&self, key: &RexKey) -> Option<String> {
-        let text = self.pane_for(key)?.mounted_api()?.text();
+        let text = self.pane_for(key)?.mounted_screen()?.text();
         let trimmed = text.trim_end_matches('\n').to_owned();
         (!trimmed.is_empty()).then_some(trimmed)
     }
@@ -1072,6 +1073,8 @@ mod tests {
 
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
+
+    use nsh_base::Terminal;
 
     use super::*;
 
@@ -1164,7 +1167,7 @@ mod tests {
         run_in_engine(|| {
             let key = ("rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
             let mut feed = RexTerminalFeed::default();
-            let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
+            let mount_id = feed.mount(key.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
             assert_eq!(
                 feed.sized(mount_id, 46, 22, true),
                 SizedOutcome {
@@ -1199,19 +1202,19 @@ mod tests {
             let key_b = ("rex".to_owned(), "session:1".to_owned(), "block:b".to_owned());
             let mut feed = RexTerminalFeed::default();
 
-            let id_a = feed.mount(key_a.clone(), component_ref::<Terminal>());
+            let id_a = feed.mount(key_a.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
             // Closing sets target to None before the view's cleanup runs; unmount must still clear it.
             assert!(feed.set_target(None));
             assert!(feed.unmount(id_a));
             assert!(!feed.panes.contains_key(&key_a));
 
             // Re-mounting the same pane before the old view's cleanup runs must not let old unmount new.
-            let id_a2 = feed.mount(key_a.clone(), component_ref::<Terminal>());
-            let id_a3 = feed.mount(key_a.clone(), component_ref::<Terminal>());
+            let id_a2 = feed.mount(key_a.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
+            let id_a3 = feed.mount(key_a.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
             assert!(!feed.unmount(id_a2));
             assert_eq!(feed.panes.get(&key_a).and_then(|p| p.mounted.as_ref()).map(|m| m.id), Some(id_a3));
             // Two sibling split panes stay mounted concurrently without clobbering each other.
-            let id_b = feed.mount(key_b.clone(), component_ref::<Terminal>());
+            let id_b = feed.mount(key_b.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
             assert_eq!(feed.panes.get(&key_a).and_then(|p| p.mounted.as_ref()).map(|m| m.id), Some(id_a3));
             assert_eq!(feed.panes.get(&key_b).and_then(|p| p.mounted.as_ref()).map(|m| m.id), Some(id_b));
             assert!(feed.unmount(id_a3));
@@ -1225,7 +1228,7 @@ mod tests {
         run_in_engine(|| {
             let key = ("rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
             let mut feed = RexTerminalFeed::default();
-            let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
+            let mount_id = feed.mount(key.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
             feed.sized(mount_id, 50, 20, true);
             feed.panes.get_mut(&key).unwrap().phase = StreamPhase::Unsupported;
 
@@ -1242,8 +1245,8 @@ mod tests {
             let mut feed = RexTerminalFeed::default();
 
             assert!(feed.set_targets(Some(key_a.clone()), &[key_a.clone(), key_b.clone()], false));
-            let id_a = feed.mount(key_a.clone(), component_ref::<Terminal>());
-            let id_b = feed.mount(key_b.clone(), component_ref::<Terminal>());
+            let id_a = feed.mount(key_a.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
+            let id_b = feed.mount(key_b.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
             assert!(feed.sized(id_a, 80, 30, true).resized);
             assert!(feed.sized(id_b, 60, 30, true).resized);
             assert_eq!(feed.viewport_size_for(&key_a), Some((80, 30)));
@@ -1273,9 +1276,10 @@ mod tests {
 
         #[component]
         fn RemountBench() -> impl IntoElement {
-            crate::screens::terminal_emulators();
             let term1 = component_ref::<Terminal>();
+            let remote1 = RemoteTerminal::new(term1);
             let term2 = component_ref::<Terminal>();
+            let remote2 = RemoteTerminal::new(term2);
             let show_second = signal(false);
             let done = signal(false);
             let feed = stored(RexTerminalFeed::default());
@@ -1285,23 +1289,23 @@ mod tests {
 
             feed.with(|f| {
                 f.set_target(Some(key.clone()));
-                let id = f.mount(key.clone(), term1);
+                let id = f.mount(key.clone(), remote1.clone());
                 mount1.replace(id);
             });
 
             let key_r1 = key.clone();
             let key_r2 = key.clone();
+            let shown2 = remote2.clone();
             view()
                 .w(px(960.0))
                 .h(px(600.0))
                 .child(when(
                     move || !show_second.get(),
                     move || {
-                        let key_r1 = key_r1.clone();
+                        let (key_r1, remote1, remote2) = (key_r1.clone(), remote1.clone(), remote2.clone());
+                        remote1.provide();
                         nsh_base::terminal()
                             .component_ref(&term1)
-                            .answers(false)
-                            .auto_resize(false)
                             .scrollback(1000)
                             .test_id("remount-term-1")
                             .flex_1()
@@ -1330,14 +1334,14 @@ mod tests {
                                         f.take(&key_r1.0, &key_r1.1, &key_r1.2, chunk, true, Some(77));
                                         assert!(f.is_ready(&key_r1));
                                     });
-                                    let api1 = term1.api::<TerminalApi>().unwrap();
-                                    assert_eq!(api1.grid_size(), (120, 35));
-                                    assert!(api1.text().contains("Icebow on main"));
+                                    let screen1 = remote1.screen().unwrap();
+                                    assert_eq!(screen1.grid(), (120, 35));
+                                    assert!(screen1.text().contains("Icebow on main"));
 
                                     // Unmount Terminal #1 while the pane stays watched, then mount Terminal #2.
                                     feed.with(|f| {
                                         assert!(f.unmount(id1));
-                                        let id2 = f.mount(key_r1.clone(), term2);
+                                        let id2 = f.mount(key_r1.clone(), remote2.clone());
                                         mount2.replace(id2);
                                     });
                                     show_second.set(true);
@@ -1359,11 +1363,10 @@ mod tests {
                 .child(when(
                     move || show_second.get(),
                     move || {
-                        let key_r2 = key_r2.clone();
+                        let (key_r2, remote2) = (key_r2.clone(), shown2.clone());
+                        remote2.provide();
                         nsh_base::terminal()
                             .component_ref(&term2)
-                            .answers(false)
-                            .auto_resize(false)
                             .scrollback(1000)
                             .test_id("remount-term-2")
                             .flex_1()
@@ -1390,13 +1393,13 @@ mod tests {
                                             }
                                         );
                                     });
-                                    let api2 = term2.api::<TerminalApi>().unwrap();
+                                    let screen2 = remote2.screen().unwrap();
                                     assert_eq!(
-                                        api2.grid_size(),
+                                        screen2.grid(),
                                         (120, 35),
                                         "remounted terminal must inherit server grid instead of staying at 80x24"
                                     );
-                                    let before_pwd = api2.text();
+                                    let before_pwd = screen2.text();
                                     assert!(
                                         before_pwd.contains("Icebow on main") && before_pwd.contains(">"),
                                         "remounted terminal must retain initial prompt, got: {before_pwd:?}"
@@ -1413,7 +1416,7 @@ mod tests {
                                         f.take(&key_r2.0, &key_r2.1, &key_r2.2, after_pwd, false, Some(77));
                                     });
 
-                                    let rendered = api2.text();
+                                    let rendered = screen2.text();
                                     let lines: Vec<&str> = rendered.lines().collect();
                                     assert_eq!(
                                         lines.first().copied(),
@@ -1474,9 +1477,10 @@ mod tests {
 
         #[component]
         fn OverflowBench() -> impl IntoElement {
-            crate::screens::terminal_emulators();
             let term1 = component_ref::<Terminal>();
+            let remote1 = RemoteTerminal::new(term1);
             let term2 = component_ref::<Terminal>();
+            let remote2 = RemoteTerminal::new(term2);
             let show_second = signal(false);
             let done = signal(false);
             let feed = stored(RexTerminalFeed::default());
@@ -1486,26 +1490,23 @@ mod tests {
 
             feed.with(|f| {
                 f.set_target(Some(key.clone()));
-                let id = f.mount(key.clone(), term1);
+                let id = f.mount(key.clone(), remote1.clone());
                 mount1.replace(id);
             });
 
             let key_r1 = key.clone();
             let key_r2 = key.clone();
+            let shown2 = remote2.clone();
             view()
                 .w(px(960.0))
                 .h(px(600.0))
                 .child(when(
                     move || !show_second.get(),
                     move || {
-                        let key_r1 = key_r1.clone();
-                        nsh_base::terminal()
-                            .component_ref(&term1)
-                            .answers(false)
-                            .auto_resize(false)
-                            .test_id("overflow-term-1")
-                            .flex_1()
-                            .on_resize(move |ev: &nsh_base::TerminalEvent| {
+                        let (key_r1, remote1, remote2) = (key_r1.clone(), remote1.clone(), remote2.clone());
+                        remote1.provide();
+                        nsh_base::terminal().component_ref(&term1).test_id("overflow-term-1").flex_1().on_resize(
+                            move |ev: &nsh_base::TerminalEvent| {
                                 if !matches!(ev, nsh_base::TerminalEvent::Resize(c, r) if *c > 0 && *r > 0) {
                                     return;
                                 }
@@ -1530,24 +1531,22 @@ mod tests {
                                     );
                                     assert!(f.panes.get(&key_r1).unwrap().replay_overflowed);
                                     assert!(f.unmount(id1));
-                                    let id2 = f.mount(key_r1.clone(), term2);
+                                    let id2 = f.mount(key_r1.clone(), remote2.clone());
                                     mount2.replace(id2);
                                 });
                                 show_second.set(true);
-                            })
+                            },
+                        )
                     },
                 ))
                 .child(when(
                     move || show_second.get(),
                     move || {
                         let _ = &key_r2;
-                        nsh_base::terminal()
-                            .component_ref(&term2)
-                            .answers(false)
-                            .auto_resize(false)
-                            .test_id("overflow-term-2")
-                            .flex_1()
-                            .on_resize(move |ev: &nsh_base::TerminalEvent| {
+                        let remote2 = shown2.clone();
+                        remote2.provide();
+                        nsh_base::terminal().component_ref(&term2).test_id("overflow-term-2").flex_1().on_resize(
+                            move |ev: &nsh_base::TerminalEvent| {
                                 if !matches!(ev, nsh_base::TerminalEvent::Resize(c, r) if *c > 0 && *r > 0) {
                                     return;
                                 }
@@ -1563,8 +1562,8 @@ mod tests {
                                             signals: RexFeedSignalDelta::default(),
                                         }
                                     );
-                                    let api2 = term2.api::<TerminalApi>().unwrap();
-                                    assert_eq!(api2.grid_size(), (110, 30));
+                                    let screen2 = remote2.screen().unwrap();
+                                    assert_eq!(screen2.grid(), (110, 30));
                                 }))
                                 .map_err(|payload| {
                                     payload
@@ -1577,7 +1576,8 @@ mod tests {
                                     *slot.lock().unwrap() = res;
                                 }
                                 done.set(true);
-                            })
+                            },
+                        )
                     },
                 ))
                 .child(when(move || done.get(), || text("overflow-done").test_id("overflow-test-done")))
@@ -1596,7 +1596,7 @@ mod tests {
         run_in_engine(|| {
             let key = ("rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
             let mut feed = RexTerminalFeed::default();
-            let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
+            let mount_id = feed.mount(key.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
             assert!(feed.sized(mount_id, 120, 35, true).resized);
 
             let pane = feed.panes.get_mut(&key).unwrap();
@@ -1620,7 +1620,7 @@ mod tests {
             let neighbor = ("rex".to_owned(), "session:1".to_owned(), "block:next".to_owned());
             let mut feed = RexTerminalFeed::default();
             feed.set_targets(Some(active.clone()), &[active, neighbor.clone()], false);
-            let mount_id = feed.mount(neighbor.clone(), component_ref::<Terminal>());
+            let mount_id = feed.mount(neighbor.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
 
             let sized = feed.sized_with_claim(mount_id, 90, 30, false);
             assert!(!sized.resized, "offscreen neighbor layout must stay passive and not send RexResize");
@@ -1666,7 +1666,7 @@ mod tests {
         run_in_engine(|| {
             let key = ("rex".to_owned(), "session:1".to_owned(), "block:passive".to_owned());
             let mut feed = RexTerminalFeed::default();
-            let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
+            let mount_id = feed.mount(key.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
 
             // Unfocused desktop launch or hidden sibling tab lays out passively: must not steal PTY.
             let passive = feed.sized(mount_id, 120, 40, false);
@@ -1706,7 +1706,7 @@ mod tests {
             feed.set_target(Some(key_a));
 
             // Pane B mounts and measures before `set_targets` watches it.
-            let id_b = feed.mount(key_b.clone(), component_ref::<Terminal>());
+            let id_b = feed.mount(key_b.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
             assert!(!feed.sized(id_b, 48, 38, true).resized);
 
             // Now `set_targets` activates pane B; `claim_unattempted_for` must emit its initial resize.
@@ -1729,7 +1729,7 @@ mod tests {
         run_in_engine(|| {
             let key = ("rex".to_owned(), "session:1".to_owned(), "block:foreign".to_owned());
             let mut feed = RexTerminalFeed::default();
-            let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
+            let mount_id = feed.mount(key.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
             assert!(feed.sized(mount_id, 48, 38, true).resized);
 
             let pane = feed.panes.get_mut(&key).unwrap();
@@ -1753,7 +1753,7 @@ mod tests {
             let key_a = ("rex".to_owned(), "session:1".to_owned(), "block:a".to_owned());
             let key_b = ("rex".to_owned(), "session:1".to_owned(), "block:b".to_owned());
             let mut feed = RexTerminalFeed::default();
-            let id_a = feed.mount(key_a.clone(), component_ref::<Terminal>());
+            let id_a = feed.mount(key_a.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
             feed.set_targets(Some(key_a.clone()), std::slice::from_ref(&key_a), false);
             assert!(feed.sized(id_a, 120, 40, true).resized);
             feed.panes.get_mut(&key_a).unwrap().record_server_size((120, 40), false);
@@ -1782,7 +1782,7 @@ mod tests {
             let key_a = ("rex".to_owned(), "session:1".to_owned(), "block:a".to_owned());
             let key_b = ("rex".to_owned(), "session:1".to_owned(), "block:b".to_owned());
             let mut feed = RexTerminalFeed::default();
-            let id_a = feed.mount(key_a.clone(), component_ref::<Terminal>());
+            let id_a = feed.mount(key_a.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
             feed.set_targets(Some(key_a.clone()), std::slice::from_ref(&key_a), false);
             assert!(feed.sized(id_a, 120, 40, true).resized);
             feed.panes.get_mut(&key_a).unwrap().record_server_size((120, 40), false);
@@ -1795,7 +1795,7 @@ mod tests {
             // Switch back to tab A and mount a fresh Terminal at the same 120x40 viewport:
             // neither `sized` nor `claim_unattempted_for` may emit a redundant `Call::RexResize`.
             feed.set_targets(Some(key_a.clone()), std::slice::from_ref(&key_a), false);
-            let id_a2 = feed.mount(key_a.clone(), component_ref::<Terminal>());
+            let id_a2 = feed.mount(key_a.clone(), RemoteTerminal::new(component_ref::<Terminal>()));
             assert!(
                 !feed.sized(id_a2, 120, 40, true).resized,
                 "remounting tab A at unchanged 120x40 must skip redundant RexResize"

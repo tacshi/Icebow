@@ -207,6 +207,7 @@ define_class!(
             inset(bounds, self.ivars().insets.get())
         }
 
+        /// Local patch for https://github.com/longbridge/nsh/issues/9188
         /// Hides the caret with zero size while keeping its origin in the
         /// visible viewport: returning `CGRect::ZERO` on a scrolled sink
         /// (`contentOffset.y > 0`) puts UIKit's cursor/language indicator
@@ -424,56 +425,25 @@ define_class!(
         /// (`nsh/keymap`): a key a binding takes never reaches the input.
         #[unsafe(method(pressesBegan:withEvent:))]
         fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
-            match crate::keymap::input_began(self.as_ref(), presses) {
-                crate::keymap::PressHandling::PassThrough => {
-                    // SAFETY: calling the superclass implementation.
-                    let _: () =
-                        unsafe { msg_send![super(self), pressesBegan: presses, withEvent: event] };
-                }
-                crate::keymap::PressHandling::Remaining(remaining) => {
-                    // SAFETY: calling the superclass implementation with the unconsumed presses.
-                    let _: () = unsafe {
-                        msg_send![super(self), pressesBegan: &*remaining, withEvent: event]
-                    };
-                }
-                crate::keymap::PressHandling::ConsumedAll => {}
+            if !crate::keymap::input_began(self.as_ref(), presses) {
+                // SAFETY: calling the superclass implementation.
+                let _: () = unsafe { msg_send![super(self), pressesBegan: presses, withEvent: event] };
             }
         }
 
         #[unsafe(method(pressesEnded:withEvent:))]
         fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
-            match crate::keymap::input_ended(self.as_ref(), presses) {
-                crate::keymap::PressHandling::PassThrough => {
-                    // SAFETY: calling the superclass implementation.
-                    let _: () =
-                        unsafe { msg_send![super(self), pressesEnded: presses, withEvent: event] };
-                }
-                crate::keymap::PressHandling::Remaining(remaining) => {
-                    // SAFETY: calling the superclass implementation with the unconsumed presses.
-                    let _: () = unsafe {
-                        msg_send![super(self), pressesEnded: &*remaining, withEvent: event]
-                    };
-                }
-                crate::keymap::PressHandling::ConsumedAll => {}
+            if !crate::keymap::input_ended(self.as_ref(), presses) {
+                // SAFETY: calling the superclass implementation.
+                let _: () = unsafe { msg_send![super(self), pressesEnded: presses, withEvent: event] };
             }
         }
 
         #[unsafe(method(pressesCancelled:withEvent:))]
         fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
-            match crate::keymap::input_ended(self.as_ref(), presses) {
-                crate::keymap::PressHandling::PassThrough => {
-                    // SAFETY: calling the superclass implementation.
-                    let _: () = unsafe {
-                        msg_send![super(self), pressesCancelled: presses, withEvent: event]
-                    };
-                }
-                crate::keymap::PressHandling::Remaining(remaining) => {
-                    // SAFETY: calling the superclass implementation with the unconsumed presses.
-                    let _: () = unsafe {
-                        msg_send![super(self), pressesCancelled: &*remaining, withEvent: event]
-                    };
-                }
-                crate::keymap::PressHandling::ConsumedAll => {}
+            if !crate::keymap::input_ended(self.as_ref(), presses) {
+                // SAFETY: calling the superclass implementation.
+                let _: () = unsafe { msg_send![super(self), pressesCancelled: presses, withEvent: event] };
             }
         }
 
@@ -923,6 +893,7 @@ define_class!(
             )
         }
 
+        /// Local patch for https://github.com/longbridge/nsh/issues/9188
         /// Hides the caret with zero size while keeping its origin in the
         /// visible viewport: returning `CGRect::ZERO` on a scrolled sink
         /// (`contentOffset.y > 0`) puts UIKit's cursor/language indicator
@@ -1230,56 +1201,25 @@ define_class!(
         /// (`nsh/keymap`): a key a binding takes never reaches the input.
         #[unsafe(method(pressesBegan:withEvent:))]
         fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
-            match crate::keymap::input_began(self.as_ref(), presses) {
-                crate::keymap::PressHandling::PassThrough => {
-                    // SAFETY: calling the superclass implementation.
-                    let _: () =
-                        unsafe { msg_send![super(self), pressesBegan: presses, withEvent: event] };
-                }
-                crate::keymap::PressHandling::Remaining(remaining) => {
-                    // SAFETY: calling the superclass implementation with the unconsumed presses.
-                    let _: () = unsafe {
-                        msg_send![super(self), pressesBegan: &*remaining, withEvent: event]
-                    };
-                }
-                crate::keymap::PressHandling::ConsumedAll => {}
+            if !crate::keymap::input_began(self.as_ref(), presses) {
+                // SAFETY: calling the superclass implementation.
+                let _: () = unsafe { msg_send![super(self), pressesBegan: presses, withEvent: event] };
             }
         }
 
         #[unsafe(method(pressesEnded:withEvent:))]
         fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
-            match crate::keymap::input_ended(self.as_ref(), presses) {
-                crate::keymap::PressHandling::PassThrough => {
-                    // SAFETY: calling the superclass implementation.
-                    let _: () =
-                        unsafe { msg_send![super(self), pressesEnded: presses, withEvent: event] };
-                }
-                crate::keymap::PressHandling::Remaining(remaining) => {
-                    // SAFETY: calling the superclass implementation with the unconsumed presses.
-                    let _: () = unsafe {
-                        msg_send![super(self), pressesEnded: &*remaining, withEvent: event]
-                    };
-                }
-                crate::keymap::PressHandling::ConsumedAll => {}
+            if !crate::keymap::input_ended(self.as_ref(), presses) {
+                // SAFETY: calling the superclass implementation.
+                let _: () = unsafe { msg_send![super(self), pressesEnded: presses, withEvent: event] };
             }
         }
 
         #[unsafe(method(pressesCancelled:withEvent:))]
         fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
-            match crate::keymap::input_ended(self.as_ref(), presses) {
-                crate::keymap::PressHandling::PassThrough => {
-                    // SAFETY: calling the superclass implementation.
-                    let _: () = unsafe {
-                        msg_send![super(self), pressesCancelled: presses, withEvent: event]
-                    };
-                }
-                crate::keymap::PressHandling::Remaining(remaining) => {
-                    // SAFETY: calling the superclass implementation with the unconsumed presses.
-                    let _: () = unsafe {
-                        msg_send![super(self), pressesCancelled: &*remaining, withEvent: event]
-                    };
-                }
-                crate::keymap::PressHandling::ConsumedAll => {}
+            if !crate::keymap::input_ended(self.as_ref(), presses) {
+                // SAFETY: calling the superclass implementation.
+                let _: () = unsafe { msg_send![super(self), pressesCancelled: presses, withEvent: event] };
             }
         }
 
@@ -3181,6 +3121,7 @@ fn traits(view: &AnyObject, config: &InputConfig) {
     } else {
         UITextAutocorrectionType::No
     };
+    // Local patch for https://github.com/longbridge/nsh/issues/9167
     // Smart quotes, dashes, and insert/delete spacing follow iOS Settings whenever `auto_correct`
     // is enabled (including `RichEditor` prose sinks, while staying off for terminals, code blocks,
     // and password fields which disable `auto_correct`).

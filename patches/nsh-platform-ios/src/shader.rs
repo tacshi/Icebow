@@ -78,8 +78,10 @@ pub(crate) const SHADER_Z: CGFloat = -1024.0 + 0.75;
 /// Above every child: the frames of an effect show instead of them.
 const OVER: CGFloat = 1.0e6;
 
+/// Local patch for https://github.com/longbridge/nsh/issues/9187
 /// Active shader display-link rate cap (60 Hz avoids pinning 120 Hz ProMotion for ambient shaders).
 const SHADER_ACTIVE_HZ: f32 = 60.0;
+/// Local patch for https://github.com/longbridge/nsh/issues/9186
 /// Low-frequency visibility re-check rate when all due shaders are currently hidden/off-screen.
 const SHADER_HIDDEN_HZ: f32 = 4.0;
 

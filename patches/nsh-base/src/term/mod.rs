@@ -174,14 +174,6 @@ pub struct TerminalProps {
     /// less) still gets it. Default false: the program gets every Escape.
     #[prop(default)]
     pub leaves_on_escape: Prop<bool>,
-    /// The emulator answers what the program asks of its terminal (where
-    /// the cursor is, what kind of terminal it is) with `Data` (default
-    /// true). Off where something else answers, as tmux and mosh do for
-    /// the terminals that show their programs: then a program gets one
-    /// answer a question however many views show it, and none again for
-    /// what it asked before a view was shown.
-    #[prop(default = true)]
-    pub answers: Prop<bool>,
     /// Send what an input method composes as it changes, not only what it
     /// commits (default false): each letter of a word a phone's keyboard
     /// is still composing reaches the program as it is typed (another
@@ -193,14 +185,6 @@ pub struct TerminalProps {
     /// send those letters and erase them.
     #[prop(default)]
     pub send_composing: Prop<bool>,
-    /// Resizes the local emulator whenever the view's layout changes (default
-    /// true). Turn off when a remote multiplexer owns the authoritative PTY
-    /// grid (e.g. Rex): layout changes still emit `Resize(cols, rows)` so the
-    /// caller knows the viewport capacity, while [`TerminalApi::set_grid_size`]
-    /// and [`TerminalApi::restore_snapshot`] drive the emulator grid in lockstep
-    /// with the server stream.
-    #[prop(default = true)]
-    pub auto_resize: Prop<bool>,
     /// Show output without taking keyboard focus or reporting user input.
     #[prop(default)]
     pub read_only: Prop<bool>,
@@ -252,25 +236,10 @@ impl TerminalApi {
         self.term.paste(text);
     }
 
-    /// Restores the underlying emulator from a serialized terminal snapshot
-    /// (such as Ghostty's `GHOSTSNP` binary format), returning `Ok(Some(n))`
-    /// with the number of bytes consumed when complete, `Ok(None)` when more
-    /// bytes are needed, or `Err(())` when unsupported or malformed.
-    pub fn restore_snapshot(&self, data: &[u8]) -> Result<Option<usize>, ()> {
-        self.term.restore_snapshot(data)
-    }
-
-    /// Sets the emulator's authoritative grid size in cells (used when
-    /// `auto_resize` is false and an in-band server resize arrives).
-    pub fn set_grid_size(&self, cols: u16, rows: u16) {
-        self.term.set_grid_size(TerminalSize::new(cols, rows));
-    }
-
-    /// The emulator's current grid size `(cols, rows)`.
-    pub fn grid_size(&self) -> (u16, u16) {
-        let emu = self.term.emu.borrow();
-        let size = self.term.screen_size(emu.as_ref());
-        (size.cols, size.rows)
+    /// Scrolls so the cursor is in view, on the alternate screen too: for
+    /// an emulator that took another screen's contents.
+    pub fn scroll_to_cursor(&self) {
+        self.term.scroll_to_active(true);
     }
 
     /// Whether the emulator is currently in the alternate screen buffer (full-screen TUI such as
@@ -412,10 +381,6 @@ fn style_at_byte(runs: &[TerminalRun], byte_offset: usize) -> TerminalStyle {
 #[derive(Clone)]
 struct Term {
     emu: Rc<RefCell<Box<dyn TerminalEmulator>>>,
-    /// The emulator's answers go to the program ([`TerminalProps::answers`]).
-    answers: Prop<bool>,
-    /// Whether layout changes resize the local emulator ([`TerminalProps::auto_resize`]).
-    auto_resize: Prop<bool>,
     /// The size in cells the emulator has, `None` before the first layout.
     size: Rc<Cell<Option<TerminalSize>>>,
     /// The size the latest layout gave while it waits to be applied, and
@@ -638,10 +603,10 @@ impl SinkText {
 
 /// How many rows the list shows for `emu` inside a viewport that fits `viewport_rows` lines.
 ///
-/// When the emulator's screen is taller than the viewport (for example, watching a desktop-sized
-/// remote Rex pane on a phone with `auto_resize(false)`), trailing empty rows below the active
-/// content and cursor are trimmed so scrolling to the end keeps the prompt and caret in view
-/// instead of landing in blank padding below the active lines.
+/// When the emulator's screen is taller than the viewport (for example, a remote program's at its own
+/// size, on a phone), trailing empty rows below the active content and cursor are trimmed so
+/// scrolling to the end keeps the prompt and caret in view instead of landing in blank padding below
+/// the active lines.
 fn displayed_line_count(emu: &dyn TerminalEmulator, viewport_rows: usize) -> usize {
     let total = emu.line_count();
     let screen_rows = emu.screen_size().unwrap_or_default().rows as usize;
@@ -739,15 +704,6 @@ impl Term {
         self.rows.scroll_to_end(false);
     }
 
-    fn restore_snapshot(&self, bytes: &[u8]) -> Result<Option<usize>, ()> {
-        let outcome = self.emu.borrow_mut().restore_snapshot(bytes);
-        if matches!(outcome, Ok(Some(_))) {
-            self.rev.update(|r| *r += 1);
-            self.scroll_to_active(true);
-        }
-        outcome
-    }
-
     fn write(&self, bytes: &[u8]) {
         let events = {
             let mut emu = self.emu.borrow_mut();
@@ -764,10 +720,7 @@ impl Term {
                     self.cx.emit(TerminalEvent::TitleChange(t.into()))
                 }
                 TerminalEmulatorEvent::Bell => self.cx.emit(TerminalEvent::Bell),
-                TerminalEmulatorEvent::Reply(bytes) if self.answers.get_untracked() => {
-                    self.send(&String::from_utf8_lossy(&bytes))
-                }
-                TerminalEmulatorEvent::Reply(_) => {}
+                TerminalEmulatorEvent::Reply(bytes) => self.send(&String::from_utf8_lossy(&bytes)),
             }
         }
     }
@@ -832,17 +785,6 @@ impl Term {
         });
     }
 
-    fn set_grid_size(&self, size: TerminalSize) {
-        if self.emu.borrow().screen_size() == Some(size) {
-            return;
-        }
-        self.emu.borrow_mut().resize(size);
-        self.rev.update(|r| *r += 1);
-        if self.at_end.get() {
-            self.scroll_to_active(false);
-        }
-    }
-
     fn apply_size(&self, size: TerminalSize) {
         // The first layout reports its size even when it is the one the
         // emulator starts at.
@@ -850,10 +792,8 @@ impl Term {
             return;
         }
         self.size.set(Some(size));
-        if self.auto_resize.get_untracked() {
-            self.emu.borrow_mut().resize(size);
-            self.rev.update(|r| *r += 1);
-        }
+        self.emu.borrow_mut().resize(size);
+        self.rev.update(|r| *r += 1);
         if self.at_end.get() && !self.dragging.get() {
             self.scroll_to_active(false);
         }
@@ -1181,8 +1121,6 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
 
     let term = Term {
         emu: Rc::new(RefCell::new(emu)),
-        answers: props.answers,
-        auto_resize: props.auto_resize,
         size: Rc::new(Cell::new(None)),
         pending: Rc::new(Cell::new(None)),
         hidden: Rc::new(Cell::new(false)),

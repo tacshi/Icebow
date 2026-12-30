@@ -189,12 +189,12 @@ pub(super) fn terminal_quote_text(raw: &str) -> String {
 
 /// A pane's terminal as it is drawn: the same while its shell starts, to be measured, and once it
 /// shows the shell, so that the shell starts at the size it is shown at. It answers nothing the
-/// shell asks of its terminal by default: the host does, once, whichever devices show the shell
-/// (local fallback shells override this with `.answers(true)`).
+/// shell asks of its terminal, unless it is a shell of this app
+/// ([`crate::terminal::emulator::provide_for_local_shell`]): the host does, once, whichever devices
+/// show the shell.
 pub(super) fn screen() -> nsh_base::TerminalElement {
     let (pad_x, pad_y) = crate::ui::pane_stage::terminal_viewport_padding();
     nsh_base::terminal()
-        .answers(false)
         .scrollback(5000)
         .font_size(px(13.0))
         .line_height(px(17.0))

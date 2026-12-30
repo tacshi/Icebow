@@ -52,6 +52,7 @@ use crate::{
             upload::{TerminalUploadSource, paste_clipboard, terminal_selection_menu, upload_and_insert},
         },
     },
+    terminal::emulator::RemoteTerminal,
     ui::{
         FoldPosture, Icon, MinimapPulse, PAGER_EDGE_CLAMP, SwipeRule, TerminalDockTab, TerminalMiniPane, Type,
         fold_posture, label, pager_edge_translate_x, pager_page_stride, pager_spring, panes, spans_fold_when,
@@ -1197,7 +1198,9 @@ fn phone_rex_pane(
     let block_id = initial_target.block_id.clone();
 
     let term_ref = component_ref::<nsh_base::Terminal>();
-    let mount_id = host.rex_mount_terminal(pane_key.clone(), term_ref);
+    let remote = RemoteTerminal::new(term_ref);
+    remote.provide();
+    let mount_id = host.rex_mount_terminal(pane_key.clone(), remote);
     let reg_block = block_id.clone();
     term_refs.with(|map| {
         map.insert(reg_block, term_ref);
@@ -1295,8 +1298,6 @@ fn phone_rex_pane(
 
     let term = nsh_base::terminal()
         .component_ref(&term_ref)
-        .answers(false)
-        .auto_resize(false)
         .scrollback(5000)
         .font_size(px(13.0))
         .line_height(px(17.0))

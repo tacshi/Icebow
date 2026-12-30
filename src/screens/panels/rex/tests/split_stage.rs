@@ -69,8 +69,6 @@ fn swipe_pane_switch_preserves_keyboard_open_and_dismissed_states() -> Result<()
 
         let term = nsh_base::terminal()
             .component_ref(&term_ref)
-            .answers(false)
-            .auto_resize(false)
             .test_id("persistent-rex-term")
             .flex_1()
             .min_w(px(0.0))

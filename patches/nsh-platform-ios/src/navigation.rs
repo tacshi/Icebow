@@ -1262,12 +1262,11 @@ fn hold_safe_area(nav: &UINavigationController) -> bool {
         Some((above, frame)) => {
             let (bounds, area) = (above.bounds(), above.safeAreaInsets());
             let safe = view.safeAreaInsets();
-            // UIKit may not reflect `added` 1:1 in `view.safeAreaInsets()` while
-            // a transform or sheet presentation is active; clamping `safe - added`
-            // at zero keeps the compensation bounded by `owed` instead of growing
-            // across passes.
+            // What is added is never negative, so UIKit's floor at zero
+            // never cuts the sum: less what was added, the safe area is
+            // exactly what UIKit granted.
             let short = |owed: CGFloat, safe: CGFloat, added: CGFloat| {
-                (owed.max(0.0) - (safe - added).max(0.0)).max(0.0)
+                (owed.max(0.0) - (safe - added)).max(0.0)
             };
             UIEdgeInsets {
                 top: short(
@@ -1856,6 +1855,7 @@ fn make_bar_button(
     }
 }
 
+/// Local patch for https://github.com/longbridge/nsh/issues/9197
 /// An SF Symbol image, or `None` when the name is unknown. A "name" that is
 /// SVG markup (`<svg …>`) is an app's own glyph for a button SF Symbols has
 /// none for: drawn at its size in points, as a template the bar tints as it
@@ -3280,6 +3280,7 @@ impl ScreenHost {
                     let mut buttons = Vec::with_capacity(items.len());
                     let mut targets = Vec::with_capacity(items.len());
                     for item in items {
+                        // Local patch for https://github.com/longbridge/nsh/issues/9193
                         // Reuse an existing UIBarButtonItem with the same key
                         // and compatible kind so UIKit animates it smoothly to
                         // its new position instead of flashing the whole pill.
@@ -3396,7 +3397,9 @@ impl ScreenHost {
         nav_item.setStandardAppearance(standard);
         nav_item.setScrollEdgeAppearance(scroll_edge);
         nav_item.setCompactAppearance(standard);
-        nav_item.setCompactScrollEdgeAppearance(scroll_edge);
+        // Local patch, fixed on NSH's main in
+        // https://github.com/longbridge/nsh/pull/8914: a page's root view
+        // shows the page's background color, not white, around its content.
         if let Some(root) = self.controller.view() {
             let background = c
                 .background_color
@@ -3584,14 +3587,12 @@ pub(crate) fn style_bar(bar: &UINavigationBar, c: &ScreenConfig) {
             bar.setStandardAppearance(&standard);
             bar.setScrollEdgeAppearance(Some(&scroll_edge));
             bar.setCompactAppearance(Some(&standard));
-            bar.setCompactScrollEdgeAppearance(Some(&scroll_edge));
         }
         None => {
             let appearance = UINavigationBarAppearance::new(mtm);
             bar.setStandardAppearance(&appearance);
             bar.setScrollEdgeAppearance(None);
             bar.setCompactAppearance(None);
-            bar.setCompactScrollEdgeAppearance(None);
         }
     }
 }

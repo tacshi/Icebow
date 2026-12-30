@@ -35,6 +35,7 @@ use crate::{
         keys,
         upload::{TerminalUploadSource, paste_clipboard, terminal_selection_menu, upload_and_insert},
     },
+    terminal::emulator::RemoteTerminal,
     ui::{
         Icon, Ink, NavFocusable, Size, ToolIcon, Type, Variant, button, icon, ink, is_shell_command, label,
         looks_like_shell_prompt_title,
@@ -411,7 +412,9 @@ fn rex_split_pane(
     let term_ref = component_ref::<nsh_base::Terminal>();
     let alive = Rc::new(Cell::new(true));
     let ended = alive.clone();
-    let mount_id = host.rex_mount_terminal(pane_key.clone(), term_ref);
+    let remote = RemoteTerminal::new(term_ref);
+    remote.provide();
+    let mount_id = host.rex_mount_terminal(pane_key.clone(), remote);
     let reg_block = block_id.clone();
     term_refs.with(|map| {
         map.insert(reg_block, term_ref);
@@ -560,8 +563,6 @@ fn rex_split_pane(
 
     let terminal_el = nsh_base::terminal()
         .component_ref(&term_ref)
-        .answers(false)
-        .auto_resize(false)
         .scrollback(5000)
         .font_size(px(13.0))
         .line_height(px(17.0))

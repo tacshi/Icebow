@@ -1164,6 +1164,7 @@ fn decode_pixels(data: &ImageData, d: Decoding) -> Option<DecodedImage> {
     })
 }
 
+/// Local patch for https://github.com/longbridge/nsh/issues/9197
 /// An SVG drawn at its size in points, at the main screen's scale, as a
 /// template image (its shape alone, tinted by the view showing it), or
 /// `None` when it cannot be drawn.

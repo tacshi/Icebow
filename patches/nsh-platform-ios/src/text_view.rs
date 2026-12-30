@@ -257,17 +257,6 @@ pub(crate) struct TextViewIvars {
     overflow: RefCell<Option<(Retained<CALayer>, Retained<OverflowDrawer>)>>,
 }
 
-impl Drop for TextViewIvars {
-    fn drop(&mut self) {
-        if let Some((layer, _)) = self.overflow.get_mut().take() {
-            crate::decor::quiet(|| {
-                layer.setDelegate(None);
-                layer.removeFromSuperlayer();
-            });
-        }
-    }
-}
-
 define_class!(
     /// Draws a text view's text into its overflow layer.
     #[unsafe(super(NSObject))]
@@ -286,10 +275,9 @@ define_class!(
             }
         }
 
-        /// Suppresses Core Animation's default 0.25s implicit animations on the
-        /// standalone overflow layer (`bounds`, `position`, `contents`, etc.),
-        /// which would otherwise stretch frames horizontally and crossfade old
-        /// text into new text when views update or virtualized rows recycle.
+        /// Local patch for https://github.com/longbridge/nsh/issues/9166
+        /// No implicit animations: the layer takes its new size and text at
+        /// once, as the view itself does.
         #[unsafe(method_id(actionForLayer:forKey:))]
         fn action_for_layer(
             &self,
@@ -364,14 +352,6 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), didMoveToWindow] };
             // Into or out of a selectable view, which selects instead.
             self.update_own_selection();
-            // Moving into a window can update `contentScaleFactor`; resync an
-            // existing overflow layer so it draws at the window's scale.
-            if self.ivars().overflow.borrow().is_some() {
-                self.sync_overflow();
-                if self.ivars().overflow.borrow().is_none() {
-                    self.setNeedsDisplay();
-                }
-            }
         }
 
         #[unsafe(method(canPerformAction:withSender:))]
@@ -478,13 +458,7 @@ define_class!(
         fn set_needs_display(&self) {
             // SAFETY: calling the superclass implementation.
             let _: () = unsafe { msg_send![super(self), setNeedsDisplay] };
-            let layer = self
-                .ivars()
-                .overflow
-                .borrow()
-                .as_ref()
-                .map(|(layer, _)| layer.clone());
-            if let Some(layer) = layer {
+            if let Some((layer, _)) = &*self.ivars().overflow.borrow() {
                 layer.setNeedsDisplay();
             }
         }
@@ -748,30 +722,24 @@ impl TextView {
     /// `transition::recolor` found for its new content. True while it
     /// runs: something steps it ([`TextView::step_color`]).
     pub(crate) fn recolor(&self, recolor: Recolor) -> bool {
-        let (changed, running) = {
-            let mut transition = self.ivars().transition.borrow_mut();
-            let shown = transition.value();
-            transition.recolor(recolor);
-            (transition.value() != shown, transition.running())
-        };
-        if changed {
+        let mut transition = self.ivars().transition.borrow_mut();
+        let shown = transition.value();
+        transition.recolor(recolor);
+        if transition.value() != shown {
             self.setNeedsDisplay();
         }
-        running
+        transition.running()
     }
 
     /// One display frame of the text's color transition at `now` (ms):
     /// draws the text again in its next color, from the lines already laid
     /// out. True while it runs.
     pub(crate) fn step_color(&self, now: f64) -> bool {
-        let (stepped, running) = {
-            let mut transition = self.ivars().transition.borrow_mut();
-            (transition.step_frame(now), transition.running())
-        };
-        if stepped {
+        let mut transition = self.ivars().transition.borrow_mut();
+        if transition.step_frame(now) {
             self.setNeedsDisplay();
         }
-        running
+        transition.running()
     }
 
     pub(crate) fn set_layout(
@@ -845,22 +813,21 @@ impl TextView {
                     .map_or(0.0, |l| content.origin.y.0 as CGFloat + l.underline_bottom)
             })
         };
-        let scale = self.contentScaleFactor().max(1.0);
         let tall = under.ceil() > size.height;
         let reach = match reach {
             Some((w, h)) => Some((w, h.max(under))),
             None if tall => Some((size.width, under)),
             None => None,
         };
+        // Local patch for https://github.com/longbridge/nsh/issues/9166
+        // In pixels, as a box sized to its text is: rounded up to whole points,
+        // a text that fits would count as wider than its box.
+        let scale = self.contentScaleFactor().max(1.0);
         let Some((width, height)) =
             reach.filter(|(w, _)| (w * scale).ceil() > (size.width * scale).ceil() || tall)
         else {
-            let removed = self.ivars().overflow.borrow_mut().take();
-            if let Some((layer, _)) = removed {
-                crate::decor::quiet(|| {
-                    layer.setDelegate(None);
-                    layer.removeFromSuperlayer();
-                });
+            if let Some((layer, _)) = self.ivars().overflow.borrow_mut().take() {
+                layer.removeFromSuperlayer();
             }
             return;
         };
@@ -868,52 +835,26 @@ impl TextView {
             CGPoint::new(0.0, 0.0),
             CGSize::new(width.ceil().max(size.width), size.height.max(height.ceil())),
         );
-        // Never hold a `RefCell` borrow on `overflow` across `decor::quiet`:
-        // committing a top-level `CATransaction` synchronously runs
-        // `layoutSublayersOfLayer:` -> `TextView::layout_subviews`, which
-        // borrows `overflow` and re-enters `sync_overflow`.
-        let existing = self
-            .ivars()
-            .overflow
-            .borrow()
-            .as_ref()
-            .map(|(layer, _)| layer.clone());
-        let (layer, created) = match existing {
-            Some(layer) => (layer, false),
-            None => {
-                let mtm = MainThreadMarker::from(self);
-                let drawer = mtm
-                    .alloc::<OverflowDrawer>()
-                    .set_ivars(objc2::rc::Weak::from_retained(&self.retain()));
-                // SAFETY: NSObject's initializer.
-                let drawer: Retained<OverflowDrawer> = unsafe { msg_send![super(drawer), init] };
-                let layer = CALayer::new();
-                layer.setDelegate(Some(ProtocolObject::from_ref(&*drawer)));
-                layer.setAnchorPoint(CGPoint::new(0.0, 0.0));
-                layer.setNeedsDisplayOnBoundsChange(true);
-                layer.setContentsScale(scale);
-                layer.setFrame(frame);
-                *self.ivars().overflow.borrow_mut() = Some((layer.clone(), drawer));
-                (layer, true)
-            }
-        };
-        let needs_insert = layer.superlayer().is_none();
-        let needs_scale = layer.contentsScale() != scale;
-        let needs_frame = layer.frame() != frame;
-        if created || needs_insert || needs_scale || needs_frame {
-            crate::decor::quiet(|| {
-                if needs_insert {
-                    // Where the view's own picture is: under its other sublayers.
-                    self.layer().insertSublayer_atIndex(&layer, 0);
-                }
-                if needs_scale {
-                    layer.setContentsScale(scale);
-                }
-                if needs_frame {
-                    layer.setFrame(frame);
-                }
-                layer.setNeedsDisplay();
-            });
+        let mut overflow = self.ivars().overflow.borrow_mut();
+        let (layer, _) = overflow.get_or_insert_with(|| {
+            let mtm = MainThreadMarker::from(self);
+            let drawer = mtm
+                .alloc::<OverflowDrawer>()
+                .set_ivars(objc2::rc::Weak::from_retained(&self.retain()));
+            // SAFETY: NSObject's initializer.
+            let drawer: Retained<OverflowDrawer> = unsafe { msg_send![super(drawer), init] };
+            let layer = CALayer::new();
+            layer.setDelegate(Some(ProtocolObject::from_ref(&*drawer)));
+            layer.setAnchorPoint(CGPoint::new(0.0, 0.0));
+            // Where the view's own picture is: under its other sublayers.
+            self.layer().insertSublayer_atIndex(&layer, 0);
+            (layer, drawer)
+        });
+        if layer.contentsScale() != scale {
+            layer.setContentsScale(scale);
+        }
+        if layer.frame() != frame {
+            layer.setFrame(frame);
         }
     }
 
@@ -1170,140 +1111,4 @@ fn paint_clipped_background(
         background_clip::add_line_glyphs(&glyphs, attributed, &line.line, line.origin, space);
     }
     background_clip::paint(cx, &glyphs, background, gradients, size);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nsh_core::{Point, ResolvedTextStyle, TextEngine};
-    use objc2_foundation::ns_string;
-
-    fn nowrap_text(content: &str) -> Arc<AttributedText> {
-        let mut text = AttributedText::default();
-        text.push(content, ResolvedTextStyle::default());
-        text.no_wrap = true;
-        Arc::new(text)
-    }
-
-    #[test]
-    fn overflow_layer_disables_implicit_animations_and_cleans_up() {
-        // SAFETY: the view and CoreText objects stay on this test thread,
-        // never attached to a UIWindow.
-        let mtm = unsafe { MainThreadMarker::new_unchecked() };
-        let engine = crate::text::CoreTextEngine::default();
-        let view = TextView::new(mtm);
-        view.setContentScaleFactor(3.0);
-        view.setBounds(CGRect::new(CGPoint::ZERO, CGSize::new(50.0, 17.0)));
-
-        let long = nowrap_text("1) iRocky (iPhone, iOS 27.3) — 00008130-00062D513420001C");
-        let prepared = engine.prepare(&long);
-        let measured = engine.measure(&prepared, None);
-        let layout = engine.layout(&prepared, measured);
-        let content = Bounds::new(Point::new(Points(0.0), Points(0.0)), measured);
-        view.set_layout(long, layout, content);
-
-        let layer = view
-            .ivars()
-            .overflow
-            .borrow()
-            .as_ref()
-            .expect("overflow layer created for wide nowrap text")
-            .0
-            .clone();
-        assert!(layer.needsDisplayOnBoundsChange());
-        assert!(layer.animationKeys().is_none_or(|keys| keys.is_empty()));
-
-        let null = NSNull::null();
-        for key in [
-            ns_string!("bounds"),
-            ns_string!("position"),
-            ns_string!("contents"),
-            ns_string!("sublayers"),
-            ns_string!("onOrderIn"),
-            ns_string!("onOrderOut"),
-        ] {
-            let action = layer
-                .actionForKey(key)
-                .expect("overflow delegate must return NSNull to suppress implicit animation");
-            let action_obj: &AnyObject = action.as_ref();
-            let null_obj: &AnyObject = null.as_ref();
-            assert!(
-                std::ptr::eq(action_obj, null_obj),
-                "expected NSNull action for key {key:?}"
-            );
-        }
-
-        // Updating to a different overflowing width (simulating a recycled terminal row)
-        // must resize immediately without attaching any implicit Core Animation.
-        let medium = nowrap_text("in 1m 45s — medium recycled line");
-        let prepared2 = engine.prepare(&medium);
-        let measured2 = engine.measure(&prepared2, None);
-        let layout2 = engine.layout(&prepared2, measured2);
-        let content2 = Bounds::new(Point::new(Points(0.0), Points(0.0)), measured2);
-        view.set_layout(medium, layout2, content2);
-        assert!(
-            (layer.frame().size.width - measured2.width.0.ceil() as CGFloat).abs() < 0.5
-        );
-        assert!(layer.animationKeys().is_none_or(|keys| keys.is_empty()));
-
-        // A short fractional-width line that fits inside the 3x pixel backing store
-        // should not keep an overflow layer, and detaching must clear its delegate.
-        let short = nowrap_text("le]");
-        let prepared3 = engine.prepare(&short);
-        let measured3 = engine.measure(&prepared3, None);
-        let layout3 = engine.layout(&prepared3, measured3);
-        let content3 = Bounds::new(Point::new(Points(0.0), Points(0.0)), measured3);
-        let pixel_aligned_w = ((measured3.width.0 as CGFloat) * 3.0).ceil() / 3.0;
-        view.setBounds(CGRect::new(
-            CGPoint::ZERO,
-            CGSize::new(pixel_aligned_w, 17.0),
-        ));
-        view.set_layout(short, layout3, content3);
-        assert!(view.ivars().overflow.borrow().is_none());
-        assert!(layer.delegate().is_none());
-        assert!(layer.superlayer().is_none());
-    }
-
-    #[test]
-    fn overflow_sync_survives_reentrant_layout_subviews() {
-        // SAFETY: the view and CoreText objects stay on this test thread,
-        // never attached to a UIWindow.
-        let mtm = unsafe { MainThreadMarker::new_unchecked() };
-        let engine = crate::text::CoreTextEngine::default();
-        let view = TextView::new(mtm);
-        view.setContentScaleFactor(2.0);
-        view.setBounds(CGRect::new(CGPoint::ZERO, CGSize::new(50.0, 17.0)));
-
-        // Dirty layout right before creating the overflow layer so any
-        // synchronous `CATransaction::commit` flush into `layoutSubviews`
-        // re-enters `sync_overflow` cleanly without a `RefCell` borrow panic.
-        view.setNeedsLayout();
-        let long = nowrap_text("./scripts/run-ios.sh — overflowing terminal row");
-        let prepared = engine.prepare(&long);
-        let measured = engine.measure(&prepared, None);
-        let layout = engine.layout(&prepared, measured);
-        let content = Bounds::new(Point::new(Points(0.0), Points(0.0)), measured);
-        view.set_layout(long, layout, content);
-        view.layoutIfNeeded();
-        assert!(view.ivars().overflow.borrow().is_some());
-
-        // Dirty layout again before resizing the existing overflow layer.
-        view.setNeedsLayout();
-        let longer = nowrap_text("./scripts/run-ios.sh --device rocky-ipad --release");
-        let prepared2 = engine.prepare(&longer);
-        let measured2 = engine.measure(&prepared2, None);
-        let layout2 = engine.layout(&prepared2, measured2);
-        let content2 = Bounds::new(Point::new(Points(0.0), Points(0.0)), measured2);
-        view.set_layout(longer, layout2, content2);
-        view.layoutIfNeeded();
-        let layer = view
-            .ivars()
-            .overflow
-            .borrow()
-            .as_ref()
-            .expect("overflow layer stays attached")
-            .0
-            .clone();
-        assert!((layer.frame().size.width - measured2.width.0.ceil() as CGFloat).abs() < 0.5);
-    }
 }

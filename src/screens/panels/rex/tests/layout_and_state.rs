@@ -78,8 +78,6 @@ fn selecting_rex_session_autofocuses_terminal_on_ipad_and_desktop() -> Result<()
 
                 nsh_base::terminal()
                     .component_ref(&term_ref)
-                    .answers(false)
-                    .auto_resize(false)
                     .test_id("rex-autofocus-term")
                     .flex_1()
                     .min_w(px(0.0))
@@ -359,25 +357,24 @@ fn rex_command_click_maps_scrolled_terminal_cells_to_url() -> Result<(), Box<dyn
     static HITS: AtomicUsize = AtomicUsize::new(0);
     #[component]
     fn LinkBench() -> impl IntoElement {
-        crate::screens::terminal::emulators();
         let terminal = component_ref::<nsh_base::Terminal>();
+        let remote = crate::terminal::emulator::RemoteTerminal::new(terminal);
+        remote.provide();
         view().w(px(480.0)).h(px(84.0)).child(
             nsh_base::terminal()
                 .component_ref(&terminal)
                 .test_id("link-term")
-                .auto_resize(false)
                 .flex_1()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
-                .answers(false)
                 .px(px(14.0))
                 .py(px(8.0))
                 .font_size(px(13.0))
                 .line_height(px(17.0))
                 .on_resize(move |_: &TerminalEvent| {
-                    let api = terminal.api::<TerminalApi>().unwrap();
-                    api.set_grid_size(54, 4);
-                    api.write_bytes("1\r\n2\r\n3\r\n4\r\n5\r\n链接 \x1b[4mhttps://example.org/test\x1b[0m".as_bytes());
+                    let screen = remote.screen().unwrap();
+                    screen.set_grid(54, 4);
+                    screen.write("1\r\n2\r\n3\r\n4\r\n5\r\n链接 \x1b[4mhttps://example.org/test\x1b[0m".as_bytes());
                 })
                 .on_command_click(move |ev: &TerminalEvent| {
                     if let TerminalEvent::CommandClick(line, offset) = ev {
