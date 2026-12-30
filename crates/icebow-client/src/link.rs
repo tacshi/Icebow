@@ -1,8 +1,9 @@
 use icebow_proto::{
-    Canvas, CanvasScope, CompactionStatus, CompactionTrigger, Computer, Device, DeviceId, GitHubKind, HandedFile,
-    HostActivity, HostId, HostSettings, JobId, JobStatus, Opener, PasswordAsk, Permissions, PluginCardAction,
-    PluginCardBlock, PluginCardTone, PluginHapticCommand, PluginSourceItem, PluginSummary, PluginUpdatePreview, Point,
-    PreviewCommand, Project, ProjectId, SessionId, SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
+    AppAct, Canvas, CanvasScope, CompactionStatus, CompactionTrigger, Computer, Device, DeviceId, GitHubKind,
+    HandedFile, HostActivity, HostId, HostSettings, JobId, JobStatus, Opener, PasswordAsk, Permissions,
+    PluginCardAction, PluginCardBlock, PluginCardTone, PluginHapticCommand, PluginSourceItem, PluginSummary,
+    PluginUpdatePreview, Point, PreviewCommand, Project, ProjectId, SessionId, SessionSummary, Shell, Simulator,
+    SimulatorPicture, TerminalId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -311,6 +312,11 @@ pub enum Update {
         request_id: String,
         session: SessionId,
         command: PreviewCommand,
+    },
+    /// The host asks this app to do something with its own settings.
+    App {
+        request: String,
+        act: AppAct,
     },
     PluginAnswered {
         scope: CanvasScope,

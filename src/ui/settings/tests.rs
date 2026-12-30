@@ -770,7 +770,7 @@ fn the_tab_of_the_settings_page_shown_stays_in_view_as_a_window_opens_and_narrow
                 None,
                 move || {
                     let (card, backdrop, page) = (motion(), motion(), text("The page"));
-                    settings_frame(parts(), || "About", |_| {}, || {}, host, || {}, &card, &backdrop, || true, page)
+                    settings_frame(parts, || "About", |_| {}, || {}, host, || {}, &card, &backdrop, || true, page)
                 },
             )
         })
@@ -793,5 +793,56 @@ fn the_tab_of_the_settings_page_shown_stays_in_view_as_a_window_opens_and_narrow
         _ => None,
     });
     assert_eq!(glides, Some(false), "it is there at once, not sliding under the eye");
+    Ok(())
+}
+
+/// What a computer can do is known only once it is connected, which may be after Settings is opened.
+#[test]
+fn a_part_that_comes_while_settings_is_open_is_listed_too() -> Result<(), String> {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::keybindings::{Keybindings, KeybindingsConfig, NavZone, focus_scope};
+
+    #[component]
+    fn Opened() -> impl IntoElement {
+        let connected = signal(false);
+        let parts = move || {
+            let part = |name| Part { key: name, name, glyph: Icon::Settings, under: None, holds: "" };
+            let mut parts = vec![part("General")];
+            parts.extend(connected.get().then(|| part("Plugins")));
+            parts
+        };
+        let host = || HostStatus { name: "Mac".into(), detail: "Running".into(), online: true };
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            provide_context(Keybindings::in_memory(KeybindingsConfig::default()));
+            focus_scope(
+                NavZone::Session,
+                || true,
+                true,
+                None,
+                move || {
+                    let (card, backdrop) = (motion(), motion());
+                    let connect = nsh_base::button().test_id("connect").on_press(move || connected.set(true));
+                    let page = view()
+                        .child(connect.child(text("Connect")))
+                        .child(view().test_id("phone").child(settings_list(parts, false, || None, |_| {})));
+                    settings_frame(parts, || "General", |_| {}, || {}, host, || {}, &card, &backdrop, || true, page)
+                },
+            )
+        })
+    }
+
+    for width in [1200.0, 500.0] {
+        let mut config = EngineConfig::new(Root::of::<Opened>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_core::Size::new(Points(width), Points(700.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("role:tab[General]")?;
+        assert!(app.screen().layout("role:tab[Plugins]")?.is_none(), "{width} wide: not there yet");
+        app.press("id:connect")?;
+        app.wait_for("role:tab[Plugins]")?;
+        app.wait_for("id:phone >> text:/^Plugins$/")?;
+    }
     Ok(())
 }

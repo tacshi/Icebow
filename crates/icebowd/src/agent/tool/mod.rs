@@ -10,6 +10,7 @@ pub(in crate::agent) mod payload;
 mod plugin_mcp;
 mod schedules;
 mod schema;
+mod settings;
 #[cfg(test)]
 mod tests;
 
@@ -71,6 +72,7 @@ const LIST_SCHEDULES: &str = schedules::LIST_SCHEDULES;
 const MANAGE_SCHEDULE: &str = schedules::MANAGE_SCHEDULE;
 const SCHEDULE_STATUS: &str = schedules::SCHEDULE_STATUS;
 const PAST_SESSIONS: &str = past::PAST_SESSIONS;
+const SETTINGS: &str = settings::SETTINGS;
 const PROPOSE_PLUGIN: &str = plugin_mcp::PROPOSE_PLUGIN;
 pub(crate) const READ_PLUGIN_SKILL: &str = plugin_mcp::READ_PLUGIN_SKILL;
 
@@ -165,7 +167,7 @@ fn read_bounded_tool_line<R: BufRead>(
     }
 }
 
-const BUSY: [(&str, &str); 46] = [
+const BUSY: [(&str, &str); 47] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
@@ -210,6 +212,7 @@ const BUSY: [(&str, &str); 46] = [
     (MANAGE_SCHEDULE, "Asking you about a schedule\u{2026}"),
     (SCHEDULE_STATUS, "Recording schedule status\u{2026}"),
     (PAST_SESSIONS, "Looking through past sessions\u{2026}"),
+    (SETTINGS, settings::SETTINGS_BUSY),
     (PROPOSE_PLUGIN, plugin_mcp::PROPOSE_PLUGIN_BUSY),
     (READ_PLUGIN_SKILL, plugin_mcp::READ_PLUGIN_SKILL_BUSY),
 ];

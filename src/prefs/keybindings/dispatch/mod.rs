@@ -566,6 +566,16 @@ impl Keybindings {
         }
     }
 
+    /// Has `list` be all the bindings of `action`, unless one of them is another action's: gives
+    /// back that one and whose it is.
+    pub(crate) fn give_bindings(self, action: ActionId, list: Vec<Binding>) -> Result<(), (Binding, ActionId)> {
+        let current_os = current_os();
+        let presets = self.plugin_presets_untracked();
+        let mut went = Ok(());
+        self.keep(|cfg| went = cfg.give_bindings(action, list, current_os, &presets));
+        went
+    }
+
     pub(crate) fn remove_binding(self, action: ActionId, binding: &Binding) {
         let current_os = current_os();
         let presets = self.plugin_presets_untracked();

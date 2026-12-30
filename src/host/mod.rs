@@ -14,12 +14,12 @@ use std::{
 use icebow_client::{Client, ForgeItem, Link, Printed, Said, Step, Update};
 use icebow_link::{Given, Invitation};
 use icebow_proto::{
-    AgentCommand, AgentOffer, AgentOption, ArtifactFile, Base, BoardPost, Branches, Branching, Brought, BrowseSort,
-    Call, Canvas, CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FileListing,
-    FolderListing, ForgeCliStatus, ForgeRemote, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity,
-    HostId, HostSettings, KeptFolder, ManagedProjectStatus, Opener, PasswordAsk, Patched, Permissions,
+    AgentCommand, AgentOffer, AgentOption, AppAct, ArtifactFile, Base, BoardPost, Branches, Branching, Brought,
+    BrowseSort, Call, Canvas, CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId,
+    FileListing, FolderListing, ForgeCliStatus, ForgeRemote, Found, FoundFile, GitHubDetail, GitHubList, HandedFile,
+    HostActivity, HostId, HostSettings, KeptFolder, ManagedProjectStatus, Opener, PasswordAsk, Patched, Permissions,
     PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState,
-    SessionSummary, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode, TeamSnapshot, TeamTaskEdit,
+    SessionSummary, SettingNow, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode, TeamSnapshot, TeamTaskEdit,
 };
 use nsh_core::{element::create_root, platform::Lifecycle, prelude::*, time::unix_ms};
 
@@ -557,6 +557,7 @@ pub(crate) struct Host {
     plugin_answer_seq: Stored<u64>,
     plugin_update_preview: Signal<Option<icebow_proto::PluginUpdatePreview>>,
     preview_commands: Signal<Vec<IncomingPreviewCommand>>,
+    app_asks: Signal<Vec<(String, AppAct)>>,
     source_items: Signal<Option<(String, String, Vec<PluginSourceItem>)>>,
     source_query_seq: Signal<u64>,
     role_invoked: Signal<Option<RoleInvocation>>,
@@ -639,6 +640,7 @@ impl Host {
             let client = Client::connect(place.host(), move |update| {
                 let _ = heard.send(update);
             });
+            client.answers_as_app();
             let client = stored(client);
             let link = signal(Link::Connecting);
             let ended = signal(false);
@@ -652,6 +654,7 @@ impl Host {
                 plugin_answer_seq: stored(0),
                 plugin_update_preview: signal(None),
                 preview_commands: signal(Vec::new()),
+                app_asks: signal(Vec::new()),
                 source_items: signal(None),
                 source_query_seq: signal(0),
                 role_invoked: signal(None),
@@ -1008,6 +1011,7 @@ impl Host {
         self.plugin_answers.set(Vec::new());
         self.plugin_update_preview.set(None);
         self.preview_commands.set(Vec::new());
+        self.app_asks.set(Vec::new());
         self.source_items.set(None);
         self.source_query_seq.set(0);
         self.role_invoked.set(None);

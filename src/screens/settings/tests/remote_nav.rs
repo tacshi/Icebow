@@ -602,16 +602,13 @@ fn tv_remote_navigate_drives_settings_tabs_toggles_segmented_and_nested_pick_dro
                             true
                         })),
                         move || {
-                            let parts = vec![
-                                Part { key: "general", name: "General", glyph: Icon::Sliders, under: None, holds: "" },
-                                Part {
-                                    key: "appearance",
-                                    name: "Appearance",
-                                    glyph: Icon::Contrast,
-                                    under: None,
-                                    holds: "",
-                                },
-                            ];
+                            let parts = || {
+                                let part = |key, name, glyph| Part { key, name, glyph, under: None, holds: "" };
+                                vec![
+                                    part("general", "General", Icon::Sliders),
+                                    part("appearance", "Appearance", Icon::Contrast),
+                                ]
+                            };
                             let body = dynamic(move || {
                                 if shown_part.get() == "appearance" {
                                     untracked(move || {

@@ -692,7 +692,7 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
             Shape::PluginCard => {
                 let shown = move || {
                     block.with(|(_, block)| match block {
-                        Block::PluginCard(card) => card.clone(),
+                        Block::PluginCard(card) => card.clone().said(),
                         _ => PluginCardData::default(),
                     })
                 };

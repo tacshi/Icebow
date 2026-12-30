@@ -17,7 +17,7 @@ use icebow_proto::{
 };
 use serde_json::Value;
 
-use super::{NO, Place, YES, brief, door_of, place, prompt_preview};
+use super::{NO, Place, YES, brief, door_of, place, prompt_preview, refused};
 use crate::{
     agent::format_elapsed,
     attached,
@@ -708,34 +708,6 @@ impl Change {
     }
 }
 
-/// Asks the person of `session`, for up to `wait` seconds. Says why not when they do not allow it.
-async fn refused(host: &Host, session: &SessionId, request: Request, wait: u64) -> Result<Option<String>> {
-    struct Pending<'a>(&'a Host, &'a SessionId, String);
-    impl Drop for Pending<'_> {
-        fn drop(&mut self) {
-            let _ = self.0.expire_approval(self.1, &self.2);
-        }
-    }
-    let pending = Pending(host, session, request.id.clone());
-    let mut answered = host.raise(session, request)?;
-    let answer = match tokio::time::timeout(Duration::from_secs(wait), &mut answered).await {
-        Ok(answer) => answer,
-        Err(_) if host.expire_approval(session, &pending.2)? => {
-            return Ok(Some(format!("The person did not answer within {wait} seconds. No schedule was changed.")));
-        }
-        // They answered just then.
-        Err(_) => answered.await,
-    };
-    Ok(match answer.as_deref() {
-        Ok(YES) if host.was_stopped(session) => {
-            Some("The session that asked was stopped. No schedule was changed.".to_owned())
-        }
-        Ok(YES) => None,
-        Ok(_) => Some("The person said no. No schedule was changed.".to_owned()),
-        Err(_) => Some("The session ended before the person answered. No schedule was changed.".to_owned()),
-    })
-}
-
 /// What is scheduled on `computer`, in words for an agent: all of it, or the one of `id` in full.
 pub(crate) async fn list(host: &Arc<Host>, computer: &str, id: Option<&str>) -> Result<String> {
     let on = On::reached(host, computer).await?;
@@ -757,7 +729,7 @@ pub(crate) async fn act(
 ) -> Result<String> {
     let on = On::reached(host, computer).await?;
     let change = Change::asked(&on, act)?;
-    if let Some(why) = refused(host, session, change.request(&on), wait).await? {
+    if let Some(why) = refused(host, session, change.request(&on), wait, "No schedule was changed.").await? {
         return Ok(why);
     }
     // They may have changed it themselves while they were asked.

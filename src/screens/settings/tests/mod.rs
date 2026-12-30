@@ -15,7 +15,7 @@ use super::{
         account_actions, add_to_order, agent_rows, custom_agent_row, is_configured_agent, move_in_order,
         remove_from_order, resolved_failover_order,
     },
-    general::stop_hosting_warning,
+    app::stop_hosting_warning,
     host_sidebar_detail,
     network::{
         embedded_tailscale_status_line, normalize_relay_domain, own_relay_panel, proxy_about, proxy_mode_controls,

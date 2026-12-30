@@ -330,6 +330,7 @@ impl Host {
             Update::PreviewCommand { request_id, session, command } => {
                 self.hear_preview_command(request_id, session, command)
             }
+            Update::App { request, act } => self.app_asks.update(|all| all.push((request, act))),
             Update::PluginAnswered { scope, plugin, canvas, call_id, result } => {
                 self.hear_plugin_answered(scope, plugin, canvas, call_id, result)
             }

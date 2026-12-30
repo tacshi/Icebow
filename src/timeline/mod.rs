@@ -4,14 +4,14 @@ pub(crate) mod naming;
 
 pub(crate) use clock::HostClock;
 
-use crate::i18n::{said, tr_args, tr_args_string, tr_string};
+use crate::i18n::{said, said_changes, tr_args, tr_args_string, tr_string};
 use std::collections::BTreeMap;
 
 use icebow_client::{By, Step};
 use icebow_proto::{
-    CiState, CompactMode, CompactionStatus, CompactionTrigger, HandedFile, Mention, PluginCardAction, PluginCardBlock,
-    PluginCardTone, PrOffer, Quote, SessionId, SessionState, SessionSummary, StepDetail, StepKind, Task, TaskState,
-    Todo, notice,
+    CiState, CompactMode, CompactionStatus, CompactionTrigger, HandedFile, ICEBOW, Mention, PluginCardAction,
+    PluginCardBlock, PluginCardTone, PrOffer, Quote, SessionId, SessionState, SessionSummary, StepDetail, StepKind,
+    Task, TaskState, Todo, notice,
 };
 use nsh_core::prelude::SharedString;
 
@@ -481,6 +481,26 @@ pub(crate) struct PluginCardData {
     pub blocks: Vec<PluginCardBlock>,
     pub tone: PluginCardTone,
     pub actions: Vec<PluginCardAction>,
+}
+
+impl PluginCardData {
+    /// The card in the person's language when it is Icebow's own, of a change of settings.
+    pub(crate) fn said(mut self) -> Self {
+        if self.plugin != ICEBOW {
+            return self;
+        }
+        self.title = said(&self.title);
+        for action in &mut self.actions {
+            action.label = said(&action.label).to_string();
+        }
+        for block in &mut self.blocks {
+            let PluginCardBlock::List { items } = block else { continue };
+            for item in items {
+                item.subtitle = said_changes(&item.subtitle).to_string();
+            }
+        }
+        self
+    }
 }
 
 impl Visual {

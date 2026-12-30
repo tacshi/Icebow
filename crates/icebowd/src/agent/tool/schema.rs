@@ -8,6 +8,7 @@ use super::{
     MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_MAIN, READ_MAIN_DIFF,
     READ_MAIN_FILE, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, START,
     START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_BACKGROUND, WATCH_PR, forge, past, plugin_mcp, schedules,
+    settings,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -584,6 +585,7 @@ pub(super) fn tools() -> Value {
     list.push(forge::schema());
     list.extend(schedules::schemas());
     list.push(past::schema());
+    list.push(settings::schema());
     list.push(plugin_mcp::propose_plugin_schema());
     Value::Array(list)
 }

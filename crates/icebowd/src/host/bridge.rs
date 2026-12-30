@@ -12,12 +12,12 @@ use icebow_proto::{
 use serde_json::{Value, json};
 
 use super::{
+    apps::PreviewHub,
     jobs::{Jobs, StartRequest},
     plugins::{
         self, CanvasMutation, CanvasUpsert, HostBridge, HostConnectors, PluginManager, PluginSessionCreate,
         PluginSessionSend, PluginSessionSetModel, fence_untrusted,
     },
-    preview::PreviewHub,
     sessions::{self, Sessions},
     shared::{Change, Shared},
 };

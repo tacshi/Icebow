@@ -1,13 +1,12 @@
 mod about;
 mod agents;
+mod app;
 mod connectors;
-mod general;
 mod instructions;
 mod network;
 mod paired;
 mod permissions;
 mod plugins;
-mod shortcuts;
 mod teams;
 mod welcome;
 mod workspace;
@@ -20,7 +19,8 @@ use nsh_core::{ModalPresentation, prelude::*};
 
 use about::about;
 pub(super) use agents::arrived;
-use general::{appearance, general};
+pub(super) use app::answer;
+use app::{appearance, general, shortcuts};
 use instructions::instructions;
 use network::network;
 use paired::{paired_elsewhere, paired_here};
@@ -232,7 +232,7 @@ fn host_sidebar_detail(
 fn body(desk: Desk, open: Open, part: &'static str, connect: Signal<Option<String>>) -> AnyElement {
     match (part, desk.own()) {
         (GENERAL, own) => general(desk, own).into_element(),
-        (SHORTCUTS, _) => shortcuts::shortcuts(desk).into_element(),
+        (SHORTCUTS, _) => shortcuts(desk).into_element(),
         (AGENT, _) => agents::agent(desk, open).into_element(),
         (TEAMS, _) => teams::teams(desk).into_element(),
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
@@ -339,8 +339,9 @@ pub(crate) fn settings(desk: Desk, opener: Opener) -> AnyElement {
                     };
                     HostStatus { name, detail: SharedString::from(detail), online }
                 };
+                let listed = computed(move || parts(desk));
                 settings_frame(
-                    parts(desk),
+                    move || listed.get(),
                     shown,
                     move |part| open.set(Some(part)),
                     move || open.set(None),
@@ -361,18 +362,16 @@ pub(crate) fn settings(desk: Desk, opener: Opener) -> AnyElement {
 /// over it as a page of its own.
 fn sheet(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoElement {
     let close = move || open.set(None);
+    let all = computed(move || parts(desk));
     let done = move || BarButton::new("close-settings", Icon::Check, "checkmark", l("common.done"), close);
     let named = move |part: &'static str| -> SharedString {
-        parts(desk)
-            .into_iter()
-            .find(|one| one.key == part)
-            .map_or_else(|| tr("settings.title"), |one| one.display_name())
+        all.get().into_iter().find(|one| one.key == part).map_or_else(|| tr("settings.title"), |one| one.display_name())
     };
     let beside = move || {
         grouped_here();
         let shown = move || open.get().filter(|part| *part != LIST).unwrap_or_else(|| opening(desk));
         let show = move |part| open.set(Some(part));
-        let listed = grouped_page(settings_list(parts(desk), true, move || Some(shown()), show));
+        let listed = grouped_page(settings_list(move || all.get(), true, move || Some(shown()), show));
         let list = stack(stacked(LIST, Some(PageBar::new(l("settings.title"))), || {}, listed), None::<View>);
         let part = dynamic(move || {
             let part = shown();
@@ -427,7 +426,7 @@ fn sheet(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoEl
         }
         grouped_here();
         let done = done();
-        let listed = grouped_page(settings_list(parts(desk), false, || None, move |part| open.set(Some(part))));
+        let listed = grouped_page(settings_list(move || all.get(), false, || None, move |part| open.set(Some(part))));
         let first = stacked(LIST, Some(PageBar::new(l("settings.title")).trail([done])), || {}, listed);
         let part = dynamic(move || {
             let shown = open.get().filter(|part| *part != LIST);

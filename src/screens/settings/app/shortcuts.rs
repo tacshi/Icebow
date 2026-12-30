@@ -16,7 +16,7 @@ use crate::{
     },
 };
 
-pub(super) fn shortcuts(desk: Desk) -> impl IntoElement {
+pub(in crate::screens::settings) fn shortcuts(desk: Desk) -> impl IntoElement {
     shortcuts_view(desk.keybindings(), Some(desk.plugins()))
 }
 

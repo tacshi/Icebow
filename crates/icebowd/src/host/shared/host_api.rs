@@ -8,7 +8,11 @@ use icebow_proto::{
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use super::{Awaited, CallerAnswer, Host, Screen, Setup, devices};
+use super::{Awaited, CallerAnswer, Host, Screen, Settings, Setup, devices};
+
+/// What the settings agents changed are kept under, to be undone, and how many changes are.
+const SETTINGS_CHANGE: &str = "settings-change:";
+const MOST_CHANGES: usize = 50;
 
 impl Host {
     pub(crate) fn check_team_live_limit(&self, session: &SessionId) -> Result<()> {
@@ -124,6 +128,26 @@ impl Host {
 
     pub(crate) fn record_spawned(&self, session: &SessionId, item: icebow_proto::Item) {
         self.sessions.record_spawned(session, item);
+    }
+
+    /// Keeps `made`, what the change of the settings card `id` changed, for as long as it is among the
+    /// last ones.
+    pub(crate) fn keep_settings_change(&self, id: &str, made: &str) -> Result<()> {
+        Settings::write(&self.shared, |s| {
+            s.set(&format!("{SETTINGS_CHANGE}{id}"), made)?;
+            let mut kept: Vec<String> = s.under(SETTINGS_CHANGE)?.into_iter().map(|(key, _)| key).collect();
+            // Their ids begin with when they were made.
+            kept.sort();
+            kept.iter().rev().skip(MOST_CHANGES).try_for_each(|old| s.unset(old))
+        })
+    }
+
+    pub(crate) fn settings_change(&self, id: &str) -> Result<Option<String>> {
+        Settings::read(&self.shared, |s| s.get(&format!("{SETTINGS_CHANGE}{id}")))
+    }
+
+    pub(crate) fn forget_settings_change(&self, id: &str) -> Result<()> {
+        Settings::write(&self.shared, |s| s.unset(&format!("{SETTINGS_CHANGE}{id}")))
     }
 
     pub(crate) fn record_child(&self, parent: &SessionId, host: &HostId, child: &SessionId) {

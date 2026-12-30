@@ -57,6 +57,8 @@ pub enum Feature {
     /// A session can go on with another agent in the middle of a turn (`sessions.agent` with
     /// `interrupt`).
     SwitchMidTurn,
+    /// The host may ask an app for its own settings (`app.opened`, `app.answer`).
+    AppSettings,
 }
 
 impl Feature {
@@ -80,6 +82,7 @@ impl Feature {
             Feature::TeamTasks => "team_tasks",
             Feature::TeamStart => "team_start",
             Feature::SwitchMidTurn => "switch_mid_turn",
+            Feature::AppSettings => "app_settings",
         }
     }
 }

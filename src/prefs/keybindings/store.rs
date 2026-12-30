@@ -210,6 +210,26 @@ impl KeybindingsConfig {
         self.set_bindings(action, list, os, plugin_presets);
     }
 
+    /// Replaces `action`'s bindings unless one of them would now be another action's too: gives back
+    /// that one and whose it is.
+    pub(crate) fn give_bindings(
+        &mut self,
+        action: ActionId,
+        list: Vec<Binding>,
+        os: Os,
+        plugin_presets: &[PluginPresetSpec],
+    ) -> Result<(), (Binding, ActionId)> {
+        let usual = action.defaults(&self.preset, os, plugin_presets);
+        let now = self.bindings_for(action, os, plugin_presets);
+        for binding in list.iter().filter(|binding| !usual.contains(binding) && !now.contains(binding)) {
+            if let Some(other) = self.conflicts(action, binding, os, plugin_presets).first() {
+                return Err((binding.clone(), *other));
+            }
+        }
+        self.set_bindings(action, list, os, plugin_presets);
+        Ok(())
+    }
+
     /// Replaces `action`'s bindings, pruning the override entry if it matches the preset default.
     pub(crate) fn set_bindings(
         &mut self,

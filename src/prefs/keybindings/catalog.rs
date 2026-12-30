@@ -367,7 +367,6 @@ impl ActionId {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|action| action.id() == id)
     }

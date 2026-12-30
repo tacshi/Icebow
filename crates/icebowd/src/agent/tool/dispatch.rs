@@ -15,13 +15,13 @@ use super::{
     GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SCHEDULES, LIST_SIDECARS, LIST_TERMINALS,
     MANAGE_SCHEDULE, MESSAGE, MESSAGE_REX, PAST_SESSIONS, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN,
     PROPOSE_PLUGIN, READ_MAIN, READ_MAIN_DIFF, READ_MAIN_FILE, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR,
-    READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, SCHEDULE_STATUS, START, START_DEV_SERVER, START_REX,
+    READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, SCHEDULE_STATUS, SETTINGS, START, START_DEV_SERVER, START_REX,
     STOP_DEV_SERVER, Telling, WAIT, WATCH_BACKGROUND, WATCH_PR, call_id, forge,
     format::{
         listed_terminals, listed_with_options, now_ms, told, told_dev_server_started, told_dev_server_stopped,
         told_job, words,
     },
-    past, plugin_mcp, schedules,
+    past, plugin_mcp, schedules, settings,
 };
 
 fn client_timeout_for_wait(wait_secs: u64) -> Duration {
@@ -769,6 +769,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
         MANAGE_SCHEDULE => Ok((schedules::manage(home, session, given)?, None)),
         SCHEDULE_STATUS => Ok((schedules::status(home, session, given)?, None)),
         PAST_SESSIONS => Ok((past::look(home, session, given)?, None)),
+        SETTINGS => Ok((settings::act(home, session, given)?, None)),
         other => plugin_mcp::invoke(home, session, other, given),
     }
 }

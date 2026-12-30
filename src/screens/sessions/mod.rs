@@ -1490,6 +1490,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
     rex::sync(desk, ways.rex);
     canvas::sync_canvases(desk);
     preview::sync_preview(desk);
+    settings::answer(desk);
     team::sync_team(desk);
     effect(move || match desk.take_request() {
         Some(DeskRequest::Settings(section)) => {
