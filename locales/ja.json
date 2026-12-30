@@ -1135,6 +1135,9 @@
       "idle": "待機",
       "new_pane": "新規ペイン"
     },
+    "plugin_sound": {
+      "stop": "再生を停止"
+    },
     "prefs_keybindings": {
       "desktop_keyboard_shortcuts": "デスクトップ向けのキーボードショートカット。",
       "key_is_reserved_by_the_system_why": "%{key} はシステムで予約されています（%{why}）。"
@@ -2068,7 +2071,6 @@
       "scroll_stage": "サイドパネルをスクロール",
       "select": "決定",
       "sidebar": "サイドバー",
-      "some_remote_connected": "テレビリモコンを接続しました",
       "speak": "話す",
       "status": "%{name} · 接続済み（HID）",
       "status_mic_ready": "%{name} · 接続済み（HID + BLE マイク使用可）",

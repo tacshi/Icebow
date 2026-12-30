@@ -1135,6 +1135,9 @@
       "idle": "空闲",
       "new_pane": "新建窗格"
     },
+    "plugin_sound": {
+      "stop": "停止播放"
+    },
     "prefs_keybindings": {
       "desktop_keyboard_shortcuts": "桌面键盘快捷键。",
       "key_is_reserved_by_the_system_why": "%{key} 已被系统占用（%{why}）。"
@@ -2068,7 +2071,6 @@
       "scroll_stage": "滚动侧边面板",
       "select": "确定",
       "sidebar": "边栏",
-      "some_remote_connected": "电视遥控器已连接",
       "speak": "说话",
       "status": "%{name} · 已连接（HID）",
       "status_mic_ready": "%{name} · 已连接（HID + BLE 麦克风就绪）",

@@ -35,7 +35,7 @@ use anyhow::{Context, Result, anyhow, bail};
 #[cfg(test)]
 use icebow_proto::PluginProposal;
 use icebow_proto::{
-    BuiltInPlugin, CanvasDisplay, CanvasScope, KeeperState, PluginScheduleSummary, PluginSecretStatus,
+    AudioState, BuiltInPlugin, CanvasDisplay, CanvasScope, KeeperState, PluginScheduleSummary, PluginSecretStatus,
     PluginSourceInfo, PluginSourceItem, PluginSourceKind, PluginSummary, PluginSyncState, PluginTier,
     PluginToolApproval, PluginToolSpec, PluginToolSummary, SessionId, valid_plugin_id, valid_source_item_id,
 };
@@ -74,6 +74,7 @@ use self::{
     },
     outbox::Outbox,
     runtime::{
+        audio::{PluginSounds, Sounds},
         dispatch::spawn_persistent_supervisor,
         mcp_bridge::{McpBridgeProcess, StreamableHttpMcpClient},
         node::NodeRuntime,
@@ -175,6 +176,7 @@ struct PluginSlot {
     secrets: Arc<SecretVault>,
     connectors: Arc<HostConnectors>,
     book: ScheduleBook,
+    sounds: Arc<PluginSounds>,
     pgids: PgidRegistry,
     node: Arc<NodeRuntime>,
     backend: Arc<tokio::sync::Mutex<SlotBackend>>,
@@ -351,6 +353,7 @@ impl PluginSlot {
             bridge: bridge.clone(),
             triggers: triggers.clone(),
             kept: KeptSchedules::new(&self.manifest.id, &self.manifest.name, self.book.clone()),
+            sounds: self.sounds.clone(),
             pgids: self.pgids.clone(),
         })
     }
@@ -656,6 +659,7 @@ pub(crate) struct PluginManager {
     outbox: Arc<Outbox>,
     triggers: Arc<Schedules>,
     book: ScheduleBook,
+    sounds: Arc<Sounds>,
     state: Mutex<PluginsState>,
     slots: RwLock<BTreeMap<String, Arc<PluginSlot>>>,
     lifecycle_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -708,7 +712,8 @@ impl PluginManager {
             bridge,
             outbox: Arc::new(Outbox::new(shared.clone())),
             triggers: Arc::new(Schedules::new(shared.clone())),
-            book: ScheduleBook::new(shared),
+            book: ScheduleBook::new(shared.clone()),
+            sounds: Arc::new(Sounds::new(shared)),
             state: Mutex::new(state),
             slots: RwLock::new(BTreeMap::new()),
             lifecycle_locks: Mutex::new(HashMap::new()),
@@ -884,6 +889,8 @@ impl PluginManager {
             );
         }
         let owns_host = !manifest.runtime.single_host || self.owns_schedules(&manifest.id);
+        let folder = storage.dir().to_path_buf();
+        let sounds = Arc::new(PluginSounds::new(&manifest.id, &manifest.name, folder, self.sounds.clone()));
         let slot = Arc::new(PluginSlot {
             dir: dir.to_path_buf(),
             manifest,
@@ -898,6 +905,7 @@ impl PluginManager {
             secrets: self.secrets.clone(),
             connectors: self.connectors.clone(),
             book: self.book.clone(),
+            sounds,
             pgids: self.pgids.clone(),
             node: self.node.clone(),
             backend: Arc::new(tokio::sync::Mutex::new(SlotBackend::None)),
@@ -988,6 +996,7 @@ impl PluginManager {
             if let Some(target) = old_haptics {
                 let _ = self.bridge.haptics_stop(&plugin_id, target);
             }
+            old.sounds.close();
             self.stop_plugin_jobs(old_jobs);
         }
         if !fresh.enabled {
@@ -1027,6 +1036,21 @@ impl PluginManager {
         }
     }
 
+    /// Takes in how far the app `connection` has come with the sound `play` of a plugin.
+    pub(in crate::host) fn sound_heard(&self, connection: u64, play: &str, state: AudioState, error: &str) -> bool {
+        self.sounds.heard(connection, play, state, error)
+    }
+
+    /// Gives up what was to play on the app `connection`, which is gone.
+    pub(in crate::host) fn speaker_gone(&self, connection: u64) {
+        self.sounds.left(connection);
+    }
+
+    /// Gives up what was to play on the app `connection`, which missed some of what it was told.
+    pub(in crate::host) fn speaker_missed(&self, connection: u64) {
+        self.sounds.missed(connection);
+    }
+
     fn unwind_removed_slot(&self, slot: &PluginSlot) {
         slot.decommissioned.store(true, Ordering::SeqCst);
         slot.decommissioned_notify.notify_waiters();
@@ -1046,6 +1070,7 @@ impl PluginManager {
         if let Some(target) = unwound.haptics_target {
             let _ = self.bridge.haptics_stop(&slot.manifest.id, target);
         }
+        slot.sounds.close();
         self.quotas.clear_plugin(&slot.manifest.id);
         self.stop_plugin_jobs(unwound.running_jobs);
         crate::agent::sync_plugin_tool_policies(&self.tools());

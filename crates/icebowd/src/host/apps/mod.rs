@@ -1,5 +1,5 @@
-//! The apps connected to this host, one of which it may ask to tell or change its own settings, or
-//! to open a page of them.
+//! The apps connected to this host, one of which it may ask to tell or change its own settings, to
+//! open a page of them, or to play a plugin's sound.
 
 mod asked;
 mod preview;
@@ -14,7 +14,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail};
-use icebow_proto::{AppAct, DeviceId, SessionId, SettingNow};
+use icebow_proto::{AppAct, AudioState, DeviceId, SessionId, SettingNow};
 
 pub(super) use preview::PreviewHub;
 
@@ -28,6 +28,8 @@ const ANSWERING: Duration = Duration::from_secs(10);
 pub(crate) struct App {
     connection: u64,
     pub(crate) device: Option<DeviceId>,
+    /// Whether it plays the sounds of plugins.
+    plays: bool,
 }
 
 #[derive(Default)]
@@ -79,15 +81,17 @@ impl Host {
         std::iter::successors(Some(session.clone()), above).take(FAR).collect()
     }
 
-    /// Takes note of an app that tells its settings, and gives the number it goes by while connected.
-    pub(crate) fn app_opened(&self, device: Option<DeviceId>) -> u64 {
+    /// Takes note of an app that tells its settings and may play sounds, and gives the number it
+    /// goes by while connected.
+    pub(crate) fn app_opened(&self, device: Option<DeviceId>, plays: bool) -> u64 {
         let connection = self.apps.next.fetch_add(1, Ordering::Relaxed);
-        held(&self.apps.open).push(App { connection, device });
+        held(&self.apps.open).push(App { connection, device, plays });
         connection
     }
 
     pub(crate) fn app_closed(&self, connection: u64) {
         held(&self.apps.open).retain(|app| app.connection != connection);
+        self.plugins.speaker_gone(connection);
     }
 
     pub(crate) fn wrote_from(&self, session: SessionId, device: Option<&DeviceId>) {
@@ -101,6 +105,20 @@ impl Host {
     /// The app on the device called `wanted` or, with none named, the one the person of `session`
     /// uses; and what its device is called.
     pub(crate) fn app_for(&self, session: &SessionId, wanted: &str) -> Result<(App, String)> {
+        self.find_app(Some(session), wanted)
+    }
+
+    /// As [`Host::app_for`], of the apps that play sounds: its connection, and what its device is
+    /// called.
+    pub(super) fn speaker(&self, session: Option<&SessionId>, wanted: &str) -> Result<(u64, String)> {
+        let (app, device) = self.find_app(session, wanted)?;
+        if !app.plays {
+            bail!("Icebow on {device} is too old to play sounds. Update it there first.")
+        }
+        Ok((app.connection, device))
+    }
+
+    fn find_app(&self, session: Option<&SessionId>, wanted: &str) -> Result<(App, String)> {
         let own = self.name().unwrap_or_else(|| "this computer".to_owned());
         let names: HashMap<DeviceId, String> =
             self.pairing.devices()?.into_iter().map(|device| (device.id, device.name)).collect();
@@ -110,7 +128,7 @@ impl Host {
         };
         let wanted = wanted.trim();
         let found = match wanted {
-            "" => self.apps.usual(&self.line_of(session)),
+            "" => self.apps.usual(&session.map(|session| self.line_of(session)).unwrap_or_default()),
             "here" => self.apps.on(None),
             _ => held(&self.apps.open).iter().rev().find(|app| called(app).eq_ignore_ascii_case(wanted)).cloned(),
         };
@@ -122,10 +140,7 @@ impl Host {
         open.sort();
         open.dedup();
         match open.as_slice() {
-            [] => bail!(
-                "No Icebow app that can be asked for its settings is connected. The person has to open Icebow, or \
-                 update it."
-            ),
+            [] => bail!("No Icebow app that can do this is connected. The person has to open Icebow, or update it."),
             open => bail!("Name the `device` whose app to use. Open now: {}.", open.join(", ")),
         }
     }
@@ -150,6 +165,16 @@ impl Host {
         let answer = if error.is_empty() { Ok(settings) } else { Err(error) };
         request.starts_with(&asked_of(connection)) && self.apps.asked.answer(request, answer)
     }
+
+    /// Takes in how far the app `connection` has come with a plugin's sound.
+    pub(crate) fn app_played(&self, connection: u64, play: &str, state: AudioState, error: &str) -> bool {
+        self.plugins.sound_heard(connection, play, state, error)
+    }
+
+    /// Takes note that the app `connection` was too slow to hear all it was told.
+    pub(crate) fn app_missed(&self, connection: u64) {
+        self.plugins.speaker_missed(connection);
+    }
 }
 
 #[cfg(test)]
@@ -158,7 +183,7 @@ mod tests {
 
     fn opened(apps: &Apps, connection: u64, device: Option<&str>) {
         let device = device.map(|id| DeviceId(id.to_owned()));
-        held(&apps.open).push(App { connection, device });
+        held(&apps.open).push(App { connection, device, plays: true });
     }
 
     #[test]

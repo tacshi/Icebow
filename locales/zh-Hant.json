@@ -1135,6 +1135,9 @@
       "idle": "閒置",
       "new_pane": "新增窗格"
     },
+    "plugin_sound": {
+      "stop": "停止播放"
+    },
     "prefs_keybindings": {
       "desktop_keyboard_shortcuts": "桌面鍵盤快速鍵。",
       "key_is_reserved_by_the_system_why": "%{key} 已被系統保留（%{why}）。"
@@ -2068,7 +2071,6 @@
       "scroll_stage": "捲動側邊面板",
       "select": "確定",
       "sidebar": "側邊欄",
-      "some_remote_connected": "電視遙控器已連線",
       "speak": "說話",
       "status": "%{name} · 已連線（HID）",
       "status_mic_ready": "%{name} · 已連線（HID + BLE 麥克風就緒）",

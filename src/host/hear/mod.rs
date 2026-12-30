@@ -362,6 +362,7 @@ impl Host {
                 self.source_items.set(Some((prefix, query, items)));
             }
             Update::PluginHaptic(command) => self.hear_plugin_haptic(command),
+            Update::PluginAudio(command) => self.sounds.update(|asked| asked.commands.push(command)),
             Update::SidecarInvoked { parent, child, host, handle, .. } => {
                 self.hear_role_invoked(parent, child, host, handle)
             }
@@ -523,6 +524,8 @@ impl Host {
         self.password_ask.set(None);
         self.git.let_go();
         self.activity.set(HostActivity::default());
+        // The host has given up on these, and can stop none of them any more.
+        self.sounds.set(AskedSounds::afresh());
         self.hush(|_| true);
         self.answering.let_go();
         self.pending_artifact_open.replace(None);

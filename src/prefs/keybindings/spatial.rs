@@ -269,12 +269,15 @@ fn pick_spatial_column_neighbor(
 /// Provided via NSH context so descendant controls automatically inherit their zone and visibility
 /// gate (e.g. hidden `keep_alive` panes or covered surfaces). Trapping scopes (`trap: true`) also
 /// capture focus for popovers, sheets, and modals and restore the prior focus target on close.
+/// Floating scopes (`floats: true`) hold what is drawn over those too: the arrows reach it from
+/// wherever the focus is, a trap included, and it hands the focus back as it goes.
 #[derive(Clone)]
 pub(crate) struct FocusScope {
     pub(crate) id: u64,
     pub(crate) zone: NavZone,
     pub(crate) enabled: Rc<dyn Fn() -> bool>,
     pub(crate) trap: bool,
+    pub(crate) floats: bool,
     pub(crate) on_dismiss: Option<Rc<dyn Fn() -> bool>>,
 }
 
@@ -285,7 +288,11 @@ impl FocusScope {
         trap: bool,
         on_dismiss: Option<Rc<dyn Fn() -> bool>>,
     ) -> Self {
-        Self { id: next_id(), zone, enabled, trap, on_dismiss }
+        Self { id: next_id(), zone, enabled, trap, floats: false, on_dismiss }
+    }
+
+    pub(super) fn floating(zone: NavZone) -> Self {
+        Self { floats: true, ..Self::new(zone, Rc::new(|| true), false, None) }
     }
 }
 
@@ -317,12 +324,23 @@ struct FocusEntry {
     zone: NavZone,
     scope_id: Option<u64>,
     in_trap: bool,
+    floats: bool,
     row: u8,
     order: u16,
     preferred: bool,
     bounds: Option<FocusRect>,
     element_ref: Option<ElementRef>,
     on_activate: Rc<dyn Fn() -> bool>,
+}
+
+impl FocusEntry {
+    /// Whether the arrows reach it in `zone` or, while the scope `trap` holds the focus, in that.
+    fn within(&self, zone: NavZone, trap: Option<u64>) -> bool {
+        match trap {
+            Some(trap) => self.floats || self.scope_id == Some(trap),
+            None => self.zone == zone && !self.in_trap,
+        }
+    }
 }
 
 /// Priority tier for a mounted directional navigation surface. Higher priority intercepts
@@ -397,6 +415,8 @@ pub(crate) struct SpatialNav {
     focus_version: Signal<u64>,
     last_user_focus: Stored<Option<(NavZone, u64)>>,
     last_focused_by_zone: Stored<HashMap<NavZone, u64>>,
+    /// What had the focus before it went to what floats.
+    before_floating: Stored<Option<u64>>,
     trap_restore: Stored<Vec<(u64, NavZone, Option<u64>)>>,
     pending_restore: Stored<Option<(NavZone, u64)>>,
     last_activated: Stored<Option<(NavZone, u64, Instant)>>,
@@ -418,6 +438,7 @@ impl SpatialNav {
             focus_version: signal(0),
             last_user_focus: stored(None),
             last_focused_by_zone: stored(HashMap::new()),
+            before_floating: stored(None),
             trap_restore: stored(Vec::new()),
             pending_restore: stored(None),
             last_activated: stored(None),
@@ -605,15 +626,24 @@ impl SpatialNav {
         if user_moved {
             let _ = self.pending_restore.try_with(|slot| *slot = None);
         }
+        let before = self.focused_id.get_untracked();
         self.focused_id.set(id);
         let Some(id) = id else {
             return;
         };
-        let info = self
-            .focus_items
-            .try_with(|items| items.iter().find(|it| it.id == id).map(|it| (it.zone, it.in_trap, it.element_ref)));
-        if let Some(Some((zone, in_trap, el))) = info {
-            if user_moved && !in_trap {
+        let info = self.focus_items.try_with(|items| {
+            let floats = |id: u64| items.iter().any(|it| it.id == id && it.floats);
+            let onto_floating = floats(id) && before.is_none_or(|before| !floats(before));
+            items
+                .iter()
+                .find(|it| it.id == id)
+                .map(|it| (it.zone, it.in_trap || it.floats, it.element_ref, onto_floating))
+        });
+        if let Some(Some((zone, passing, el, onto_floating))) = info {
+            if onto_floating {
+                let _ = self.before_floating.try_with(|slot| *slot = before);
+            }
+            if user_moved && !passing {
                 let _ = self.last_user_focus.try_with(|slot| *slot = Some((zone, id)));
                 let _ = self.last_focused_by_zone.try_with(|map| {
                     map.insert(zone, id);
@@ -627,6 +657,10 @@ impl SpatialNav {
 
     fn is_trapping_scope_id(self, scope_id: u64) -> bool {
         self.focus_scopes.try_with(|scopes| scopes.iter().any(|s| s.id == scope_id && s.trap)).unwrap_or(false)
+    }
+
+    fn is_floating_scope_id(self, scope_id: u64) -> bool {
+        self.focus_scopes.try_with(|scopes| scopes.iter().any(|s| s.id == scope_id && s.floats)).unwrap_or(false)
     }
 
     fn bump_trap_version(self) {
@@ -884,6 +918,7 @@ impl SpatialNav {
         on_activate: Rc<dyn Fn() -> bool>,
     ) {
         let in_trap = scope_id.is_some_and(|sid| self.is_trapping_scope_id(sid));
+        let floats = scope_id.is_some_and(|sid| self.is_floating_scope_id(sid));
         let inserted = self.focus_items.with(|items| {
             if items.iter().any(|it| it.id == id) {
                 return false;
@@ -893,6 +928,7 @@ impl SpatialNav {
                 zone,
                 scope_id,
                 in_trap,
+                floats,
                 row,
                 order,
                 preferred,
@@ -915,7 +951,8 @@ impl SpatialNav {
                 let cur = self.focused_id.get_untracked();
                 let auto = self.focus_auto.get_untracked();
                 let cur_in_trap = cur.is_some_and(|cid| {
-                    self.focus_items.with(|items| items.iter().any(|it| it.id == cid && it.scope_id == Some(trap.id)))
+                    self.focus_items
+                        .with(|items| items.iter().any(|it| it.id == cid && it.within(trap.zone, Some(trap.id))))
                 });
                 let cur_is_preferred = cur.is_some_and(|cid| {
                     self.focus_items.with(|items| items.iter().any(|it| it.id == cid && it.preferred))
@@ -965,13 +1002,13 @@ impl SpatialNav {
             .try_with(|items| {
                 if let Some(pos) = items.iter().position(|it| it.id == id) {
                     let entry = items.remove(pos);
-                    Some((entry.scope_id, entry.in_trap))
+                    Some((entry.scope_id, entry.in_trap, entry.floats))
                 } else {
                     None
                 }
             })
             .flatten();
-        let Some((removed_scope, removed_in_trap)) = removed else {
+        let Some((removed_scope, removed_in_trap, floated)) = removed else {
             return;
         };
         let _ = self.last_user_focus.try_with(|slot| {
@@ -990,8 +1027,18 @@ impl SpatialNav {
         let active_zone = untracked(|| self.zone.try_get()).unwrap_or(NavZone::Sidebar);
         let was_focused = untracked(|| self.focused_id.try_get()).flatten() == Some(id);
         if was_focused {
-            let next = if let Some(trap) = self.active_trapping_scope()
-                && removed_scope == Some(trap.id)
+            let trap = self.active_trapping_scope();
+            let before = if floated { self.before_floating.try_with(Option::take).flatten() } else { None };
+            let back = before.filter(|before| {
+                let still = |items: &mut Vec<FocusEntry>| {
+                    items.iter().any(|it| it.id == *before && it.within(active_zone, trap.as_ref().map(|s| s.id)))
+                };
+                self.focus_items.try_with(still).unwrap_or(false)
+            });
+            let next = if back.is_some() {
+                back
+            } else if let Some(trap) = trap
+                && (floated || removed_scope == Some(trap.id))
             {
                 self.pick_preferred_in_scope(trap.id)
             } else if !removed_in_trap && active_zone == zone && zone != NavZone::Sidebar {
@@ -999,7 +1046,7 @@ impl SpatialNav {
             } else {
                 None
             };
-            let _ = self.focus_auto.try_set(true);
+            let _ = self.focus_auto.try_set(back.is_none());
             let _ = self.focused_id.try_set(next);
             let has_pending_restore = self.pending_restore.try_with(|slot| slot.is_some()).unwrap_or(false);
             if step_back_if_empty
@@ -1158,10 +1205,7 @@ impl SpatialNav {
         let sorted: Vec<(u64, u8, u16, bool, Option<FocusRect>)> = self.focus_items.with(|items| {
             let mut list: Vec<(u64, u8, u16, bool, Option<FocusRect>)> = items
                 .iter()
-                .filter(|it| match trap_scope_id {
-                    Some(sid) => it.scope_id == Some(sid),
-                    None => it.zone == zone && !it.in_trap,
-                })
+                .filter(|it| it.within(zone, trap_scope_id))
                 .map(|it| (it.id, it.row, it.order, it.preferred, it.bounds))
                 .collect();
             list.sort_by_key(|&(_, row, order, id_pref, _)| (row, order, !id_pref));
@@ -1461,5 +1505,75 @@ impl SpatialNav {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nsh_core::element::create_root;
+
+    use super::*;
+
+    /// A button, `row` rows from the top, in `scope`, for as long as its owner lives.
+    fn button(nav: SpatialNav, scope: &FocusScope, row: u8) -> (Owner, u64) {
+        let (owner, id) = create_root(|| {
+            let (enabled, pressed) = (Box::new(|| true), Rc::new(|| true));
+            nav.register_focus_in_scope(scope.zone, Some(scope.id), row, 0, false, None, enabled, pressed).id
+        });
+        nav.update_focus_bounds(id, FocusRect::new(0.0, 40.0 * f32::from(row), 100.0, 30.0));
+        (owner, id)
+    }
+
+    #[test]
+    fn what_floats_is_reached_from_a_dialog_too_and_hands_the_focus_back() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let nav = SpatialNav::new(signal(KeysOf::Sessions));
+        let go = |action| assert!(nav.dispatch_action(action, false, || false));
+        let (up, down) = (NavAction::Move(NavDirection::Up), NavAction::Move(NavDirection::Down));
+        let focused = || nav.focused_id.get_untracked();
+
+        let page = FocusScope::new(NavZone::Session, Rc::new(|| true), false, None);
+        nav.register_focus_scope(page.clone());
+        let (_page, behind) = button(nav, &page, 1);
+        nav.focus_zone(NavZone::Session);
+        assert_eq!(focused(), Some(behind));
+
+        let open = signal(true);
+        let dialog = FocusScope::new(NavZone::Session, Rc::new(move || open.get()), true, None);
+        nav.register_focus_scope(dialog.clone());
+        let (_first, first) = button(nav, &dialog, 2);
+        let (_second, second) = button(nav, &dialog, 3);
+        assert_eq!(focused(), Some(first));
+        go(up);
+        assert_eq!(focused(), Some(first), "the page behind it is out of reach");
+
+        let pill = FocusScope::floating(NavZone::Session);
+        nav.register_focus_scope(pill.clone());
+        let (floating, stop) = button(nav, &pill, 0);
+        assert_eq!(focused(), Some(first), "what floats takes no focus by itself");
+        go(down);
+        go(up);
+        go(up);
+        assert_eq!(focused(), Some(stop));
+        let (third_owner, _) = button(nav, &dialog, 4);
+        assert_eq!(focused(), Some(stop), "what comes to the dialog leaves the focus there");
+        third_owner.dispose();
+        go(down);
+        assert_eq!(focused(), Some(first));
+
+        nav.set_focused_id(Some(second), true);
+        nav.set_focused_id(Some(stop), true);
+        floating.dispose();
+        assert_eq!(focused(), Some(second), "it goes back where it was, not to the page behind");
+
+        let (floating, stop) = button(nav, &pill, 0);
+        nav.set_focused_id(Some(stop), true);
+        open.set(false);
+        assert_eq!(focused(), Some(behind), "a dialog that closes gives it back to the page");
+        go(up);
+        assert_eq!(focused(), Some(stop), "it is reached with no dialog as well");
+        floating.dispose();
+        assert_eq!(focused(), Some(behind));
     }
 }

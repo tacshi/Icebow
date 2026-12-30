@@ -15,8 +15,8 @@ use std::{
 
 use anyhow::Result;
 use icebow_proto::{
-    AppAct, BoardPost, Canvas, CanvasScope, Event, PluginHapticCommand, PreviewCommand, RexListSnapshot, Seq,
-    SessionId, TeamSnapshot,
+    AppAct, BoardPost, Canvas, CanvasScope, Event, PluginAudioCommand, PluginHapticCommand, PreviewCommand,
+    RexListSnapshot, Seq, SessionId, TeamSnapshot,
 };
 use tokio::sync::broadcast;
 
@@ -83,6 +83,11 @@ pub(crate) enum Change {
         post: BoardPost,
     },
     PluginHaptic(PluginHapticCommand),
+    /// For the app of one connection alone.
+    PluginAudio {
+        connection: u64,
+        command: PluginAudioCommand,
+    },
 }
 
 pub(super) struct Shared {

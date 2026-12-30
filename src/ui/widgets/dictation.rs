@@ -4,7 +4,6 @@
 use std::rc::Rc;
 
 use nsh_core::prelude::*;
-use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{keybindings::Keybindings, voice};
 
@@ -25,7 +24,7 @@ pub(crate) fn held_mic(
     let holds = stored(0_u64);
     // Whether the last press was taken here, so that its release is too.
     let taken = stored(false);
-    let drive = move |mut events: UnboundedReceiver<voice::Event>, hold: u64, heard: Heard| {
+    let drive = move |mut events: voice::Dictation, hold: u64, heard: Heard| {
         spawn(async move {
             while let Some(event) = events.recv().await {
                 if holds.with(|latest| *latest != hold) {

@@ -25,6 +25,9 @@ use super::{
 /// The most steps of a turn a plugin is told of at once: the latest.
 const MOST_STEPS_TOLD: usize = 50;
 
+/// Finds the app to play a sound on, as [`HostBridge::speaker`] does.
+type Speakers = Box<dyn Fn(Option<&SessionId>, &str) -> Result<(u64, String)> + Send + Sync>;
+
 pub(super) struct HostPluginBridge {
     shared: Arc<Shared>,
     stage: sessions::Stage,
@@ -33,6 +36,7 @@ pub(super) struct HostPluginBridge {
     plugins: std::sync::OnceLock<std::sync::Weak<PluginManager>>,
     sessions: std::sync::OnceLock<std::sync::Weak<Sessions>>,
     schedules: std::sync::OnceLock<std::sync::Weak<Schedules>>,
+    speakers: std::sync::OnceLock<Speakers>,
     haptics: icebow_haptics::ControllerDispatcher,
 }
 
@@ -43,6 +47,10 @@ impl HostPluginBridge {
 
     pub(super) fn attach_schedules(&self, schedules: &Arc<Schedules>) {
         let _ = self.schedules.set(Arc::downgrade(schedules));
+    }
+
+    pub(super) fn attach_speakers(&self, speakers: Speakers) {
+        let _ = self.speakers.set(speakers);
     }
 }
 
@@ -323,6 +331,11 @@ impl HostBridge for HostPluginBridge {
         status
     }
 
+    fn speaker(&self, session: Option<&SessionId>, device: &str) -> Result<(u64, String)> {
+        let speakers = self.speakers.get().ok_or_else(|| anyhow::anyhow!("The host is still starting."))?;
+        speakers(session, device)
+    }
+
     fn report_quota(&self, plugin: &str, agent_id: &str, quota: icebow_proto::AgentQuota) -> Result<()> {
         if let Some(mgr) = self.plugins.get().and_then(|w| w.upgrade()) {
             mgr.record_provider_quota(plugin, agent_id, quota)?;
@@ -430,6 +443,7 @@ pub(super) fn open_plugins_with_bridge(
         plugins: std::sync::OnceLock::new(),
         sessions: std::sync::OnceLock::new(),
         schedules: std::sync::OnceLock::new(),
+        speakers: std::sync::OnceLock::new(),
         haptics: icebow_haptics::ControllerDispatcher::default(),
     });
     let plugins = PluginManager::open(home, bridge.clone(), shared.clone(), connectors)?;

@@ -1,10 +1,12 @@
 // Debug/test binaries on macOS with `panic = "unwind"` exceed ld-prime's 16 MB compact unwind `__eh_frame` cap.
 #![cfg_attr(all(test, target_os = "macos", debug_assertions), allow(linker_messages))]
 
+mod audio;
 mod desk;
 mod host;
 mod prefs;
 
+pub(crate) use audio::{sound, voice};
 pub(crate) use desk::plugins;
 pub use prefs::i18n::translations;
 pub(crate) use prefs::{i18n, keybindings};
@@ -17,7 +19,6 @@ mod stage;
 mod terminal;
 mod timeline;
 mod ui;
-mod voice;
 
 pub(crate) use program::updates;
 pub(crate) use remote::{looking, simulator, unlock};

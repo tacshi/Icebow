@@ -2,7 +2,9 @@
 //! on iOS and macOS (including external BLE TV remote PCM streams on macOS), Android's
 //! `SpeechRecognizer` on Android, and X-ASR and SAPI on Windows, for a TV remote's mic button only.
 
-use tokio::sync::mpsc::UnboundedReceiver;
+use std::sync::LazyLock;
+
+use tokio::sync::{mpsc::UnboundedReceiver, watch};
 
 #[cfg(target_os = "android")]
 mod android;
@@ -41,6 +43,34 @@ pub(crate) enum Event {
     Error(String),
 }
 
+/// What is heard of one dictation, which counts as going on until this is dropped.
+pub(crate) struct Dictation(UnboundedReceiver<Event>);
+
+/// How many of them go on.
+static GOING_ON: LazyLock<watch::Sender<usize>> = LazyLock::new(|| watch::Sender::new(0));
+
+impl Dictation {
+    fn of(events: UnboundedReceiver<Event>) -> Self {
+        GOING_ON.send_modify(|going_on| *going_on += 1);
+        Self(events)
+    }
+
+    pub(crate) async fn recv(&mut self) -> Option<Event> {
+        self.0.recv().await
+    }
+}
+
+impl Drop for Dictation {
+    fn drop(&mut self) {
+        GOING_ON.send_modify(|going_on| *going_on -= 1);
+    }
+}
+
+/// Waits until nobody dictates here.
+pub(crate) async fn quiet() {
+    let _ = GOING_ON.subscribe().wait_for(|going_on| *going_on == 0).await;
+}
+
 /// Whether this device supports built-in voice input (iOS, Android, and macOS).
 pub(crate) fn available() -> bool {
     (cfg!(target_os = "android") || crate::keybindings::hardware_input_enabled())
@@ -52,21 +82,21 @@ pub(crate) fn available_to_remotes() -> bool {
     available() || (cfg!(target_os = "windows") && crate::keybindings::hardware_input_enabled())
 }
 
-/// Starts a new dictation session from the device microphone, returning live transcript events.
-pub(crate) fn start() -> Result<UnboundedReceiver<Event>, String> {
-    system::start()
+/// Starts a new dictation session from the device microphone, returning live transcript events. What
+/// plugins play stops: it would be heard as the person's words.
+pub(crate) fn start() -> Result<Dictation, String> {
+    crate::sound::hush();
+    system::start().map(Dictation::of)
 }
 
 /// Starts a new dictation session fed by an external mono `f32` PCM stream (e.g. a 16 kHz BLE
 /// ATVV TV remote microphone on macOS and Windows).
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
-pub(crate) fn start_pcm_stream(
-    sample_rate: f64,
-    pcm_rx: UnboundedReceiver<Vec<f32>>,
-) -> Result<UnboundedReceiver<Event>, String> {
+pub(crate) fn start_pcm_stream(sample_rate: f64, pcm_rx: UnboundedReceiver<Vec<f32>>) -> Result<Dictation, String> {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        system::start_pcm_stream(sample_rate, pcm_rx)
+        crate::sound::hush();
+        system::start_pcm_stream(sample_rate, pcm_rx).map(Dictation::of)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {

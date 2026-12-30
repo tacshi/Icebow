@@ -20,6 +20,10 @@ use icebow_proto::{
     PluginLink, PluginToolApproval, PluginToolSpec, RequestDetail, Schedule, SessionId, SessionSummary,
     clamp_canvas_height, parse_card_blocks, valid_canvas_slug,
 };
+use serde::{
+    Deserializer,
+    de::{IgnoredAny, MapAccess, Visitor},
+};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
@@ -33,7 +37,7 @@ use super::super::{
     scope::{EffectScope, MAX_CONCURRENT_PLUGIN_JOBS, PluginStorage},
     triggers::{ScheduleSpec, Schedules, min_interval_secs, now_unix_ms},
 };
-use super::schedules::KeptSchedules;
+use super::{audio::PluginSounds, schedules::KeptSchedules};
 use crate::{
     host::schedule_words,
     machine::{terminals::job::Tree, vault::SecretVault},
@@ -46,6 +50,8 @@ pub(in crate::host::plugins) const HOOK_TIMEOUT: Duration = Duration::from_secs(
 pub(in crate::host::plugins) const MAX_STDOUT_LINE_BYTES: usize = 2 * 1024 * 1024;
 pub(in crate::host::plugins) const MAX_STDERR_LINE_BYTES: usize = 16 * 1024;
 const HOST_REQ_QUEUE_CAP: usize = 64;
+/// How much is kept of a line that is too long, to tell what it was.
+const OVERSIZED_HEAD: usize = 1024;
 /// How much of a schedule that comes with a plugin is shown for approval, in characters.
 const MAX_SCHEDULE_CHARS: usize = 400;
 /// The most characters of one field shown on an approval card.
@@ -171,7 +177,8 @@ impl Drop for PendingRpcGuard<'_> {
 
 /// Reads a single `\n`-terminated frame into `buf` up to `max_bytes`, draining oversized frames
 /// without unbounded allocation and returning `Ok(Some(false))` when an oversized frame was skipped,
-/// `Ok(Some(true))` when a bounded frame is in `buf`, or `Ok(None)` on EOF.
+/// with no more than its beginning in `buf`, `Ok(Some(true))` when a bounded frame is in `buf`, or
+/// `Ok(None)` on EOF.
 pub(in crate::host::plugins) async fn read_bounded_line<R: AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     buf: &mut Vec<u8>,
@@ -193,7 +200,7 @@ pub(in crate::host::plugins) async fn read_bounded_line<R: AsyncRead + Unpin>(
                 if buf.len().saturating_add(slice.len()) <= max_bytes {
                     buf.extend_from_slice(slice);
                 } else {
-                    buf.clear();
+                    buf.truncate(OVERSIZED_HEAD);
                     overflowed = true;
                 }
             }
@@ -205,12 +212,46 @@ pub(in crate::host::plugins) async fn read_bounded_line<R: AsyncRead + Unpin>(
             if buf.len().saturating_add(len) <= max_bytes {
                 buf.extend_from_slice(chunk);
             } else {
-                buf.clear();
+                buf.truncate(OVERSIZED_HEAD);
                 overflowed = true;
             }
         }
         reader.consume(len);
     }
+}
+
+/// The id of the request whose JSON begins with `head` and is cut off there, if it comes that early.
+fn cut_request_id(head: &[u8]) -> Option<Value> {
+    #[derive(Default)]
+    struct Told {
+        id: Option<Value>,
+        asks: bool,
+    }
+
+    impl<'de> Visitor<'de> for &mut Told {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON-RPC message")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut parts: A) -> Result<(), A::Error> {
+            while let Some(name) = parts.next_key::<String>()? {
+                self.asks |= name == "method";
+                if name == "id" {
+                    self.id = Some(parts.next_value()?);
+                } else {
+                    parts.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let mut told = Told::default();
+    // It fails where the message is cut, and what came before that is told by then.
+    let _ = serde_json::Deserializer::from_slice(head).deserialize_map(&mut told);
+    told.id.filter(|_| told.asks)
 }
 
 /// Approved per-tool security policy copied strictly from `icebow-plugin.json`.
@@ -427,6 +468,12 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         HapticStatus::default()
     }
 
+    /// The app that plays sounds on the device called `device` or, with none named, for the person
+    /// of `session`: its connection, and what its device is called.
+    fn speaker(&self, _session: Option<&SessionId>, _device: &str) -> Result<(u64, String)> {
+        bail!("Sound is unavailable on this bridge.")
+    }
+
     fn report_quota(&self, _plugin: &str, _agent_id: &str, _quota: AgentQuota) -> Result<()> {
         Ok(())
     }
@@ -478,6 +525,7 @@ pub(in crate::host::plugins) struct HostContext {
     pub(in crate::host::plugins) triggers: Arc<Schedules>,
     /// The schedules of `schedules.*`, which start sessions.
     pub(in crate::host::plugins) kept: KeptSchedules,
+    pub(in crate::host::plugins) sounds: Arc<PluginSounds>,
     pub(in crate::host::plugins) pgids: PgidRegistry,
 }
 
@@ -617,6 +665,11 @@ impl PluginProcess {
                         crate::host_log!(
                             "plugin {read_plugin_id}: dropped oversized stdout frame (>{MAX_STDOUT_LINE_BYTES} bytes)"
                         );
+                        if let Some(id) = cut_request_id(&buf) {
+                            let most = MAX_STDOUT_LINE_BYTES / 1024 / 1024;
+                            let why = format!("The request is larger than the {most} MB that one message may hold.");
+                            let _ = reply_tx.send(format!("{}\n", rpc_err(id, -32600, why)));
+                        }
                         continue;
                     }
                     Ok(Some(true)) => {
@@ -803,6 +856,7 @@ fn required_capability(method: &str) -> Option<&'static str> {
         "canvas.open" | "canvas.update" | "canvas.read" | "canvas.close" => Some("canvas"),
         "dock.set_badge" => Some("dock"),
         "haptics.play" | "haptics.set_trigger" | "haptics.stop" | "haptics.status" => Some("haptics"),
+        "audio.play" | "audio.stop" | "audio.status" => Some("audio"),
         "auth.list_accounts" | "auth.get_token" => Some("auth"),
         "sessions.request_approval" => Some("approvals"),
         "tools.register" => Some("tools"),
@@ -1270,6 +1324,9 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             }))
         }
         "haptics.status" => Ok(serde_json::to_value(ctx.bridge.haptics_status())?),
+        "audio.play" | "audio.stop" | "audio.status" => {
+            ctx.sounds.answer(method, params, |session, device| ctx.bridge.speaker(session, device))
+        }
         "tools.register" => {
             let name = params["name"].as_str().context("`tools.register` requires `name`")?.trim();
             let description = params["description"].as_str().unwrap_or_default().to_owned();
@@ -1619,4 +1676,26 @@ pub(in crate::host::plugins) fn sanitize_tray_url(raw: &str) -> Result<String> {
         );
     }
     Ok(trimmed.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_line_that_is_too_long_tells_which_request_it_was() {
+        let long = "x".repeat(20_000);
+        let lines = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"audio.play\",\"params\":{{\"data\":\"{long}\"}}}}\n\
+             {{\"id\":8,\"result\":\"{long}\"}}\n{{\"params\":\"{long}\",\"id\":9,\"method\":\"m\"}}\n{{}}\n"
+        );
+        let (mut reader, mut buf) = (BufReader::new(lines.as_bytes()), Vec::new());
+        let mut told = Vec::new();
+        while let Some(whole) = read_bounded_line(&mut reader, &mut buf, 10_000).await.unwrap() {
+            assert!(whole || buf.len() <= OVERSIZED_HEAD);
+            told.push((whole, cut_request_id(&buf)));
+        }
+        // The second is an answer, and the third says too late which it is.
+        assert_eq!(told, [(false, Some(json!(7))), (false, None), (false, None), (true, None)]);
+    }
 }

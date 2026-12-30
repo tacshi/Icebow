@@ -21,8 +21,8 @@ pub(crate) enum Told {
     #[cfg_attr(not(test), allow(dead_code))]
     Json(String),
     File(PathBuf),
-    /// A picture by its media type and its bytes.
-    Picture(&'static str, Vec<u8>),
+    /// A picture or a sound, by its media type and its bytes.
+    Held(&'static str, Vec<u8>),
 }
 
 pub(crate) const GET: &str = "/get";
@@ -135,7 +135,7 @@ impl Served {
         let reply = match found {
             Some(Told::File(file)) => Reply::file(file).await,
             // An SVG opened as a page of its own runs nothing.
-            Some(Told::Picture(kind, body)) => {
+            Some(Told::Held(kind, body)) => {
                 Reply::of(kind, body, vec!["Content-Security-Policy: default-src 'none'; sandbox".to_owned()])
             }
             _ => Reply::plain("404 Not Found"),
@@ -188,6 +188,29 @@ impl Reply {
     /// Only what is said of it, for one who asks by `HEAD` what there is and not for it.
     pub(crate) fn told_only(self) -> Self {
         Self { head_only: true, ..self }
+    }
+
+    /// Only the part of it that a browser asks for with `Range: {range}`: Safari plays no sound from
+    /// one who cannot do that. A range it cannot read, or a file, is answered in full.
+    pub(crate) fn part(mut self, range: &str) -> Self {
+        let whole = self.body.len();
+        let asked = range.trim().strip_prefix("bytes=").and_then(|range| range.split_once('-'));
+        let Some((from, to)) = asked.filter(|_| self.status == "200 OK" && self.file.is_none()) else { return self };
+        let (from, to) = match (from.trim().parse::<usize>(), to.trim().parse::<usize>()) {
+            (Ok(from), Ok(to)) if from <= to => (from, to.saturating_add(1).min(whole)),
+            (Ok(from), Err(_)) if to.trim().is_empty() => (from, whole),
+            (Err(_), Ok(last)) if from.trim().is_empty() => (whole.saturating_sub(last), whole),
+            _ => return self,
+        };
+        if from >= to {
+            let mut none = Self::plain("416 Range Not Satisfiable");
+            none.more.push(format!("Content-Range: bytes */{whole}"));
+            return none;
+        }
+        self.body = self.body[from..to].to_vec();
+        self.status = "206 Partial Content";
+        self.more.push(format!("Content-Range: bytes {from}-{}/{whole}", to - 1));
+        self
     }
 
     /// Lets a page kept apart in a sandbox load it too, which counts as of no site.
@@ -518,6 +541,30 @@ mod tests {
         assert_eq!(status(&get(door.port, &wrong, std::slice::from_ref(&host)).await), "HTTP/1.1 404 Not Found");
         assert_eq!(status(&get(door.port, &path("..%2Fsecret"), &[host]).await), "HTTP/1.1 404 Not Found");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_part_of_what_is_held_is_given_as_a_browser_asks_for_it() {
+        let part = |range: &str| {
+            let given = Reply::of("audio/mpeg", b"0123456789".to_vec(), Vec::new()).part(range);
+            (given.status, given.more.concat(), String::from_utf8(given.body).unwrap())
+        };
+        let some = |range: &str, body: &str| {
+            ("206 Partial Content", format!("Content-Range: bytes {range}/10"), body.to_owned())
+        };
+        assert_eq!(part("bytes=0-1"), some("0-1", "01"));
+        assert_eq!(part("bytes=4-"), some("4-9", "456789"));
+        assert_eq!(part("bytes=8-99"), some("8-9", "89"));
+        assert_eq!(part("bytes=-3"), some("7-9", "789"));
+        assert_eq!(part("bytes=-99"), some("0-9", "0123456789"));
+        for outside in ["bytes=10-", "bytes=-0"] {
+            let (status, more, _) = part(outside);
+            assert_eq!((status, more.as_str()), ("416 Range Not Satisfiable", "Content-Range: bytes */10"));
+        }
+        for unread in ["bytes=0-1,4-5", "bytes=5-2", "bytes=a-b", "bytes=-", "lines=0-1"] {
+            assert_eq!(part(unread), ("200 OK", String::new(), "0123456789".to_owned()), "{unread}");
+        }
+        assert_eq!(Reply::plain("404 Not Found").part("bytes=0-1").status, "404 Not Found");
     }
 
     #[tokio::test]

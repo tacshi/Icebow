@@ -28,7 +28,7 @@ use crate::{
 };
 
 fn enable_tv_remote(kb: Keybindings) -> (DesktopPlugins, TvRemotePlugin) {
-    let plugins = DesktopPlugins::new(kb);
+    let plugins = DesktopPlugins::new(kb, &std::env::temp_dir());
     let remote = plugins.tv_remote();
     remote.set_active(true, TvRemoteConfig::default());
     kb.set_preset(Preset::plugin(TV_REMOTE_PRESET_KEY));
@@ -245,7 +245,7 @@ fn settings_shortcuts_screen_switches_presets_and_records_custom_bindings() {
     fn SettingsShortcutsHarness() -> impl IntoElement {
         nsh_core::element::desktop::window().id("main").open(true).content(move || {
             let kb = Keybindings::in_memory(KeybindingsConfig::default());
-            let plugins = DesktopPlugins::new(kb);
+            let plugins = DesktopPlugins::new(kb, &std::env::temp_dir());
             let remote = plugins.tv_remote();
             remote.set_active(true, TvRemoteConfig::default());
             provide_context(kb);
@@ -307,7 +307,7 @@ fn settings_shortcuts_prompts_on_native_tv_remote_and_records_remote_buttons() {
     fn RemoteShortcutsHarness() -> impl IntoElement {
         nsh_core::element::desktop::window().id("main").open(true).content(move || {
             let kb = Keybindings::in_memory(KeybindingsConfig::default());
-            let plugins = DesktopPlugins::new(kb);
+            let plugins = DesktopPlugins::new(kb, &std::env::temp_dir());
             let remote = plugins.tv_remote();
             provide_context(kb);
             let enable_btn = nsh_base::button()
@@ -377,7 +377,7 @@ fn settings_shortcuts_prompts_on_native_tv_remote_and_records_remote_buttons() {
     // Accepting switches to TV Remote preset and dismisses the prompt banner.
     app.press("id:remote-prompt-accept").unwrap();
     app.wait_for("text:OK").unwrap();
-    assert_eq!(app.screen().count("id:remote-connected-banner").unwrap(), 0);
+    app.wait_for_gone("id:remote-connected-banner", std::time::Duration::from_secs(2)).unwrap();
     assert_eq!(app.screen().count("id:shortcuts-use-remote").unwrap(), 0);
 
     // Recording a remote long-press binds it to Primary card action cleanly.

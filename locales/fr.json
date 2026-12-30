@@ -1135,6 +1135,9 @@
       "idle": "Inactif",
       "new_pane": "Nouveau volet"
     },
+    "plugin_sound": {
+      "stop": "Arrêter le son"
+    },
     "prefs_keybindings": {
       "desktop_keyboard_shortcuts": "Raccourcis clavier de bureau.",
       "key_is_reserved_by_the_system_why": "%{key} est réservé par le système (%{why})."
@@ -2068,7 +2071,6 @@
       "scroll_stage": "Faire défiler le panneau latéral",
       "select": "Sélectionner",
       "sidebar": "Barre latérale",
-      "some_remote_connected": "Télécommande TV connectée",
       "speak": "Parler",
       "status": "%{name} · Connecté (HID)",
       "status_mic_ready": "%{name} · Connecté (HID + micro BLE prêt)",

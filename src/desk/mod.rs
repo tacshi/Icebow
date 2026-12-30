@@ -330,7 +330,7 @@ impl Desk {
         let shared = Shared::new(shown);
         let prefs = Prefs::start(homes[0].clone());
         let keybindings = Keybindings::start(homes[0].clone());
-        let plugins = DesktopPlugins::new(keybindings);
+        let plugins = DesktopPlugins::new(keybindings, &homes[0]);
         let hosts: Vec<Host> = homes
             .iter()
             .enumerate()
@@ -417,7 +417,7 @@ impl Desk {
         let shared = Shared::new(shown);
         let prefs = Prefs::start(home.clone());
         let keybindings = Keybindings::start(home.clone());
-        let plugins = DesktopPlugins::new(keybindings);
+        let plugins = DesktopPlugins::new(keybindings, &home);
         let hosts = vec![Host::start_test(Place::Elsewhere { home: home.clone(), code: None }, shared)];
         let glancing = signal(false);
         let stage = Stage::new(prefs, glancing);
@@ -488,7 +488,7 @@ impl Desk {
         let shared = Shared::new(shown);
         let prefs = Prefs::start_with(home.clone(), isolated);
         let keybindings = Keybindings::start(home.clone());
-        let plugins = DesktopPlugins::new(keybindings);
+        let plugins = DesktopPlugins::new(keybindings, &home);
         let own_now = prefs.local_host() == LocalHost::On;
         let hosts = initial_hosts(&home, own_now, shared);
         let own_host = hosts.iter().copied().find(|host| !host.elsewhere());
@@ -595,7 +595,7 @@ impl Desk {
         desk.watch_drafts();
         desk.watch_shared_config();
         desk.watch_hosts();
-        desk.plugins.watch(move || desk.own().or_else(|| Some(desk.current())));
+        desk.plugins.watch(move || desk.own().or_else(|| Some(desk.current())), move || desk.hosts());
         desk.look();
         desk.spawn_background_loops(home);
         desk

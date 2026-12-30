@@ -895,15 +895,18 @@ impl Keeper {
         });
     }
 
+    /// Where this device reaches what the host serves at `address`, if it does.
+    fn reached(&self, address: &str) -> Option<String> {
+        let (port, path) = address.strip_prefix("http://127.0.0.1:")?.split_once('/')?;
+        if path.bytes().any(|b| b <= b' ' || b == 0x7f) {
+            return None;
+        }
+        result_at(&self.host, &self.shared.doors, port.parse().ok()?, path)
+    }
+
+    /// The same, telling the person when it cannot be reached.
     fn result_address(&mut self, address: &str) -> Option<String> {
-        let resolve = || {
-            let (port, path) = address.strip_prefix("http://127.0.0.1:")?.split_once('/')?;
-            if path.bytes().any(|b| b <= b' ' || b == 0x7f) {
-                return None;
-            }
-            result_at(&self.host, &self.shared.doors, port.parse().ok()?, path)
-        };
-        let reached = resolve();
+        let reached = self.reached(address);
         if reached.is_none() {
             emit(
                 &self.hear,

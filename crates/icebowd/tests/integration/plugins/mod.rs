@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::common::SOON;
 
+mod audio;
 mod mobile_ota;
 
 /// Copies the repository's plugin `name` into `dst` as `icebowd` installs it, `sdk.mjs` included.

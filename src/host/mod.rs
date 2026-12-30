@@ -17,9 +17,10 @@ use icebow_proto::{
     AgentCommand, AgentOffer, AgentOption, AppAct, ArtifactFile, Base, Branches, Branching, Brought, BrowseSort, Call,
     Canvas, CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FileListing, FolderListing,
     ForgeCliStatus, ForgeRemote, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity, HostId,
-    HostSettings, KeptFolder, ManagedProjectStatus, Opener, PasswordAsk, Patched, Permissions, PluginSourceItem,
-    PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SettingNow,
-    SharedConfig, ShownFile, SidecarAccess, SidecarContextMode, SimulatorButton, TeamSnapshot, TeamTaskEdit,
+    HostSettings, KeptFolder, ManagedProjectStatus, Opener, PasswordAsk, Patched, Permissions, PluginAudioCommand,
+    PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState,
+    SessionSummary, SettingNow, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode, SimulatorButton,
+    TeamSnapshot, TeamTaskEdit,
 };
 use nsh_core::{element::create_root, platform::Lifecycle, prelude::*, time::unix_ms};
 
@@ -564,6 +565,7 @@ pub(crate) struct Host {
     plugin_update_preview: Signal<Option<icebow_proto::PluginUpdatePreview>>,
     preview_commands: Signal<Vec<IncomingPreviewCommand>>,
     app_asks: Signal<Vec<(String, AppAct)>>,
+    sounds: Signal<AskedSounds>,
     source_items: Signal<Option<(String, String, Vec<PluginSourceItem>)>>,
     source_query_seq: Signal<u64>,
     role_invoked: Signal<Option<RoleInvocation>>,
@@ -597,6 +599,20 @@ fn note_asked(call: &Call) {
 #[cfg(test)]
 pub(crate) fn take_asked() -> Vec<Call> {
     ASKED.with_borrow_mut(std::mem::take)
+}
+
+/// What a host's plugins had to play or stop here.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct AskedSounds {
+    /// Whether the link was lost before these, which ended all that the host had to play until then.
+    pub(crate) afresh: bool,
+    pub(crate) commands: Vec<PluginAudioCommand>,
+}
+
+impl AskedSounds {
+    fn afresh() -> Self {
+        Self { afresh: true, commands: Vec::new() }
+    }
 }
 
 impl Host {
@@ -678,6 +694,7 @@ impl Host {
                 plugin_update_preview: signal(None),
                 preview_commands: signal(Vec::new()),
                 app_asks: signal(Vec::new()),
+                sounds: signal(AskedSounds::default()),
                 source_items: signal(None),
                 source_query_seq: signal(0),
                 role_invoked: signal(None),
@@ -1072,6 +1089,7 @@ impl Host {
         self.plugin_update_preview.set(None);
         self.preview_commands.set(Vec::new());
         self.app_asks.set(Vec::new());
+        self.sounds.set(AskedSounds::afresh());
         self.source_items.set(None);
         self.source_query_seq.set(0);
         self.role_invoked.set(None);

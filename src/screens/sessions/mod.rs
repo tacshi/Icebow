@@ -741,7 +741,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             palette::Actions { desk, field, settings: open, gh: ways.gh, rex: ways.rex, composing, terminal_host },
         ))
         .child(quick_bind_overlay(desk.keybindings()))
-        .child(plugins.cover_overlays(move || ways.over()))
+        .child(plugins.cover_overlays(move || ways.over(), is_new_session))
         .child(toast_over(move || toast_in_cover().then(|| desk.trouble()).flatten()));
     let kb = desk.keybindings();
     kb.set_open_shortcuts_handler(move || {

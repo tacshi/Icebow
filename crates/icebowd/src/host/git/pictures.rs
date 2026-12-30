@@ -118,7 +118,7 @@ impl Pictures {
                 files::github::raw(&folder, &asked).await
             });
             match fetched {
-                Ok(bytes) => Some(Told::Picture(kind_of(&bytes)?, bytes)),
+                Ok(bytes) => Some(Told::Held(kind_of(&bytes)?, bytes)),
                 Err(why) => {
                     eprintln!("icebowd: could not fetch a picture from GitHub: {why:#}");
                     None

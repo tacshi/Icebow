@@ -184,6 +184,8 @@ pub enum Frame {
     },
     /// Live haptic command emitted by an authorized plugin (`"inject": ["haptics"]`).
     PluginHaptic(PluginHapticCommand),
+    /// Has this one app play a plugin's sound, or stop it (`"inject": ["audio"]`).
+    PluginAudio(crate::PluginAudioCommand),
     Bye {
         reason: String,
     },
@@ -826,6 +828,15 @@ pub enum Call {
         #[serde(default)]
         settings: Vec<SettingNow>,
         /// Why it did not do what was asked.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        error: String,
+    },
+    /// How far the app has come with a `Frame::PluginAudio`.
+    #[serde(rename = "app.audio")]
+    AudioHeard {
+        play: String,
+        state: crate::AudioState,
+        /// Why it failed.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         error: String,
     },

@@ -1,9 +1,11 @@
+mod audio;
 mod claim;
 mod permission;
 mod screen;
 mod simulator;
 mod web;
 
+pub use audio::{AudioKind, AudioPace, AudioPlay, AudioState, MAX_AUDIO_BYTES, PluginAudioCommand};
 pub use claim::{ClaimedDevice, claimed_devices, format_claim_with_simulators, format_device_claim};
 pub use permission::{Permission, PermissionStep, Permissions};
 pub use screen::{

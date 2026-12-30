@@ -15,6 +15,7 @@ pub(super) struct Takes {
     compress: bool,
     /// It reads the boards of teams itself, so a team goes to it without posts.
     pub(super) board_reads: bool,
+    pub(super) plugin_audio: bool,
 }
 
 impl Takes {
@@ -25,6 +26,7 @@ impl Takes {
             frame_parts: theirs.has(Feature::FrameParts),
             compress: theirs.has(Feature::Deflate),
             board_reads: theirs.has(Feature::BoardReads),
+            plugin_audio: theirs.has(Feature::PluginAudio),
         }
     }
 

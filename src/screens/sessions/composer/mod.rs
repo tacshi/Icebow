@@ -879,12 +879,9 @@ pub(super) fn bar(
         desk.flush_current_draft();
     });
 
-    // Helper that consumes a `voice::Event` stream into the Line draft and handles post-dictation
+    // Helper that consumes a `voice::Dictation` into the Line draft and handles post-dictation
     // Confirm-with-OK vs Auto-Send behavior for remote walkie-talkie sessions.
-    let drive_voice = move |mut events: tokio::sync::mpsc::UnboundedReceiver<voice::Event>,
-                            prefix: String,
-                            from_remote: bool,
-                            run_id: u64| {
+    let drive_voice = move |mut events: voice::Dictation, prefix: String, from_remote: bool, run_id: u64| {
         starting.set(true);
         finishing.set(false);
         voice_level.set(0.0);
