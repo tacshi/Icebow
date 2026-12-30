@@ -1003,7 +1003,7 @@ impl Desk {
         if untracked(|| self.open_session_team_root()).is_some() {
             batch(|| {
                 self.clear_team_setup();
-                self.stage.open(crate::stage::SurfaceId::team());
+                self.stage.reveal(crate::stage::SurfaceId::team());
             });
             return;
         }
@@ -1012,7 +1012,7 @@ impl Desk {
         };
         batch(|| {
             self.team_setup_for.set(Some((host.place().home().clone(), sid)));
-            self.stage.open(crate::stage::SurfaceId::team());
+            self.stage.reveal(crate::stage::SurfaceId::team());
         });
     }
 

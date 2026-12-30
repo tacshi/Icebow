@@ -921,9 +921,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
                     rex_open.add_pane(mode);
                 } else {
                     let host = terminal_host.get_untracked().unwrap_or_else(|| desk.current());
-                    if !desk.stage().is_surface_open(&SurfaceId::terminal()) {
-                        desk.stage().toggle(SurfaceId::terminal());
-                    }
+                    desk.stage().reveal(SurfaceId::terminal());
                     let start = if host == desk.current() { host.shell_start() } else { Start::default() };
                     match mode {
                         icebow_proto::RexAddMode::Window => host.shells().new_tab(start),
@@ -937,6 +935,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
                     rex_open.toggle_zoom();
                 } else {
                     let host = terminal_host.get_untracked().unwrap_or_else(|| desk.current());
+                    desk.stage().reveal(SurfaceId::terminal());
                     host.shells().toggle_zoom_focused();
                 }
             }

@@ -462,7 +462,7 @@ pub(crate) fn controller(desk: Desk) {
             let (is_open, is_visible, same_host) = untracked(|| {
                 (
                     stage.is_surface_open(&file_open_id),
-                    stage.is_surface_visible(&file_open_id),
+                    stage.is_surface_in_front(&file_open_id),
                     stage.file_host().as_ref().is_some_and(|h| *h == host),
                 )
             });
@@ -591,7 +591,7 @@ pub(crate) fn controller(desk: Desk) {
     }
 
     kb.register_action(ActionId::StageNextSurface, move || {
-        if untracked(|| stage.is_open()) {
+        if untracked(|| stage.is_visible()) {
             stage.cycle(1, panes());
             true
         } else {
@@ -599,7 +599,7 @@ pub(crate) fn controller(desk: Desk) {
         }
     });
     kb.register_action(ActionId::StagePrevSurface, move || {
-        if untracked(|| stage.is_open()) {
+        if untracked(|| stage.is_visible()) {
             stage.cycle(-1, panes());
             true
         } else {
@@ -607,7 +607,7 @@ pub(crate) fn controller(desk: Desk) {
         }
     });
     kb.register_action(ActionId::StageToggleSplit, move || {
-        if untracked(|| stage.is_open() && panes()) {
+        if untracked(|| stage.is_visible() && panes()) {
             if let Some(candidate) = untracked(|| stage.splittable_candidate()) {
                 animate_split();
                 stage.toggle_split_below(candidate);
@@ -621,7 +621,7 @@ pub(crate) fn controller(desk: Desk) {
         false
     });
     kb.register_action(ActionId::StageClose, move || {
-        if untracked(|| stage.is_open()) {
+        if untracked(|| stage.is_visible()) {
             stage.close();
             true
         } else {

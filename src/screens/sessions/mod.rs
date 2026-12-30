@@ -252,7 +252,7 @@ impl Ways {
     }
 
     fn escape(&self) {
-        if untracked(|| self.desk.stage().is_full()) && !untracked(|| self.over()) {
+        if untracked(|| self.desk.stage().is_full()) && !untracked(|| self.covered()) {
             self.desk.stage().exit_full();
             return;
         }
@@ -260,7 +260,7 @@ impl Ways {
             self.desk.stage().close();
             return;
         }
-        if !untracked(|| self.over())
+        if !untracked(|| self.covered())
             && let Some(dismiss) = untracked(|| {
                 let stage = self.desk.stage();
                 stage.is_docked().then(|| stage.primary()).flatten().filter(|id| {

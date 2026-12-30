@@ -164,7 +164,7 @@ pub(crate) fn button(stage: Stage, shells: Shells, field: LineField) -> impl Int
         tool_button(
             Icon::Terminal,
             crate::ui::action_tooltip(move || name(stage, shells), ActionId::StageToggleTerminal),
-            move || stage.is_surface_open(&SurfaceId::terminal()),
+            move || stage.has_visible_tab(&SurfaceId::terminal()),
         )
         .test_id(KEY)
         .on_press(toggle)

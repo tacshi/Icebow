@@ -42,7 +42,7 @@ fn kind(system: System) -> &'static str {
 }
 
 pub(crate) fn button(stage: Stage, simulators: Simulators) -> impl IntoElement {
-    let open = move || stage.is_surface_open(&SurfaceId::simulator());
+    let open = move || stage.has_visible_tab(&SurfaceId::simulator());
     when(
         move || simulators.current().is_some(),
         move || {

@@ -441,7 +441,7 @@ impl StageState {
         self.is_open() && self.open_order.iter().any(|open| open == id)
     }
 
-    fn is_surface_visible(&self, id: &SurfaceId) -> bool {
+    fn is_surface_in_front(&self, id: &SurfaceId) -> bool {
         self.is_open() && (self.primary.as_ref() == Some(id) || self.split_bottom.as_ref() == Some(id))
     }
 
@@ -898,8 +898,26 @@ impl Stage {
         self.state.with(|s| s.is_surface_open(id))
     }
 
+    /// Whether `id` is in front on the Stage: alone, or above or below another. Glance may lie over
+    /// it; ask [`Self::is_surface_visible`] for what the person sees.
+    pub(crate) fn is_surface_in_front(&self, id: &SurfaceId) -> bool {
+        self.state.with(|s| s.is_surface_in_front(id))
+    }
+
+    /// Whether the person sees the Stage: it is open, and Glance does not lie over it.
+    pub(crate) fn is_visible(&self) -> bool {
+        self.is_open() && !self.glancing.get()
+    }
+
+    /// Whether the person sees `id`: it is in front, and Glance does not lie over it.
     pub(crate) fn is_surface_visible(&self, id: &SurfaceId) -> bool {
-        self.state.with(|s| s.is_surface_visible(id))
+        self.is_visible() && self.is_surface_in_front(id)
+    }
+
+    /// Whether the person sees the Stage with `id` open on it, in front or behind another: what
+    /// lights the button of `id`.
+    pub(crate) fn has_visible_tab(&self, id: &SurfaceId) -> bool {
+        self.is_visible() && self.is_surface_open(id)
     }
 
     pub(crate) fn primary(&self) -> Option<SurfaceId> {
@@ -969,7 +987,7 @@ impl Stage {
     /// (`Cmd+W`), or `None` when Stage is closed, covered by Glance, or unfocused while docked
     /// (allowing `Cmd+W` to fall through to the focused OS window).
     pub(crate) fn close_target(&self) -> Option<SurfaceId> {
-        if !self.is_open() || self.glancing.get() {
+        if !self.is_visible() {
             return None;
         }
         if !self.is_focused() && !self.is_full() {
@@ -998,7 +1016,21 @@ impl Stage {
         self.bump_focus();
     }
 
+    /// Shows `id` in front, leaving Glance if it lies over the Stage.
+    pub(crate) fn reveal(&self, id: SurfaceId) {
+        batch(|| {
+            self.dismiss_glance();
+            self.open(id);
+        });
+    }
+
+    /// Shows `id`, or puts it away when it shows already, and says whether it shows now. Under
+    /// Glance nothing on the Stage is seen, so there it leaves Glance and shows `id`, open or not.
     pub(crate) fn toggle(&self, id: SurfaceId) -> bool {
+        if self.glancing.get_untracked() {
+            self.reveal(id);
+            return true;
+        }
         let mut opened = false;
         self.state.update(|s| opened = s.toggle(id));
         if opened {
@@ -1237,6 +1269,15 @@ impl Stage {
         for id in drop_ids {
             self.close_surface(&id);
         }
+    }
+
+    /// Whether Terminal is what was opened, or shown again, since [`Self::focus_tick`] was `tick`,
+    /// and is still seen: the keyboard is its shell's then.
+    pub(crate) fn has_shown_terminal_since(&self, tick: u64) -> bool {
+        let terminal = SurfaceId::terminal();
+        self.focus_tick() != tick
+            && self.is_surface_visible(&terminal)
+            && self.state.with(|s| s.last_surface.as_ref() == Some(&terminal))
     }
 
     fn dismiss_glance(&self) {
@@ -1734,24 +1775,6 @@ impl Stage {
         });
     }
 
-    /// Shows `tab` of the Files surface for `session`, or puts the surface away when that tab is
-    /// already in front.
-    pub(crate) fn toggle_files_tab(&self, host: Host, session: &SessionId, tab: FilesTab) -> bool {
-        let files = SurfaceId::files();
-        let showing = untracked(|| {
-            self.is_surface_visible(&files)
-                && self.files_tab.get() == tab
-                && self.folder.get().is_some_and(|(at, of)| at == host && of == *session)
-        });
-        if showing {
-            self.close_surface(&files);
-            false
-        } else {
-            self.show_files_tab(host, session, tab);
-            true
-        }
-    }
-
     /// The session whose folders the Files surface lists.
     pub(crate) fn opened_folder(&self) -> Option<(Host, SessionId)> {
         self.folder.get()
@@ -1855,7 +1878,7 @@ impl Stage {
     /// Whether the Team Board for `root` is visible right beside the session timeline in docked
     /// split view.
     pub(crate) fn is_team_board_beside(&self, root: &SessionId) -> bool {
-        self.state.with(|s| s.mode == StageMode::Docked && s.is_surface_visible(&SurfaceId::team()))
+        self.state.with(|s| s.mode == StageMode::Docked && s.is_surface_in_front(&SurfaceId::team()))
             && crate::ui::panes()
             && self.team_board_showing.with(|showing| showing.as_ref() == Some(root))
     }
