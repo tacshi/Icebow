@@ -16,7 +16,9 @@ use super::{
     glanced_tall, pressed_by,
     sidecar::{Drawn, GlancedSidecar, sidecar_box},
 };
-use crate::ui::session::row::{Face, TopLineExtras, custom_worktree_branch, lead_line, place, top_line};
+use crate::ui::session::row::{
+    Face, TopLineExtras, custom_worktree_branch, lead_line, place, shows_schedule_meta, top_line,
+};
 use crate::{
     timeline::Glimpse,
     ui::{
@@ -224,6 +226,7 @@ fn foot(seen: Memo<Glanced>, face: Memo<Face>, accompanied: Memo<bool>) -> View 
     let on = place(
         move || face.with(|face| face.computer.clone()),
         move || face.with(|face| (!face.folders.is_empty()).then(|| face.plugin.clone()).flatten()),
+        move || face.with(shows_schedule_meta),
         move || face.with(custom_worktree_branch),
         move || face.with(|face| face.holds.clone()),
         agents,
@@ -288,6 +291,9 @@ fn spoken(seen: &Glanced) -> SharedString {
         && !plugin.name.is_empty()
     {
         said.push(tr_args_string("sessions.turn.said.via_plugin", &[("plugin", &plugin.name)]));
+    }
+    if shows_schedule_meta(face) {
+        said.push(tr_string("app.session_row.scheduled"));
     }
     if let Some(branch) = &face.worktree_branch {
         said.push(format!("branch {branch}"));
@@ -372,6 +378,7 @@ mod tests {
             quiet: false,
             sidecar: None,
             plugin: None,
+            scheduled: false,
         };
         let asks = (own == SessionState::Waiting).then(|| LONG.into());
         let handles = ["codex", "claude", "grok", "qwen"];

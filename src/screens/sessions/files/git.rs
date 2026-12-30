@@ -80,7 +80,7 @@ pub(super) fn panel(
         host.checkouts(&known.id).into_iter().filter_map(with_work).collect::<Vec<_>>()
     });
     let title =
-        move || known().map(|known| icebow_proto::clean_plugin_title(&known.title).to_owned()).unwrap_or_default();
+        move || known().map(|known| icebow_proto::clean_message_text(&known.title).to_owned()).unwrap_or_default();
     let named = move || shown.with(|shown| shown.len() > 1);
     view().child(each(
         move || shown.get(),

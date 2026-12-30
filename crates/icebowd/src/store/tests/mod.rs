@@ -3,6 +3,7 @@ use icebow_proto::{CiState, HostId, Task};
 use super::*;
 
 mod naming;
+mod schedules;
 mod words;
 
 fn said(text: &str) -> (u64, Item) {

@@ -82,13 +82,19 @@ pub(super) use crate::screens::plugin_origin;
 
 /// What the bar over the open session calls it on a computer or a tablet: the folder its agent
 /// runs in, then its title (`Leaflet/Bump MyGo`). One in no folder wears its plugin's emblem when
-/// started by a plugin, or goes by its title alone.
+/// started by a plugin, or the schedule glyph tile when started by a schedule, or goes by its
+/// title alone.
 pub(super) fn bar_title(host: Host, session: &SessionSummary) -> BarTitle {
     let title = SharedString::from(session.clean_title().to_owned());
     match session.projects.first() {
         Some(folder) => BarTitle::in_project(folder.clone(), title),
         None => match plugin_origin(host, session) {
             Some(origin) => BarTitle::with_emblem(origin.emblem, origin.name, title),
+            None if session.is_scheduled() => BarTitle::with_schedule(
+                crate::ui::Emblem::Glyph(Icon::CalendarClock),
+                tr("app.session_row.scheduled"),
+                title,
+            ),
             None => BarTitle::plain(title),
         },
     }

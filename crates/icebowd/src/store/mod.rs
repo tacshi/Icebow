@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
     Asker, Branching, Ci, Event, ForgeKind, ForgeRemote, Handed, HandedFile, Held, Item, PrepareFailure, Project,
-    ProjectId, Request, Seq, SessionId, SessionSidecar, SessionState, SessionSummary,
+    ProjectId, Request, Seq, SessionId, SessionSchedule, SessionSidecar, SessionState, SessionSummary,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -76,6 +76,7 @@ struct Opening<'a> {
     asked: bool,
     asked_by: Option<String>,
     role: Option<String>,
+    schedule: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,7 +381,7 @@ pub(super) const SUMMARY: &str = "SELECT COALESCE(public_id, 'w' || id), title, 
               FROM session_plugin_links WHERE session_id = sessions.id ORDER BY linked_ms)),
     context_usage, draft, recovery,
     (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
-    stall_warning, team_meta, prepare_failure, git_work
+    stall_warning, team_meta, prepare_failure, git_work, schedule_meta
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -471,6 +472,7 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         team: row.get::<_, Option<String>>(38)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         prepare_failure: row.get::<_, Option<String>>(39)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         git_work: row.get::<_, Option<String>>(40)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        schedule: row.get::<_, Option<String>>(41)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -1092,6 +1094,7 @@ impl Store {
         self.start_with_shared(title, says, projects, taken, from, &[])
     }
 
+    #[cfg(test)]
     pub(crate) fn start_with_shared(
         &mut self,
         title: &str,
@@ -1101,9 +1104,24 @@ impl Store {
         from: Option<&Asker>,
         shared: &[(usize, Worktree)],
     ) -> Result<Event> {
+        self.start_with_shared_and_schedule(title, says, projects, taken, from, shared, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_with_shared_and_schedule(
+        &mut self,
+        title: &str,
+        says: &str,
+        projects: &[Project],
+        taken: Taken<'_>,
+        from: Option<&Asker>,
+        shared: &[(usize, Worktree)],
+        schedule: Option<&SessionSchedule>,
+    ) -> Result<Event> {
         let asked_by = from.map(serde_json::to_string).transpose()?;
+        let schedule = schedule.map(serde_json::to_string).transpose()?;
         self.open_session(
-            Opening { shared, title, says, taken, asked: true, asked_by, role: None },
+            Opening { shared, title, says, taken, asked: true, asked_by, role: None, schedule },
             &chosen_places(projects),
         )
     }
@@ -1117,7 +1135,8 @@ impl Store {
         projects: &[Project],
         taken: Taken<'_>,
     ) -> Result<Event> {
-        let opening = Opening { shared: &[], title, says, taken, asked: false, asked_by: None, role: None };
+        let opening =
+            Opening { shared: &[], title, says, taken, asked: false, asked_by: None, role: None, schedule: None };
         self.open_session(opening, &chosen_places(projects))
     }
 
@@ -1134,13 +1153,16 @@ impl Store {
         let shared: Vec<_> =
             places.iter().map(|place| (place.name.clone(), place.path.display().to_string(), false)).collect();
         let role = Some(serde_json::to_string(role)?);
-        self.open_session(Opening { shared: &[], title, says, taken, asked: true, asked_by: None, role }, &shared)
+        self.open_session(
+            Opening { shared: &[], title, says, taken, asked: true, asked_by: None, role, schedule: None },
+            &shared,
+        )
     }
 
     /// A new session in `places` (name, path, and whether the session made it): asked, it starts
     /// running its first turn; not, it rests as a draft with none.
     fn open_session(&mut self, opening: Opening<'_>, places: &[(String, String, bool)]) -> Result<Event> {
-        let Opening { shared, title, says, taken, asked, asked_by, role } = opening;
+        let Opening { shared, title, says, taken, asked, asked_by, role, schedule } = opening;
         let tx = immediate_tx(&mut self.db)?;
         let now = now_ms();
         let agents = push_agent(Vec::new(), taken.agent);
@@ -1149,8 +1171,8 @@ impl Store {
         let public_id = alloc_public_id(&tx)?;
         let title_settled = role.is_some();
         tx.execute(
-            "INSERT INTO sessions (public_id, title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops, created_ms, asked_by, role_meta, title_settled)
-             VALUES (?13, ?1, CASE WHEN ?10 THEN ?1 END, ?11, ?2, ?3, ?12, ?4, ?5, ?3, ?6, ?7, ?3, ?8, ?9, ?14)",
+            "INSERT INTO sessions (public_id, title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops, created_ms, asked_by, role_meta, title_settled, schedule_meta)
+             VALUES (?13, ?1, CASE WHEN ?10 THEN ?1 END, ?11, ?2, ?3, ?12, ?4, ?5, ?3, ?6, ?7, ?3, ?8, ?9, ?14, ?15)",
             params![
                 title,
                 says,
@@ -1166,6 +1188,7 @@ impl Store {
                 turns,
                 public_id.0,
                 title_settled,
+                schedule,
             ],
         )?;
         let id = tx.last_insert_rowid();

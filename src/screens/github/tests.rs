@@ -482,6 +482,7 @@ fn pr_live_signal_and_auto_poll_track_running_checks_and_session_updates() {
         stall_warning: None,
         prepare_failure: None,
         git_work: None,
+        schedule: None,
     };
 
     let open_pr = PullDetail {

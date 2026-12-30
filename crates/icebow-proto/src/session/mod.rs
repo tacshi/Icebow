@@ -10,6 +10,7 @@ pub mod error;
 pub mod notice;
 pub mod plugin_message;
 pub mod routing;
+pub mod schedule_message;
 pub mod sidecar;
 pub mod team;
 
@@ -336,6 +337,9 @@ pub struct SessionSummary {
     /// `None` when the session has no git repository or all tracked work is clean and pushed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_work: Option<GitWork>,
+    /// Structured provenance when this session was started by a schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<schedule_message::SessionSchedule>,
 }
 
 impl SessionSummary {

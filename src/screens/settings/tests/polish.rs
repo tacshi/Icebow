@@ -265,6 +265,7 @@ fn folders_archived_and_computers_use_icon_buttons_with_accessible_names() -> Re
             team: None,
             prepare_failure: None,
             git_work: None,
+            schedule: None,
             forks: false,
         }]));
 

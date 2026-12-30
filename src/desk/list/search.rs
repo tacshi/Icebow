@@ -47,7 +47,13 @@ pub(in crate::desk) fn about(session: &SessionSummary) -> String {
     let plugin = icebow_proto::session_plugin_origin(session)
         .map(|id| format!("{id}\n{}", icebow_proto::plugin_short_name(id)))
         .unwrap_or_default();
-    format!("{}\n{}\n{}\n{plugin}", session.id.0, session.projects.join("\n"), session.says)
+    let schedule = if session.is_scheduled() {
+        let title = session.schedule.as_ref().map_or("", |s| s.title.as_str());
+        format!("scheduled\nschedule\n{}\n{title}", crate::i18n::tr_string("app.session_row.scheduled"))
+    } else {
+        String::new()
+    };
+    format!("{}\n{}\n{}\n{plugin}\n{schedule}", session.id.0, session.projects.join("\n"), session.says)
 }
 
 impl Desk {

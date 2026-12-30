@@ -355,6 +355,7 @@ fn each_computer_is_told_with_its_agents_projects_and_sessions_and_one_not_reach
         stall_warning: None,
         prepare_failure: None,
         git_work: None,
+        schedule: None,
         project_paths: Vec::new(),
         id: SessionId("w2".into()),
         title: "Fix the\ntax totals".into(),
@@ -637,6 +638,7 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
         stall_warning: None,
         prepare_failure: None,
         git_work: None,
+        schedule: None,
         project_paths: Vec::new(),
     };
     let done_session = SessionSummary {
@@ -912,6 +914,7 @@ fn resource_aware_routing_schemas_and_fleet_summaries_surface_load_and_capabilit
         stall_warning: None,
         prepare_failure: None,
         git_work: None,
+        schedule: None,
         project_paths: Vec::new(),
         id: SessionId("w1".into()),
         title: "Build".into(),
@@ -1050,6 +1053,7 @@ fn list_computers_shows_recent_project_branch_changes_pr_ci_retrying_and_filters
         stall_warning: None,
         prepare_failure: None,
         git_work: None,
+        schedule: None,
     };
     let active = SessionSummary {
         id: SessionId("w10".into()),
@@ -1196,6 +1200,7 @@ fn list_computers_compacts_running_only_shared_project_own_branch_and_ac_power()
         stall_warning: None,
         prepare_failure: None,
         git_work: None,
+        schedule: None,
     };
     let mut s_waiting = make_running("w-9cznst", "Optimize CPU", "Antigravity", 32, 52, "Edit src/perf_bench.rs");
     s_waiting.state = SessionState::Waiting;

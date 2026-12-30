@@ -620,6 +620,7 @@ mod tests {
             stall_warning: None,
             prepare_failure: None,
             git_work: None,
+            schedule: None,
             project_paths: Vec::new(),
         };
         let changed = reconcile_pending_follow_up_messages_with_sessions(&mut by_session, &[summary.clone()]);

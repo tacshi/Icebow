@@ -1482,6 +1482,7 @@
       "needs_you": "需要你處理",
       "new_reply": "新回覆",
       "open_beside": "已在旁側開啟",
+      "scheduled": "排程",
       "settle": "完結"
     },
     "sessions_bars": {
@@ -3432,13 +3433,19 @@
       },
       "said": {
         "from_agent": "來自 %{from} 的代理",
+        "hide_previous_run": "收合上次執行摘要",
         "loading_named": "正在載入 %{name}",
         "loading_picture": "正在載入圖片",
         "look_picture": "檢視圖片",
+        "previous_run": "上次執行",
+        "previous_run_ago": "上次執行 · %{ago}",
         "quoted_picture": "檢視引用的圖片",
         "quoted_picture_named": "檢視引用的圖片 %{name}",
+        "scheduled": "排程",
+        "scheduled_open_settings": "在設定中開啟排程",
         "session": "工作階段",
         "session_on": "工作階段 · %{on}",
+        "show_previous_run": "展開上次執行摘要",
         "uploading_named": "正在上傳 %{name}",
         "uploading_picture": "正在上傳圖片",
         "via_plugin": "來自 %{plugin}"

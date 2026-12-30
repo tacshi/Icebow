@@ -42,6 +42,7 @@ pub(crate) use notice::StartedCards;
 pub use notice::board::TeamBoardCards;
 pub use notice::{RoleCardStatus, RoleCards};
 pub use plugin_card::PluginEmblems;
+pub use said::{ScheduledTurnContext, ScheduledTurnInfo};
 pub use words::{BUILTIN_HANDLES as BOARD_BUILTIN_HANDLES, known_board_handles};
 
 use self::{
@@ -586,26 +587,34 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
             .map(|(offset, block)| ((skip + offset, shape(block)), block.clone()))
             .collect::<Vec<_>>()
     };
+    let first_said = computed(move || blocks().iter().position(|block| matches!(block, Block::Said(_))));
     let block = move |block: ReadSignal<((usize, Shape), Block)>, _| {
         let said_of =
             move || block.with(|(_, block)| if let Block::Said(said) = block { Some(said.clone()) } else { None });
-        provide_context(places::Place(block.with_untracked(|((at, _), _)| *at)));
+        let at = block.with_untracked(|((at, _), _)| *at);
+        provide_context(places::Place(at));
         match block.with_untracked(|((_, shape), _)| *shape) {
             Shape::Said => {
-                let animate_enter = block.with_untracked(|((at, _), _)| *at >= initial_total.get());
+                let animate_enter = at >= initial_total.get();
+                let is_opening = move || first_said.get() == Some(at);
                 let of = move || said_of().unwrap_or_default();
                 let clean_words = move || {
                     let s = of();
-                    if s.from.is_none()
-                        && let Some((_, body)) = icebow_proto::parse_plugin_message(&s.text)
-                    {
-                        return SharedString::from(body.to_owned());
+                    if s.from.is_none() {
+                        if is_opening() {
+                            let cleaned = icebow_proto::clean_message_text(&s.text);
+                            if cleaned.len() != s.text.len() {
+                                return SharedString::from(cleaned.to_owned());
+                            }
+                        } else if let Some((_, body)) = icebow_proto::parse_plugin_message(&s.text) {
+                            return SharedString::from(body.to_owned());
+                        }
                     }
                     s.text
                 };
                 let shown = signal(false);
                 let acts = said_acts(clean_words, move || of().at, move || of().back, now, shown, on_go);
-                said(of, animate_enter, on_ask, on_look, acts, shown).into_element()
+                said(of, is_opening, animate_enter, on_ask, on_look, acts, shown).into_element()
             }
             Shape::Automated => {
                 let of = move || said_of().unwrap_or_default();

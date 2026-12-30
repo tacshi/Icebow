@@ -509,6 +509,9 @@ pub(crate) fn is_bot_chat_plugin(host: Host, plugin_id: &str) -> bool {
 /// Per-host sidebar folding key for chat-bridge bot plugin sessions (`None` for ordinary sessions,
 /// non-bot plugins such as Linear/Mobile OTA, or offline/unmatched hosts).
 pub(crate) fn resolve_bot_plugin_group(key: &SessionKey, session: &SessionSummary, hosts: &[Host]) -> Option<String> {
+    if session.is_scheduled() {
+        return None;
+    }
     let plugin_id = icebow_proto::session_plugin_origin(session)?;
     let host = hosts.iter().find(|h| *h.place().home() == key.0)?;
     is_bot_chat_plugin(*host, plugin_id).then(|| format!("{}\0{}", key.0.display(), plugin_id.to_ascii_lowercase()))
@@ -586,6 +589,9 @@ impl HostIndex {
     }
 
     pub(crate) fn resolve_bot_plugin_group(&self, host_idx: usize, session: &SessionSummary) -> Option<String> {
+        if session.is_scheduled() {
+            return None;
+        }
         let plugin_id = icebow_proto::session_plugin_origin(session)?;
         let entry = &self.entries[host_idx];
         is_bot_chat_plugin(entry.host, plugin_id)
@@ -759,6 +765,7 @@ mod tests {
             stall_warning: None,
             prepare_failure: None,
             git_work: None,
+            schedule: None,
             project_paths: Vec::new(),
             id: SessionId("w1".into()),
             title: String::new(),

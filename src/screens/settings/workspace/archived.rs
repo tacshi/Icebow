@@ -24,6 +24,12 @@ fn archived_subtitle(listed: &Listed, several: bool) -> SharedString {
     if !listed.session.projects.is_empty() {
         parts.push(listed.session.projects.join(", "));
     }
+    if let Some(origin) = crate::screens::plugin_origin(listed.host, &listed.session) {
+        parts.push(origin.name.to_string());
+    }
+    if listed.session.is_scheduled() {
+        parts.push(crate::i18n::tr_string("app.session_row.scheduled"));
+    }
     parts.push(listed.session.id.0.clone());
     if several {
         let computer = listed.host.computer_name();

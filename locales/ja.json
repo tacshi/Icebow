@@ -1482,6 +1482,7 @@
       "needs_you": "要対応",
       "new_reply": "新しい返信",
       "open_beside": "横に表示中",
+      "scheduled": "スケジュール",
       "settle": "完了にする"
     },
     "sessions_bars": {
@@ -3432,13 +3433,19 @@
       },
       "said": {
         "from_agent": "%{from} のエージェントより",
+        "hide_previous_run": "前回の実行の要約を隠す",
         "loading_named": "%{name} を読み込み中",
         "loading_picture": "画像を読み込み中",
         "look_picture": "画像を表示",
+        "previous_run": "前回の実行",
+        "previous_run_ago": "前回の実行 · %{ago}",
         "quoted_picture": "引用された画像を表示",
         "quoted_picture_named": "引用された画像 %{name} を表示",
+        "scheduled": "スケジュール",
+        "scheduled_open_settings": "設定でスケジュールを開く",
         "session": "セッション",
         "session_on": "セッション · %{on}",
+        "show_previous_run": "前回の実行の要約を表示",
         "uploading_named": "%{name} をアップロード中",
         "uploading_picture": "画像をアップロード中",
         "via_plugin": "%{plugin} 経由"

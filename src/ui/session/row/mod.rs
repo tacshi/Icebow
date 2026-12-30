@@ -87,6 +87,8 @@ pub struct Face {
     pub from: Option<Origin>,
     /// The plugin that started this session (e.g. Discord, Slack, Linear, or a custom plugin).
     pub plugin: Option<PluginOrigin>,
+    /// True when this session was started by a schedule.
+    pub scheduled: bool,
     pub title: SharedString,
     /// The computer it runs on.
     pub computer: SharedString,
@@ -140,15 +142,25 @@ pub(super) fn custom_worktree_branch(face: &Face) -> Option<SharedString> {
 }
 
 /// The leading label for a session row: its project(s), or its plugin name when it has no
-/// project folder, or `Chat`.
+/// project folder, or `Scheduled` for an unscoped schedule run, or `Chat`.
 pub(super) fn lead_line(face: &Face) -> SharedString {
-    if face.folders.is_empty()
-        && let Some(plugin) = &face.plugin
-        && !plugin.name.is_empty()
-    {
-        return plugin.name.clone();
+    if face.folders.is_empty() {
+        if let Some(plugin) = &face.plugin
+            && !plugin.name.is_empty()
+        {
+            return plugin.name.clone();
+        }
+        if face.scheduled {
+            return tr("app.session_row.scheduled");
+        }
     }
     project_line(&face.folders)
+}
+
+/// Whether `face` displays a `Scheduled` segment in its metadata line (project-scoped or
+/// plugin-owned scheduled sessions; unscoped user schedules wear `Scheduled` on line 1 instead).
+pub(super) fn shows_schedule_meta(face: &Face) -> bool {
+    face.scheduled && (!face.folders.is_empty() || face.plugin.is_some())
 }
 
 /// What a row says to a screen reader: its title, its project and id, its worktree branch, and its
@@ -165,6 +177,7 @@ fn row_name(face: &Face) -> SharedString {
     } else {
         String::new()
     };
+    let scheduled = if shows_schedule_meta(face) { tr("app.session_row.scheduled") } else { SharedString::default() };
     let from = face.from.as_ref().map_or("", |origin| origin.spoken.as_str());
     let holds =
         if face.holds.is_empty() { String::new() } else { tr_args_string("app.row.holds", &[("what", &face.holds)]) };
@@ -178,6 +191,7 @@ fn row_name(face: &Face) -> SharedString {
         face.title.as_str(),
         project.trim(),
         via_plugin.as_str(),
+        scheduled.as_str(),
         branch.as_str(),
         from,
         holds.as_str(),
@@ -905,6 +919,7 @@ mod tests {
             quiet: false,
             sidecar: None,
             plugin: None,
+            scheduled: false,
         };
 
         let spawned = face(
@@ -963,6 +978,7 @@ mod tests {
                 quiet: false,
                 sidecar: None,
                 plugin: None,
+                scheduled: false,
             };
             let direct_face = move || Face {
                 state: SessionState::Running,
@@ -984,6 +1000,7 @@ mod tests {
                 quiet: false,
                 sidecar: None,
                 plugin: None,
+                scheduled: false,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view()
@@ -1034,6 +1051,7 @@ mod tests {
                 quiet: false,
                 sidecar: Some(SidecarRowBadge { handle: "claude".into(), state: SidecarRowState::Working, count: 1 }),
                 plugin: None,
+                scheduled: false,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view().w(px(300.0)).p_2().child(SessionRow(face).listed("row", || false, || {}, || {}))
@@ -1085,6 +1103,7 @@ mod tests {
             quiet: false,
             sidecar: None,
             plugin: None,
+            scheduled: false,
         };
 
         let own = mk("w1187", Some("w1187"));
@@ -1126,6 +1145,7 @@ mod tests {
                     quiet: false,
                     sidecar: None,
                     plugin: None,
+                    scheduled: false,
                 }
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
@@ -1222,6 +1242,7 @@ mod tests {
                 quiet: false,
                 sidecar: None,
                 plugin: None,
+                scheduled: false,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 let swipes =
@@ -1302,6 +1323,7 @@ mod tests {
                 quiet: false,
                 sidecar: None,
                 plugin: None,
+                scheduled: false,
             };
             let remote_row = move || Face {
                 state: SessionState::Running,
@@ -1323,6 +1345,7 @@ mod tests {
                 quiet: false,
                 sidecar: None,
                 plugin: None,
+                scheduled: false,
             };
             let local_with_claim = move || Face {
                 state: SessionState::Done,
@@ -1344,6 +1367,7 @@ mod tests {
                 quiet: false,
                 sidecar: None,
                 plugin: None,
+                scheduled: false,
             };
             let remote_with_claim = move || Face {
                 state: SessionState::Running,
@@ -1365,6 +1389,7 @@ mod tests {
                 quiet: false,
                 sidecar: None,
                 plugin: None,
+                scheduled: false,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view()
@@ -1462,6 +1487,7 @@ mod tests {
             quiet: false,
             sidecar: None,
             plugin: None,
+            scheduled: false,
         };
         assert_eq!(row_name(&claimed_face), "Hold screen verification, Icebow w1319, holds screen, Running");
     }
@@ -1495,6 +1521,7 @@ mod tests {
                 quiet: false,
                 sidecar: None,
                 plugin: None,
+                scheduled: false,
             };
             let child_face = move || Face {
                 state: SessionState::Running,
@@ -1516,6 +1543,7 @@ mod tests {
                 quiet: false,
                 sidecar: None,
                 plugin: None,
+                scheduled: false,
             };
             let fold = SessionFold {
                 count: Rc::new(|| 2),
@@ -1619,6 +1647,7 @@ mod tests {
                 quiet: false,
                 sidecar: None,
                 plugin: None,
+                scheduled: false,
             };
             let spawned_row = move || Face {
                 state: SessionState::Running,
@@ -1640,6 +1669,7 @@ mod tests {
                 quiet: false,
                 sidecar: None,
                 plugin: None,
+                scheduled: false,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 let row = SessionRow(settled_row).listed(
@@ -1759,6 +1789,7 @@ mod tests {
                 quiet: false,
                 sidecar: None,
                 plugin: None,
+                scheduled: false,
             };
             nsh_core::element::desktop::window()
                 .id("main")
@@ -1807,6 +1838,7 @@ mod tests {
                 worktree_branch: None,
                 from: None,
                 plugin: Some(discord()),
+                scheduled: false,
                 title: "Can you hear me?".into(),
                 computer: "ROCKYPC".into(),
                 remote: false,
@@ -1850,5 +1882,91 @@ mod tests {
             1,
             "only project-scoped plugin rows show the bottom meta plugin segment"
         );
+    }
+
+    #[test]
+    fn scheduled_row_replaces_chat_when_unscoped_and_moves_to_meta_in_projects_and_plugins() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        use crate::ui::icons::ProviderLogo;
+
+        #[component]
+        fn ScheduledRows() -> impl IntoElement {
+            let linear = || PluginOrigin { name: "Linear".into(), emblem: Emblem::Logo(ProviderLogo::Linear) };
+            let unscoped = move || Face {
+                state: SessionState::Done,
+                folders: Vec::new(),
+                id: "w-7k2p1m".into(),
+                worktree_branch: None,
+                from: None,
+                plugin: None,
+                scheduled: true,
+                title: "Morning digest".into(),
+                computer: "RockyMac".into(),
+                remote: false,
+                agents: vec!["Claude Code".into()],
+                when: "18m".into(),
+                settles: false,
+                recedes: false,
+                holds: SharedString::default(),
+                muted: false,
+                pinned: false,
+                beside: false,
+                quiet: false,
+                sidecar: None,
+            };
+            let in_project = move || Face {
+                folders: vec!["Icebow".into()],
+                id: "w-yne8bv".into(),
+                title: "Fix main's checks".into(),
+                ..unscoped()
+            };
+            let plugin_managed = move || Face {
+                folders: vec!["Icebow".into()],
+                id: "w-3m9x1a".into(),
+                plugin: Some(linear()),
+                title: "Daily issue triage".into(),
+                ..unscoped()
+            };
+            let unscoped_plugin_sched = move || Face {
+                folders: Vec::new(),
+                id: "w-8p1q2r".into(),
+                plugin: Some(linear()),
+                title: "Weekly rollup".into(),
+                ..unscoped()
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .w(px(320.0))
+                    .gap_2()
+                    .child(SessionRow(unscoped).listed("row-unscoped", || false, || {}, || {}))
+                    .child(SessionRow(in_project).listed("row-project", || false, || {}, || {}))
+                    .child(SessionRow(plugin_managed).listed("row-plugin-sched", || false, || {}, || {}))
+                    .child(SessionRow(unscoped_plugin_sched).listed("row-unscoped-plugin", || false, || {}, || {}))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<ScheduledRows>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(400.0), Points(480.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:row-unscoped").unwrap();
+        app.wait_for("id:row-project").unwrap();
+        app.wait_for("id:row-plugin-sched").unwrap();
+        app.wait_for("id:row-unscoped-plugin").unwrap();
+        assert_eq!(app.screen().count("text:/^Chat$/").unwrap(), 0, "Scheduled/plugin replaces empty Chat label");
+        assert_eq!(
+            app.screen().count("text:/^Scheduled$/").unwrap(),
+            4,
+            "once in unscoped lead, once in project meta, once in plugin-managed project meta, once in unscoped plugin meta"
+        );
+        assert_eq!(
+            app.screen().count("id:session-row-schedule-meta").unwrap(),
+            3,
+            "unscoped user schedule wears Scheduled on line 1 only; project and plugin-owned schedules show meta segment"
+        );
+        assert_eq!(app.screen().count("text:/^Linear$/").unwrap(), 2);
     }
 }

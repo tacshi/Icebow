@@ -186,6 +186,7 @@ fn pending_start(seq: u64, shown: bool) -> PendingStart {
             stall_warning: None,
             prepare_failure: None,
             git_work: None,
+            schedule: None,
             project_paths: Vec::new(),
             id: SessionId(STARTING_ID.to_owned()),
             title: "New chat".to_owned(),
@@ -601,6 +602,7 @@ fn sort_projects_by_recent_orders_by_latest_session_or_added_time_and_preserves_
         stall_warning: None,
         prepare_failure: None,
         git_work: None,
+        schedule: None,
         project_paths: Vec::new(),
         id: SessionId(id.into()),
         title: String::new(),
@@ -1222,6 +1224,7 @@ fn remote_host_hydrates_local_cache_on_cold_start_and_clears_on_unpair() -> Resu
             stall_warning: None,
             prepare_failure: None,
             git_work: None,
+            schedule: None,
             project_paths: Vec::new(),
         };
         let cached_project = Project {

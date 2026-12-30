@@ -412,7 +412,7 @@ pub(crate) fn elsewhere(told: &str, on: &str) -> String {
 /// file link whose words are `@` and its name (`[@moon.rs](src/moon.rs)`, as the app writes one
 /// the person picked) into that name.
 pub(crate) fn titled(words: &str) -> String {
-    let words = icebow_proto::clean_plugin_title(words);
+    let words = icebow_proto::clean_message_text(words);
     let mut out = String::with_capacity(words.len());
     let mut rest = words;
     while let Some(at) = rest.find("[@") {

@@ -200,7 +200,7 @@ fn display_title(schedule: &Schedule) -> String {
     schedule.text.lines().next().unwrap_or_default().to_owned()
 }
 
-fn says_when(when: &When) -> String {
+pub(in crate::screens) fn says_when(when: &When) -> String {
     match when {
         When::Once { year, month, day, hour, minute } => {
             let date = format!("{year:04}-{month:02}-{day:02}");
@@ -461,7 +461,7 @@ fn list(
             })
         };
         let marks = managed::marks(move || one.get());
-        let edits = marked_tile_row(glyph_tile(Icon::Calendar), title, marks, under, view())
+        let edits = marked_tile_row(glyph_tile(Icon::CalendarClock), title, marks, under, view())
             .accessibility_label(move || Some(spoken()))
             .on_press(edit)
             .nav_focus_in_trap(2, order(0), false, move || {

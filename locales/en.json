@@ -1482,6 +1482,7 @@
       "needs_you": "needs you",
       "new_reply": "new reply",
       "open_beside": "open beside",
+      "scheduled": "Scheduled",
       "settle": "Settle"
     },
     "sessions_bars": {
@@ -3432,13 +3433,19 @@
       },
       "said": {
         "from_agent": "From the agent of %{from}",
+        "hide_previous_run": "Hide previous run summary",
         "loading_named": "Loading %{name}",
         "loading_picture": "Loading picture",
         "look_picture": "Look at picture",
+        "previous_run": "Previous run",
+        "previous_run_ago": "Previous run · %{ago}",
         "quoted_picture": "Look at the quoted picture",
         "quoted_picture_named": "Look at the quoted picture %{name}",
+        "scheduled": "Scheduled",
+        "scheduled_open_settings": "Open Schedules in Settings",
         "session": "Session",
         "session_on": "Session · %{on}",
+        "show_previous_run": "Show previous run summary",
         "uploading_named": "Uploading %{name}",
         "uploading_picture": "Uploading picture",
         "via_plugin": "via %{plugin}"

@@ -23,8 +23,8 @@ use crate::{
     i18n::{l, tr, tr_args},
     stage::SurfaceId,
     ui::{
-        BarAction, BarButton, BarTitle, FoldPosture, Icon, LineField, PageBar, across, capsule, capsule_button,
-        fold_posture, nav_bar_title, place_subtitle, quota_button_spoken,
+        BarAction, BarButton, BarTitle, Emblem, FoldPosture, Icon, LineField, PageBar, across, capsule, capsule_button,
+        fold_posture, nav_bar_title, place_subtitle_with_schedule, quota_button_spoken,
     },
 };
 
@@ -553,13 +553,19 @@ impl Bars {
                 .session(&id())
                 .map(|session| {
                     let text = SharedString::from(session.clean_title().to_owned());
-                    if session.projects.is_empty()
-                        && let Some(origin) = plugin_origin(host, &session)
-                    {
-                        BarTitle::with_emblem(origin.emblem, origin.name, text)
-                    } else {
-                        BarTitle::plain(text)
+                    if session.projects.is_empty() {
+                        if let Some(origin) = plugin_origin(host, &session) {
+                            return BarTitle::with_emblem(origin.emblem, origin.name, text);
+                        }
+                        if session.is_scheduled() {
+                            return BarTitle::with_schedule(
+                                Emblem::Glyph(Icon::CalendarClock),
+                                tr("app.session_row.scheduled"),
+                                text,
+                            );
+                        }
                     }
+                    BarTitle::plain(text)
                 })
                 .unwrap_or_default(),
         };
@@ -570,8 +576,13 @@ impl Bars {
                     .map(|session| session.projects.into_iter().map(SharedString::from).collect::<Vec<_>>())
                     .unwrap_or_default()
             };
+            let scheduled = move || {
+                host.session(&id()).is_some_and(|session| {
+                    session.is_scheduled() && (!session.projects.is_empty() || plugin_origin(host, &session).is_some())
+                })
+            };
             let branch = move || host.session_branch(&id());
-            place_subtitle(names, branch)
+            place_subtitle_with_schedule(names, scheduled, branch)
         });
         let results = tray::bar_button(desk, move || Some((host, id())));
         PageBar::titled_with_subtitle(title, subtitle).trail([team::bar_button(desk), results, self.session_more()])

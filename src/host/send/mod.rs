@@ -1028,6 +1028,7 @@ impl Host {
             stall_warning: None,
             prepare_failure: None,
             git_work: None,
+            schedule: None,
             project_paths: Vec::new(),
             id: SessionId(STARTING_ID.to_owned()),
             title: title.clone(),

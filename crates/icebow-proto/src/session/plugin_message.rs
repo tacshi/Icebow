@@ -23,11 +23,17 @@ pub fn clean_plugin_title(text: &str) -> &str {
     parse_plugin_message(text).map_or(text, |(_, body)| body)
 }
 
+/// Strips both `[Plugin `<id>`]` wire prefixes and scheduled-run wire scaffolding from `text`
+/// for clean titles, search excerpts, copy actions, and timeline marks.
+pub fn clean_message_text(text: &str) -> &str {
+    super::schedule_message::clean_scheduled_prompt(clean_plugin_title(text))
+}
+
 impl SessionSummary {
-    /// Session title with any leading `[Plugin `<id>`]` wire prefix stripped and outer whitespace
-    /// trimmed (may be empty if the session has no title yet).
+    /// Session title with any leading `[Plugin `<id>`]` or scheduled-run wire prefix stripped and
+    /// outer whitespace trimmed (may be empty if the session has no title yet).
     pub fn clean_title(&self) -> &str {
-        clean_plugin_title(&self.title).trim()
+        clean_message_text(&self.title).trim()
     }
 
     /// Human-readable session title with any leading `[Plugin `<id>`]` prefix stripped, falling
@@ -38,8 +44,9 @@ impl SessionSummary {
     }
 }
 
-/// Returns the originating plugin identifier for a session started by a plugin, working both before
-/// and after the session's title is auto-renamed (`session.asked` preserves the opening prompt).
+/// Returns the originating plugin identifier for a session started by a plugin (or by a
+/// plugin-managed schedule), working both before and after the session's title is auto-renamed
+/// (`session.asked` preserves the opening prompt).
 pub fn session_plugin_origin(session: &SessionSummary) -> Option<&str> {
     session
         .asked
@@ -47,6 +54,7 @@ pub fn session_plugin_origin(session: &SessionSummary) -> Option<&str> {
         .and_then(parse_plugin_message)
         .or_else(|| parse_plugin_message(&session.title))
         .map(|(plugin, _)| plugin)
+        .or_else(|| session.schedule.as_ref().and_then(|s| s.plugin.as_deref()).filter(|id| valid_plugin_id(id)))
 }
 
 /// Concise human display name for a plugin identifier (`discord` → `Discord`, `ops-pulse` → `Ops Pulse`).
@@ -137,6 +145,7 @@ mod tests {
             stall_warning: None,
             prepare_failure: None,
             git_work: None,
+            schedule: None,
         }
     }
 
@@ -199,5 +208,11 @@ mod tests {
         assert_eq!(plugin_short_name("mobile-ota"), "Mobile OTA");
         assert_eq!(plugin_short_name("ops-pulse"), "Ops Pulse");
         assert_eq!(plugin_short_name("my_custom_bot"), "My Custom Bot");
+    }
+
+    #[test]
+    fn clean_message_text_strips_both_plugin_and_schedule_scaffolding() {
+        let combined = "[Plugin `linear`]\n\n[Previous scheduled run (1d ago): Triaged 2 issues.]\n\nReview new issues.\n\n[Scheduled check: call `schedule_status` with `quiet: true`.]";
+        assert_eq!(clean_message_text(combined), "Review new issues.");
     }
 }

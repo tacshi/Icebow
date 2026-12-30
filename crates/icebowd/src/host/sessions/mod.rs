@@ -565,21 +565,23 @@ impl Sessions {
     /// Sends an automated internal wake (PR Watch, background watch, or task-stop notice) without
     /// clearing the user's unsent draft or resetting human-turn wake budgets.
     pub(in crate::host) fn send_automated(self: &Arc<Self>, said: &Saying) -> Result<Sent> {
-        self.send_inner_titled(said, Screen::Own, QueueMode::Live, TurnOrigin::Automated, None)
+        self.send_inner_titled(said, Screen::Own, QueueMode::Live, TurnOrigin::Automated, None, None)
     }
 
-    /// Starts a new scheduled session with an explicit clean display `title` so prepended run
-    /// context (`Memory::LastSummary`) never pollutes the session title. `plugin` is the one that
-    /// keeps the schedule, if one does.
+    /// Starts a new scheduled session with an explicit clean display `title` and structured
+    /// schedule provenance so prepended run context (`Memory::LastSummary`) never pollutes the
+    /// session title and clients can distinguish scheduled sessions across all surfaces.
     pub(in crate::host) fn send_scheduled(
         self: &Arc<Self>,
         said: &Saying,
         title: &str,
-        plugin: Option<&str>,
+        schedule: &icebow_proto::SessionSchedule,
     ) -> Result<Sent> {
-        let origin =
-            plugin.map_or(TurnOrigin::Automated, |plugin| TurnOrigin::Plugin { plugin: plugin.to_owned(), meta: None });
-        self.send_inner_titled(said, Screen::Own, QueueMode::Live, origin, Some(title))
+        let origin = schedule
+            .plugin
+            .as_deref()
+            .map_or(TurnOrigin::Automated, |plugin| TurnOrigin::Plugin { plugin: plugin.to_owned(), meta: None });
+        self.send_inner_titled(said, Screen::Own, QueueMode::Live, origin, Some(title), Some(schedule))
     }
 
     fn send_inner(
@@ -589,7 +591,7 @@ impl Sessions {
         queue: QueueMode<'_, '_>,
         origin: TurnOrigin,
     ) -> Result<Sent> {
-        self.send_inner_titled(said, screen, queue, origin, None)
+        self.send_inner_titled(said, screen, queue, origin, None, None)
     }
 
     fn send_inner_titled(
@@ -599,6 +601,7 @@ impl Sessions {
         queue: QueueMode<'_, '_>,
         origin: TurnOrigin,
         explicit_title: Option<&str>,
+        schedule: Option<&icebow_proto::SessionSchedule>,
     ) -> Result<Sent> {
         let origin_plugin = origin.plugin().map(str::to_owned);
         let origin_meta = origin.meta().cloned();
@@ -796,7 +799,8 @@ impl Sessions {
                 } else {
                     Self::quoted_sidecar_preview(&about, false).unwrap_or_default()
                 };
-                let session = self.begin_titled(text, &fallback, explicit_title, &projects, choice, hops, said)?;
+                let session =
+                    self.begin_titled(text, &fallback, explicit_title, schedule, &projects, choice, hops, said)?;
                 let carried_branching = matches!(branching, Branching::Existing { .. } | Branching::PullRequest { .. });
                 let places = self.store().places(&session)?;
                 let has_repo = places.iter().any(|place| files::is_repository(&place.path));
@@ -1013,7 +1017,7 @@ impl Sessions {
                     if !names.is_empty() { attached::listed(&names) } else { String::new() }
                 }
             }
-            text => icebow_proto::clean_plugin_title(text).to_owned(),
+            text => icebow_proto::clean_message_text(text).to_owned(),
         };
         let Some((held, event)) = self.store().hold(session, &shown, sent)? else { return Ok(None) };
         self.tell(Change::Shell(event));
@@ -1125,7 +1129,7 @@ impl Sessions {
         hops: u32,
         said: &Saying,
     ) -> Result<SessionId> {
-        self.begin_titled(text, fallback, None, projects, choice, hops, said)
+        self.begin_titled(text, fallback, None, None, projects, choice, hops, said)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1134,6 +1138,7 @@ impl Sessions {
         text: &str,
         fallback: &str,
         explicit_title: Option<&str>,
+        schedule: Option<&icebow_proto::SessionSchedule>,
         projects: &[(ProjectId, Option<files::Worktree>)],
         choice: &str,
         hops: u32,
@@ -1154,13 +1159,14 @@ impl Sessions {
             .collect::<Result<_>>()?;
         let shared: Vec<_> =
             projects.iter().enumerate().filter_map(|(i, (_, tree))| tree.clone().map(|t| (i, t))).collect();
-        let started = store.start_with_shared(
+        let started = store.start_with_shared_and_schedule(
             text,
             "Starting",
             &chosen,
             Taken { agent: &agent, choice, hops },
             said.from.as_ref(),
             &shared,
+            schedule,
         )?;
         let Event::Session { session, .. } = &started else { bail!("a new session is a session") };
         let id = session.id.clone();
