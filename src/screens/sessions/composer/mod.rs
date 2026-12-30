@@ -20,9 +20,9 @@ use super::{
     inbox::when_line,
 };
 use crate::{
-    desk::{self, AttachKind, Desk, Listed, Offered, ProviderOffer},
+    desk::{self, AttachKind, Desk, ForAnother, Listed, Offered, ProviderOffer},
     host::Host,
-    keybindings::NavZone,
+    keybindings::{ActionId, NavMode, NavZone},
     timeline,
     ui::{
         AUTO_MACHINE_KEY, BranchChoice, BranchMenu, Choosing, Computer, ContextMeter, ContextNudgeBar, ContextSnapshot,
@@ -41,6 +41,7 @@ mod attach;
 mod places;
 mod quick_actions;
 mod reply;
+mod send_to;
 pub(in crate::screens::sessions) mod team;
 
 use self::agent::{
@@ -50,6 +51,7 @@ use self::agent::{
 use attach::{add, attached_row, remote_files, ways_to_add};
 use places::*;
 pub(super) use reply::reply_bar;
+use send_to::SendTo;
 
 fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
     let continuing = computed(move || desk.current().open_session().is_some());
@@ -233,6 +235,24 @@ pub(super) fn reply_names(desk: Desk) -> ReplyNames {
     }
 }
 
+/// What is said under a provider's name where one is picked: its agent, the computer it is on when
+/// not this one, what sets it apart, the `model` it would run, and what is left of its quota.
+fn provider_about(p: &ProviderOffer, apart: Option<String>, model: &str, now: f64) -> String {
+    let left = p.agent.quota.as_ref().map(|quota| quota_subtitle_for(quota, model, now)).unwrap_or_default();
+    let parts = [Some(p.agent.name.clone()), p.remote_computer.clone(), apart, Some(model.to_owned()), Some(left)];
+    parts.into_iter().flatten().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{00b7} ")
+}
+
+/// What sets a provider apart from the others: that it is the one the session runs on, or the only
+/// one there is.
+fn provider_apart(p: &ProviderOffer) -> Option<String> {
+    if p.only_provider {
+        Some(tr_string("app.sessions_composer.fresh_sidecar"))
+    } else {
+        p.is_main.then(|| tr_string("app.sessions_composer.main"))
+    }
+}
+
 fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
     let known = |offered: &Offered| match offered {
         Offered::Provider(offer) => match &offer.preset_model {
@@ -252,36 +272,15 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
             let key = known(&offered).into();
             match offered {
                 Offered::Provider(p) => {
-                    let mut parts: Vec<String> = vec![p.agent.name.clone()];
-                    if let Some(ref computer) = p.remote_computer {
-                        parts.push(computer.clone());
-                    }
-                    let active_model = if let Some((_, ref matched_model)) = p.preset_model {
-                        parts.push(matched_model.clone());
-                        matched_model.clone()
-                    } else {
-                        if p.only_provider {
-                            parts.push(tr_string("app.sessions_composer.fresh_sidecar"));
-                        } else if p.is_main {
-                            parts.push(tr_string("app.sessions_composer.main"));
-                        }
-                        let model_name = active_model_name(&p.agent.options, &[]);
-                        if !model_name.is_empty() {
-                            parts.push(model_name.clone());
-                        }
-                        model_name
+                    let (apart, model) = match &p.preset_model {
+                        Some((_, matched)) => (None, matched.clone()),
+                        None => (provider_apart(&p), active_model_name(&p.agent.options, &[])),
                     };
-                    if let Some(ref quota) = p.agent.quota {
-                        let note = quota_subtitle_for(quota, &active_model, now);
-                        if !note.is_empty() {
-                            parts.push(note);
-                        }
-                    }
                     Offer {
                         key,
                         emblem: Icon::of_agent(&p.agent.name).into(),
                         title: format!("@{}", p.handle).into(),
-                        under: parts.join(" \u{00b7} ").into(),
+                        under: provider_about(&p, apart, &model, now).into(),
                     }
                 }
                 Offered::SourceTrigger(src) => {
@@ -758,6 +757,7 @@ pub(super) fn bar(
     let voice_run_id = stored(0_u64);
     let pre_voice_draft: Stored<Option<String>> = stored(None);
     let kb = desk.keybindings();
+    let send_to = SendTo::new(desk, field);
 
     let cancel_voice_all = move || {
         remote_holding.set(false);
@@ -779,6 +779,13 @@ pub(super) fn bar(
         if let Some(before) = pre_voice_draft.replace(None) {
             desk.drafts().draft().set(before);
         }
+    };
+
+    let send_now = move |text: String| {
+        let _ = pre_voice_draft.replace(None);
+        remote_draft_ready.set(None);
+        cancel_voice_all();
+        desk.send(text);
     };
 
     // Clear "draft ready" pill once the draft is sent, cleared, or when switching sessions.
@@ -807,6 +814,7 @@ pub(super) fn bar(
             }
         });
         if changed {
+            send_to.dismiss();
             if remote_draft_ready.get_untracked().is_some() {
                 remote_draft_ready.set(None);
             }
@@ -814,6 +822,13 @@ pub(super) fn bar(
                 auto_send_pending.set(false);
                 auto_send_seq.update(|s| *s = s.wrapping_add(1));
             }
+        }
+    });
+
+    // Whatever comes over the Line, or takes the remote elsewhere, takes the agents to send to away.
+    effect(move || {
+        if send_to.is_open() && (composer_blocked() || kb.nav().mode() != NavMode::Session) {
+            send_to.dismiss();
         }
     });
 
@@ -1111,7 +1126,10 @@ pub(super) fn bar(
 
     let remote_voice_pill = move || {
         when(
-            move || remote_source.get().is_some() || auto_send_pending.get() || remote_draft_ready.get().is_some(),
+            move || {
+                !send_to.is_open()
+                    && (remote_source.get().is_some() || auto_send_pending.get() || remote_draft_ready.get().is_some())
+            },
             move || {
                 let status_text = move || -> SharedString {
                     if let Some(src) = remote_source.get() {
@@ -1127,6 +1145,14 @@ pub(super) fn bar(
                     } else {
                         tr("app.sessions_composer.dictated_tap_ok_to_send")
                     }
+                };
+                // How to have it go to another agent, once there is something to send.
+                let elsewhere = move || -> SharedString {
+                    let key = kb.palette_shortcut(ActionId::ComposerSendTo);
+                    if remote_source.get().is_some() || key.is_empty() {
+                        return SharedString::default();
+                    }
+                    tr_args("app.sessions_composer.key_to_choose_who", &[("key", &key)])
                 };
                 let is_live = move || remote_source.get().is_some() || auto_send_pending.get();
                 let pill_icon = move || {
@@ -1168,7 +1194,17 @@ pub(super) fn bar(
                                     .flex_shrink(1.0)
                                     .min_w(px(0.0))
                                     .text_color(crate::ui::paint::FOREGROUND),
-                            ),
+                            )
+                            .child(when(
+                                move || !elsewhere().is_empty(),
+                                move || {
+                                    label(move || SharedString::from(format!("\u{00b7} {}", elsewhere())), Type::Meta)
+                                        .number_of_lines(1)
+                                        .flex_shrink(1.0)
+                                        .min_w(px(0.0))
+                                        .text_color(crate::ui::paint::MUTED_FG)
+                                },
+                            )),
                     )
                     .child(when(
                         move || auto_send_pending.get() || remote_draft_ready.get().is_some(),
@@ -1317,6 +1353,30 @@ pub(super) fn bar(
             });
             true
         };
+        let dictating = move || listening.get() || starting.get() || finishing.get();
+        let choose_who = move || -> bool {
+            if untracked(composer_blocked) {
+                return false;
+            }
+            // Asking who it is for stops it from being sent, also with no one to pick.
+            if auto_send_pending.get_untracked() {
+                auto_send_pending.set(false);
+                auto_send_seq.update(|s| *s = s.wrapping_add(1));
+                remote_draft_ready.set(Some(RemoteDraftKind::Dictated));
+            }
+            !untracked(dictating) && !untracked(|| field.is_composing()) && send_to.open()
+        };
+        // Holding OK is about the Line, and never answers a card, wherever OK would send from it, and
+        // while the words are still being heard.
+        let held_on_line = move || {
+            let written = || desk.for_another() == Some(ForAnother::Draft);
+            untracked(|| {
+                remote_draft_ready.get().is_some()
+                    || auto_send_pending.get()
+                    || dictating()
+                    || (field.is_focused() && written())
+            })
+        };
         let dismiss_remote_composer = move || -> bool {
             if untracked(composer_blocked) {
                 return false;
@@ -1342,7 +1402,7 @@ pub(super) fn bar(
         effect(move || {
             let active = kb.nav().mode() == crate::keybindings::NavMode::Session
                 && !composer_blocked()
-                && (remote_draft_ready.get().is_some() || auto_send_pending.get());
+                && (remote_draft_ready.get().is_some() || auto_send_pending.get() || send_to.is_open());
             kb.set_composer_confirm_active(active);
         });
         cleanup(move || {
@@ -1356,6 +1416,7 @@ pub(super) fn bar(
                     && (remote_draft_ready.get().is_some()
                         || auto_send_pending.get()
                         || remote_hands_free.get()
+                        || dictating()
                         || field.is_focused())
             },
             crate::keybindings::NavHandlers {
@@ -1369,11 +1430,19 @@ pub(super) fn bar(
                         false
                     }
                 })),
+                hold_ok: Some(Rc::new(move || {
+                    let on_line = held_on_line();
+                    if on_line {
+                        choose_who();
+                    }
+                    on_line
+                })),
                 back: Some(Rc::new(dismiss_remote_composer)),
                 ..crate::keybindings::NavHandlers::default()
             },
         );
-        kb.register_action(crate::keybindings::ActionId::ComposerSend, send_current_draft);
+        kb.register_action(ActionId::ComposerSend, send_current_draft);
+        kb.register_action(ActionId::ComposerSendTo, choose_who);
         // Back (<) cancels hands-free dictation, pending auto-send, or a freshly dictated/accepted draft.
         kb.register_action(crate::keybindings::ActionId::NavDismiss, dismiss_remote_composer);
         let on_talk: Option<Box<dyn Fn()>> = talk_rc.map(|rc| Box::new(move || rc()) as Box<dyn Fn()>);
@@ -1400,12 +1469,7 @@ pub(super) fn bar(
             },
             field,
             ready: move || host().can_send(),
-            on_send: move |text: String| {
-                let _ = pre_voice_draft.replace(None);
-                remote_draft_ready.set(None);
-                cancel_voice_all();
-                desk.send(text);
-            },
+            on_send: send_now,
             on_talk,
             talking: voice::available().then_some(listening),
             voice_level: voice::available().then_some(voice_level),
@@ -1421,6 +1485,7 @@ pub(super) fn bar(
             over: Some(
                 view()
                     .gap_1()
+                    .child(send_to.list(send_now))
                     .child(remote_voice_pill())
                     .child(
                         view()
@@ -1486,16 +1551,11 @@ pub(super) fn bar(
             || remote_source.get().is_some()
             || auto_send_pending.get()
             || remote_draft_ready.get().is_some()
-    };
-    let send_quick_action = move |text: String| {
-        let _ = pre_voice_draft.replace(None);
-        remote_draft_ready.set(None);
-        cancel_voice_all();
-        desk.send(text);
+            || send_to.is_open()
     };
     let quick_actions = when(
         move || show_line() && host().open_session().is_some() && !tight_keyboard(),
-        move || quick_actions::bar(desk, field, phone, move || nudge_visible.get(), voice_active, send_quick_action),
+        move || quick_actions::bar(desk, field, phone, move || nudge_visible.get(), voice_active, send_now),
     );
     view()
         .gap(px(if phone { 6.0 } else { 8.0 }))

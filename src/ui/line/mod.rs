@@ -16,10 +16,10 @@ pub use agent::{AgentMenu, Choosable, Taker, agent_tag};
 pub use along::{Adding, Along, Shown, add_menu, along_row, file_size, this_device_label, went_along};
 pub use branch::{BranchChoice, BranchMenu};
 pub use composer::{
-    Asked, Choosing, LineField, Offer, OfferPin, QuickAction, QuickActionKind, QuickActionsBar, ReplyNames,
-    SessionOffer, TeamDraftBar, TeamMemberPick, TeamProviderChoice, TeamProviderHost, TeamRow, offer_list,
-    offer_list_pinnable, promote_team_button, reply_field, team_member_rows, team_pick_chip, team_toggle_chip,
-    teammate_picker_button,
+    Asked, Choosing, LineField, Offer, OfferPin, QuickAction, QuickActionKind, QuickActionsBar, ReplyNames, SendToHint,
+    SendToList, SendToRow, SessionOffer, TeamDraftBar, TeamMemberPick, TeamProviderChoice, TeamProviderHost, TeamRow,
+    offer_list, offer_list_pinnable, promote_team_button, reply_field, team_member_rows, team_pick_chip,
+    team_toggle_chip, teammate_picker_button,
 };
 pub use context::{ContextMeter, ContextNudgeBar, ContextSnapshot, context_nudge_reason};
 pub use file_browser::{PickedRemoteFile, RemoteFilePicker};

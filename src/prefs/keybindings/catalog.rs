@@ -166,6 +166,7 @@ pub(crate) enum ActionId {
     ComposerAcceptPrediction,
     ComposerSendPrediction,
     ComposerSend,
+    ComposerSendTo,
     ComposerStop,
     ComposerTalk,
 
@@ -192,7 +193,7 @@ pub(crate) enum ActionId {
 }
 
 impl ActionId {
-    pub(crate) const ALL: [Self; 72] = [
+    pub(crate) const ALL: [Self; 73] = [
         // Card actions
         Self::CardPrimary,
         Self::CardSecondary,
@@ -247,6 +248,7 @@ impl ActionId {
         Self::ComposerAcceptPrediction,
         Self::ComposerSendPrediction,
         Self::ComposerSend,
+        Self::ComposerSendTo,
         Self::ComposerStop,
         Self::ComposerTalk,
         // Right Stage & terminal
@@ -343,6 +345,7 @@ impl ActionId {
             Self::ComposerAcceptPrediction => "composer.accept_prediction",
             Self::ComposerSendPrediction => "composer.send_prediction",
             Self::ComposerSend => "composer.send",
+            Self::ComposerSendTo => "composer.send_to",
             Self::ComposerStop => "composer.stop",
             Self::ComposerTalk => "composer.talk",
             Self::StageToggleTerminal => "stage.toggle_terminal",
@@ -425,6 +428,7 @@ impl ActionId {
             Self::ComposerAcceptPrediction => tr("app.keybindings_catalog.accept_prompt_prediction"),
             Self::ComposerSendPrediction => tr("app.keybindings_catalog.accept_send_prediction"),
             Self::ComposerSend => tr("app.keybindings_catalog.send_message"),
+            Self::ComposerSendTo => tr("app.keybindings_catalog.send_to_another_agent"),
             Self::ComposerStop => tr("app.keybindings_catalog.stop_agent"),
             Self::ComposerTalk => tr("app.keybindings_catalog.talk_voice_dictation"),
             Self::StageToggleTerminal => tr("app.keybindings_catalog.toggle_terminal"),
@@ -502,6 +506,7 @@ impl ActionId {
             Self::ComposerAcceptPrediction => tr("app.keybindings_catalog.fill_the_composer_with_the_predicted_fol"),
             Self::ComposerSendPrediction => tr("app.keybindings_catalog.fill_and_immediately_send_the_predicted"),
             Self::ComposerSend => tr("app.keybindings_catalog.send_the_current_draft_in_the_line"),
+            Self::ComposerSendTo => tr("app.keybindings_catalog.choose_who_a_draft_goes_to_or_who_review"),
             Self::ComposerStop => tr("app.keybindings_catalog.stop_the_currently_running_agent_turn"),
             Self::ComposerTalk => tr("app.keybindings_catalog.toggle_voice_dictation_when_supported_on"),
             Self::StageToggleTerminal => tr("app.keybindings_catalog.show_or_hide_the_terminal_in_right_stage"),
@@ -580,6 +585,7 @@ impl ActionId {
             | Self::ComposerAcceptPrediction
             | Self::ComposerSendPrediction
             | Self::ComposerSend
+            | Self::ComposerSendTo
             | Self::ComposerStop
             | Self::ComposerTalk => ActionGroup::Composer,
 
@@ -712,6 +718,7 @@ impl ActionId {
                 | Self::ComposerAcceptPrediction
                 | Self::ComposerSendPrediction
                 | Self::ComposerSend
+                | Self::ComposerSendTo
                 | Self::ComposerStop
                 | Self::ComposerTalk
                 | Self::CardPrimary
@@ -857,6 +864,7 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::ComposerAcceptPrediction => Vec::new(),
         ActionId::ComposerSendPrediction => Vec::new(),
         ActionId::ComposerSend => Vec::new(),
+        ActionId::ComposerSendTo => Vec::new(),
         ActionId::ComposerStop => vec![k("mod+.")],
         ActionId::ComposerTalk => Vec::new(),
 

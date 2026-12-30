@@ -32,7 +32,9 @@ use nsh_core::prelude::*;
 use web_time::Instant;
 
 pub(crate) use self::cloud::{CloudRepo, cloud_repo_subtitle};
-pub(crate) use self::composer::{AttachKind, AttachTo, Offered, ProviderOffer, SidecarDraft, artifact_asked};
+pub(crate) use self::composer::{
+    AttachKind, AttachTo, ForAnother, Offered, ProviderOffer, SidecarDraft, artifact_asked,
+};
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub(crate) use self::hosts::home_of;
 #[cfg(target_os = "android")]
