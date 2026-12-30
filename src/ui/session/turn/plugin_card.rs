@@ -19,24 +19,26 @@ use crate::{
 
 use super::card_blocks::{CardForm, tone_dot_color};
 
-type PluginEmblemFn = Rc<dyn Fn(&str) -> Option<Emblem>>;
+type PluginInfoFn = Rc<dyn Fn(&str) -> Option<(Emblem, SharedString)>>;
 
-/// What stands for each plugin of the computer the cards are from, by its id.
+/// What stands for each plugin of the computer a timeline is from, by its id: its emblem and
+/// concise display name.
 #[derive(Clone)]
-pub struct PluginEmblems(PluginEmblemFn);
+pub struct PluginEmblems(PluginInfoFn);
 
 impl PluginEmblems {
-    pub fn new(of: impl Fn(&str) -> Option<Emblem> + 'static) -> Self {
+    pub fn new(of: impl Fn(&str) -> Option<(Emblem, SharedString)> + 'static) -> Self {
         Self(Rc::new(of))
     }
-}
 
-fn plugin_display_label(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let mut chars = trimmed.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-        None => String::new(),
+    pub fn emblem(&self, plugin: &str) -> Option<Emblem> {
+        (self.0)(plugin).map(|(emblem, _)| emblem)
+    }
+
+    pub fn name(&self, plugin: &str) -> SharedString {
+        (self.0)(plugin)
+            .map(|(_, name)| name)
+            .unwrap_or_else(|| SharedString::from(icebow_proto::plugin_short_name(plugin)))
     }
 }
 
@@ -44,12 +46,17 @@ pub(super) fn plugin_card(
     shown: impl Fn() -> PluginCardData + Copy + 'static,
     on_go: impl Fn(Going) + Copy + 'static,
 ) -> View {
+    let emblems = use_context::<PluginEmblems>();
+    let emblems_for_name = emblems.clone();
     let title = move || shown().title;
     let subtitle = move || {
         let card = shown();
-        let name = plugin_display_label(card.plugin.as_ref());
+        let name = emblems_for_name
+            .as_ref()
+            .map(|all| all.name(card.plugin.as_ref()))
+            .unwrap_or_else(|| SharedString::from(icebow_proto::plugin_short_name(card.plugin.as_ref())));
         if card.subtitle.is_empty() {
-            name.into()
+            name
         } else if name.is_empty() {
             card.subtitle
         } else {
@@ -61,9 +68,8 @@ pub(super) fn plugin_card(
     let actions = move || shown().actions;
     let has_actions = move || !shown().actions.is_empty();
 
-    let emblems = use_context::<PluginEmblems>();
     let emblem = move || {
-        let known = emblems.as_ref().and_then(|emblems| (emblems.0)(shown().plugin.as_ref()));
+        let known = emblems.as_ref().and_then(|emblems| emblems.emblem(shown().plugin.as_ref()));
         known.unwrap_or(Emblem::Glyph(Icon::Plugin))
     };
 

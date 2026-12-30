@@ -207,7 +207,11 @@ pub(super) fn session_offer_under(title: &str, computer: Option<&str>, when: &st
 /// What a session offer says under its id, as [`session_offer_under`] puts it.
 fn session_offer_details(desk: Desk, listed: &Listed) -> SharedString {
     let computer = desk.several().then(|| listed.host.computer_name());
-    session_offer_under(&listed.session.title, computer.as_deref(), &when_line(&listed.session, listed.host.now_ms()))
+    session_offer_under(
+        listed.session.clean_title(),
+        computer.as_deref(),
+        &when_line(&listed.session, listed.host.now_ms()),
+    )
 }
 
 /// Tells a session offered from the others, which on another computer may have the same id.

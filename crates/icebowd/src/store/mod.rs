@@ -672,7 +672,7 @@ pub(super) fn changed(tx: &Transaction<'_>, id: i64) -> Result<Event> {
     Ok(Event::Session { seq: bump(tx)?, session: Box::new(session) })
 }
 
-const CURRENT_SCHEMA_VERSION: i64 = 6;
+const CURRENT_SCHEMA_VERSION: i64 = 7;
 
 fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
     let pragma = match table {
@@ -681,6 +681,7 @@ fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite
         "projects" => "PRAGMA table_info(projects)",
         "sessions" => "PRAGMA table_info(sessions)",
         "turns" => "PRAGMA table_info(turns)",
+        "session_plugin_origins" => "PRAGMA table_info(session_plugin_origins)",
         _ => return Ok(false),
     };
     let mut stmt = tx.prepare(pragma)?;
@@ -807,6 +808,10 @@ fn migrate(tx: &Transaction<'_>) -> Result<()> {
                 OR EXISTS (SELECT 1 FROM brought WHERE brought.session_id = sessions.id)",
             [],
         )?;
+    }
+
+    if version < 7 && !table_has_column(tx, "session_plugin_origins", "meta")? {
+        tx.execute("ALTER TABLE session_plugin_origins ADD COLUMN meta TEXT", [])?;
     }
 
     if version < CURRENT_SCHEMA_VERSION {

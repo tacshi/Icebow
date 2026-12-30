@@ -37,18 +37,26 @@ pub(crate) struct TurnCheckpoint {
 }
 
 impl Store {
-    /// Persists or clears the `origin_plugin` that started the most recent turn in `session`.
-    pub(crate) fn set_session_plugin_origin(&mut self, session: &SessionId, plugin: Option<&str>) -> Result<()> {
+    /// Persists or clears the `origin_plugin` (and optional opaque per-turn routing `meta` JSON)
+    /// that started the most recent turn in `session`.
+    pub(crate) fn set_session_plugin_origin(
+        &mut self,
+        session: &SessionId,
+        plugin: Option<&str>,
+        meta: Option<&serde_json::Value>,
+    ) -> Result<()> {
         match plugin.map(str::trim).filter(|s| !s.is_empty()) {
             Some(plugin_id) => {
                 let now = now_ms();
+                let meta_json = meta.filter(|v| !v.is_null()).map(serde_json::to_string).transpose()?;
                 self.db.execute(
-                    "INSERT INTO session_plugin_origins (session_id, plugin, updated_ms)
-                     VALUES (?1, ?2, ?3)
+                    "INSERT INTO session_plugin_origins (session_id, plugin, meta, updated_ms)
+                     VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT(session_id) DO UPDATE SET
                          plugin = excluded.plugin,
+                         meta = excluded.meta,
                          updated_ms = excluded.updated_ms",
-                    params![session.0, plugin_id, now],
+                    params![session.0, plugin_id, meta_json, now],
                 )?;
             }
             None => {
@@ -58,12 +66,22 @@ impl Store {
         Ok(())
     }
 
-    /// Reads the persisted `origin_plugin` for `session`, if its latest turn was started by a plugin.
-    pub(crate) fn session_plugin_origin(&self, session: &SessionId) -> Result<Option<String>> {
-        self.db
-            .query_row("SELECT plugin FROM session_plugin_origins WHERE session_id = ?1", [&session.0], |r| r.get(0))
-            .optional()
-            .map_err(Into::into)
+    /// Reads the persisted `(origin_plugin, origin_meta)` for `session`, if its latest turn was
+    /// started by a plugin.
+    pub(crate) fn session_plugin_origin(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<(String, Option<serde_json::Value>)>> {
+        let row: Option<(String, Option<String>)> = self
+            .db
+            .query_row("SELECT plugin, meta FROM session_plugin_origins WHERE session_id = ?1", [&session.0], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        Ok(row.map(|(plugin, meta_raw)| {
+            let meta = meta_raw.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+            (plugin, meta)
+        }))
     }
 
     /// Reads the recorded Git before/after turn snapshots for `(session, turn)` from `turns`.

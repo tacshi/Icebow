@@ -31,6 +31,24 @@ pub(crate) fn start_with(show: impl Fn() + Copy + 'static, options: crate::Start
     desk
 }
 
+/// Resolves the originating plugin's display name and emblem for a plugin-started session,
+/// working both before and after the session's title is auto-renamed.
+pub(in crate::screens) fn plugin_origin(
+    host: crate::host::Host,
+    session: &icebow_proto::SessionSummary,
+) -> Option<crate::ui::PluginOrigin> {
+    let plugin_id = icebow_proto::session_plugin_origin(session)?;
+    let (emblem, name) = host
+        .with_plugin(plugin_id, |p| (crate::ui::Emblem::of_plugin(p), crate::ui::Emblem::plugin_display_name(p)))
+        .unwrap_or_else(|| {
+            (
+                crate::ui::Emblem::Glyph(crate::ui::Icon::Plugin),
+                nsh_core::prelude::SharedString::from(icebow_proto::plugin_short_name(plugin_id)),
+            )
+        });
+    Some(crate::ui::PluginOrigin { name, emblem })
+}
+
 /// Maps a Rex host's icon name to an Icebow vector icon. The name is either one of Icebow's own
 /// (`"computer"`, `"cloud"`, `"rex"`) or the SF Symbol Rex keeps for the host in `hosts.list`
 /// (`"globe"`, `"server.rack"`, `"cloud"`, `"macbook"`, `"macmini"`, `"macstudio"`,

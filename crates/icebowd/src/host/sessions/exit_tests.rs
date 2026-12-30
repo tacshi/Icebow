@@ -893,7 +893,7 @@ async fn automated_and_plugin_wakes_preserve_draft_and_ci_fix_cap() {
     sessions.store().settle(&session, SessionState::Done, "Handled background wake.").unwrap();
     let plugin_said =
         Saying { session: Some(session.clone()), text: "[Plugin `linear`]\n\nCheck issue".into(), ..Saying::default() };
-    sessions.send_from_plugin(&plugin_said, "linear").unwrap();
+    sessions.send_from_plugin(&plugin_said, "linear", None).unwrap();
     assert_eq!(
         sessions.store().summary(&session).unwrap().unwrap().draft.as_ref().map(|d| d.text.as_str()),
         Some("unsent user draft"),
@@ -924,6 +924,75 @@ async fn automated_and_plugin_wakes_preserve_draft_and_ci_fix_cap() {
     assert_eq!(after_user.ci_fix_wakes, 0);
     assert!(after_user.fix_ci_dismissed);
     assert_eq!(after_user.state.pending_offer, None);
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn plugin_held_messages_preserve_origin_meta_clean_preview_and_fork_strips_plugin_origin() {
+    let home = std::env::temp_dir().join(format!("icebow-plugin-origin-meta-fork-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+
+    // 1. Start a Discord plugin session with per-turn origin_meta.
+    let meta1 = serde_json::json!({ "channelId": "701", "isThread": true, "lastMessageId": "m1" });
+    let first = Saying { text: "[Plugin `discord`]\n\nCan you hear me?".into(), ..Saying::default() };
+    let sent1 = sessions.send_from_plugin(&first, "discord", Some(meta1.clone())).unwrap();
+    let session = sent1.session;
+
+    // 2. While turn 1 is still running, queue two more plugin messages with distinct origin_meta.
+    let meta2 = serde_json::json!({ "channelId": "702", "isThread": true, "lastMessageId": "m2" });
+    let second = Saying {
+        session: Some(session.clone()),
+        text: "[Plugin `discord`]\n\nWithdrawn message".into(),
+        ..Saying::default()
+    };
+    let sent2 = sessions.send_from_plugin(&second, "discord", Some(meta2)).unwrap();
+    let held2 = sent2.held.expect("second message must be held while turn 1 runs");
+
+    let meta3 = serde_json::json!({ "channelId": "703", "isThread": true, "lastMessageId": "m3" });
+    let third = Saying {
+        session: Some(session.clone()),
+        text: "[Plugin `discord`]\n\nSurviving message".into(),
+        ..Saying::default()
+    };
+    let sent3 = sessions.send_from_plugin(&third, "discord", Some(meta3.clone())).unwrap();
+    assert!(sent3.held.is_some());
+
+    // Held previews shown in the UI must strip `[Plugin `discord`]`.
+    let summary = sessions.store().summary(&session).unwrap().unwrap();
+    assert_eq!(summary.held.len(), 2);
+    assert_eq!(summary.held[0].text, "Withdrawn message");
+    assert_eq!(summary.held[1].text, "Surviving message");
+
+    // 3. Withdraw message 2; once turn 1 finishes, `next_held` returns message 3 with its exact origin_meta.
+    sessions.withdraw(&session, &held2).unwrap();
+    sessions.store().settle(&session, SessionState::Done, "Loud and clear.").unwrap();
+    let next = sessions.store().next_held(&session).unwrap().expect("message 3 still held");
+    assert_eq!(
+        TurnOrigin::from_held(&next["sent"]),
+        TurnOrigin::Plugin { plugin: "discord".into(), meta: Some(meta3) }
+    );
+
+    // 4. Persisted session_plugin_origins round-trips both plugin id and origin_meta.
+    sessions.store().set_session_plugin_origin(&session, Some("discord"), Some(&meta1)).unwrap();
+    assert_eq!(sessions.store().session_plugin_origin(&session).unwrap(), Some(("discord".into(), Some(meta1))));
+    sessions.store().set_session_plugin_origin(&session, None, None).unwrap();
+    assert_eq!(sessions.store().session_plugin_origin(&session).unwrap(), None);
+
+    // 5. Forking a Discord session strips `[Plugin `discord`]` from the fork's title & asked so
+    //    the user's fork is an independent local session rather than a Discord bot session.
+    let forked_event = sessions.store().fork(&session, None, "agent-fork", "Loud and clear.").unwrap();
+    let icebow_proto::Event::Session { session: forked, .. } = forked_event else {
+        panic!("expected Session event from fork");
+    };
+    assert_eq!(forked.title, "Can you hear me?");
+    assert_eq!(icebow_proto::session_plugin_origin(&forked), None);
 
     drop(host);
     let _ = std::fs::remove_dir_all(home);

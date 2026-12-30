@@ -1370,9 +1370,10 @@ impl Host {
         match session {
             _ if shown => tr_string("app.host_send.what_you_said_is_back_in_the_line"),
             Some(session) => match untracked(|| self.session(session)) {
-                Some(known) => {
-                    tr_args_string("app.host_send.what_you_said_to_title_is_back_in_its_li", &[("title", &known.title)])
-                }
+                Some(known) => tr_args_string(
+                    "app.host_send.what_you_said_to_title_is_back_in_its_li",
+                    &[("title", &known.display_title())],
+                ),
                 None => tr_string("app.host_send.what_you_said_to_that_session_is_back_in"),
             },
             None => tr_string("app.host_send.what_you_said_for_a_new_session_is_back"),

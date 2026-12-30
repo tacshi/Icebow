@@ -375,6 +375,17 @@ fn a_search_finds_a_session_by_every_word_typed_its_title_first() {
     let text = about(&session);
     assert_eq!(found_in(&session.title, &text, &search_words("w173")), Some(1));
     assert_eq!(found_in(&session.title, &text, &search_words("173")), Some(1));
+
+    // Clean-titled plugin chats (prefix stripped from `title`, preserved in `asked`) still match
+    // searches for the plugin name ("discord").
+    let discord_session = icebow_proto::SessionSummary {
+        id: icebow_proto::SessionId("w-0j925y".into()),
+        title: "Can you hear me?".into(),
+        asked: Some("[Plugin `discord`]\n\nCan you hear me?".into()),
+        ..session
+    };
+    let discord_about = about(&discord_session);
+    assert_eq!(found_in(discord_session.clean_title(), &discord_about, &search_words("discord")), Some(1));
 }
 
 #[test]

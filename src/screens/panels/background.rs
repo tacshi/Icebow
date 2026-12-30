@@ -86,7 +86,9 @@ pub(in crate::screens) fn background(host: Host) -> impl IntoElement {
             let id = move || open().map(|open| open.session);
             let session = move || id().and_then(|id| host.session(&id));
             let tasks = move || session().map(|session| session.tasks).unwrap_or_default();
-            let title = move || SharedString::from(session().map(|session| session.title).unwrap_or_default());
+            let title = move || {
+                SharedString::from(session().map(|session| session.clean_title().to_owned()).unwrap_or_default())
+            };
             if open().is_some_and(|open| open.task.is_none())
                 && let Some(first) = tasks().into_iter().next()
             {

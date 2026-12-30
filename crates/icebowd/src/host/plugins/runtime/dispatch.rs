@@ -407,14 +407,19 @@ impl PluginManager {
     }
 
     /// Persists a post-hook event to `state.sqlite`'s `plugin_outbox` (enriching session-scoped
-    /// events with `origin_plugin` when unset) and wakes the outbox drainer.
+    /// events with `origin_plugin` and `origin_meta` when unset) and wakes the outbox drainer.
     pub(crate) fn emit_hook(&self, event: &str, session: Option<&SessionId>, mut payload: Value) {
         if let Some(s) = session
             && payload.is_object()
             && payload.get("origin_plugin").is_none()
-            && let Some(origin) = self.last_session_origin(s)
+            && let Some((origin, meta)) = self.last_session_origin_with_meta(s)
         {
             payload["origin_plugin"] = Value::String(origin);
+            if payload.get("origin_meta").is_none()
+                && let Some(meta) = meta
+            {
+                payload["origin_meta"] = meta;
+            }
         }
         let active_hook_plugins: Vec<String> =
             self.hook_subscribed_slots().into_iter().map(|s| s.manifest.id.clone()).collect();

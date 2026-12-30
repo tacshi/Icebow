@@ -283,7 +283,7 @@ impl Mentions for Known {
             && (!host.elsewhere() || host.host_name().is_some()))
         .then(|| host.called());
         Some(Named {
-            title: session.title.clone().into(),
+            title: session.clean_title().to_owned().into(),
             folders: session.projects.iter().cloned().map(SharedString::from).collect(),
             state: shown_state(&session),
             on: resolved_on,
@@ -1200,7 +1200,9 @@ fn opened_feed_live(
     provide_context(quoting);
     provide_context(Unfolded::dynamic(move || host.unfolded(&id())));
     provide_context(KeptInputs::new(move || host.card_inputs(&id()), move || host.keep_card_inputs()));
-    provide_context(PluginEmblems::new(move |plugin| host.with_plugin(plugin, Emblem::of_plugin)));
+    provide_context(PluginEmblems::new(move |plugin| {
+        host.with_plugin(plugin, |p| (Emblem::of_plugin(p), Emblem::plugin_display_name(p)))
+    }));
     provide_context(crate::ui::InlineCanvasRenderer {
         render: Rc::new(move |shown, fallback| {
             crate::screens::canvas::render_timeline_canvas_card(desk, host, id, field, shown, fallback)
@@ -1487,7 +1489,10 @@ fn queued(
 ) -> impl IntoElement {
     let held = move || {
         let session = host.session(&id()).map(|session| session.held).unwrap_or_default();
-        session.into_iter().map(|held| Waiting { key: held.id.into(), text: said(&held.text) }).collect::<Vec<_>>()
+        session
+            .into_iter()
+            .map(|held| Waiting { key: held.id.into(), text: said(icebow_proto::clean_plugin_title(&held.text)) })
+            .collect::<Vec<_>>()
     };
     when(
         move || !held().is_empty(),

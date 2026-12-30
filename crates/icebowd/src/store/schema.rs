@@ -262,6 +262,7 @@ CREATE TABLE IF NOT EXISTS plugin_cursors (
 CREATE TABLE IF NOT EXISTS session_plugin_origins (
     session_id TEXT PRIMARY KEY,
     plugin TEXT NOT NULL,
+    meta TEXT,
     updated_ms INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS session_plugin_links (

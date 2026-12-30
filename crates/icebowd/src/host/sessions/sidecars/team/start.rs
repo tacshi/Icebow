@@ -189,7 +189,7 @@ impl Sessions {
             let turn = self.store().turn(session).inspect_err(|why| {
                 let _ = self.asking.end(session, SessionState::Stopped, &why.to_string());
             })?;
-            self.ask(session, &asked, Vec::new(), Some(of), None).inspect_err(|why| {
+            self.ask(session, &asked, Vec::new(), Some(of), None, None).inspect_err(|why| {
                 let _ = self.asking.end(session, SessionState::Stopped, &why.to_string());
             })?;
             self.commit_telling(&telling);
@@ -197,7 +197,7 @@ impl Sessions {
         }
         let of = self.again(session, Self::team_start_step(moment), 0, release_claim, true)?;
         let turn = self.store().turn(session).map_err(fail_back)?;
-        self.ask(session, &asked, Vec::new(), Some(of), None).map_err(fail_back)?;
+        self.ask(session, &asked, Vec::new(), Some(of), None, None).map_err(fail_back)?;
         self.commit_telling(&telling);
         Ok(Sent { session: session.clone(), turn: Some(turn), held: None })
     }

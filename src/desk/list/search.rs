@@ -44,7 +44,10 @@ pub(in crate::desk) fn found_in(title: &str, about: &str, words: &[String]) -> O
 }
 
 pub(in crate::desk) fn about(session: &SessionSummary) -> String {
-    format!("{}\n{}\n{}", session.id.0, session.projects.join("\n"), session.says)
+    let plugin = icebow_proto::session_plugin_origin(session)
+        .map(|id| format!("{id}\n{}", icebow_proto::plugin_short_name(id)))
+        .unwrap_or_default();
+    format!("{}\n{}\n{}\n{plugin}", session.id.0, session.projects.join("\n"), session.says)
 }
 
 impl Desk {
@@ -56,7 +59,7 @@ impl Desk {
             return None;
         }
         let rank = |listed: &Listed| {
-            found_in(&listed.session.title, &about(&listed.session), &words)
+            found_in(listed.session.clean_title(), &about(&listed.session), &words)
                 .or_else(|| listed.host.said_in(&listed.session.id).is_some().then_some(2))
         };
         let mut found: Vec<(u8, Listed)> =

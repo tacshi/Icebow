@@ -1529,7 +1529,7 @@ impl Desk {
         let list = untracked(|| self.sessions());
         let hosts = untracked(|| self.hosts());
         let include_settled = self.settled_open.get_untracked();
-        let Some(target) = order::pick_step_session(
+        let Some(target) = order::pick_step_session_with_plugins(
             &list,
             current.as_ref(),
             dir,
@@ -1538,6 +1538,7 @@ impl Desk {
             |l| &l.session,
             |child_key, asker| order::resolve_asker_parent(child_key, asker, &hosts),
             |child_key, role| order::resolve_sidecar_parent(child_key, role, &hosts),
+            |key, session| order::resolve_bot_plugin_group(key, session, &hosts),
             |root, children| untracked(|| self.is_unfolded(root, children.iter().copied())),
         ) else {
             return false;

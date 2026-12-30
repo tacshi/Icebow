@@ -263,7 +263,7 @@ fn gist(blocks: &[Block], place: usize) -> Option<Gist> {
 
 /// A message in one line: its words, or else what was sent without any.
 fn named(said: &Said) -> SharedString {
-    let words = brief(&said.text);
+    let words = brief(icebow_proto::clean_plugin_title(&said.text));
     if !words.is_empty() {
         return words.into();
     }

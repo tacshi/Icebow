@@ -11,7 +11,7 @@ use nsh_core::{element::IntoChild, prelude::*};
 
 use crate::ui::{
     button::{focus_ring, mobile_hit_slop, small_icon_button},
-    icons::{Icon, icon, icon_of},
+    icons::{Emblem, Icon, icon, icon_of},
     motion,
     status::spoken,
     text::{STRONG, Type, label, mono},
@@ -62,6 +62,15 @@ impl SidecarRowBadge {
     }
 }
 
+/// Plugin that originated a session (Row 3 · Service Badge): replaces the empty `Chat` badge
+/// when the session has no project folder, or renders beside the computer in the metadata line
+/// when the session runs inside a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginOrigin {
+    pub name: SharedString,
+    pub emblem: Emblem,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Face {
     pub state: SessionState,
@@ -72,6 +81,8 @@ pub struct Face {
     pub worktree_branch: Option<SharedString>,
     /// The session whose agent started this one, if created via `start_session`.
     pub from: Option<Origin>,
+    /// The plugin that started this session (e.g. Discord, Slack, Linear, or a custom plugin).
+    pub plugin: Option<PluginOrigin>,
     pub title: SharedString,
     /// The computer it runs on.
     pub computer: SharedString,
@@ -124,12 +135,32 @@ pub(super) fn custom_worktree_branch(face: &Face) -> Option<SharedString> {
     (!is_own_worktree_branch(&face.id, branch)).then(|| branch.clone())
 }
 
+/// The leading label for a session row: its project(s), or its plugin name when it has no
+/// project folder, or `Chat`.
+pub(super) fn lead_line(face: &Face) -> SharedString {
+    if face.folders.is_empty()
+        && let Some(plugin) = &face.plugin
+        && !plugin.name.is_empty()
+    {
+        return plugin.name.clone();
+    }
+    project_line(&face.folders)
+}
+
 /// What a row says to a screen reader: its title, its project and id, its worktree branch, and its
 /// state, as the row shows them, rather than every word on it run together.
 fn row_name(face: &Face) -> SharedString {
-    let project = format!("{} {}", project_line(&face.folders), face.id);
+    let project = format!("{} {}", lead_line(face), face.id);
     let branch =
         face.worktree_branch.as_deref().map(|b| tr_args_string("app.row.branch", &[("name", &b)])).unwrap_or_default();
+    let via_plugin = if !face.folders.is_empty()
+        && let Some(plugin) = &face.plugin
+        && !plugin.name.is_empty()
+    {
+        tr_args_string("sessions.turn.said.via_plugin", &[("plugin", &plugin.name)])
+    } else {
+        String::new()
+    };
     let from = face.from.as_ref().map_or("", |origin| origin.spoken.as_str());
     let holds =
         if face.holds.is_empty() { String::new() } else { tr_args_string("app.row.holds", &[("what", &face.holds)]) };
@@ -142,6 +173,7 @@ fn row_name(face: &Face) -> SharedString {
     let parts = [
         face.title.as_str(),
         project.trim(),
+        via_plugin.as_str(),
         branch.as_str(),
         from,
         holds.as_str(),
@@ -794,6 +826,27 @@ fn nested_session_row_listed_inner(
         .number_of_lines(1_u32)
         .text_color(crate::ui::paint::FOREGROUND);
 
+    let plugin_project =
+        move || face.with(|f| (f.plugin.is_some() && !f.folders.is_empty()).then(|| project_line(&f.folders)));
+    let project_chip = when(
+        move || plugin_project().is_some(),
+        move || {
+            view()
+                .flex_shrink_0()
+                .px_1()
+                .h(px(15.0))
+                .items_center()
+                .justify_center()
+                .rounded(crate::ui::paint::CORNER_SM)
+                .bg(|| theme().foreground.opacity(0.06))
+                .child(
+                    label(move || plugin_project().unwrap_or_default(), Type::Micro)
+                        .number_of_lines(1_u32)
+                        .text_color(crate::ui::paint::MUTED_FG),
+                )
+        },
+    );
+
     let remote_computer = move || face.with(|f| (f.remote && !f.computer.is_empty()).then(|| f.computer.clone()));
     let host_chip = when(
         move || remote_computer().is_some(),
@@ -874,6 +927,7 @@ fn nested_session_row_listed_inner(
         .child(dot)
         .child(via)
         .child(title)
+        .child(project_chip)
         .child(host_chip)
         .child(beside_mark)
         .child(id_label)
@@ -993,6 +1047,7 @@ mod tests {
             beside: false,
             quiet: false,
             sidecar: None,
+            plugin: None,
         };
 
         let spawned = face(
@@ -1050,6 +1105,7 @@ mod tests {
                 beside: false,
                 quiet: false,
                 sidecar: None,
+                plugin: None,
             };
             let direct_face = move || Face {
                 state: SessionState::Running,
@@ -1070,6 +1126,7 @@ mod tests {
                 beside: false,
                 quiet: false,
                 sidecar: None,
+                plugin: None,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view()
@@ -1119,6 +1176,7 @@ mod tests {
                 beside: true,
                 quiet: false,
                 sidecar: Some(SidecarRowBadge { handle: "claude".into(), state: SidecarRowState::Working, count: 1 }),
+                plugin: None,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view().w(px(300.0)).p_2().child(SessionRow(face).listed("row", || false, || {}, || {}))
@@ -1169,6 +1227,7 @@ mod tests {
             beside: false,
             quiet: false,
             sidecar: None,
+            plugin: None,
         };
 
         let own = mk("w1187", Some("w1187"));
@@ -1209,6 +1268,7 @@ mod tests {
                     beside: false,
                     quiet: false,
                     sidecar: None,
+                    plugin: None,
                 }
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
@@ -1304,6 +1364,7 @@ mod tests {
                 beside: false,
                 quiet: false,
                 sidecar: None,
+                plugin: None,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 let swipes =
@@ -1384,6 +1445,7 @@ mod tests {
                 beside: false,
                 quiet: false,
                 sidecar: None,
+                plugin: None,
             };
             let remote_row = move || Face {
                 state: SessionState::Running,
@@ -1404,6 +1466,7 @@ mod tests {
                 beside: false,
                 quiet: false,
                 sidecar: None,
+                plugin: None,
             };
             let local_with_claim = move || Face {
                 state: SessionState::Done,
@@ -1424,6 +1487,7 @@ mod tests {
                 beside: false,
                 quiet: false,
                 sidecar: None,
+                plugin: None,
             };
             let remote_with_claim = move || Face {
                 state: SessionState::Running,
@@ -1444,6 +1508,7 @@ mod tests {
                 beside: false,
                 quiet: false,
                 sidecar: None,
+                plugin: None,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view()
@@ -1540,6 +1605,7 @@ mod tests {
             beside: false,
             quiet: false,
             sidecar: None,
+            plugin: None,
         };
         assert_eq!(row_name(&claimed_face), "Hold screen verification, Icebow w1319, holds screen, Running");
     }
@@ -1572,6 +1638,7 @@ mod tests {
                 beside: false,
                 quiet: false,
                 sidecar: None,
+                plugin: None,
             };
             let child_face = move || Face {
                 state: SessionState::Running,
@@ -1592,6 +1659,7 @@ mod tests {
                 beside: false,
                 quiet: false,
                 sidecar: None,
+                plugin: None,
             };
             let fold = SessionFold {
                 count: Rc::new(|| 2),
@@ -1695,6 +1763,7 @@ mod tests {
                 beside: false,
                 quiet: false,
                 sidecar: None,
+                plugin: None,
             };
             let spawned_row = move || Face {
                 state: SessionState::Running,
@@ -1715,6 +1784,7 @@ mod tests {
                 beside: false,
                 quiet: false,
                 sidecar: None,
+                plugin: None,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 let row = SessionRow(settled_row).listed(
@@ -1833,6 +1903,7 @@ mod tests {
                 beside: false,
                 quiet: false,
                 sidecar: None,
+                plugin: None,
             };
             nsh_core::element::desktop::window()
                 .id("main")
@@ -1861,5 +1932,68 @@ mod tests {
         assert!(computer.1 <= branch.0 && branch.1 <= row.1 - 10.0, "the branch follows: {computer:?} {branch:?}");
         assert!(branch.1 - branch.0 > computer.1 - computer.0, "and has the room that is left");
         Ok(())
+    }
+
+    #[test]
+    fn row_service_badge_replaces_chat_when_unscoped_and_moves_to_meta_in_projects() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        use crate::ui::icons::ProviderLogo;
+
+        #[component]
+        fn PluginRows() -> impl IntoElement {
+            let discord = || PluginOrigin { name: "Discord".into(), emblem: Emblem::Logo(ProviderLogo::Discord) };
+            let general = move || Face {
+                state: SessionState::Done,
+                folders: Vec::new(),
+                id: "w-0j925y".into(),
+                worktree_branch: None,
+                from: None,
+                plugin: Some(discord()),
+                title: "Can you hear me?".into(),
+                computer: "ROCKYPC".into(),
+                remote: false,
+                agents: vec!["Antigravity".into()],
+                when: "now".into(),
+                settles: false,
+                recedes: false,
+                holds: SharedString::default(),
+                muted: false,
+                pinned: false,
+                beside: false,
+                quiet: false,
+                sidecar: None,
+            };
+            let in_project = move || Face {
+                folders: vec!["Icebow".into()],
+                id: "w-4k9m2x".into(),
+                title: "Fix Safari OAuth".into(),
+                ..general()
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .w(px(300.0))
+                    .gap_2()
+                    .child(SessionRow(general).listed("row-general", || false, || {}, || {}))
+                    .child(SessionRow(in_project).listed("row-project", || false, || {}, || {}))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<PluginRows>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(400.0), Points(320.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:row-general").unwrap();
+        app.wait_for("id:row-project").unwrap();
+        assert_eq!(app.screen().count("text:/^Chat$/").unwrap(), 0, "service badge replaces empty Chat label");
+        assert_eq!(app.screen().count("text:/^Discord$/").unwrap(), 2, "once in general lead, once in project meta");
+        assert_eq!(app.screen().count("text:/^Icebow$/").unwrap(), 1, "project row keeps project lead");
+        assert_eq!(
+            app.screen().count("id:session-row-plugin-meta").unwrap(),
+            1,
+            "only project-scoped plugin rows show the bottom meta plugin segment"
+        );
     }
 }

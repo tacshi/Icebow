@@ -160,6 +160,14 @@ struct ProjectEntry {
     alternates: Vec<ProjectAlternate>,
 }
 
+/// Plugin origin metadata shown and searched for a plugin-started session in the palette.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SessionPlugin {
+    id: String,
+    name: String,
+    emblem: Emblem,
+}
+
 /// A session as the palette searches and shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SessionRow {
@@ -167,6 +175,7 @@ struct SessionRow {
     id: SessionId,
     title: String,
     folder: Option<String>,
+    plugin: Option<SessionPlugin>,
     computer: String,
     state: SessionState,
     archived: bool,
@@ -381,14 +390,26 @@ fn project_entry(project: &MatchedProject<'_>) -> Entry {
 }
 
 fn session_entry(row: &SessionRow) -> Entry {
-    let folder = row.folder.as_deref().map_or_else(|| tr_string("app.session_row.chat"), str::to_owned);
-    let subtitle = format!("{folder} \u{00b7} {} \u{00b7} {}", row.id.0, row.computer);
+    let subtitle = match (row.folder.as_deref(), row.plugin.as_ref()) {
+        (Some(folder), Some(plugin)) => {
+            format!("{folder} \u{00b7} {} \u{00b7} {} \u{00b7} {}", plugin.name, row.id.0, row.computer)
+        }
+        (Some(folder), None) => format!("{folder} \u{00b7} {} \u{00b7} {}", row.id.0, row.computer),
+        (None, Some(plugin)) => format!("{} \u{00b7} {} \u{00b7} {}", plugin.name, row.id.0, row.computer),
+        (None, None) => {
+            format!("{} \u{00b7} {} \u{00b7} {}", tr_string("app.session_row.chat"), row.id.0, row.computer)
+        }
+    };
+    let emblem = match (row.folder.as_deref(), row.plugin.as_ref()) {
+        (None, Some(plugin)) => plugin.emblem,
+        _ => Icon::Chat.into(),
+    };
     Entry {
         key: format!("session:{}:{}", row.host_idx, row.id.0),
         title: if row.title.is_empty() { row.id.0.clone() } else { row.title.clone() },
         subtitle,
         shortcut: "",
-        emblem: Icon::Chat.into(),
+        emblem,
         kind: EntryKind::Session {
             host_idx: row.host_idx,
             id: row.id.clone(),
@@ -684,8 +705,14 @@ fn build_entries_with_cloud(
     let mut ranked: Vec<&SessionRow> = sessions
         .iter()
         .filter(|row| {
-            let folder = row.folder.as_deref().map_or_else(|| tr_string("app.session_row.chat"), str::to_owned);
-            matches_query(trimmed, &[&row.title, &row.id.0, &folder, &row.computer])
+            let folder = row
+                .folder
+                .as_deref()
+                .or_else(|| row.plugin.as_ref().map(|p| p.name.as_str()))
+                .map_or_else(|| tr_string("app.session_row.chat"), str::to_owned);
+            let plugin_id = row.plugin.as_ref().map_or("", |p| p.id.as_str());
+            let plugin_name = row.plugin.as_ref().map_or("", |p| p.name.as_str());
+            matches_query(trimmed, &[&row.title, &row.id.0, &folder, &row.computer, plugin_id, plugin_name])
         })
         .collect();
     ranked.sort_by_key(|row| (session_rank(row.state, row.archived, row.pinned), std::cmp::Reverse(row.updated_ms)));
@@ -1368,13 +1395,23 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         let key = item.key();
                         let own_state = crate::timeline::shown_state(&item.session);
                         let state = sidecars.get(&key).map_or(own_state, |sc| sc.effective_state(own_state));
+                        let plugin = icebow_proto::session_plugin_origin(&item.session).map(|id| {
+                            let origin = crate::screens::plugin_origin(item.host, &item.session);
+                            let (name, emblem) = origin.map_or_else(
+                                || (icebow_proto::plugin_short_name(id), Emblem::Glyph(Icon::Plugin)),
+                                |o| (o.name.to_string(), o.emblem),
+                            );
+                            SessionPlugin { id: id.to_owned(), name, emblem }
+                        });
+                        let title = item.session.clean_title().to_owned();
                         SessionRow {
                             host_idx: host_index(item.host),
                             muted: actions.desk.is_muted(&item.host, &item.session.id),
                             computer: item.host.computer_name().to_string(),
                             folder: item.session.projects.into_iter().next(),
+                            plugin,
                             id: item.session.id,
-                            title: item.session.title,
+                            title,
                             state,
                             archived: item.session.archived,
                             pinned: item.session.pinned,

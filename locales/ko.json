@@ -3342,7 +3342,8 @@
         "session": "세션",
         "session_on": "세션 · %{on}",
         "uploading_named": "%{name} 업로드 중",
-        "uploading_picture": "사진 업로드 중"
+        "uploading_picture": "사진 업로드 중",
+        "via_plugin": "%{plugin}에서"
       },
       "step": {
         "arguments": "인수",

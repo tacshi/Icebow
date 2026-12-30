@@ -337,7 +337,7 @@ impl Sessions {
         }
         let of = self.again(target, said, 0, None, false)?;
         let handed = self
-            .turn_ask(target, prompt, Vec::new(), Some(of), None)
+            .turn_ask(target, prompt, Vec::new(), Some(of), None, None)
             .and_then(|(turn, ask)| self.hand(target, turn, ask, None));
         if let Err(why) = handed {
             self.asking.end(target, SessionState::Stopped, &why.to_string())?;

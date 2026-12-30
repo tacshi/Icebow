@@ -115,8 +115,9 @@ fn every_match(db: &Connection, query: &str, manner: Manner) -> Result<Vec<Sessi
             }
             _ => continue,
         };
-        if has_all(&text.to_lowercase(), &words) {
-            said.push(Said { seq, at_ms: at, by_person, text });
+        let clean = icebow_proto::clean_plugin_title(&text);
+        if has_all(&clean.to_lowercase(), &words) {
+            said.push(Said { seq, at_ms: at, by_person, text: clean.to_owned() });
         }
     }
     found.extend(going.and_then(|(of, said)| latest(of, said, &words, manner)));
@@ -140,11 +141,15 @@ fn begun_with(db: &Connection, words: &[String], manner: Manner, found: &mut Vec
         if already.contains(&session) {
             continue;
         }
-        let asked: String = row.get(2)?;
-        let mut shown = manner.excerpt(&asked, words);
-        if shown.is_none() && manner.for_agent && manner.excerpt(&row.get::<_, String>(4)?, words).is_some() {
+        let asked_raw: String = row.get(2)?;
+        let asked = icebow_proto::clean_plugin_title(&asked_raw);
+        let mut shown = manner.excerpt(asked, words);
+        if shown.is_none()
+            && manner.for_agent
+            && manner.excerpt(icebow_proto::clean_plugin_title(&row.get::<_, String>(4)?), words).is_some()
+        {
             // The title is told anyway, and nobody said it: what was asked is what stands at that place.
-            shown = manner.excerpt(&asked, &[]);
+            shown = manner.excerpt(asked, &[]);
         }
         let Some(excerpt) = shown else { continue };
         let at_ms = row.get::<_, i64>(1)?.try_into().unwrap_or(0);

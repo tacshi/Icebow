@@ -4,6 +4,7 @@ use icebow_proto::{BuiltInPlugin, PluginDockItem, PluginSummary};
 use nsh_core::prelude::*;
 
 use super::{Icon, ProviderLogo, icon, logo_tile};
+use crate::ui::tokens::{paint, tile_radius};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Emblem {
@@ -49,11 +50,43 @@ impl Emblem {
         }
     }
 
+    /// Concise human display name for a plugin: short brand name for built-in service plugins
+    /// (`Discord`, `Slack`, `Linear`), custom manifest `name` for third-party plugins, falling back
+    /// to humanized id.
+    pub fn plugin_display_name(plugin: &PluginSummary) -> SharedString {
+        if plugin.is_built_in() && ProviderLogo::for_plugin(&plugin.id).is_some() {
+            return SharedString::from(icebow_proto::plugin_short_name(&plugin.id));
+        }
+        let name = plugin.name.trim();
+        if !name.is_empty() {
+            SharedString::from(name.to_owned())
+        } else {
+            SharedString::from(icebow_proto::plugin_short_name(&plugin.id))
+        }
+    }
+
     /// A glyph takes the text colour around it; a logo keeps its own.
     pub fn drawn(self, size: f32) -> AnyElement {
         match self {
             Self::Glyph(glyph) => icon(glyph, size).into_element(),
             Self::Logo(logo) => logo_tile(logo, size).into_element(),
+        }
+    }
+
+    /// Draws the emblem on a square rounded tile of `side`, matching project tiles in session rows
+    /// and navigation bars.
+    pub fn tile(self, side: f32) -> View {
+        match self {
+            Self::Logo(logo) => logo_tile(logo, side),
+            Self::Glyph(glyph) => view()
+                .size(px(side))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(tile_radius(side))
+                .bg(paint::MUTED)
+                .text_color(paint::MUTED_FG)
+                .child(icon(glyph, (side * 0.68).max(10.0))),
         }
     }
 }

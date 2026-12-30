@@ -361,7 +361,7 @@ fn top(
         }
         match host().shown_session() {
             _ if !host().connected() => BarTitle::default(),
-            Some(session) => bar_title(&session),
+            Some(session) => bar_title(host(), &session),
             None => BarTitle::plain("Icebow"),
         }
     };
