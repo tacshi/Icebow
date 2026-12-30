@@ -445,6 +445,38 @@ fn a_session_in_a_repository_subfolder_is_told_the_git_piece() {
 }
 
 #[test]
+fn only_a_session_with_no_project_is_told_to_answer_first() {
+    let home = home("no-project-told");
+    let _host = common::host_with_agent(&home);
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.does(Call::Settings {}));
+    let first = settings(&updates).instructions.into_iter().find(|p| p.id == "no-project").unwrap().icebows;
+    let notes = home.join("code/notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    assert!(own.add_project(notes.to_str().unwrap()));
+    let project = until(&updates, |update| match update {
+        Update::Projects(projects) => projects.first().map(|project| project.id.clone()),
+        _ => None,
+    });
+
+    assert!(own.send("Say what were you told", &[], None, None));
+    let (bare, told) = until(&updates, |update| match update {
+        Update::Message { session, text, .. } if text.starts_with("Told: ") => Some((session.clone(), text.clone())),
+        _ => None,
+    });
+    assert!(told.contains(&first), "a session with no project should be told: {told}");
+    sessions_when(&updates, |sessions| sessions.iter().any(|s| s.id == bare && s.state == SessionState::Done));
+
+    assert!(own.send("Say what were you told", std::slice::from_ref(&project), None, None));
+    let told = until(&updates, |update| match update {
+        Update::Message { session, text, .. } if *session != bare && text.starts_with("Told: ") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(!told.contains(&first), "a session with a project should not be told: {told}");
+}
+
+#[test]
 fn a_file_handed_over_is_offered_while_the_turn_still_goes_on() {
     let home = home("handing");
     let _host = common::host_with_agent(&home);

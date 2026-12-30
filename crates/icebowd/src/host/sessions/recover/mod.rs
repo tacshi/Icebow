@@ -292,6 +292,7 @@ impl Watch {
             | Did::Commands(_)
             | Did::AgentSession(_)
             | Did::BeforeWaits(_)
+            | Did::ToldProjects { .. }
             | Did::Named(_)
             | Did::Forks(_)
             | Did::Replayed(_)

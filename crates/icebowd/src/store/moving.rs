@@ -62,6 +62,9 @@ const ITEMS: Kind = Kind { table: "items", of: "session_id", columns: &["seq", "
 /// What the person said while a turn ran that may not have been answered yet.
 const STEERS: Kind =
     Kind { table: "session_steers", of: "session_id", columns: &["seq", "saw_step_done"], order: "seq" };
+/// Which projects its agent was told of, and where in the conversation.
+const TOLD_PROJECTS: Kind =
+    Kind { table: "session_told_projects", of: "session_id", columns: &["seq", "folders"], order: "seq" };
 const TURNS: Kind = Kind {
     table: "turns",
     of: "session_id",
@@ -124,6 +127,8 @@ pub(crate) struct PackedSession {
     session: Row,
     items: Vec<Row>,
     steers: Vec<Row>,
+    #[serde(default)]
+    told_projects: Vec<Row>,
     turns: Vec<Row>,
     links: Vec<Row>,
     plugin_links: Vec<Row>,
@@ -221,6 +226,9 @@ impl PackedSession {
         }
         for row in &mut self.turns {
             read(row, "path");
+        }
+        for row in &mut self.told_projects {
+            read(row, "folders");
         }
         for column in ["held", "attached", "draft", "pr_watch"] {
             read(&mut self.session, column);
@@ -474,6 +482,7 @@ impl Store {
             session: self.db.query_row(&asked, [id], |row| read_row(row, SESSION))?,
             items: read_rows(&self.db, &ITEMS, &id)?,
             steers: read_rows(&self.db, &STEERS, &id)?,
+            told_projects: read_rows(&self.db, &TOLD_PROJECTS, &id)?,
             turns: read_rows(&self.db, &TURNS, &id)?,
             links: read_rows(&self.db, &LINKS, &id)?,
             plugin_links: read_rows(&self.db, &PLUGIN_LINKS, &id)?,
@@ -520,6 +529,7 @@ impl Store {
         )?;
         write_rows(&tx, &ITEMS, &id, &packed.items)?;
         write_rows(&tx, &STEERS, &id, &packed.steers)?;
+        write_rows(&tx, &TOLD_PROJECTS, &id, &packed.told_projects)?;
         write_rows(&tx, &TURNS, &id, &packed.turns)?;
         write_rows(&tx, &LINKS, &id, &packed.links)?;
         write_rows(&tx, &PLUGIN_LINKS, &id, &packed.plugin_links)?;
@@ -650,7 +660,9 @@ mod tests {
                      SELECT id, 'issue', 'ada/tides', 7, 'Ebb', '', 'open', 1 FROM sessions;
                  INSERT INTO session_steers (session_id, seq, saw_step_done)
                      SELECT session_id, max(seq), 1 FROM items GROUP BY session_id;
-                 UPDATE sessions SET schedule_meta = '{\"title\":\"Every morning\"}';",
+                 UPDATE sessions SET schedule_meta = '{\"title\":\"Every morning\"}';
+                 INSERT INTO session_told_projects (session_id, seq, folders)
+                     SELECT id, 0, '[\"/there/tides\"]' FROM sessions;",
             )
             .unwrap();
         here.set_move(&id, &at(MoveStage::Packing)).unwrap();
@@ -675,6 +687,7 @@ mod tests {
         assert_eq!(known.worktree_branch.as_ref(), Some(&id.0));
         assert_eq!(known.schedule.map(|schedule| schedule.title).as_deref(), Some("Every morning"));
         assert_eq!(there.agent_session(&id).unwrap().as_deref(), Some("s-1"));
+        assert_eq!(there.told_projects(&id, None).unwrap(), Some(vec!["/here/tides".into()]));
         assert_eq!(said(&there, &id), ["Read /here/tides/a.txt"]);
         assert_eq!(linked_and_ended(&there), (vec![7], Some("b".into())));
         assert_eq!(there.unanswered_steers(&id).unwrap().len(), 1);

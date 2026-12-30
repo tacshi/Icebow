@@ -12,8 +12,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
     Interrupted, Kept, Landing, Left, LeftOver, RawMadePlace, SUMMARY, Store, Then, Timed, add, alloc_public_id,
-    as_it_stands, bump, changed, held_in, lookup_row, now_ms, put, row_in, seq, state_name, state_named, summary,
-    summed, write_held,
+    as_it_stands, bump, changed, copy_told, forget_told_from, held_in, lookup_row, now_ms, put, row_in, seq,
+    state_name, state_named, summary, summed, write_held,
 };
 use crate::{attached, files::Worktree};
 
@@ -416,6 +416,7 @@ impl Store {
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("UPDATE sessions SET attached = ?2, recovery = NULL WHERE id = ?1", params![id, attached_json])?;
         tx.execute("DELETE FROM session_steers WHERE session_id = ?1 AND seq >= ?2", params![id, to as i64])?;
+        forget_told_from(&tx, id, to)?;
         let added = add(&tx, id, &Item::Rewound { to })?;
         tx.commit()?;
         Ok(added)
@@ -443,6 +444,7 @@ impl Store {
         let Some(source) = self.lookup_row(from)? else { bail!("That session is no longer on this host.") };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let id = insert_forked_session(&tx, source, says, turns, agent_session, &kept, &attachments, &pictures)?;
+        copy_told(&tx, source, id, &kept, before)?;
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(event)
@@ -1623,11 +1625,6 @@ fn copy_forked_relations(
     tx.execute(
         "INSERT INTO session_projects (session_id, position, name, path, origin, branch, made)
          SELECT ?2, position, name, path, origin, branch, made FROM session_projects WHERE session_id = ?1",
-        params![source, id],
-    )?;
-    tx.execute(
-        "INSERT INTO session_untold (session_id, text, before_waits)
-         SELECT ?2, text, before_waits FROM session_untold WHERE session_id = ?1",
         params![source, id],
     )?;
     for (owner, name) in pictures {

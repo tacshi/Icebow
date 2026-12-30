@@ -106,6 +106,16 @@ pub(crate) struct Before {
     pub waits: bool,
 }
 
+/// The projects of a session, each by its folder, and those its agent knows of.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Projects {
+    pub now: Vec<PathBuf>,
+    /// Those the agent's session was last told of, when it is taken up again.
+    pub told: Vec<PathBuf>,
+    /// What an agent is told while there are none; empty when that is nothing.
+    pub without: String,
+}
+
 #[derive(Debug, Default)]
 struct WordsInner {
     text: String,
@@ -246,6 +256,8 @@ pub(crate) struct Start {
     pub desktop: Option<Desktop>,
     /// What Icebow tells the agent after its own system prompt.
     pub told: String,
+    /// The session's projects as the agent started, which `told` goes by.
+    pub projects: Projects,
     pub instructions: InstructionSource,
     /// What came before in the session, for an agent that opens a session of its own afresh in it:
     /// told before what the person says first.
@@ -288,8 +300,8 @@ pub(crate) enum Ask {
     /// repository during an open session).
     Folders {
         folders: Vec<PathBuf>,
-        added: Vec<(String, PathBuf)>,
-        removed: Vec<(String, PathBuf)>,
+        /// Those of them that are projects.
+        projects: Vec<PathBuf>,
     },
     /// Updates whether Icebow enforces deterministic read-only mode at the ACP permission layer.
     SetReadOnly(bool),
@@ -307,6 +319,8 @@ pub(crate) enum Ask {
         turn: u64,
         operation: u64,
         cursor: String,
+        /// The projects the agent had been told of by then, when that is known.
+        told: Option<Vec<PathBuf>>,
     },
     Compact {
         turn: u64,
@@ -367,6 +381,12 @@ pub(crate) enum Did {
     AgentSession(String),
     /// Whether the agent's session is still to be told what came before.
     BeforeWaits(bool),
+    /// The agent now knows of these projects, by their folders: from the start of its session when it
+    /// opened that `afresh`, or else from the words it was just sent.
+    ToldProjects {
+        folders: Vec<PathBuf>,
+        afresh: bool,
+    },
     Named(String),
     Finished(String),
     Offers(Vec<AgentOption>),
@@ -442,6 +462,7 @@ impl Did {
             Self::Saying(_)
                 | Self::AgentSession(_)
                 | Self::BeforeWaits(_)
+                | Self::ToldProjects { .. }
                 | Self::Named(_)
                 | Self::Offers(_)
                 | Self::Switched { .. }

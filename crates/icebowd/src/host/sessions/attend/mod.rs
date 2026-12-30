@@ -1,6 +1,7 @@
 //! Running a live agent for a session: forwarding turns and steers, monitoring quiet turns and
 //! periodic diff snapshots, and applying each update (`Did`) the agent reports.
 
+mod brief;
 mod seats;
 
 use std::{
@@ -227,6 +228,7 @@ impl Sessions {
                                 | Did::Commands(_)
                                 | Did::AgentSession(_)
                                 | Did::BeforeWaits(_)
+                                | Did::ToldProjects { .. }
                                 | Did::Named(_)
                                 | Did::Forks(_)
                                 | Did::Replayed(_)
@@ -378,6 +380,7 @@ impl Sessions {
             Did::Planned { request, option } => self.put_plan(session, request, option),
             Did::AgentSession(id) => self.store().keep_agent_session(session, &id),
             Did::BeforeWaits(waits) => self.store().keep_before_waits(session, waits),
+            Did::ToldProjects { folders, afresh } => self.store().keep_told_projects(session, &folders, afresh),
             Did::Allowed(allowed) => self.store().keep_allowed(session, &allowed),
             Did::AllowPluginTool { plugin, tool } => {
                 let res = self.plugins.set_tool_auto_allow(&plugin, &tool, true).map(|_| ());

@@ -742,6 +742,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if let Some(before) = self.start.before.take().filter(|before| afresh || before.waits) {
             self.untold.owe(before);
         }
+        if afresh {
+            let folders = self.start.projects.now.clone();
+            self.untold.knows(folders.clone());
+            (self.did)(turn, Did::ToldProjects { folders, afresh: true });
+        }
         // Kept beside the agent's session, which is taken up again as it is whenever its agent goes.
         if afresh && self.untold.owes_before() {
             (self.did)(turn, Did::BeforeWaits(true));
@@ -1639,9 +1644,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 self.choose().await;
                 Ok(())
             }
-            Ask::Rewind { turn, operation, cursor } => {
+            Ask::Rewind { turn, operation, cursor, told } => {
                 self.last = turn;
                 let outcome = self.rewind(&cursor).await;
+                if let (Ok(()), Some(told)) = (&outcome, told) {
+                    self.untold.knows(told);
+                }
                 (self.did)(turn, Did::Rewound { operation, outcome });
                 Ok(())
             }
@@ -1732,13 +1740,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
             }
             Ask::Stop => self.stop().await,
-            Ask::Folders { folders, added, removed } => {
+            Ask::Folders { folders, projects } => {
                 let cwd_changed = self
                     .session
                     .as_ref()
                     .is_some_and(|session| folders.first().is_some_and(|first| *first != session.cwd));
                 self.start.folders = folders;
-                self.untold.folders_changed(added, removed);
+                self.untold.projects_now(projects);
                 if cwd_changed || self.session.as_ref().is_some_and(|session| session.can_reconnect_for_folders) {
                     self.needs_folder_reconnect = true;
                     if self.can_reconnect_for_folders_now() {
@@ -1866,6 +1874,7 @@ pub(super) async fn run(
     did: impl Fn(u64, Did),
 ) {
     let allowed = Allowed::new(std::mem::take(&mut start.allowed));
+    let untold = Untold::new(start.projects.clone());
     let mut runner = Runner {
         command,
         start,
@@ -1908,7 +1917,7 @@ pub(super) async fn run(
         retried_model_turn: None,
         last_model_error: None,
         needs_folder_reconnect: false,
-        untold: Untold::default(),
+        untold,
         sleep_guard: SleepGuard::default(),
     };
     if let Err(why) = runner.go(&mut asks).await {

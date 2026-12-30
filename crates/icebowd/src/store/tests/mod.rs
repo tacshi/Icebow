@@ -5,6 +5,7 @@ use super::*;
 mod clear_archived;
 mod naming;
 mod schedules;
+mod told;
 mod words;
 
 fn said(text: &str) -> (u64, Item) {
@@ -51,6 +52,7 @@ fn a_session_brought_in_gets_what_its_app_says_later_until_icebow_takes_it_up() 
     assert_eq!(summary.says, "A race.");
     let grown = store.agent_sessions().unwrap()["abc"].clone().expect("its app may go on with it");
     assert_eq!((grown.said, grown.touched_ms), (2, 20));
+    assert_eq!(store.told_projects(&session, None).unwrap(), Some(vec!["/code/api".into()]));
     assert_eq!((store.begun_at(10).unwrap(), store.begun_at(11).unwrap()), (vec![session.clone()], Vec::new()));
     let more = [said("Fix it"), reply("Fixed.")];
     let (put, _) = store.bring_more(&session, &more, (1, "Fixed."), 30).unwrap().expect("Icebow has not taken it up");
@@ -1364,9 +1366,8 @@ fn session_projects_add_and_remove_allows_any_project_including_initial_and_work
     assert_eq!(summary.projects, vec!["primary"]);
 
     // Add extra repo in-place; idempotent on second add.
-    let (name, path, event) = store.add_session_project(&s1, &p_extra.id).unwrap().expect("added");
+    let (name, event) = store.add_session_project(&s1, &p_extra.id).unwrap().expect("added");
     assert_eq!(name, "extra");
-    assert_eq!(path, extra_dir);
     assert!(matches!(event, Event::Session { ref session, .. } if session.projects == vec!["primary", "extra"]));
     assert!(store.add_session_project(&s1, &p_extra.id).unwrap().is_none());
 
@@ -1398,7 +1399,6 @@ fn session_projects_add_and_remove_allows_any_project_including_initial_and_work
     store.work_apart(&s2, 1, &wt).unwrap();
     let removed = store.remove_session_project(&s2, &p_extra.id).unwrap().expect("removed worktree repo");
     assert_eq!(removed.name, "extra");
-    assert_eq!(removed.path, wt_dir);
     assert_eq!(removed.worktree, Some(wt));
     let summary = store.summary(&s2).unwrap().unwrap();
     assert_eq!(summary.projects, vec!["primary"]);
@@ -1929,32 +1929,4 @@ fn what_a_person_takes_away_is_told_without_changing_what_the_turns_did() {
     assert_eq!(store.landings(&session).unwrap()[0].head, "c1");
     assert_eq!(after(&store).as_deref(), Some("a2"));
     let _ = std::fs::remove_dir_all(&folder);
-}
-
-#[test]
-fn what_an_agent_is_left_to_be_told_is_kept_until_it_is_told_and_goes_along_with_a_fork() {
-    let (_, mut store) = fresh("untold");
-    let session = begun(&mut store, "Chart the tides").id;
-    assert_eq!((store.untold(&session).unwrap(), store.before_waits(&session).unwrap()), (String::new(), false));
-    store.set_untold(&session, "Main moved on").unwrap();
-    store.keep_before_waits(&session, true).unwrap();
-    let Event::Session { session: fork, .. } = store.fork(&session, None, "abc", "Forked").unwrap() else {
-        panic!("a fork is a session");
-    };
-
-    store.set_untold(&session, "").unwrap();
-    assert!(store.before_waits(&session).unwrap(), "one is told without the other");
-    store.keep_before_waits(&session, false).unwrap();
-    assert_eq!((store.untold(&session).unwrap(), store.before_waits(&session).unwrap()), (String::new(), false));
-    let of_fork = (store.untold(&fork.id).unwrap(), store.before_waits(&fork.id).unwrap());
-    assert_eq!(of_fork, ("Main moved on".to_owned(), true));
-
-    // A session made once the fork is deleted gets its row, and nothing of what it was to be told.
-    let row = store.row(&fork.id).unwrap();
-    store.db.execute("DELETE FROM session_projects WHERE session_id = ?1", [row]).unwrap();
-    store.db.execute("DELETE FROM items WHERE session_id = ?1", [row]).unwrap();
-    store.db.execute("DELETE FROM sessions WHERE id = ?1", [row]).unwrap();
-    let next = begun(&mut store, "Name the storms").id;
-    assert_eq!(store.row(&next).unwrap(), row);
-    assert_eq!((store.untold(&next).unwrap(), store.before_waits(&next).unwrap()), (String::new(), false));
 }
