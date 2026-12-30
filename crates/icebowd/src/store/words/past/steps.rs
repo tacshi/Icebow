@@ -1,6 +1,6 @@
 //! What agents did in earlier sessions: which of them changed a file, and which hit a failure.
 
-use std::{collections::HashSet, path::Path};
+use std::{cmp::Reverse, collections::HashSet, path::Path};
 
 use anyhow::{Context, Result};
 use icebow_proto::{Item, StepDetail, StepKind, StepStatus};
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     machine::vault::hiding::without_secrets,
-    store::words::{excerpt, reader, words_of},
+    store::words::{excerpt, has_all, reader, words_of},
 };
 
 /// How many sessions are named that only named the file in a command.
@@ -58,6 +58,14 @@ struct Step {
     detail: StepDetail,
 }
 
+/// The session whose steps are being gathered.
+struct Going {
+    row: i64,
+    session: String,
+    back: Vec<(u64, u64)>,
+    steps: Vec<Step>,
+}
+
 /// Goes through the sessions listed on their own, giving `each` the steps of one that are kept with
 /// `mark` in them: each step once, as it ended, and none that was taken back.
 fn each_session(db: &Connection, mark: &str, mut each: impl FnMut(String, Vec<Step>)) -> Result<()> {
@@ -69,32 +77,34 @@ fn each_session(db: &Connection, mark: &str, mut each: impl FnMut(String, Vec<St
          ORDER BY s.id, i.seq",
     )?;
     let mut rows = of.query([mark])?;
-    let mut going: Option<(i64, String, Vec<Step>)> = None;
-    let mut done = |db: &Connection, (row, session, mut steps): (i64, String, Vec<Step>)| -> Result<()> {
-        let back = taken_back(db, row)?;
-        steps.retain(|step| !back.iter().any(|(to, by)| (*to..*by).contains(&step.seq)));
-        each(session, steps);
-        Ok(())
-    };
+    let mut going: Option<Going> = None;
     while let Some(row) = rows.next()? {
         let id: i64 = row.get(0)?;
-        if going.as_ref().is_none_or(|(of, ..)| *of != id)
-            && let Some(whole) = going.replace((id, row.get(1)?, Vec::new()))
-        {
-            done(db, whole)?;
+        if going.as_ref().is_none_or(|of| of.row != id) {
+            let next = Going { row: id, session: row.get(1)?, back: taken_back(db, id)?, steps: Vec::new() };
+            if let Some(whole) = going.replace(next) {
+                each(whole.session, whole.steps);
+            }
+        }
+        let Some(Going { back, steps, .. }) = going.as_mut() else { continue };
+        let number = |at: usize| Ok::<u64, rusqlite::Error>(row.get::<_, i64>(at)?.try_into().unwrap_or(0));
+        let seq = number(2)?;
+        if back.iter().any(|(to, by)| (*to..*by).contains(&seq)) {
+            continue;
         }
         let Ok(Item::Step { text, detail: Some(detail), .. }) = serde_json::from_str(&row.get::<_, String>(4)?) else {
             continue;
         };
-        let number = |at: usize| Ok::<u64, rusqlite::Error>(row.get::<_, i64>(at)?.try_into().unwrap_or(0));
-        let step = Step { seq: number(2)?, at_ms: number(3)?, text, detail };
-        let Some((.., steps)) = going.as_mut() else { continue };
+        let step = Step { seq, at_ms: number(3)?, text, detail };
         match steps.iter_mut().rfind(|was| !was.detail.id.is_empty() && was.detail.id == step.detail.id) {
             Some(was) => *was = step,
             None => steps.push(step),
         }
     }
-    going.map_or(Ok(()), |last| done(db, last))
+    if let Some(last) = going {
+        each(last.session, last.steps);
+    }
+    Ok(())
 }
 
 /// What the person took back in a session: from which place, and up to where it did so.
@@ -120,9 +130,9 @@ fn taken_back(db: &Connection, session: i64) -> Result<Vec<(u64, u64)>> {
 pub(crate) fn past_changed(path: &Path, file: &str, reach: &Reach) -> Result<PastChanges> {
     let db = reader(path)?;
     let scope = Scope::of(&db, reach)?;
-    let wanted = scope
-        .wanted(file)
-        .with_context(|| format!("`{file}` is in no folder of that project. Give its path in the repository."))?;
+    let wanted = scope.wanted(file).with_context(|| {
+        format!("`{file}` is no file in a folder of that project. Give its path in the repository.")
+    })?;
     let name = wanted.rsplit('/').next().unwrap_or_default();
     // As it is written within what is kept, without the quotes around it.
     let mark = serde_json::to_string(name)?;
@@ -133,6 +143,9 @@ pub(crate) fn past_changed(path: &Path, file: &str, reach: &Reach) -> Result<Pas
         let mut changes: Vec<Hit<PastChange>> = Vec::new();
         let mut named_at = None;
         for step in steps {
+            if scope.passes_over(&session, step.at_ms) {
+                continue;
+            }
             if step.detail.command.as_deref().is_some_and(|command| command.contains(&wanted)) {
                 named_at = Some(step.at_ms);
             }
@@ -153,29 +166,33 @@ pub(crate) fn past_changed(path: &Path, file: &str, reach: &Reach) -> Result<Pas
                 }
             }
         }
-        let (whole, partly): (Vec<_>, Vec<_>) = changes.into_iter().partition(|one| one.what.path == wanted);
-        if whole.is_empty()
-            && let Some(at_ms) = named_at
+        let (whole, mut partly): (Vec<_>, Vec<_>) = changes.into_iter().partition(|one| one.what.path == wanted);
+        if let Some(at_ms) = named_at
             && scope.holds(&session)
-            && !scope.passes_over(&session, at_ms)
+            && whole.iter().all(|one| one.elsewhere.is_some())
         {
             naming.push((session, at_ms));
         }
         exact.extend(whole);
-        // The one last changed stands for its session.
-        ending.extend(partly.into_iter().max_by_key(|one| one.at_ms));
+        // The one last changed in a project stands for the others there.
+        partly.sort_by_key(|one| Reverse(one.at_ms));
+        let mut told = HashSet::new();
+        partly.retain(|one| told.insert(one.elsewhere.clone()));
+        ending.extend(partly);
     })?;
 
     let mut found = scope.sift(&db, exact)?;
     if found.sessions.is_empty() {
-        let partly = scope.sift(&db, ending)?;
-        if !partly.sessions.is_empty() || found.elsewhere.is_empty() {
-            found = partly;
+        let here = ending.iter().filter(|one| one.elsewhere.is_none());
+        let changed: HashSet<String> = here.map(|one| one.session.clone()).collect();
+        naming.retain(|(session, _)| !changed.contains(session));
+        let PastFound { sessions, more, elsewhere } = scope.sift(&db, ending)?;
+        (found.sessions, found.more) = (sessions, more);
+        if found.elsewhere.is_empty() {
+            found.elsewhere = elsewhere;
         }
     }
-    let told: HashSet<&str> = found.sessions.iter().map(|(session, _)| session.id.as_str()).collect();
-    naming.retain(|(session, _)| !told.contains(session.as_str()));
-    naming.sort_by_key(|(_, at_ms)| std::cmp::Reverse(*at_ms));
+    naming.sort_by_key(|(_, at_ms)| Reverse(*at_ms));
     let naming_more = naming.len().saturating_sub(NAMING);
     let mut latest = Vec::new();
     for (session, at_ms) in naming.iter().take(NAMING) {
@@ -190,10 +207,7 @@ pub(crate) fn past_failed(path: &Path, query: &str, reach: &Reach) -> Result<Pas
     let db = reader(path)?;
     let scope = Scope::of(&db, reach)?;
     let words = words_of(query);
-    let has_all = |text: &str| {
-        let text = text.to_lowercase();
-        words.iter().all(|word| text.contains(word.as_str()))
-    };
+    let has_all = |text: &str| has_all(&text.to_lowercase(), &words);
     let mut hits = Vec::new();
     each_session(&db, "\"status\":\"failed\"", |session, steps| {
         let ran = |step: Step| (step.detail.command.unwrap_or(step.text), step.detail.output.unwrap_or_default());
@@ -212,15 +226,16 @@ pub(crate) fn past_failed(path: &Path, query: &str, reach: &Reach) -> Result<Pas
         let excerpt = failing(&without_secrets(&output), &words);
         let what = without_secrets(&what).chars().take(COMMAND).collect();
         let what = PastFailure { seq, times, what, exit_code, excerpt };
-        let Some(elsewhere) = scope.elsewhere(&session) else { return };
-        hits.push(Hit { session, at_ms, elsewhere, what });
+        hits.extend(scope.hit(session, at_ms, what));
     })?;
     scope.sift(&db, hits)
 }
 
 /// The part of what a failed step put out that has the words, or else its end, where most say why.
 fn failing(output: &str, words: &[String]) -> String {
-    if let Some(found) = excerpt(output, words, EXCERPT) {
+    if !words.is_empty()
+        && let Some(found) = excerpt(output, words, EXCERPT)
+    {
         return found;
     }
     let output = output.trim();

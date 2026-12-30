@@ -2,6 +2,48 @@
 
 use super::*;
 
+/// A session begun in one project, in the folder `path`: a worktree of `origin`, if it has one.
+fn begun_in(store: &mut Store, title: &str, name: &str, path: &str, origin: Option<&str>) -> SessionId {
+    let id = begun(store, title).id;
+    ran_in(store, &id, &[(name, path, origin)]);
+    id
+}
+
+fn ran_in(store: &Store, id: &SessionId, places: &[(&str, &str, Option<&str>)]) {
+    let row = store.row(id).unwrap();
+    store.db.execute("DELETE FROM session_projects WHERE session_id = ?1", [row]).unwrap();
+    for (position, (name, path, origin)) in places.iter().enumerate() {
+        let place =
+            "INSERT INTO session_projects (session_id, position, name, path, origin) VALUES (?1, ?2, ?3, ?4, ?5)";
+        store.db.execute(place, params![row, position as i64, name, path, origin]).unwrap();
+    }
+}
+
+fn step(store: &mut Store, of: &SessionId, id: &str, detail: icebow_proto::StepDetail) -> u64 {
+    let detail = Some(icebow_proto::StepDetail { id: id.into(), ..detail });
+    store.append_any(of, &Item::Step { text: "Did it".into(), moment: false, detail }).unwrap().unwrap().0.seq.0
+}
+
+fn edit(path: &str, status: icebow_proto::StepStatus) -> icebow_proto::StepDetail {
+    icebow_proto::StepDetail {
+        status,
+        kind: Some(icebow_proto::StepKind::Edit),
+        file: Some(icebow_proto::StepFile { path: path.into(), lines: None }),
+        ..Default::default()
+    }
+}
+
+fn ran(command: &str, output: &str, status: icebow_proto::StepStatus) -> icebow_proto::StepDetail {
+    icebow_proto::StepDetail {
+        status,
+        kind: Some(icebow_proto::StepKind::Command),
+        command: Some(command.into()),
+        output: Some(output.into()),
+        exit_code: Some(1),
+        ..Default::default()
+    }
+}
+
 #[test]
 fn words_said_are_found_in_the_latest_message_that_still_stands() {
     let (folder, mut store) = fresh("said-in");
@@ -53,15 +95,8 @@ fn words_said_are_found_in_the_latest_message_that_still_stands() {
 fn an_agent_looks_back_within_its_project_and_is_told_of_the_others() {
     let (folder, mut store) = fresh("past");
     let database = folder.join("state.sqlite");
-    let mut session = |title: &str, name: &str, path: &str, origin: Option<&str>| {
-        let id = begun(&mut store, title).id;
-        let row = store.row(&id).unwrap();
-        store.db.execute("DELETE FROM session_projects WHERE session_id = ?1", [row]).unwrap();
-        let place =
-            "INSERT INTO session_projects (session_id, position, name, path, origin) VALUES (?1, 0, ?2, ?3, ?4)";
-        store.db.execute(place, params![row, name, path, origin]).unwrap();
-        id
-    };
+    let mut session =
+        |title: &str, name: &str, path: &str, origin: Option<&str>| begun_in(&mut store, title, name, path, origin);
     let asking = session("Ask about the tide", "web", "/code/web", None);
     let own = session("Heights", "web", "/trees/w2/web", Some("/code/web"));
     let old = session("Tide names", "harbour", "/code/harbour", None);
@@ -123,12 +158,7 @@ fn an_agent_looks_back_within_its_project_and_is_told_of_the_others() {
     assert_eq!(texts(&past_read(&database, &own, None).unwrap()).last().unwrap(), "Said 5", "taken back");
 
     for n in 0..12 {
-        let id = begun(&mut store, &format!("Moon {n}")).id;
-        let row = store.row(&id).unwrap();
-        store.db.execute("DELETE FROM session_projects WHERE session_id = ?1", [row]).unwrap();
-        let place =
-            "INSERT INTO session_projects (session_id, position, name, path) VALUES (?1, 0, 'web', '/code/web')";
-        store.db.execute(place, [row]).unwrap();
+        begun_in(&mut store, &format!("Moon {n}"), "web", "/code/web", None);
     }
     let many = past_found(&database, "moon", &reach(None)).unwrap();
     assert_eq!((many.sessions.len(), many.more), (10, 2));
@@ -140,37 +170,13 @@ fn an_agent_looks_back_within_its_project_and_is_told_of_the_others() {
 fn an_agent_finds_who_changed_a_file_and_what_failed_before() {
     let (folder, mut store) = fresh("past-steps");
     let database = folder.join("state.sqlite");
-    let mut session = |title: &str, name: &str, path: &str| {
-        let id = begun(&mut store, title).id;
-        let row = store.row(&id).unwrap();
-        store.db.execute("DELETE FROM session_projects WHERE session_id = ?1", [row]).unwrap();
-        let place = "INSERT INTO session_projects (session_id, position, name, path) VALUES (?1, 0, ?2, ?3)";
-        store.db.execute(place, params![row, name, path]).unwrap();
-        id
-    };
+    let mut session = |title: &str, name: &str, path: &str| begun_in(&mut store, title, name, path, None);
     let asking = session("Ask", "web", "/code/web");
     let edited = session("Heights", "web", "/code/web");
     let scripted = session("By a script", "web", "/code/web");
     let undone = session("Taken back", "web", "/code/web");
     let other = session("Harbour", "harbour", "/code/harbour");
-    let mut step = |of: &SessionId, id: &str, detail: icebow_proto::StepDetail| {
-        let detail = Some(icebow_proto::StepDetail { id: id.into(), ..detail });
-        store.append_any(of, &Item::Step { text: "Did it".into(), moment: false, detail }).unwrap().unwrap().0.seq.0
-    };
-    let edit = |path: &str, status| icebow_proto::StepDetail {
-        status,
-        kind: Some(icebow_proto::StepKind::Edit),
-        file: Some(icebow_proto::StepFile { path: path.into(), lines: None }),
-        ..Default::default()
-    };
-    let ran = |command: &str, output: &str, status| icebow_proto::StepDetail {
-        status,
-        kind: Some(icebow_proto::StepKind::Command),
-        command: Some(command.into()),
-        output: Some(output.into()),
-        exit_code: Some(1),
-        ..Default::default()
-    };
+    let mut step = |of: &SessionId, id: &str, detail| step(&mut store, of, id, detail);
     use icebow_proto::StepStatus::{Done, Failed, Running};
     step(&asking, "a", edit("/code/web/src/tide.rs", Done));
     step(&edited, "a", edit("/gone/worktrees/w9/web/src/tide.rs", Running));
@@ -197,8 +203,10 @@ fn an_agent_finds_who_changed_a_file_and_what_failed_before() {
     }
     let ending = past_changed(&database, "moon/tide.rs", &reach).unwrap().found.sessions;
     assert_eq!(ending[0].1.path, "src/moon/tide.rs", "by the end of its path, where it is no whole one");
-    let nowhere = past_changed(&database, "/elsewhere/tide.rs", &reach).unwrap_err();
-    assert!(nowhere.to_string().contains("path in the repository"));
+    for nowhere in ["/elsewhere/tide.rs", "/", "./", "/code/web/"] {
+        let refused = past_changed(&database, nowhere, &reach).unwrap_err();
+        assert!(refused.to_string().contains("path in the repository"), "{nowhere}");
+    }
 
     for words in ["SYMBOL ld:", ""] {
         let found = past_failed(&database, words, &reach).unwrap().sessions;
@@ -221,15 +229,103 @@ fn a_secret_said_is_hidden_from_an_agent_and_not_from_the_person() {
     let session = begun(&mut store, "Deploy it").id;
     let text = "Deploy with API_TOKEN=hunter22 tonight".to_owned();
     store.append_any(&session, &Item::Message { text, turn: 1 }).unwrap();
-    let row = store.row(&session).unwrap();
-    store.db.execute("DELETE FROM session_projects WHERE session_id = ?1", [row]).unwrap();
+    ran_in(&store, &session, &[]);
     assert!(said_in(&database, "tonight").unwrap()[0].excerpt.contains("hunter22"));
     let reach = Reach::default();
     let found = past_found(&database, "tonight", &reach).unwrap().sessions;
     assert_eq!(found[0].1.excerpt, "Deploy with API_TOKEN=[redacted] tonight");
     assert!(past_found(&database, "hunter22", &reach).unwrap().sessions.is_empty());
+    let earlier = past_found(&database, "deploy", &reach).unwrap().sessions;
+    assert_eq!(earlier[0].1.excerpt, "Deploy with API_TOKEN=[redacted] tonight");
+    let from = Some("\u{201c}Use API_TOKEN=hunter22\u{201d} on Mac".to_owned());
+    let sent = Item::Said { delivery: None, text: "Go on".into(), about: Vec::new(), from, files: Vec::new() };
+    store.append_any(&session, &sent).unwrap();
     let read = past_read(&database, &session, None).unwrap();
-    assert_eq!(read.said.last().unwrap().text, "Deploy with API_TOKEN=[redacted] tonight");
+    let [.., said, sent] = &read.said[..] else { panic!("{read:?}") };
+    assert_eq!(said.text, "Deploy with API_TOKEN=[redacted] tonight");
+    assert_eq!(sent.by.as_deref(), Some("\u{201c}Use API_TOKEN=[redacted]\u{201d} on Mac"));
+    drop(store);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_side_chat_looks_back_from_where_its_parent_is() {
+    let (folder, mut store) = fresh("past-side");
+    let database = folder.join("state.sqlite");
+    let tree = "/trees/worktrees/w1/web";
+    let parent = begun_in(&mut store, "Tide now", "web", tree, Some("/code/web"));
+    let earlier = begun_in(&mut store, "Tide before", "web", "/code/web", None);
+    // Its places are the parent's folders, and do not say whose worktrees they are.
+    let side = begun_in(&mut store, "Look at the tide", "web", tree, None);
+    let role = serde_json::json!({ "handle": "codex", "label": "Codex", "parent": parent.0 }).to_string();
+    store.db.execute("UPDATE sessions SET role_meta = ?1 WHERE public_id = ?2", [&role, &side.0]).unwrap();
+    for project in [None, Some("web".to_owned())] {
+        let reach = Reach { asking: side.0.clone(), project, since_ms: 0 };
+        let found = past_found(&database, "tide", &reach).unwrap().sessions;
+        let ids: Vec<_> = found.iter().map(|(of, _)| &of.id).collect();
+        assert_eq!(ids, [&earlier.0], "its parent, which it was told of, is out as well");
+    }
+    drop(store);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn only_its_title_having_the_words_a_session_shows_what_it_was_asked() {
+    let (folder, mut store) = fresh("past-title");
+    let database = folder.join("state.sqlite");
+    let session = begun_in(&mut store, "Chart the shallows", "web", "/code/web", None);
+    store.db.execute("UPDATE sessions SET title = 'Harbour map' WHERE public_id = ?1", [&session.0]).unwrap();
+    let reach = Reach { project: Some("web".into()), ..Reach::default() };
+    let found = past_found(&database, "harbour", &reach).unwrap().sessions;
+    let [(of, said)] = &found[..] else { panic!("{found:?}") };
+    assert_eq!((of.title.as_str(), said.excerpt.as_str()), ("Harbour map", "Chart the shallows"));
+    drop(store);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_file_history_keeps_projects_apart_and_what_still_stands() {
+    use icebow_proto::StepStatus::Done;
+    let (folder, mut store) = fresh("past-changes");
+    let database = folder.join("state.sqlite");
+    let harbour = ("harbour", "/code/harbour", None);
+    let both = begun(&mut store, "Both").id;
+    ran_in(&store, &both, &[("web", "/code/web", None), harbour]);
+    let away = begun(&mut store, "Away").id;
+    ran_in(&store, &away, &[harbour]);
+    let here = step(&mut store, &both, "a", edit("/code/web/src/moon/tide.rs", Done));
+    step(&mut store, &both, "b", edit("/code/harbour/src/moon/tide.rs", Done));
+    step(&mut store, &away, "a", edit("/code/harbour/tide.rs", Done));
+    let reach = |since_ms| Reach { asking: String::new(), project: Some("web".into()), since_ms };
+    let changes = past_changed(&database, "tide.rs", &reach(0)).unwrap();
+    let [(of, change)] = &changes.found.sessions[..] else { panic!("{changes:?}") };
+    assert_eq!((&of.id, change.seq), (&both.0, here), "not hidden by a later change in another project");
+    assert_eq!(changes.found.elsewhere, [("harbour".to_owned(), 1)], "where the whole path is");
+
+    // More sessions changed it than are named: none of them is told of as only naming it.
+    for n in 0..11 {
+        let one = begun_in(&mut store, &format!("Turn {n}"), "web", "/code/web", None);
+        step(&mut store, &one, "a", edit("src/moon/tide.rs", Done));
+        step(&mut store, &one, "b", ran("cat src/moon/tide.rs", "", Done));
+    }
+    let changes = past_changed(&database, "moon/tide.rs", &reach(0)).unwrap();
+    assert_eq!((changes.found.sessions.len(), changes.found.more), (10, 2));
+    assert_eq!((changes.naming.len(), changes.naming_more), (0, 0), "{:?}", changes.naming);
+
+    // A step told again in what was taken back leaves it as it was before.
+    let undone = begun_in(&mut store, "Undone", "web", "/code/web", None);
+    let first = step(&mut store, &undone, "a", edit("src/ebb.rs", Done));
+    let again = step(&mut store, &undone, "a", edit("src/ebb.rs", Done));
+    store.append_any(&undone, &Item::Rewound { to: again }).unwrap();
+    let ebb = past_changed(&database, "src/ebb.rs", &reach(0)).unwrap().found.sessions;
+    assert_eq!(ebb[0].1, PastChange { path: "src/ebb.rs".into(), times: 1, seq: first });
+
+    // Changed before the day asked from, and named in a command since.
+    step(&mut store, &undone, "c", ran("cat src/ebb.rs", "", Done));
+    store.db.execute("UPDATE items SET at_ms = 5 WHERE seq = ?1", [first as i64]).unwrap();
+    let since = past_changed(&database, "src/ebb.rs", &reach(10)).unwrap();
+    assert!(since.found.sessions.is_empty());
+    assert_eq!(since.naming.iter().map(|one| &one.id).collect::<Vec<_>>(), [&undone.0]);
     drop(store);
     let _ = std::fs::remove_dir_all(&folder);
 }

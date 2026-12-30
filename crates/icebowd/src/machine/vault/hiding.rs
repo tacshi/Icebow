@@ -26,7 +26,7 @@ pub(crate) fn without_secrets(raw: &str) -> String {
         let spoken = name == "PWD" || (name.eq_ignore_ascii_case("pass") && raw[end..].starts_with(':'));
         if !spoken
             && is_secret_key(name, env)
-            && let Some((from, to)) = value_after(&raw, end, env, name.starts_with("--"))
+            && let Some((from, to)) = value_after(&raw, name, end, env)
         {
             out.push_str(&raw[copied..from]);
             out.push_str(REDACTED);
@@ -41,13 +41,13 @@ fn is_name_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
 }
 
-/// Where the value lies that is given to the name ending at `end`, if it may be a secret. Outside an
-/// environment (`env`) or a command's options (`option`) one without quotes needs a digit, so that a
-/// type or a word in a sentence stays.
-fn value_after(raw: &str, end: usize, env: bool, option: bool) -> Option<(usize, usize)> {
+/// Where the value lies that is given to `name`, which ends at `end`, if it may be a secret. In an
+/// environment (`env`), in a command's options and right after a `=` that is any value; elsewhere one
+/// without quotes needs a digit, so that a type or a word in a sentence stays.
+fn value_after(raw: &str, name: &str, end: usize, env: bool) -> Option<(usize, usize)> {
     let blank = |from: usize| from + raw[from..].bytes().take_while(|byte| matches!(byte, b' ' | b'\t')).count();
-    let rest = &raw[end..];
-    let named = end + usize::from(rest.starts_with(['"', '\'']));
+    let option = name.starts_with("--");
+    let named = end + quote_at(&raw[end..]).map_or(0, |(_, long)| long);
     let sign = blank(named);
     let from = match raw.as_bytes().get(sign) {
         Some(b'=' | b':') if !raw[sign + 1..].starts_with(['=', ':', '>', '/']) => blank(sign + 1),
@@ -55,24 +55,63 @@ fn value_after(raw: &str, end: usize, env: bool, option: bool) -> Option<(usize,
         _ => return None,
     };
     let value = &raw[from..];
-    if let Some(quote) = value.chars().next().filter(|first| matches!(first, '"' | '\'')) {
-        let inside = &value[1..];
-        let close = inside.find([quote, '\n']).filter(|close| inside[*close..].starts_with(quote))?;
+    let code = |held: &str| held.len() >= 3 && held.bytes().all(|byte| byte.is_ascii_digit()) && is_code_key(name);
+    if let Some((quote, long)) = quote_at(value) {
+        let inside = &value[long..];
+        let close = closing(inside, quote, long - 1);
         let held = &inside[..close];
-        return (held.len() >= 4 && !held.starts_with(['$', '{', '<', '['])).then_some((from + 1, from + 1 + close));
+        let hidden = code(held) || held.len() >= 4 && !held.starts_with(['$', '{', '<', '[']);
+        return hidden.then_some((from + long, from + long + close));
     }
     let long = value
         .find(|one: char| {
-            one.is_whitespace() || matches!(one, '"' | '\'' | '`' | ',' | ';' | '&' | '|' | ')' | '}' | ']')
+            one.is_whitespace()
+                || matches!(
+                    one,
+                    '"' | '\'' | '`' | '\u{201d}' | '\u{2019}' | ',' | ';' | '&' | '|' | ')' | '}' | ']' | '\\'
+                )
         })
         .unwrap_or(value.len());
     let held = &value[..long];
-    let may_be = if env || option {
+    let given = env || option;
+    let assigned = raw[end..].starts_with('=') && from == end + 1 && !held.contains('(') && !says_none(held);
+    let may_be = if given || assigned {
         held.len() >= 4 && !held.starts_with(['$', '{', '<', '[', '-', '('])
     } else {
         held.len() >= 6 && held.bytes().all(is_token_char) && held.bytes().any(|byte| byte.is_ascii_digit())
     };
-    may_be.then_some((from, from + long))
+    (may_be || code(held)).then_some((from, from + long))
+}
+
+/// The quote `text` starts with and how long it is, with the backslashes it has where it is itself
+/// within quotes, as in `"{\"password\": \"\"}"`.
+fn quote_at(text: &str) -> Option<(char, usize)> {
+    let slashes = text.bytes().take_while(|byte| *byte == b'\\').count();
+    let quote = text[slashes..].chars().next().filter(|first| matches!(first, '"' | '\''))?;
+    Some((quote, slashes + 1))
+}
+
+/// Where the text in a `quote` with `slashes` before it ends: at the next that has no more of them, or
+/// else with the line, as what is kept may be cut.
+fn closing(inside: &str, quote: char, slashes: usize) -> usize {
+    let line = inside.find('\n').unwrap_or(inside.len());
+    let ends = inside[..line].match_indices(quote).find_map(|(at, _)| {
+        let before = inside[..at].bytes().rev().take_while(|byte| *byte == b'\\').count();
+        (before <= slashes).then_some(at - before)
+    });
+    ends.unwrap_or(line)
+}
+
+/// Whether a value only says that there is none.
+fn says_none(held: &str) -> bool {
+    ["none", "null", "true", "false", "undefined"].iter().any(|none| held.eq_ignore_ascii_case(none))
+}
+
+/// Whether what goes under the name `key` is a code of a few digits.
+fn is_code_key(key: &str) -> bool {
+    let words = split_key_words(key);
+    words.iter().any(|word| matches!(word.as_str(), "cvv" | "otp" | "totp" | "passcode" | "pincode"))
+        || words.windows(2).any(|pair| pair[0] == "pin" && pair[1] == "code")
 }
 
 pub(crate) fn split_key_words(key: &str) -> Vec<String> {
@@ -412,6 +451,16 @@ mod tests {
             ("client_secret: 9f8e7d6c5b", "client_secret: [redacted]"),
             ("my key is sk-abcdefghijklmnopqrstuv, keep it", "my key is [redacted], keep it"),
             ("DB_PASSWORD='p\u{e4}ss wort'\nPORT=8080", "DB_PASSWORD='[redacted]'\nPORT=8080"),
+            ("password=correcthorse", "password=[redacted]"),
+            ("GET /a?token=abcdefghi&page=2", "GET /a?token=[redacted]&page=2"),
+            ("{\"cvv\": \"482\", \"cvv\": 482}", "{\"cvv\": \"[redacted]\", \"cvv\": [redacted]}"),
+            ("pincode: 1234", "pincode: [redacted]"),
+            (
+                r#"curl -d "{\"password\":\"correct horse\",\"user\":\"ada\"}""#,
+                r#"curl -d "{\"password\":\"[redacted]\",\"user\":\"ada\"}""#,
+            ),
+            (r#""password": "ab\"cd", "user": "ada""#, r#""password": "[redacted]", "user": "ada""#),
+            ("\"password\": \"correct ho", "\"password\": \"[redacted]"),
         ] {
             assert_eq!(without_secrets(raw), left);
         }
@@ -425,6 +474,7 @@ mod tests {
             "The password: ask Ada. Tokens::new(), token == other",
             "API_KEY=$API_KEY PWD=/code/web max_tokens: 4096",
             "PASS: words_are_found_2 (12ms)",
+            "connect(password=None, token=read_token(), pass: 128)",
             "\u{6f6e}\u{4f4d}\u{8868} token\u{ff1a}\u{66f4}\u{65b0}",
             "error[E0433]: cannot find `secret` in this scope",
         ] {

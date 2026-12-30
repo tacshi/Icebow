@@ -58,6 +58,26 @@ fn words_of(query: &str) -> Vec<String> {
     query.split_whitespace().map(str::to_lowercase).collect()
 }
 
+/// A message with the words looked for.
+struct Said {
+    seq: Seq,
+    at_ms: u64,
+    by_person: bool,
+    text: String,
+}
+
+/// The latest of what was `said` in `session` that is shown with the words in it.
+fn latest(session: String, said: Vec<Said>, words: &[String], manner: Manner) -> Option<SessionMatch> {
+    said.into_iter().rev().find_map(|Said { seq, at_ms, by_person, text }| {
+        let excerpt = manner.excerpt(&text, words)?;
+        Some(SessionMatch { session: SessionId(session.clone()), seq, at_ms, by_person, excerpt })
+    })
+}
+
+fn has_all(lower: &str, words: &[String]) -> bool {
+    words.iter().all(|word| lower.contains(word.as_str()))
+}
+
 /// Every session `query` is found in, the latest first, as `said_in` finds them.
 fn every_match(db: &Connection, query: &str, manner: Manner) -> Result<Vec<SessionMatch>> {
     let words = words_of(query);
@@ -74,27 +94,32 @@ fn every_match(db: &Connection, query: &str, manner: Manner) -> Result<Vec<Sessi
          ORDER BY i.session_id, i.seq",
     )?;
     let mut rows = said.query([])?;
-    let mut found: Vec<SessionMatch> = Vec::new();
+    let mut found = Vec::new();
+    let mut going: Option<(String, Vec<Said>)> = None;
     while let Some(row) = rows.next()? {
         let session: String = row.get(3)?;
         let Timed { seq, at, item } = super::sessions::parse_timed_item_row(row)?;
+        if going.as_ref().is_none_or(|(of, _)| *of != session)
+            && let Some((of, said)) = going.replace((session, Vec::new()))
+        {
+            found.extend(latest(of, said, &words, manner));
+        }
+        let Some((_, said)) = going.as_mut() else { continue };
         let (text, by_person) = match item {
             Item::Message { text, .. } => (text, false),
             Item::Said { text, from, .. } => (text, from.is_none()),
             Item::Rewound { to } => {
                 // What was taken back is no longer there to be found.
-                while found.last().is_some_and(|latest| latest.session.0 == session && latest.seq.0 >= to) {
-                    found.pop();
-                }
+                said.retain(|one| one.seq.0 < to);
                 continue;
             }
             _ => continue,
         };
-        let Some(excerpt) = manner.excerpt(&text, &words) else { continue };
-        found.push(SessionMatch { session: SessionId(session), seq, at_ms: at, by_person, excerpt });
+        if has_all(&text.to_lowercase(), &words) {
+            said.push(Said { seq, at_ms: at, by_person, text });
+        }
     }
-    found.reverse();
-    found.dedup_by(|earlier, later| earlier.session == later.session);
+    found.extend(going.and_then(|(of, said)| latest(of, said, &words, manner)));
     begun_with(db, &words, manner, &mut found)?;
     found.sort_by_key(|one| std::cmp::Reverse(one.at_ms));
     Ok(found)
@@ -115,9 +140,11 @@ fn begun_with(db: &Connection, words: &[String], manner: Manner, found: &mut Vec
         if already.contains(&session) {
             continue;
         }
-        let mut shown = manner.excerpt(&row.get::<_, String>(2)?, words);
-        if shown.is_none() && manner.for_agent {
-            shown = manner.excerpt(&row.get::<_, String>(4)?, words);
+        let asked: String = row.get(2)?;
+        let mut shown = manner.excerpt(&asked, words);
+        if shown.is_none() && manner.for_agent && manner.excerpt(&row.get::<_, String>(4)?, words).is_some() {
+            // The title is told anyway, and nobody said it: what was asked is what stands at that place.
+            shown = manner.excerpt(&asked, &[]);
         }
         let Some(excerpt) = shown else { continue };
         let at_ms = row.get::<_, i64>(1)?.try_into().unwrap_or(0);
@@ -126,13 +153,14 @@ fn begun_with(db: &Connection, words: &[String], manner: Manner, found: &mut Vec
     Ok(())
 }
 
-/// The part of `text` around the first of `words`, on one line, if it has all of them.
+/// The part of `text` around the first of `words`, on one line, if it has all of them; its beginning
+/// where there are none.
 fn excerpt(text: &str, words: &[String], manner: Manner) -> Option<String> {
     let lower = text.to_lowercase();
-    if !words.iter().all(|word| lower.contains(word.as_str())) {
+    if !has_all(&lower, words) {
         return None;
     }
-    let first = words.iter().filter_map(|word| lower.find(word.as_str())).min()?;
+    let first = words.iter().filter_map(|word| lower.find(word.as_str())).min().unwrap_or(0);
     // Lower case may be longer or shorter, so places are counted in characters: near enough to show.
     let at = lower[..first].chars().count();
     let from = at.saturating_sub(manner.before);

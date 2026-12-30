@@ -9,6 +9,8 @@
 //! / `SecItemCopyMatching` with `kSecUseAuthenticationUIFail`), so `/usr/bin/security` is never in
 //! the item's trusted-application ACL, and plugin sandboxes additionally block `/usr/bin/security`
 //! and Keychain/Secret-Service IPC.
+//!
+//! What is not in the vault may still be a secret: `hiding` takes those out of text.
 
 pub(crate) mod hiding;
 

@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 pub(crate) use steps::{PastChange, PastChanges, PastFailure, past_changed, past_failed};
 
-use self::scope::{Hit, Scope, projects_of};
+use self::scope::{Scope, projects_of};
 use super::{Manner, every_match, reader};
 use crate::{
     machine::vault::hiding::without_secrets,
@@ -26,7 +26,8 @@ const BESIDE: usize = 3;
 /// Which of the sessions here a search looks in.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Reach {
-    /// The session that asks, which is left out, and whose projects are looked in unless one is named.
+    /// The session that asks, whose projects are looked in unless one is named. It is left out itself, and
+    /// so is the session it is a side chat of.
     pub asking: String,
     /// A project by its name or folder.
     pub project: Option<String>,
@@ -93,10 +94,9 @@ fn listed(db: &Connection, id: &str) -> Result<Option<(i64, PastSession, PastSai
 pub(crate) fn past_found(path: &Path, query: &str, reach: &Reach) -> Result<PastFound<SessionMatch>> {
     let db = reader(path)?;
     let scope = Scope::of(&db, reach)?;
-    let hits = every_match(&db, query, EXCERPT)?.into_iter().filter_map(|said| {
-        let session = said.session.0.clone();
-        Some(Hit { elsewhere: scope.elsewhere(&session)?, session, at_ms: said.at_ms, what: said })
-    });
+    let hits = every_match(&db, query, EXCERPT)?
+        .into_iter()
+        .filter_map(|said| scope.hit(said.session.0.clone(), said.at_ms, said));
     scope.sift(&db, hits.collect())
 }
 
@@ -129,6 +129,10 @@ pub(crate) fn past_read(path: &Path, session: &SessionId, at: Option<u64>) -> Re
     let (from, to) = (middle.saturating_sub(BESIDE), (middle + BESIDE + 1).min(said.len()));
     let earlier = from.checked_sub(1).map(|before| said[before].seq);
     let later = said.get(to).map(|one| one.seq);
-    let read = said.drain(from..to).map(|one| PastSaid { text: without_secrets(&one.text), ..one });
+    // Who said it may be told by the title of another session.
+    let read = said.drain(from..to).map(|PastSaid { seq, by, text }| {
+        let by = by.map(|by| without_secrets(&by));
+        PastSaid { seq, by, text: without_secrets(&text) }
+    });
     Ok(PastRead { session: told, said: read.collect(), earlier, later })
 }
