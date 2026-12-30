@@ -555,6 +555,51 @@ fn should_sync_opened_file_opens_and_focuses_without_stealing_on_load_completion
 }
 
 #[test]
+fn stage_toggle_under_glance_leaves_it_and_shows_the_surface() {
+    #[component]
+    fn ToggleBench() -> impl IntoElement {
+        let dir = std::env::temp_dir().join(format!("icebow-stage-toggle-glance-{}", std::process::id()));
+        let glancing = signal(false);
+        let stage = Stage::new(Prefs::start(dir.clone()), glancing);
+        let (terminal, simulator) = (SurfaceId::terminal(), SurfaceId::simulator());
+        let mut wrong = Vec::new();
+        let mut check = |step: &'static str, holds: bool| {
+            if !holds {
+                wrong.push(step);
+            }
+        };
+        untracked(|| {
+            // The second time round, the surface is open under Glance already.
+            for id in [&terminal, &terminal, &simulator, &simulator] {
+                glancing.set(true);
+                check("nothing is seen under Glance", !stage.is_surface_visible(id) && !stage.has_visible_tab(id));
+                check("toggle shows it", stage.toggle(id.clone()));
+                check("and leaves Glance", !glancing.get() && stage.is_surface_visible(id));
+            }
+            check("one behind has a tab", stage.has_visible_tab(&terminal) && !stage.is_surface_visible(&terminal));
+            check("out of Glance, toggle closes", !stage.toggle(simulator.clone()));
+            check("and its tab goes", !stage.has_visible_tab(&simulator));
+
+            let tick = stage.focus_tick();
+            check("the terminal was open before", !stage.has_shown_terminal_since(tick));
+            stage.reveal(terminal.clone());
+            check("the terminal is shown again", stage.has_shown_terminal_since(tick));
+            stage.reveal(simulator.clone());
+            check("the simulator is shown after it", !stage.has_shown_terminal_since(tick));
+            stage.reveal(terminal.clone());
+            stage.cycle(1, true);
+            check("another tab takes its place", !stage.has_shown_terminal_since(tick));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        text(format!("wrong: {wrong:?}"))
+    }
+
+    let mut app = Headless::start(EngineConfig::new(Root::of::<ToggleBench>())).unwrap();
+    app.wait_for("text:/^wrong: /").unwrap();
+    assert_eq!(app.screen().texts(), ["wrong: []"]);
+}
+
+#[test]
 fn stage_close_target_follows_focus_split_full_and_glance_state() {
     use std::sync::{Arc, Mutex};
 

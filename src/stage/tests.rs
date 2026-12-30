@@ -46,20 +46,20 @@ fn stage_state_handles_open_toggle_split_cycle_and_close() {
     assert!(s.is_open());
     assert_eq!(s.mode, StageMode::Docked);
     assert_eq!(s.primary, Some(term.clone()));
-    assert!(s.is_surface_visible(&term));
+    assert!(s.is_surface_in_front(&term));
 
     // Opening a second surface makes it primary while keeping Terminal in open_order.
     s.open(sim.clone());
     assert_eq!(s.primary, Some(sim.clone()));
     assert_eq!(s.open_order, vec![term.clone(), sim.clone()]);
-    assert!(!s.is_surface_visible(&term));
-    assert!(s.is_surface_visible(&sim));
+    assert!(!s.is_surface_in_front(&term));
+    assert!(s.is_surface_in_front(&sim));
 
     // Pin Terminal below Simulator.
     s.split_below(term.clone());
     assert_eq!(s.primary, Some(sim.clone()));
     assert_eq!(s.split_bottom, Some(term.clone()));
-    assert!(s.is_surface_visible(&sim) && s.is_surface_visible(&term));
+    assert!(s.is_surface_in_front(&sim) && s.is_surface_in_front(&term));
 
     // Splitting the current primary below promotes the other open surface to primary.
     s.split_below(sim.clone());

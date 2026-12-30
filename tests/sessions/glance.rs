@@ -260,6 +260,134 @@ fn the_line_has_the_keyboard_back_as_glance_closes() -> Result<(), String> {
     Ok(())
 }
 
+/// The Stage's own button to put the terminal away: there only while the terminal shows.
+const HIDE_TERMINAL: &str = "label:Hide the terminal";
+
+#[test]
+fn the_terminal_button_leaves_glance_and_shows_the_terminal_even_one_open_under_it() -> Result<(), String> {
+    let bench = Bench::new("glance-terminal");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Go slow")?;
+    app.wait_for(WORKING)?;
+    app.type_text(LINE, "ab")?;
+    app.press_key("mod+shift+\\")?;
+    app.wait_for(&tile("Go slow"))?;
+    app.press("id:terminal-button")?;
+    app.wait_for_gone(TILES, GONE)?;
+    app.wait_for(HIDE_TERMINAL)?;
+    app.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    // The terminal has the keyboard, not the Line that had it before Glance.
+    app.settle();
+    type_keys(&mut app, "echo late\n")?;
+    app.wait_for("text:/^late$/")?;
+    app.wait_for("text:/^ab$/")?;
+
+    // Open already, and out of sight under Glance: it shows again, by its button and its keys.
+    for by_keys in [false, true] {
+        app.press(GLANCE)?;
+        app.wait_for(TILES)?;
+        app.wait_for_gone(HIDE_TERMINAL, GONE)?;
+        if by_keys {
+            app.press_key("mod+j")?;
+        } else {
+            app.press("id:terminal-button")?;
+        }
+        app.wait_for_gone(TILES, GONE)?;
+        app.wait_for(HIDE_TERMINAL)?;
+    }
+
+    // Opened from the Line, it still has the keyboard when it was open under Glance already.
+    app.type_text(LINE, "c")?;
+    app.press_key("mod+shift+\\")?;
+    app.wait_for(TILES)?;
+    app.press("id:terminal-button")?;
+    app.wait_for_gone(TILES, GONE)?;
+    app.settle();
+    type_keys(&mut app, "echo later\n")?;
+    app.wait_for("text:/^later$/")?;
+
+    // Out of Glance, it puts the terminal away as before.
+    app.press("id:terminal-button")?;
+    app.wait_for_gone(HIDE_TERMINAL, GONE)?;
+    Ok(())
+}
+
+#[test]
+fn keys_leave_alone_what_is_open_out_of_sight_under_glance() -> Result<(), String> {
+    let bench = Bench::new("glance-hidden-keys");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Go slow")?;
+    app.wait_for(WORKING)?;
+    app.press("id:terminal-button")?;
+    app.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    app.press(GLANCE)?;
+    app.wait_for(TILES)?;
+    app.press_key("mod+d")?;
+    app.settle();
+    app.press("id:terminal-button")?;
+    app.wait_for(HIDE_TERMINAL)?;
+    app.settle();
+    assert_eq!(app.screen().count("id:terminal-pane-header-2")?, 0, "the terminal is not split unseen");
+
+    // Escape closes Glance, not the Files open under it.
+    app.press("id:files-button")?;
+    app.wait_for("id:stage >> id:files-surface")?;
+    app.press(GLANCE)?;
+    app.wait_for(TILES)?;
+    app.press_key("escape")?;
+    app.wait_for_gone(TILES, GONE)?;
+    app.wait_for("id:stage >> id:files-surface")?;
+    Ok(())
+}
+
+#[test]
+fn the_files_button_leaves_glance_and_shows_files_open_under_it() -> Result<(), String> {
+    let bench = Bench::new("glance-files");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Go slow")?;
+    app.wait_for(WORKING)?;
+    app.wait_for("id:files-button")?;
+    for _ in 0..2 {
+        app.press(GLANCE)?;
+        app.wait_for(&tile("Go slow"))?;
+        app.press("id:files-button")?;
+        app.wait_for_gone(TILES, GONE)?;
+        app.wait_for("id:stage >> id:files-surface")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn the_files_button_shows_the_changes_open_under_glance_as_they_were() -> Result<(), String> {
+    let bench = Bench::new("glance-changes");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    app.wait_for("label:Where: tide-tables")?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    on_main(&mut app)?;
+    say(&mut app, "Please note it")?;
+    app.wait_for("text:/^Looked\\./ >> nth=0")?;
+    app.press("id:files-button")?;
+    app.wait_for("id:stage >> label:Changes, 2")?;
+    app.press("id:files-tab-changes")?;
+    app.wait_for("id:stage >> id:changes-view")?;
+    app.press(GLANCE)?;
+    app.wait_for(TILES)?;
+    app.press("id:files-button")?;
+    app.wait_for_gone(TILES, GONE)?;
+    app.settle();
+    app.wait_for("id:stage >> id:changes-view")?;
+    Ok(())
+}
+
 /// The views whose frames move with a layout animation from now on.
 fn glides(app: &mut Headless) -> Arc<Mutex<Vec<u32>>> {
     let glided = Arc::new(Mutex::new(Vec::new()));

@@ -630,7 +630,7 @@ impl Desk {
                     }
                 });
             }
-            let viewed_sidecar = if !glancing && stage_session_visible {
+            let viewed_sidecar = if stage_session_visible {
                 stage_beside.as_ref().and_then(|(h, id)| {
                     h.session(id).is_some_and(|s| s.role.is_some()).then(|| (h.place().home().clone(), id.clone()))
                 })
