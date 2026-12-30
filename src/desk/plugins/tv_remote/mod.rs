@@ -21,9 +21,12 @@ use nsh_core::{
 };
 use serde_json::Value;
 
-use crate::keybindings::{
-    ActionId, Binding, ExternalMicProvider, InputPluginIcon, InputPluginSpec, Keybindings, LastInput, NavAction,
-    NavDirection, NavMode, Preset, hardware_input_enabled,
+use crate::{
+    i18n::{tr, tr_args_string},
+    keybindings::{
+        ActionId, Binding, ExternalMicProvider, InputPluginIcon, InputPluginSpec, Keybindings, LastInput, NavAction,
+        NavDirection, NavMode, Preset, hardware_input_enabled,
+    },
 };
 
 pub(crate) const TV_REMOTE_PLUGIN_ID: &str = "tv-remote";
@@ -178,11 +181,11 @@ impl TvRemotePlugin {
             RemoteTrigger::tap(RemoteButton::Back)
         };
         RemoteButtons {
-            ok: RemoteTrigger::tap(RemoteButton::Ok).label(),
-            left: RemoteTrigger::tap(RemoteButton::Left).label(),
-            right: RemoteTrigger::tap(RemoteButton::Right).label(),
-            back: back.label(),
-            talk: RemoteTrigger::hold(RemoteButton::Mic).label(),
+            ok: trigger_name(RemoteTrigger::tap(RemoteButton::Ok)),
+            left: trigger_name(RemoteTrigger::tap(RemoteButton::Left)),
+            right: trigger_name(RemoteTrigger::tap(RemoteButton::Right)),
+            back: trigger_name(back),
+            talk: trigger_name(RemoteTrigger::hold(RemoteButton::Mic)),
         }
     }
 
@@ -198,7 +201,7 @@ impl TvRemotePlugin {
         }
         self.kb.bindings_for(ActionId::SessionSettle).iter().find_map(|binding| {
             let Binding::Plugin(raw) = binding else { return None };
-            self.can_send(raw).then(|| RemoteTrigger::parse(raw).map(|trigger| trigger.label().into())).flatten()
+            self.can_send(raw).then(|| RemoteTrigger::parse(raw).map(|trigger| trigger_name(trigger).into())).flatten()
         })
     }
 
@@ -323,7 +326,7 @@ impl TvRemotePlugin {
             namespace: TV_REMOTE_NAMESPACE,
             icon: InputPluginIcon::Remote,
             recorder_prompt: "Press or hold any remote button or key\u{2026}",
-            display_trigger: |raw| RemoteTrigger::parse(raw).map(RemoteTrigger::label),
+            display_trigger: |raw| RemoteTrigger::parse(raw).map(trigger_name),
             can_send: Rc::new(move |raw| self.can_send(raw)),
             preset: Some(preset::TV_REMOTE_PRESET_SPEC),
             is_connected: Rc::new(move || self.connected.with(Option::is_some)),
@@ -527,6 +530,19 @@ impl TvRemotePlugin {
         control: Arc<RemoteControl>,
     ) {
         self.attach_event_loop(rx, control);
+    }
+}
+
+/// What pressing a button of the remote is called, wherever the app names one.
+fn trigger_name(trigger: RemoteTrigger) -> String {
+    let button = match trigger.button {
+        RemoteButton::Mic => tr("app.tv_remote.mic"),
+        button => button.label().into(),
+    };
+    match trigger.gesture {
+        RemoteGesture::Tap => button.to_string(),
+        RemoteGesture::DoubleTap => format!("2\u{00d7} {button}"),
+        RemoteGesture::Hold => tr_args_string("app.tv_remote.hold", &[("button", &button)]),
     }
 }
 

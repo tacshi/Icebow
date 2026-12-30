@@ -632,7 +632,7 @@ fn no_badge_names_a_button_the_remote_can_not_send() -> Result<(), String> {
             namespace: TV_REMOTE_NAMESPACE,
             icon: InputPluginIcon::Remote,
             recorder_prompt: "",
-            display_trigger: |raw| RemoteTrigger::parse(raw).map(RemoteTrigger::label),
+            display_trigger: |raw| RemoteTrigger::parse(raw).map(trigger_name),
             can_send: Rc::new(|raw| RemoteTrigger::parse(raw).is_none_or(sent_without_back_and_volume)),
             preset: Some(preset::TV_REMOTE_PRESET_SPEC),
             is_connected: Rc::new(|| true),
@@ -650,4 +650,115 @@ fn no_badge_names_a_button_the_remote_can_not_send() -> Result<(), String> {
     }
     let mut app = Headless::start(EngineConfig::new(Root::of::<BadgeHarness>())).map_err(|e| e.to_string())?;
     app.wait_for("text:settle: none, send to: Hold OK")
+}
+
+/// Whether `shown` has a word of the Latin alphabet that is no name the remote's hardware goes by.
+fn has_latin_words(shown: &str) -> bool {
+    shown
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .any(|word| word.len() > 2 && !matches!(word, "HID" | "BLE" | "RC003"))
+}
+
+#[test]
+fn everything_said_of_the_remote_is_said_in_the_language_of_the_app() -> Result<(), String> {
+    use crate::prefs::i18n::{AppLanguage, translations};
+    use nsh_core::{keymap::When, platform::Idiom};
+
+    const GUIDE: &str = "mod+f12";
+
+    #[component]
+    fn LanguageHarness() -> impl IntoElement {
+        let kb = Keybindings::in_memory(KeybindingsConfig::default());
+        provide_context(kb);
+        let plugin = TvRemotePlugin::new(kb);
+        plugin.set_active(true, TvRemoteConfig::default());
+        plugin.set_test_control(RemoteControl::noop());
+        let connects = move |connected: bool| {
+            plugin.simulate_connection(connected.then(|| RemoteInfo {
+                name: "RC003".into(),
+                vendor_id: 0x2717,
+                product_id: 0x32B8,
+                has_mic: true,
+            }));
+        };
+        connects(true);
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let anywhere = KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() };
+            on_key_with(GUIDE, anywhere, move |_| plugin.set_hud_open(!untracked(|| plugin.hud_open())));
+            let does = |id: &str, act: Box<dyn Fn()>| crate::ui::pressable().test_id(id).size(px(8.0)).on_press(act);
+            let mut acts = view().flex_row();
+            for language in AppLanguage::ALL {
+                acts = acts.child(does(language.key(), Box::new(move || set_locale(language.locale()))));
+            }
+            for (id, mode) in
+                [("session", NavMode::Session), ("navigate", NavMode::Navigate), ("stage", NavMode::Stage)]
+            {
+                acts = acts.child(does(id, Box::new(move || kb.nav().set_mode(mode))));
+            }
+            acts = acts
+                .child(does("leaves", Box::new(move || connects(false))))
+                .child(does("returns", Box::new(move || connects(true))))
+                .child(does("pauses", Box::new(move || plugin.set_paused(!untracked(|| plugin.paused())))));
+            view()
+                .flex_1()
+                .relative()
+                .child(acts)
+                .child(ui::remote_mode_pill(plugin, || true, || true, || ()))
+                .child(ui::remote_mode_hint_strip(plugin, || true))
+                .child(ui::shortcuts_status_row(plugin, || ()))
+                .child(ui::remote_connected_banner(plugin))
+                .child(ui::remote_hud_overlay(plugin))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<LanguageHarness>().translations(translations()));
+    config.environment.os = Os::MacOs;
+    config.environment.idiom = Idiom::Desktop;
+    config.environment.reduce_motion = true;
+    config.viewport = Size::new(Points(1100.0), Points(760.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:en")?;
+    let mut english: Vec<Vec<String>> = Vec::new();
+    for language in AppLanguage::ALL.into_iter().filter(|language| language.key() != "system") {
+        let key = language.key();
+        app.press(&format!("id:{key}"))?;
+        let mut said = Vec::new();
+        for state in ["session", "navigate", "stage", "pauses", "pauses", "leaves", "returns"] {
+            app.press(&format!("id:{state}"))?;
+            app.settle();
+            for guide in [false, true] {
+                if guide {
+                    app.press_key(GUIDE)?;
+                    app.settle();
+                    let hold_home = trigger_words(&app, "\u{2302} / 2\u{00d7} \u{2302} / ")?;
+                    let row = app.screen().layout(&format!("text:{hold_home}"))?.ok_or("the guide names no button")?;
+                    assert!(row.bounds.size.height.0 < 20.0, "{key}: {hold_home} takes more than a line");
+                }
+                said.push(app.screen().texts().into_iter().map(str::to_owned).collect::<Vec<_>>());
+            }
+            app.press_key(GUIDE)?;
+            app.settle();
+        }
+        if english.is_empty() {
+            assert_eq!(key, "en", "the others are compared to it");
+            english = said;
+            continue;
+        }
+        for (said, english) in said.iter().zip(&english) {
+            assert_eq!(said.len(), english.len(), "{key} says {said:?} for {english:?}");
+            for text in said {
+                // French names a few things as English does.
+                let the_same = english.contains(text) && !(key == "fr" && matches!(text.as_str(), "Session" | "Pause"));
+                assert!(!the_same || !has_latin_words(text), "{key} says {text:?} as English does");
+                assert!(matches!(key, "fr" | "es") || !has_latin_words(text), "{key} says {text:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The one text on screen that begins with `with`.
+fn trigger_words(app: &Headless, with: &str) -> Result<String, String> {
+    let found = app.screen().texts().into_iter().find(|text| text.starts_with(with)).map(str::to_owned);
+    found.ok_or_else(|| format!("nothing begins with {with:?}: {:?}", app.screen().texts()))
 }

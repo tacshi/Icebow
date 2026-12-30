@@ -1,12 +1,13 @@
 //! TV Remote UI overlays and status chrome (connected banner, top-bar mode pill, docked hint
 //! strip, translucent button cheat sheet, and Settings -> Shortcuts status row).
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::Cell, fmt::Display, rc::Rc, time::Duration};
 
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::{
+    i18n::{l, tr, tr_args},
     keybindings::{ActionId, NavMode, NavZone, Preset, focus_scope},
     ui::{
         INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, icon, label, mono, overlay_presence,
@@ -15,7 +16,7 @@ use crate::{
     },
 };
 
-use super::{TV_REMOTE_PRESET_KEY, TvRemotePlugin};
+use super::{RemoteButton, RemoteTrigger, TV_REMOTE_PRESET_KEY, TvRemotePlugin, trigger_name};
 
 /// Non-blocking banner shown at the bottom of the window when a native HID TV remote connects
 /// while the user is not yet on the TV Remote preset.
@@ -26,11 +27,9 @@ pub(crate) fn remote_connected_banner(plugin: TvRemotePlugin) -> impl IntoElemen
             let arrives = motion().entering(palette_opens());
             let title = move || -> SharedString {
                 match plugin.prompt() {
-                    Some(info) if info.has_mic => {
-                        SharedString::from(format!("{} connected \u{00b7} Mic ready", info.name))
-                    }
-                    Some(info) => SharedString::from(format!("{} connected", info.name)),
-                    None => SharedString::from("TV remote connected"),
+                    Some(info) if info.has_mic => tr_args("app.tv_remote.connected_mic_ready", &[("name", &info.name)]),
+                    Some(info) => tr_args("app.tv_remote.connected", &[("name", &info.name)]),
+                    None => tr("app.tv_remote.some_remote_connected"),
                 }
             };
             view()
@@ -72,7 +71,7 @@ pub(crate) fn remote_connected_banner(plugin: TvRemotePlugin) -> impl IntoElemen
                                 .text_color(crate::ui::paint::FOREGROUND),
                         )
                         .child(
-                            button(Variant::Primary, Size::Xs, "Use TV Remote")
+                            button(Variant::Primary, Size::Xs, l("app.tv_remote.use_tv_remote"))
                                 .test_id("remote-prompt-accept")
                                 .on_press(move || plugin.accept_prompt())
                                 .nav_focus_scoped(NavZone::Session, 90, 20, false, move || {
@@ -81,7 +80,7 @@ pub(crate) fn remote_connected_banner(plugin: TvRemotePlugin) -> impl IntoElemen
                                 }),
                         )
                         .child(
-                            small_icon_button(Icon::Close, || SharedString::from("Dismiss"))
+                            small_icon_button(Icon::Close, l("app.screens_tray.dismiss"))
                                 .test_id("remote-prompt-dismiss")
                                 .on_press(move || plugin.dismiss_prompt())
                                 .nav_focus_scoped(NavZone::Session, 90, 21, false, move || {
@@ -167,13 +166,13 @@ pub(crate) fn remote_mode_pill(
             };
             let session_label = move || {
                 if nav.mode() == NavMode::Session && is_new_session() {
-                    SharedString::from("New session")
+                    tr("sessions.new_session")
                 } else {
-                    SharedString::from("Session")
+                    NavMode::Session.label()
                 }
             };
             let mode_name = move || {
-                if plugin.paused() { SharedString::from("Paused") } else { SharedString::from(nav.mode().label()) }
+                if plugin.paused() { tr("app.tv_remote.paused") } else { nav.mode().label() }
             };
             let segments = when(
                 move || !plugin.paused(),
@@ -187,11 +186,11 @@ pub(crate) fn remote_mode_pill(
                             view()
                                 .flex_row()
                                 .items_center()
-                                .child(mode_segment(plugin, NavMode::Navigate, || SharedString::from("Navigate")))
+                                .child(mode_segment(plugin, NavMode::Navigate, || NavMode::Navigate.label()))
                                 .child(when(
                                     move || !expanded(),
                                     move || {
-                                        label("Hold \u{2302}", Type::Micro)
+                                        label(|| held(RemoteButton::Home), Type::Micro)
                                             .pr_1()
                                             .text_color(|| theme().muted_foreground.opacity(0.75))
                                     },
@@ -201,11 +200,11 @@ pub(crate) fn remote_mode_pill(
                             view()
                                 .flex_row()
                                 .items_center()
-                                .child(mode_segment(plugin, NavMode::Stage, || SharedString::from("Stage")))
+                                .child(mode_segment(plugin, NavMode::Stage, || NavMode::Stage.label()))
                                 .child(when(
                                     move || !expanded(),
                                     move || {
-                                        label("Hold TV", Type::Micro)
+                                        label(|| held(RemoteButton::Tv), Type::Micro)
                                             .pr_0p5()
                                             .text_color(|| theme().muted_foreground.opacity(0.75))
                                     },
@@ -217,7 +216,9 @@ pub(crate) fn remote_mode_pill(
                 move || plugin.paused(),
                 move || {
                     view().px_2().py_0p5().rounded_full().bg(crate::ui::paint::MUTED).child(
-                        label("Paused", Type::Micro).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND),
+                        label(l("app.tv_remote.paused"), Type::Micro)
+                            .font_weight(STRONG)
+                            .text_color(crate::ui::paint::FOREGROUND),
                     )
                 },
             );
@@ -240,7 +241,7 @@ pub(crate) fn remote_mode_pill(
                     .hover(|s| s.border_color(|| theme().muted_foreground.opacity(0.65)))
                     .active(|s| s.bg(crate::ui::paint::MUTED))
                     .test_id("remote-mode-indicator")
-                    .accessibility_label(move || Some(SharedString::from(format!("TV remote mode: {}", mode_name()))))
+                    .accessibility_label(move || Some(tr_args("app.tv_remote.mode_a11y", &[("mode", &mode_name())])))
                     .on_press(on_cycle_mode)
                     .nav_focus_scoped(NavZone::Session, 0, 80, false, move || {
                         on_cycle_mode();
@@ -261,30 +262,111 @@ pub(crate) fn remote_mode_pill(
 
 const REMOTE_HINT_STRIP_H: f32 = 28.0;
 
-/// The gesture that stands in for Back on a remote whose Back button can't be heard.
-pub(crate) const HOLD_LEFT: &str = "Hold \u{25c0}";
+const UP_DOWN: &str = "\u{25b2}\u{25bc}";
+const LEFT: &str = "\u{25c0}";
+const RIGHT: &str = "\u{25b6}";
+const SIDEWAYS: &str = "\u{25c0}\u{25b6}";
+const EVERY_WAY: &str = "\u{25b2}\u{25bc}\u{25c0}\u{25b6}";
+const OK: &str = "OK";
 
-/// Names the button that goes back in a hint written for one that has it.
-fn with_back_button(plugin: TvRemotePlugin, hint: SharedString) -> SharedString {
-    if plugin.loses_back_and_volume() { SharedString::from(hint.replace("< ", &format!("{HOLD_LEFT} "))) } else { hint }
+/// What `button` does, as one of [`hints`].
+fn hint(button: &str, does: impl Display) -> String {
+    format!("{button} {does}")
+}
+
+fn hints(each: &[String]) -> SharedString {
+    each.join(" \u{00b7} ").into()
+}
+
+fn held(button: RemoteButton) -> String {
+    trigger_name(RemoteTrigger::hold(button))
 }
 
 /// What the buttons do on the list of sessions, settling the highlighted one among it while it can be.
 fn list_hints(plugin: TvRemotePlugin) -> SharedString {
     let kb = plugin.keybindings();
-    let beside = if kb.nav().has_focus_in_zone(NavZone::Session) {
-        " \u{00b7} \u{25b6} Pane"
+    let mut each = vec![hint(UP_DOWN, tr("app.tv_remote.pick"))];
+    if kb.nav().has_focus_in_zone(NavZone::Session) {
+        each.push(hint(RIGHT, tr("app.tv_remote.pane")));
     } else if kb.nav().has_focus_in_zone(NavZone::Stage) {
-        " \u{00b7} \u{25b6} Stage"
-    } else {
-        ""
+        each.push(hint(RIGHT, tr("app.tv_remote.mode_stage")));
+    }
+    each.push(hint(OK, tr("common.open")));
+    if let Some(button) = plugin.settles_with().filter(|_| kb.has_active_handler(ActionId::SessionSettle)) {
+        each.push(hint(&button, tr("sessions.act.settle")));
+    }
+    each.push(hint(&plugin.buttons().back, tr("app.tv_remote.back")));
+    hints(&each)
+}
+
+/// What the buttons do now, for the strip below the top bar.
+fn strip_hints(plugin: TvRemotePlugin) -> SharedString {
+    if plugin.paused() {
+        return tr_args("app.tv_remote.paused_resume_with", &[("button", &held(RemoteButton::Power))]);
+    }
+    let nav = plugin.keybindings().nav();
+    let back = plugin.buttons().back;
+    let act = || hint(OK, tr("app.tv_remote.act"));
+    match nav.mode() {
+        NavMode::Session => hints(&[
+            hint(LEFT, tr("app.sessions_composer.agent")),
+            hint(RIGHT, tr("app.tv_remote.branch")),
+            hint("\u{25b2}\u{25bc}/\u{2261}", tr("palette.scope.repos")),
+            hint(&held(RemoteButton::Mic), tr("app.tv_remote.speak")),
+        ]),
+        NavMode::Navigate if nav.has_active_trap_scope() => hints(&[
+            hint(EVERY_WAY, tr("app.tv_remote.pick")),
+            hint(OK, tr("app.tv_remote.select")),
+            hint(&back, tr("common.close")),
+        ]),
+        NavMode::Navigate => match nav.zone() {
+            NavZone::Sidebar if nav.has_focused_item() => hints(&[
+                hint(SIDEWAYS, tr("app.tv_remote.controls")),
+                hint(UP_DOWN, tr("app.tv_remote.list")),
+                act(),
+                hint(&back, tr("app.tv_remote.back")),
+            ]),
+            NavZone::Sidebar => list_hints(plugin),
+            NavZone::Session => {
+                let mut each =
+                    vec![hint(LEFT, tr("app.tv_remote.sidebar")), hint(EVERY_WAY, tr("app.tv_remote.controls"))];
+                if nav.has_focus_in_zone(NavZone::Stage) {
+                    each.extend([hint(RIGHT, tr("app.tv_remote.mode_stage")), act()]);
+                } else {
+                    each.extend([act(), hint(&back, tr("app.tv_remote.back"))]);
+                }
+                hints(&each)
+            }
+            NavZone::Stage => hints(&[
+                hint(LEFT, tr("app.tv_remote.pane")),
+                hint(UP_DOWN, tr("app.tv_remote.scroll_or_sections")),
+                hint(SIDEWAYS, tr("app.tv_remote.pick")),
+                act(),
+            ]),
+        },
+        NavMode::Stage => hints(&[
+            hint(UP_DOWN, tr("app.tv_remote.scroll")),
+            hint(SIDEWAYS, tr("app.tv_remote.tabs")),
+            plugin.keybindings().active_card_says().map_or_else(act, |says| hint(OK, says)),
+            hint(&back, tr("app.tv_remote.back")),
+        ]),
+    }
+}
+
+/// Where the remote is, for the strip below the top bar.
+fn strip_place(plugin: TvRemotePlugin) -> SharedString {
+    if plugin.paused() {
+        return tr("app.tv_remote.paused");
+    }
+    let nav = plugin.keybindings().nav();
+    let zone = match (nav.mode(), nav.zone()) {
+        (NavMode::Session, _) => return tr("sessions.new_session"),
+        (NavMode::Stage, _) => return NavMode::Stage.label(),
+        (NavMode::Navigate, NavZone::Sidebar) => tr("app.tv_remote.sidebar"),
+        (NavMode::Navigate, NavZone::Session) => tr("app.tv_remote.pane"),
+        (NavMode::Navigate, NavZone::Stage) => NavMode::Stage.label(),
     };
-    let settle = plugin
-        .settles_with()
-        .filter(|_| kb.has_active_handler(ActionId::SessionSettle))
-        .map(|button| format!(" \u{00b7} {button} Settle"))
-        .unwrap_or_default();
-    format!("\u{25b2}\u{25bc} Pick{beside} \u{00b7} OK Open{settle} \u{00b7} < Back").into()
+    format!("{} \u{00b7} {zone}", NavMode::Navigate.label()).into()
 }
 
 /// Slim docked contextual D-pad hint strip placed directly below the top bar whenever TV remote
@@ -293,7 +375,6 @@ pub(crate) fn remote_mode_hint_strip(
     plugin: TvRemotePlugin,
     is_new_session: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
-    let nav = plugin.keybindings().nav();
     let expanded = computed(move || plugin.show_mode_indicator() && remote_mode_expanded(plugin, is_new_session));
     let on_screen = signal(untracked(|| expanded.get()));
     let animate_enter = stored(false);
@@ -340,76 +421,11 @@ pub(crate) fn remote_mode_hint_strip(
         .overflow_hidden()
         .accessibility_elements_hidden(move || !expanded.get())
         .style_with(move |s| {
-            if expanded.get() {
-                s.h(px(REMOTE_HINT_STRIP_H))
-            } else {
-                s.h(px(0.0)).pointer_events(PointerEvents::None)
-            }
+            if expanded.get() { s.h(px(REMOTE_HINT_STRIP_H)) } else { s.h(px(0.0)).pointer_events(PointerEvents::None) }
         })
         .child(when(
             move || on_screen.get(),
             move || {
-                let zone_label = move || -> SharedString {
-                    if plugin.paused() {
-                        SharedString::from("Paused")
-                    } else {
-                        match nav.mode() {
-                            NavMode::Session => SharedString::from("New session"),
-                            NavMode::Navigate => match nav.zone() {
-                                NavZone::Sidebar => SharedString::from("Navigate \u{00b7} Sidebar"),
-                                NavZone::Session => SharedString::from("Navigate \u{00b7} Pane"),
-                                NavZone::Stage => SharedString::from("Navigate \u{00b7} Stage"),
-                            },
-                            NavMode::Stage => SharedString::from("Stage"),
-                        }
-                    }
-                };
-                let hints = move || -> SharedString {
-                    if plugin.paused() {
-                        SharedString::from("Remote paused \u{00b7} Hold \u{23fb} to resume")
-                    } else {
-                        match nav.mode() {
-                            NavMode::Session => SharedString::from(
-                                "\u{25c0} Agent \u{00b7} \u{25b6} Branch \u{00b7} \u{25b2}\u{25bc}/\u{2261} Repos \u{00b7} Hold Mic Speak",
-                            ),
-                            NavMode::Navigate => {
-                                if nav.has_active_trap_scope() {
-                                    SharedString::from(
-                                        "\u{25b2}\u{25bc}\u{25c0}\u{25b6} Pick \u{00b7} OK Select \u{00b7} < Close",
-                                    )
-                                } else {
-                                    match nav.zone() {
-                                        NavZone::Sidebar if nav.has_focused_item() => SharedString::from(
-                                            "\u{25c0}\u{25b6} Controls \u{00b7} \u{25b2}\u{25bc} List \u{00b7} OK Act \u{00b7} < Back",
-                                        ),
-                                        NavZone::Sidebar => list_hints(plugin),
-                                        NavZone::Session => {
-                                            if nav.has_focus_in_zone(NavZone::Stage) {
-                                                SharedString::from(
-                                                    "\u{25c0} Sidebar \u{00b7} \u{25b2}\u{25bc}\u{25c0}\u{25b6} Controls \u{00b7} \u{25b6} Stage \u{00b7} OK Act",
-                                                )
-                                            } else {
-                                                SharedString::from(
-                                                    "\u{25c0} Sidebar \u{00b7} \u{25b2}\u{25bc}\u{25c0}\u{25b6} Controls \u{00b7} OK Act \u{00b7} < Back",
-                                                )
-                                            }
-                                        }
-                                        NavZone::Stage => SharedString::from(
-                                            "\u{25c0} Pane \u{00b7} \u{25b2}\u{25bc} Scroll/Sections \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} OK Act",
-                                        ),
-                                    }
-                                }
-                            }
-                            NavMode::Stage => {
-                                let act = plugin.keybindings().active_card_says().unwrap_or_else(|| SharedString::from("Act"));
-                                SharedString::from(format!(
-                                    "\u{25b2}\u{25bc} Scroll \u{00b7} \u{25c0}\u{25b6} Tabs \u{00b7} OK {act} \u{00b7} < Back"
-                                ))
-                            }
-                        }
-                    }
-                };
-                let hints = move || with_back_button(plugin, hints());
                 let content = view()
                     .flex_1()
                     .min_w_0()
@@ -429,10 +445,14 @@ pub(crate) fn remote_mode_hint_strip(
                                     .text_color(move || remote_mode_icon_color(plugin))
                                     .child(icon(Icon::Remote, 12.0)),
                             )
-                            .child(label(zone_label, Type::Micro).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND)),
+                            .child(
+                                label(move || strip_place(plugin), Type::Micro)
+                                    .font_weight(STRONG)
+                                    .text_color(crate::ui::paint::FOREGROUND),
+                            ),
                     )
                     .child(
-                        label(hints, Type::Micro)
+                        label(move || strip_hints(plugin), Type::Micro)
                             .text_color(crate::ui::paint::MUTED_FG)
                             .number_of_lines(1_u32)
                             .flex_shrink(1.0)
@@ -465,7 +485,7 @@ pub(crate) fn remote_mode_hint_strip(
         ))
 }
 
-fn hud_legend_row(keys: &'static str, desc: impl Fn() -> SharedString + 'static) -> View {
+fn hud_legend_row(keys: impl Fn() -> SharedString + 'static, desc: impl Fn() -> SharedString + 'static) -> View {
     view()
         .flex_row()
         .items_center()
@@ -485,6 +505,11 @@ fn hud_legend_row(keys: &'static str, desc: impl Fn() -> SharedString + 'static)
         .child(label(desc, Type::Step).text_color(crate::ui::paint::MUTED_FG).flex_1().text_right())
 }
 
+/// Names `triggers`, for a row that says what each does in the same order.
+fn keys(triggers: &[RemoteTrigger]) -> SharedString {
+    triggers.iter().copied().map(trigger_name).collect::<Vec<_>>().join(" / ").into()
+}
+
 /// Translucent on-screen TV remote button cheat sheet toggled by holding Menu (`ActionId::NavGuide`).
 pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
     let nav = plugin.keybindings().nav();
@@ -494,18 +519,18 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
         let close = move || plugin.set_hud_open(false);
         let status_text = move || -> SharedString {
             if plugin.paused() {
-                SharedString::from("Remote paused \u{00b7} Hold Power to resume")
+                tr_args("app.tv_remote.paused_resume_with", &[("button", &held(RemoteButton::Power))])
             } else if let Some(info) = plugin.connected() {
                 if info.has_mic {
-                    SharedString::from(format!("{} \u{00b7} Mic ready", info.name))
+                    tr_args("app.tv_remote.mic_ready", &[("name", &info.name)])
                 } else {
                     SharedString::from(info.name)
                 }
             } else {
-                SharedString::from("TV Remote controls")
+                tr("app.tv_remote.none_connected")
             }
         };
-        let mode_label = move || SharedString::from(format!("{} mode", nav.mode().label()));
+        let mode_label = move || tr_args("app.tv_remote.mode_named", &[("mode", &nav.mode().label())]);
         let mode_chip_bg = move || match nav.mode() {
             NavMode::Navigate => crate::ui::ink(Ink::Live),
             NavMode::Stage => crate::ui::ink(Ink::Attention),
@@ -515,34 +540,33 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
             NavMode::Navigate | NavMode::Stage => theme().primary_foreground,
             NavMode::Session => theme().foreground,
         };
-        let dpad_desc = move || -> SharedString {
-            match nav.mode() {
-                NavMode::Session => SharedString::from(
-                    "\u{25b2}\u{25bc} Feed \u{00b7} \u{25b6}/2\u{00d7}\u{25b6} Suggestion \u{00b7} Hold \u{25b6} Stage",
-                ),
-                NavMode::Navigate => SharedString::from(
-                    "\u{25b2}\u{25bc} Pick \u{00b7} \u{25c0}\u{25b6} Move across Sidebar / PR tray / Stage",
-                ),
-                NavMode::Stage => SharedString::from(
-                    "\u{25b2}\u{25bc} Scroll Stage \u{00b7} \u{25c0}\u{25b6} Tabs \u{00b7} Hold \u{25c0} Session",
-                ),
+        let dpad_desc = move || match nav.mode() {
+            NavMode::Session => hints(&[
+                hint(UP_DOWN, tr("app.tv_remote.feed")),
+                hint("\u{25b6}/2\u{00d7}\u{25b6}", tr("app.tv_remote.suggestion")),
+                hint(&held(RemoteButton::Right), NavMode::Stage.label()),
+            ]),
+            NavMode::Navigate => {
+                hints(&[hint(UP_DOWN, tr("app.tv_remote.pick")), hint(SIDEWAYS, tr("app.tv_remote.move_across"))])
             }
+            NavMode::Stage => hints(&[
+                hint(UP_DOWN, tr("app.tv_remote.scroll_stage")),
+                hint(SIDEWAYS, tr("app.tv_remote.tabs")),
+                hint(&held(RemoteButton::Left), NavMode::Session.label()),
+            ]),
         };
-        let ok_desc = move || -> SharedString {
-            match nav.mode() {
-                NavMode::Session => {
-                    SharedString::from("Approve, quote, or send draft / Allow always, or pick who gets it")
-                }
-                NavMode::Navigate => SharedString::from("Open session / Pin or unpin"),
-                NavMode::Stage => SharedString::from("Quote, approve or merge / Toggle zoom"),
-            }
+        let ok_desc = move || match nav.mode() {
+            NavMode::Session => tr("app.tv_remote.guide_ok_session"),
+            NavMode::Navigate => tr("app.tv_remote.guide_ok_navigate"),
+            NavMode::Stage => tr("app.tv_remote.guide_ok_stage"),
         };
-        let mic_desc = move || -> SharedString {
-            match nav.mode() {
-                NavMode::Navigate => SharedString::from("Voice-start a new session"),
-                _ => SharedString::from("Hold to talk / 2\u{00d7} Mic hands-free toggle"),
-            }
+        let mic_desc = move || match nav.mode() {
+            NavMode::Navigate => tr("app.tv_remote.guide_mic_navigate"),
+            _ => tr("app.tv_remote.guide_mic"),
         };
+        let (tap, double, hold) = (RemoteTrigger::tap, RemoteTrigger::double_tap, RemoteTrigger::hold);
+        let all_of = move |button| keys(&[tap(button), double(button), hold(button)]);
+        let tap_or_hold = move |button| keys(&[tap(button), hold(button)]);
         focus_scope(
             NavZone::Session,
             is_open,
@@ -596,7 +620,9 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
                                                     .text_color(|| crate::ui::ink(Ink::Live))
                                                     .child(icon(Icon::Remote, 15.0)),
                                             )
-                                            .child(label("TV Remote Guide", Type::Body).font_weight(STRONG))
+                                            .child(
+                                                label(l("app.tv_remote.guide_title"), Type::Body).font_weight(STRONG),
+                                            )
                                             .child(
                                                 view().px_2().py_0p5().rounded_full().bg(mode_chip_bg).child(
                                                     label(mode_label, Type::Micro)
@@ -606,7 +632,7 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
                                             ),
                                     )
                                     .child(
-                                        small_icon_button(Icon::Close, || SharedString::from("Close"))
+                                        small_icon_button(Icon::Close, l("common.close"))
                                             .on_press(close)
                                             .nav_focus_in_trap(0, 100, true, move || {
                                                 close();
@@ -618,49 +644,55 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
                             .child(
                                 view()
                                     .mt_1()
-                                    .child(hud_legend_row("\u{2302} / 2\u{00d7}\u{2302} / Hold \u{2302}", || {
-                                        SharedString::from("Glance / New session / Navigate mode")
-                                    }))
-                                    .child(hud_legend_row("TV / 2\u{00d7}TV / Hold TV", || {
-                                        SharedString::from(
-                                            "Toggle PR (or side panel) / Zoom side panel / Scroll side panel",
-                                        )
-                                    }))
-                                    .child(hud_legend_row("\u{25b2}\u{25bc}\u{25c0}\u{25b6}", dpad_desc))
-                                    .child(hud_legend_row("OK / Hold OK", ok_desc))
-                                    .child(hud_legend_row("Hold / 2\u{00d7} Mic", mic_desc))
+                                    .child(hud_legend_row(
+                                        move || all_of(RemoteButton::Home),
+                                        l("app.tv_remote.guide_home"),
+                                    ))
+                                    .child(hud_legend_row(
+                                        move || all_of(RemoteButton::Tv),
+                                        l("app.tv_remote.guide_tv"),
+                                    ))
+                                    .child(hud_legend_row(|| EVERY_WAY.into(), dpad_desc))
+                                    .child(hud_legend_row(move || tap_or_hold(RemoteButton::Ok), ok_desc))
+                                    .child(hud_legend_row(
+                                        move || keys(&[hold(RemoteButton::Mic), double(RemoteButton::Mic)]),
+                                        mic_desc,
+                                    ))
                                     .child(when(
                                         move || !plugin.loses_back_and_volume(),
-                                        || {
-                                            hud_legend_row("< / Hold <", || {
-                                                SharedString::from(
-                                                    "Exit mode, reject, or dismiss / Settle session, or never allow",
-                                                )
-                                            })
+                                        move || {
+                                            hud_legend_row(
+                                                move || tap_or_hold(RemoteButton::Back),
+                                                l("app.tv_remote.guide_back_and_hold"),
+                                            )
                                         },
                                     ))
                                     .child(when(
                                         move || plugin.loses_back_and_volume(),
                                         || {
-                                            hud_legend_row(HOLD_LEFT, || {
-                                                SharedString::from("Exit mode, reject, or dismiss")
-                                            })
+                                            hud_legend_row(
+                                                || held(RemoteButton::Left).into(),
+                                                l("app.tv_remote.guide_back"),
+                                            )
                                         },
                                     ))
-                                    .child(hud_legend_row("\u{2261} / 2\u{00d7}\u{2261} / Hold \u{2261}", || {
-                                        SharedString::from("Quick Switcher / Commands / Guide")
-                                    }))
+                                    .child(hud_legend_row(
+                                        move || all_of(RemoteButton::Menu),
+                                        l("app.tv_remote.guide_menu"),
+                                    ))
                                     .child(when(
                                         move || !plugin.loses_back_and_volume(),
-                                        || {
-                                            hud_legend_row("+ / \u{2212}", || {
-                                                SharedString::from("Previous / Next session")
-                                            })
+                                        move || {
+                                            hud_legend_row(
+                                                move || keys(&[tap(RemoteButton::VolUp), tap(RemoteButton::VolDown)]),
+                                                l("app.tv_remote.guide_volume"),
+                                            )
                                         },
                                     ))
-                                    .child(hud_legend_row("\u{23fb} / Hold \u{23fb}", || {
-                                        SharedString::from("Stop agent / Pause remote (pocket lock)")
-                                    })),
+                                    .child(hud_legend_row(
+                                        move || tap_or_hold(RemoteButton::Power),
+                                        l("app.tv_remote.guide_power"),
+                                    )),
                             ),
                     )
             },
@@ -679,15 +711,12 @@ pub(crate) fn shortcuts_status_row(
     let remote_status = move || -> SharedString {
         match plugin.connected() {
             Some(info) if plugin.paused() => {
-                SharedString::from(format!("{} \u{00b7} Paused (Hold Power to resume)", info.name))
+                let button = held(RemoteButton::Power);
+                tr_args("app.tv_remote.status_paused", &[("name", &info.name), ("button", &button)])
             }
-            Some(info) if info.has_mic => {
-                SharedString::from(format!("{} \u{00b7} Connected (HID + BLE Mic ready)", info.name))
-            }
-            Some(info) => SharedString::from(format!("{} \u{00b7} Connected (HID)", info.name)),
-            None => SharedString::from(
-                "No native TV remote detected \u{00b7} Configure remote options in Settings \u{2192} Plugins.",
-            ),
+            Some(info) if info.has_mic => tr_args("app.tv_remote.status_mic_ready", &[("name", &info.name)]),
+            Some(info) => tr_args("app.tv_remote.status", &[("name", &info.name)]),
+            None => tr("app.tv_remote.status_none"),
         }
     };
     when(
@@ -696,7 +725,7 @@ pub(crate) fn shortcuts_status_row(
             let switch_to_remote = when(
                 move || plugin.connected().is_some() && kb.preset() != Preset::plugin(TV_REMOTE_PRESET_KEY),
                 move || {
-                    button(Variant::Soft, Size::Xs, "Use TV Remote")
+                    button(Variant::Soft, Size::Xs, l("app.tv_remote.use_tv_remote"))
                         .test_id("shortcuts-use-remote")
                         .on_press(move || {
                             on_clear_recording();
@@ -713,7 +742,7 @@ pub(crate) fn shortcuts_status_row(
                 move || plugin.connected().is_some(),
                 move || {
                     button(Variant::Ghost, Size::Xs, move || {
-                        SharedString::from(if plugin.paused() { "Resume" } else { "Pause" })
+                        if plugin.paused() { tr("common.resume") } else { tr("common.pause") }
                     })
                     .test_id("shortcuts-remote-pause")
                     .on_press(move || plugin.set_paused(!plugin.paused()))
