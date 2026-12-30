@@ -56,7 +56,7 @@ impl ForgeGroup {
 }
 
 /// What is asked to be done to a pull request or an issue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ForgeAct {
     Merge,
     /// To merge by itself once checks pass, or no longer to.

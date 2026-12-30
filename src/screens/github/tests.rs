@@ -1639,15 +1639,30 @@ fn merge_method_dropdown_keeps_actions_on_one_line_and_switches_method() {
         config.viewport = ViewportSize::new(Points(width), Points(680.0));
         let mut app = Headless::start(config).unwrap();
 
+        let mid = |b: nsh_core::Bounds<Points>| b.origin.y.0 + b.size.height.0 / 2.0;
+        let above_the_end = |app: &Headless, sel: &str| {
+            let foot = bounds(app, "id:gh-detail-foot");
+            foot.origin.y.0 + foot.size.height.0 - mid(bounds(app, sel))
+        };
+
         app.wait_for("text:Auto-merge").unwrap();
+        app.wait_for("id:gh-more").unwrap();
+        let step = above_the_end(&app, "text:Auto-merge");
+        // With their keys beside them, the steps take two lines where there is little room.
+        let on_one_line = (step - above_the_end(&app, "id:gh-more")).abs() < 2.0;
+        assert!(on_one_line || !matches!(name, "desktop" | "tablet"), "{name} ({width}pt): the steps wrapped");
         app.press("text:Auto-merge").unwrap();
         app.wait_for("id:gh-foot-panel >> text:Auto-merge").unwrap();
         app.wait_for("label:Merge method: Squash").unwrap();
 
         let submit = bounds(&app, "id:gh-foot-panel >> text:Auto-merge");
+        let confirm = above_the_end(&app, "id:gh-foot-panel >> text:Auto-merge");
+        assert!(
+            !on_one_line || (step - confirm).abs() < 1.0,
+            "{name} ({width}pt): the buttons move as the question opens over them: {step} then {confirm} above the end"
+        );
         let cancel = bounds(&app, "text:Cancel");
         let method = bounds(&app, "label:Merge method: Squash");
-        let mid = |b: nsh_core::Bounds<Points>| b.origin.y.0 + b.size.height.0 / 2.0;
         assert!(
             (mid(submit) - mid(cancel)).abs() < 2.0 && (mid(submit) - mid(method)).abs() < 2.0,
             "{name} ({width}pt): merge actions wrapped instead of sitting on one line: submit={submit:?}, cancel={cancel:?}, method={method:?}"

@@ -1024,7 +1024,8 @@ pub fn words_rise() -> MotionSpec {
 }
 
 const GLIDE: LayoutTransition = LayoutTransition::new(LayoutCurve::EaseInEaseOut, BASE);
-const SIDEBAR: LayoutTransition = LayoutTransition::new(LayoutCurve::Bezier([0.32, 0.72, 0.0, 1.0]), BASE);
+/// A part of the page opening or closing while what is beside it makes room or takes it back.
+const MAKES_ROOM: LayoutTransition = LayoutTransition::new(LayoutCurve::Bezier([0.32, 0.72, 0.0, 1.0]), BASE);
 const REMOTE_STRIP_OPEN: LayoutTransition = LayoutTransition::new(LayoutCurve::Bezier([0.32, 0.72, 0.0, 1.0]), SINK);
 const REMOTE_STRIP_CLOSE: LayoutTransition = LayoutTransition::new(LayoutCurve::EaseIn, INSTANT);
 
@@ -1062,7 +1063,7 @@ pub fn glides() {
 pub fn sidebar_moves(slot: ElementRef) {
     if !reduced() {
         mark_pane_animating();
-        slot.animate_layout(SIDEBAR);
+        slot.animate_layout(MAKES_ROOM);
     }
 }
 
@@ -1070,7 +1071,15 @@ pub fn sidebar_moves(slot: ElementRef) {
 pub fn stage_moves(slot: ElementRef) {
     if !reduced() {
         mark_pane_animating();
-        slot.animate_layout(SIDEBAR);
+        slot.animate_layout(MAKES_ROOM);
+    }
+}
+
+/// The foot of a page growing or shrinking to what it shows next, while the page above it makes room
+/// or takes it back.
+pub fn foot_moves(foot: ElementRef) {
+    if !reduced() {
+        foot.animate_layout(MAKES_ROOM);
     }
 }
 

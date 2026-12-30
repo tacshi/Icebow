@@ -8,7 +8,7 @@ use nsh_core::{keymap::When, prelude::*};
 use crate::{
     i18n::tr,
     keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
-    ui::{NavFocusable, STRONG, Size, Type, Variant, action_button, label, words_rise},
+    ui::{NavFocusable, STRONG, Size, Type, Variant, action_button, label},
 };
 
 /// The keys that answer a panel while it is open.
@@ -58,15 +58,12 @@ pub(super) fn cancel_button(keys: PanelKeys, close: impl Fn() + Copy + 'static) 
         })
 }
 
+/// What is asked, under its `title`. It is there at once, as the foot opens over it: fading in would
+/// leave the foot empty for a moment.
 pub(super) fn panel_block(title: impl IntoReactive<SharedString>, asks: View) -> View {
-    let block = view()
+    view()
         .gap_2p5()
         .test_id("gh-foot-panel")
         .child(label(title, Type::Step).font_weight(STRONG).number_of_lines(1))
-        .child(asks);
-    if reduce_motion() {
-        return block;
-    }
-    let enters = motion().entering(words_rise());
-    block.bind_motion(&enters)
+        .child(asks)
 }

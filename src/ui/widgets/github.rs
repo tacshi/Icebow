@@ -2,7 +2,7 @@
 
 use crate::i18n::{Tr, tr, tr_args, tr_string};
 use crate::ui::room;
-use std::{rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use nsh_base::{DiffDecoration, DiffLayout, DiffViewEvent, MenuButtonItem, diff_view, input, tab, tabs, theme};
 use nsh_core::{color::rgb, element::IntoChild, geometry::Axis, prelude::*};
@@ -110,10 +110,22 @@ fn gh_status_with(glyph: View, says: impl Into<SharedString>, then: Option<Share
 }
 
 /// Bottom action footer shared by pull request and issue detail views: one full-width hairline
-/// over the reading column so states swap in place without shifting height or nesting cards.
-pub fn gh_detail_foot<M>(content: impl IntoChild<M>) -> View {
+/// over the reading column so states swap in place without nesting cards. Each time what `follows`
+/// reads changes, the foot glides to the height of the `content` that comes of it, which is there
+/// from the first frame and shows as far as the foot has opened.
+pub fn gh_detail_foot<M>(follows: impl Fn() + 'static, content: impl IntoChild<M>) -> View {
+    let foot = element_ref();
+    let shown = Cell::new(false);
+    effect(move || {
+        follows();
+        if shown.replace(true) {
+            untracked(|| motion::foot_moves(foot));
+        }
+    });
     view()
+        .element_ref(&foot)
         .flex_shrink_0()
+        .overflow_hidden()
         .border_t_1()
         .border_color(crate::ui::paint::BORDER)
         .bg(crate::ui::paint::BACKGROUND)
@@ -268,13 +280,13 @@ pub fn gh_warning(says: SharedString) -> View {
         .child(label(move || says.clone(), Type::Meta).text_pretty().flex_1().min_w(px(0.0)))
 }
 
-/// What is being done, in place of the buttons that ask for it.
+/// What is being done, in place of the buttons that ask for it and as tall as they are.
 pub fn gh_under_way(says: SharedString) -> View {
     view()
         .flex_row()
         .items_center()
         .gap_2()
-        .min_h(px(room::control()))
+        .min_h(px(Size::Sm.height()))
         .accessible(true)
         .child(status::ring_with(|| tokens::ink(Ink::Live), 16.0))
         .child(
@@ -357,24 +369,31 @@ pub struct MoreItem {
     pub glyph: Icon,
 }
 
-/// The menu of what is less likely to be done, beside the buttons for what is likelier.
+/// The menu of what is less likely to be done, beside the [`Size::Sm`] buttons for what is likelier.
+/// It takes no more height than they do, so a row with it is as tall as one without.
 pub fn gh_more_menu(items: Vec<MoreItem>, on_pick: impl Fn(&str) + 'static) -> AnyElement {
-    let side = room::control();
     let name = || tr("app.github_detail.more");
     let listed: Vec<_> =
         items.into_iter().map(|item| MenuButtonItem::new(item.key, item.says).svg(item.glyph.bar_symbol())).collect();
+    let row = Size::Sm.height();
     if !is_desktop() {
+        // A finger's room reaches above and below the row without making it taller, as the `hit_slop` of
+        // the buttons beside it does: what clips the row leaves at least that much around it.
+        let side = room::touch_target();
         let trigger = view()
             .size(px(side))
             .items_center()
             .justify_center()
             .text_color(crate::ui::paint::MUTED_FG)
             .child(icon(Icon::More, 16.0));
-        return system_menu(name, move || listed.clone(), on_pick, trigger).test_id("gh-more").into_element();
+        return system_menu(name, move || listed.clone(), on_pick, trigger)
+            .my(px((row - side) / 2.0))
+            .test_id("gh-more")
+            .into_element();
     }
     let open = signal(false);
     let trigger = nsh_base::button()
-        .size(px(side))
+        .size(px(row))
         .items_center()
         .justify_center()
         .rounded(crate::ui::paint::CORNER_MD)
@@ -1417,6 +1436,93 @@ mod tests {
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
+
+    #[component]
+    fn FootRowsBench() -> impl IntoElement {
+        let step = || button(Variant::Default, Size::Sm, "Work on PR");
+        let more = || {
+            let item = MoreItem { key: "merge", says: "Merge now".into(), glyph: Icon::Merged };
+            gh_more_menu(vec![item], |_| {})
+        };
+        let row = || view().flex_row().flex_wrap().items_center().gap_2();
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .child(row().test_id("steps").child(step()))
+                .child(row().test_id("steps-and-more").child(step()).child(more()))
+                .child(gh_under_way("Saving".into()).test_id("under-way"))
+        })
+    }
+
+    #[test]
+    fn what_a_foot_shows_in_place_of_its_steps_is_as_tall_as_they_are() {
+        for os in [Os::Ios, Os::Android, Os::MacOs] {
+            let mut config = EngineConfig::new(Root::of::<FootRowsBench>());
+            config.environment.os = os;
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("text:Saving").unwrap();
+            let height = |id: &str| app.screen().layout(id).unwrap().expect(id).bounds.size.height.0;
+            let steps = height("id:steps");
+            assert_eq!(height("id:steps-and-more"), steps, "{os:?}: the menu of the rest makes the row taller");
+            assert_eq!(height("id:under-way"), steps, "{os:?}: what is under way is not as tall as the steps");
+            if os != Os::MacOs {
+                let finger = if os == Os::Android { 48.0 } else { 44.0 };
+                assert_eq!(height("id:gh-more"), finger, "{os:?}: the menu of the rest is too small for a finger");
+            }
+        }
+    }
+
+    const STEPS: f32 = 32.0;
+    const ASKS: f32 = 140.0;
+    /// The hairline over a foot, and the room above and below what it shows.
+    const AROUND: f32 = 1.0 + 24.0;
+
+    #[component]
+    fn FootBench() -> impl IntoElement {
+        let asks = signal(false);
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let content = dynamic(move || view().h(px(if asks.get() { ASKS } else { STEPS })));
+            let foot = gh_detail_foot(move || asks.with(|_| ()), content);
+            view()
+                .w(px(390.0))
+                .h(px(600.0))
+                .child(button(Variant::Default, Size::Sm, "Ask").on_press(move || asks.set(true)))
+                .child(view().flex_1().min_h(px(0.0)))
+                .child(foot)
+        })
+    }
+
+    /// Whether the foot glides to the height of what it asks.
+    fn foot_glides(reduce_motion: bool) -> bool {
+        use nsh_core::MountItem;
+
+        let mut config = EngineConfig::new(Root::of::<FootBench>());
+        config.environment.os = Os::Ios;
+        config.environment.reduce_motion = reduce_motion;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("text:Ask").unwrap();
+        let (sent, frames) = std::sync::mpsc::channel();
+        app.observe(move |_, batch| {
+            let mut glides = false;
+            for item in &batch.items {
+                match item {
+                    MountItem::LayoutAnimation(animation) => glides = animation.update.is_some(),
+                    MountItem::Frame { frame, .. } if frame.size.height.0 == ASKS + AROUND => {
+                        let _ = sent.send(glides);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        app.press("text:Ask").unwrap();
+        app.settle();
+        frames.try_recv().expect("the foot came to the height of what it asks")
+    }
+
+    #[test]
+    fn a_foot_glides_to_the_height_of_what_it_shows_next_unless_motion_is_reduced() {
+        assert!(foot_glides(false), "it jumps to the height of what it asks");
+        assert!(!foot_glides(true), "it moves though motion is reduced");
+    }
 
     #[component]
     fn SessionRowBench() -> impl IntoElement {

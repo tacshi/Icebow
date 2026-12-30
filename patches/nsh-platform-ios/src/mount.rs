@@ -2390,6 +2390,19 @@ impl Mounter {
             MountItem::ViewProps { id, props } => self.set_view_props(id, *props),
             MountItem::AccessibilityLabel { id, label } => self.set_accessibility_label(id, label),
             MountItem::LayoutAnimation(animation) => {
+                // Local patch for https://github.com/longbridge/nsh/issues/9156
+                // A Bezier or spring curve runs in a `UIViewPropertyAnimator`, which
+                // lays out what is in a view it resizes. A new input's text would
+                // move in from the edge: laid out now, it is in place before that.
+                if animation.update.is_some() {
+                    for &input in initial_inputs.keys() {
+                        if let Some(s) = self.slot(input) {
+                            let view = s.native.view().retain();
+                            let lay_out = block2::RcBlock::new(move || view.layoutIfNeeded());
+                            UIView::performWithoutAnimation(&lay_out, self.mtm);
+                        }
+                    }
+                }
                 let longest = [animation.create, animation.update, animation.delete]
                     .into_iter()
                     .flatten()
