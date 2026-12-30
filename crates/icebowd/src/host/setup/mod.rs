@@ -462,12 +462,6 @@ impl Setup {
         }
     }
 
-    /// Whether the agent a session takes, started with `command`, is Antigravity.
-    pub(super) fn runs_antigravity(&self, session: &SessionId, command: &[String]) -> bool {
-        let id = self.started_by(&self.choice_for(session)).filter(|id| self.agents.knows(id));
-        agent::is_antigravity(id.as_deref(), command)
-    }
-
     pub(super) fn agent_env_by(&self, choice: &str) -> std::collections::BTreeMap<String, String> {
         self.started_by(choice).map(|id| self.agents.env_of(&id)).unwrap_or_default()
     }

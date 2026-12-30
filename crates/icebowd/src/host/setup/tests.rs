@@ -67,13 +67,7 @@ fn github_setting_defaults_on_and_toggles_from_any_screen() {
     };
     setup.note_github(&gh);
     let both = "github.com (tacshi), codeberg.org (rockyshi)";
-    let has = Has {
-        tools: true,
-        git: false,
-        antigravity: false,
-        handed: Path::new("handed"),
-        received: Path::new("received"),
-    };
+    let has = Has { tools: true, git: false, handed: Path::new("handed"), received: Path::new("received") };
     assert!(setup.settings().instructions.iter().any(|p| p.id == "forges" && p.icebows.contains(both)));
     assert!(setup.told(&has).contains(both));
 
@@ -205,7 +199,6 @@ fn machine_info_and_note_flow_into_settings_and_prompt() {
     let has = Has {
         tools: true,
         git: false,
-        antigravity: false,
         handed: Path::new("/icebow/handed/w1"),
         received: Path::new("/icebow/received/w1"),
     };
@@ -670,53 +663,6 @@ fn agent_disabled_toggles_offer_and_broadcasts_settings_change() {
     assert!(!setup.settings().agents.iter().find(|a| a.id == "qwen").unwrap().disabled);
     assert!(matches!(updates.try_recv(), Ok(Change::Settings)));
 
-    drop(setup);
-    let _ = std::fs::remove_dir_all(&home);
-}
-
-#[test]
-fn antigravity_is_known_by_what_was_picked_wherever_its_program_is_and_in_a_written_command() {
-    let home = std::env::temp_dir().join(format!("icebow-setup-antigravity-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).unwrap();
-    let profiles = serde_json::json!({ "profiles": {
-        "focused": { "extends": "agy", "env": { "GEMINI_API_KEY": "key" } },
-        "written": { "command": ["/opt/google/agy", "acp"] },
-        "other": { "command": ["/opt/quill/quill-acp"] }
-    }});
-    std::fs::write(home.join("profiles.json"), profiles.to_string()).unwrap();
-    let shared = Shared::open(&home).unwrap();
-    let program = std::env::current_exe().unwrap().to_string_lossy().into_owned();
-    let known = |id: &str, name: &str| agent::KnownAgent {
-        id: id.into(),
-        name: name.into(),
-        command: vec![program.clone(), "acp".into()],
-        found: true,
-        listed: None,
-    };
-    let setup = Setup::new(
-        shared.clone(),
-        ForgeConnectors::open(&home).unwrap(),
-        HostConnectors::open(&home).unwrap(),
-        Pairing::new(shared.clone()),
-        None,
-        Agents::open(&home, vec![known("agy", "Antigravity"), known("quill-acp", "Quill")]),
-        Arc::new(Terminals::default()),
-    );
-    let session = SessionId("w999".into());
-    let runs = |choice: &str, command: &str| {
-        Settings::write(&shared, |s| {
-            s.set(AGENT, choice)?;
-            s.set(COMMAND, command)
-        })
-        .unwrap();
-        let (_, command) = setup.taking_for(&session).unwrap();
-        setup.runs_antigravity(&session, &command)
-    };
-    assert!(runs("agy", "") && runs("focused", "") && runs("written", ""));
-    assert!(!runs("quill-acp", "") && !runs("other", ""));
-    assert!(runs(AGENT_CUSTOM, "env GEMINI_API_KEY=key /opt/google/agy acp"));
-    assert!(!runs(AGENT_CUSTOM, "/Users/agyeman/bin/quill-acp"));
     drop(setup);
     let _ = std::fs::remove_dir_all(&home);
 }

@@ -21,8 +21,6 @@ enum Goes {
     Tools,
     /// Those working in a git repository.
     Git,
-    /// Antigravity's, working in a git repository.
-    AntigravityGit,
 }
 
 /// A dynamic suffix appended after a piece's words (session folder or host summary).
@@ -81,7 +79,7 @@ const fn theirs(id: &'static str, name: &'static str, words: &'static str, goes:
     Piece { id, name, words, goes, then: None, changeable: true }
 }
 
-const PIECES: [Piece; 10] = [
+const PIECES: [Piece; 9] = [
     Piece {
         id: "icebow",
         name: "Working inside Icebow",
@@ -125,14 +123,6 @@ const PIECES: [Piece; 10] = [
         "If this session uses an Icebow worktree, Icebow removes it after merge; once merged, delete its remote branch \
          and any extra branches/worktrees you created, never a user-selected branch.",
         Goes::Git,
-    ),
-    theirs(
-        "sandboxed-git",
-        "Git outside the sandbox",
-        "Your terminal sandbox has no network and cannot read SSH or signing keys, so `gh` and `git fetch`, `pull`, \
-         `push`, `commit`, and `rebase` fail in it. Run each of these with `BypassSandbox` set to true on the first \
-         try, not chained with other commands, and keep everything else in the sandbox.",
-        Goes::AntigravityGit,
     ),
 ];
 
@@ -327,12 +317,10 @@ pub(super) fn own_file(home: &Path) -> String {
 }
 
 /// What a session has, which some pieces are told only with: Icebow's own tools, a git repository
-/// among its folders, Antigravity as its agent, and its folders for the files it hands over and
-/// those handed back to it.
+/// among its folders, and its folders for the files it hands over and those handed back to it.
 pub(in crate::host) struct Has<'a> {
     pub tools: bool,
     pub git: bool,
-    pub antigravity: bool,
     pub handed: &'a Path,
     pub received: &'a Path,
 }
@@ -343,7 +331,6 @@ impl Goes {
             Goes::Every => true,
             Goes::Tools => has.tools,
             Goes::Git => has.git,
-            Goes::AntigravityGit => has.git && has.antigravity,
         }
     }
 
@@ -353,7 +340,6 @@ impl Goes {
             Goes::Every => "",
             Goes::Tools => "To sessions with Icebow\u{2019}s tools",
             Goes::Git => "To sessions in a git repository",
-            Goes::AntigravityGit => "To agy sessions in a git repository",
         }
     }
 }
@@ -363,13 +349,7 @@ mod tests {
     use super::*;
 
     fn has(tools: bool, git: bool) -> Has<'static> {
-        Has {
-            tools,
-            git,
-            antigravity: false,
-            handed: Path::new("/icebow/handed/w8"),
-            received: Path::new("/icebow/received/w8"),
-        }
+        Has { tools, git, handed: Path::new("/icebow/handed/w8"), received: Path::new("/icebow/received/w8") }
     }
 
     fn macbook() -> Here {
@@ -415,18 +395,6 @@ mod tests {
         assert!(!without_machine.contains("Available providers on this host:"), "{without_machine}");
         assert!(!without_machine.contains("Rex servers:"), "{without_machine}");
         assert!(!without_machine.contains("Connected forges:"), "{without_machine}");
-    }
-
-    #[test]
-    fn only_antigravity_hears_to_run_git_outside_its_sandbox_and_the_person_may_turn_that_off() {
-        let theirs = Theirs::default();
-        let outside = words("sandboxed-git");
-        let antigravity = |git| Has { antigravity: true, ..has(true, git) };
-        assert!(theirs.told(&antigravity(true), &macbook()).contains(outside));
-        assert!(!theirs.told(&antigravity(false), &macbook()).contains(outside), "there is no git to run");
-        assert!(!theirs.told(&has(true, true), &macbook()).contains(outside), "another agent has no such sandbox");
-        let off = Theirs::from_kept([], ["sandboxed-git".to_owned()], [], String::new(), String::new());
-        assert!(!off.told(&antigravity(true), &macbook()).contains(outside));
     }
 
     #[test]

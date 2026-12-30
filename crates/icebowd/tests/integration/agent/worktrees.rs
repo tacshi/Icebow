@@ -854,8 +854,8 @@ fn clearing_archived_sessions_keeps_dirty_worktrees_and_clears_finished_ones() {
 }
 
 #[test]
-fn antigravity_is_told_to_run_git_outside_its_sandbox_in_a_repository_and_in_a_worktree_of_it() {
-    let home = home("sandboxed-git");
+fn agy_provider_instructions_and_git_piece_reach_worktree_sessions() {
+    let home = home("worktree-provider-words");
     let known = |id: &str, name: &str, flags: &[&str]| icebowd::KnownAgent {
         id: id.into(),
         name: name.into(),
@@ -876,6 +876,22 @@ fn antigravity_is_told_to_run_git_outside_its_sandbox_in_a_repository_and_in_a_w
     .unwrap();
     let (device, updates) = device(&home);
     connected(&updates);
+    let mut config = icebow_proto::SharedConfig::default();
+    config.scoped_words.entry("agy".into()).or_default().all_models =
+        icebow_proto::SyncedText { updated_ms: 123, text: "Run git push outside the sandbox.".into() };
+    assert!(device.ask(Call::SyncConfig { config }));
+    assert!(device.ask(Call::Settings {}));
+    until(&updates, |update| match update {
+        Update::Settings(s)
+            if s.shared_config
+                .as_ref()
+                .and_then(|c| c.scoped_words.get("agy"))
+                .is_some_and(|w| w.all_models.text == "Run git push outside the sandbox.") =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
     let repo = home.join("code/tide-tables");
     std::fs::create_dir_all(&repo).unwrap();
     let repo = real(&repo);
@@ -884,12 +900,12 @@ fn antigravity_is_told_to_run_git_outside_its_sandbox_in_a_repository_and_in_a_w
     device.add_project(repo.to_str().unwrap());
     let project = projects_when(&updates, |projects| projects.len() == 1).remove(0).id;
     let apart = || Some(icebow_proto::Branching::New { from: icebow_proto::Base::Current });
-    for (agent, projects, branching, outside) in [
-        ("agy", vec![project.clone()], None, true),
-        ("agy", vec![project.clone()], apart(), true),
-        ("agy", Vec::new(), None, false),
-        ("quill-acp", vec![project.clone()], None, false),
-        ("quill-acp", vec![project], apart(), false),
+    for (agent, projects, branching, has_git, has_agy_words) in [
+        ("agy", vec![project.clone()], None, true, true),
+        ("agy", vec![project.clone()], apart(), true, true),
+        ("agy", Vec::new(), None, false, true),
+        ("quill-acp", vec![project.clone()], None, true, false),
+        ("quill-acp", vec![project], apart(), true, false),
     ] {
         let place = format!("{agent}, projects: {}, in a worktree: {}", projects.len(), branching.is_some());
         assert!(device.ask(Call::Send(icebow_proto::Saying {
@@ -905,7 +921,8 @@ fn antigravity_is_told_to_run_git_outside_its_sandbox_in_a_repository_and_in_a_w
             _ => None,
         });
         assert!(told.contains("You are in Icebow."), "{place}: {told}");
-        assert_eq!(told.contains("`BypassSandbox`"), outside, "{place}: {told}");
+        assert_eq!(told.contains("Icebow removes it after merge"), has_git, "{place}: {told}");
+        assert_eq!(told.contains("Run git push outside the sandbox."), has_agy_words, "{place}: {told}");
         ended(&updates, &session, SessionState::Done);
     }
 }
