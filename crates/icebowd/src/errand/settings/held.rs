@@ -123,27 +123,28 @@ impl Held {
     /// The setting `key` names, unless this only takes it from its own screen.
     pub(super) fn row(&self, key: &str) -> Result<Row> {
         let row = self.rows.find(key).map_err(|why| anyhow!(why))?;
+        let own_screen = row.setting.own_screen_of(&row.id);
         match self.which() {
-            Which::There(_) if row.setting.own_screen => {
+            Which::There(_) if own_screen => {
                 bail!("{} is changed on {}\u{2019}s own screen, or by an agent there.", row.label, self.name)
             }
-            Which::App(Some(_)) if row.setting.own_screen => {
+            Which::App(Some(_)) if own_screen => {
                 bail!("{} is changed in Settings on {} itself.", row.label, self.name)
             }
             _ => Ok(row),
         }
     }
 
-    /// Has it set `row` to `value`, or to what it starts as.
-    pub(super) async fn set(&self, host: &Arc<Host>, row: &Row, value: Option<&str>) -> Result<()> {
+    /// Has it set `row` to `value`.
+    pub(super) async fn set(&self, host: &Arc<Host>, row: &Row, value: &str) -> Result<()> {
         let (place, settings, projects) = match &self.holder {
             Holder::Computer { place, settings, projects } => (place, settings, projects),
             Holder::App(app) => {
-                let change = SettingChange { key: row.key(), value: value.map(str::to_owned) };
+                let change = SettingChange { key: row.key(), value: Some(value.to_owned()) };
                 return host.ask_app(app, AppAct::Change { changes: vec![change] }).await.map(drop);
             }
         };
-        let call = call(row, value.unwrap_or_default(), settings, projects)?;
+        let call = call(row, value, settings, projects)?;
         match place {
             Place::Here => host.answer_on(call, None, Screen::Own).await.map(drop),
             Place::There(there) => {
@@ -185,6 +186,7 @@ fn call(row: &Row, value: &str, settings: &HostSettings, projects: &[Project]) -
             };
             Call::SetPluginConfig { plugin, key, value }
         }
+        "plugin-schedule-host:" => Call::SetPluginScheduleHost { plugin: id, host_id: value.to_owned() },
         "plugin-tool-auto-allow:" => {
             let (plugin, tool) = parts();
             Call::SetPluginToolAutoAllow { plugin, tool, auto_allow: on }
@@ -218,7 +220,7 @@ fn call(row: &Row, value: &str, settings: &HostSettings, projects: &[Project]) -
 
 #[cfg(test)]
 mod tests {
-    use icebow_proto::{AgentOffer, PluginConfigField, PluginSummary, ProjectId};
+    use icebow_proto::{AgentOffer, PluginConfigField, PluginSummary, ProjectId, SETTINGS, SettingGuard, SettingPlace};
 
     use super::*;
 
@@ -265,6 +267,28 @@ mod tests {
         };
         assert_eq!(config.scoped_words["codex-acp"].models["large"].text, "Be brief.");
         assert_eq!(config.scoped_words["codex-acp"].all_models.updated_ms, 0, "the rest stays as it is");
+    }
+
+    /// What `Call::Set` takes is a list of its own, so each is tried on a host.
+    #[tokio::test]
+    async fn every_setting_a_host_is_told_to_set_is_one_it_takes() {
+        let home = std::env::temp_dir().join(format!("icebow-settings-taken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let terminals = Arc::new(crate::Terminals::default());
+        let host = Host::open(&home, Duration::from_millis(50), None, vec![], vec![], None, terminals).unwrap();
+        let settings = rows::tests::full();
+        let rows = rows::of_computer(&settings, &[], &[]);
+        for one in SETTINGS.iter().filter(|one| one.place == SettingPlace::Computer) {
+            let Some(row) = rows.first(one.key).filter(|row| row.guard != SettingGuard::Person) else { continue };
+            let call = call(&row, &row.value, &settings, &[]).unwrap();
+            if matches!(call, Call::Set { .. })
+                && let Err(why) = host.answer_on(call, None, Screen::Own).await
+            {
+                assert!(!why.to_string().contains("no setting called"), "{}: {why}", one.key);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

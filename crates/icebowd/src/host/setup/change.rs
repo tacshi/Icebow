@@ -24,7 +24,7 @@ impl Setup {
         let Some((one, id)) = setting(key).filter(|(one, _)| one.place == SettingPlace::Computer) else {
             bail!("This host has no setting called {key}. It may need updating.")
         };
-        if one.own_screen && screen == Screen::Elsewhere {
+        if one.own_screen_of(id) && screen == Screen::Elsewhere {
             bail!("A host's settings are changed on the host's own screen.")
         }
         let value = one.clean(value).map_err(|why| anyhow!(why))?;

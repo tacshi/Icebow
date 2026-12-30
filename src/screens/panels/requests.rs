@@ -2,10 +2,10 @@
 //! to read and approve, or questions to answer; and which answer each offers first.
 
 use crate::i18n::{Tr, tr_args};
-use crate::i18n::{said, tr, tr_args_string, tr_string};
+use crate::i18n::{said, said_changes, tr, tr_args_string, tr_string};
 use std::rc::Rc;
 
-use icebow_proto::{Choice, ChoiceKind, ErrandOffer, Request, SessionId};
+use icebow_proto::{Choice, ChoiceKind, ErrandOffer, Request, SETTINGS_REQUEST, SessionId};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -490,10 +490,16 @@ fn allows(host: Host, session: SessionId, request: Request, place: SharedString)
     }));
     let is_active = register_card_and_active(CardPriority::Request, handlers);
     effect(move || active_sig.set(is_active()));
+    let what = request.what.unwrap_or_default();
+    let of_settings = request.id.starts_with(SETTINGS_REQUEST);
+    let mut details = request.details;
+    for detail in details.iter_mut().filter(|_| of_settings) {
+        detail.label = said(&detail.label).to_string();
+    }
     request_card(
         said(&request.title),
-        SharedString::from(request.what.unwrap_or_default()),
-        request.details,
+        if of_settings { said_changes(&what) } else { what.into() },
+        details,
         place,
         choices,
         means,

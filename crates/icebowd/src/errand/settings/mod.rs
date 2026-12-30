@@ -12,8 +12,8 @@ use std::sync::{
 
 use anyhow::{Result, anyhow, bail};
 use icebow_proto::{
-    AppAct, Choice, ChoiceKind, Item, PluginCardAction, PluginCardBlock, PluginCardListItem, PluginCardTone, Request,
-    RequestDetail, SessionId, SettingChange, SettingGuard, SettingPlace, setting,
+    AppAct, Choice, ChoiceKind, ICEBOW, Item, PluginCardAction, PluginCardBlock, PluginCardListItem, PluginCardTone,
+    Request, RequestDetail, SETTINGS_REQUEST, SessionId, SettingChange, SettingGuard, SettingPlace, setting,
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,8 +24,6 @@ use self::{
 use super::{NO, YES, brief, refused};
 use crate::{host::Host, machine::time::now_ms};
 
-/// Who the card of a change is from, which no plugin can be called.
-pub(crate) const ICEBOW: &str = "icebow";
 const UNDO: &str = "undo";
 /// How many settings one change may be of, so that the person can read what they allow.
 const MOST: usize = 20;
@@ -80,16 +78,12 @@ pub(crate) async fn read(
 /// A setting to change, as it is, and what to.
 struct Planned {
     row: Row,
-    to: Option<String>,
+    to: String,
 }
 
 impl Planned {
-    fn shown_after(&self) -> String {
-        self.to.as_ref().map_or_else(|| "its default".to_owned(), |to| self.row.shown(to))
-    }
-
     fn line(&self) -> String {
-        format!("{}: {} \u{2192} {}", self.row.label, self.row.shown(&self.row.value), self.shown_after())
+        format!("{}: {} \u{2192} {}", self.row.label, self.row.shown(&self.row.value), self.row.shown(&self.to))
     }
 }
 
@@ -120,7 +114,7 @@ async fn plans(host: &Arc<Host>, session: &SessionId, asked: &Asked) -> Result<V
             if changes.iter().any(|other| other.row.key() == row.key()) {
                 bail!("{} is in there twice.", row.key())
             }
-            if to.as_ref() != Some(&row.value) {
+            if to != row.value {
                 changes.push(Planned { row, to });
             }
         }
@@ -137,6 +131,7 @@ fn request(plans: &[Plan], guard: SettingGuard, why: &str) -> Request {
     let (title, warning) = match (guard, one) {
         (SettingGuard::Guardrail, _) => (
             format!("Change what agents may do on {on}?"),
+            // Said in the person's language by the app, as all that is not in their or an agent's words.
             "This changes what agents may do without you, what they are told, or how this is reached.\n\n",
         ),
         (_, true) => (format!("Change this setting on {on}?"), ""),
@@ -147,16 +142,16 @@ fn request(plans: &[Plan], guard: SettingGuard, why: &str) -> Request {
     for change in plans.iter().flat_map(|plan| &plan.changes) {
         let label = &change.row.label;
         let mut whole = |label: String, value: &str| {
-            details.extend(change.row.in_full(value).map(|text| RequestDetail { label, text: text.to_owned() }));
+            details.extend(change.row.in_full(value).map(|text| RequestDetail { label, text: text.into_owned() }));
         };
-        whole(format!("{label}, as it would be"), change.to.as_deref().unwrap_or_default());
+        whole(format!("{label}, as it would be"), &change.to);
         whole(format!("{label}, as it is"), &change.row.value);
     }
     let why = brief(why);
     let why = if why.is_empty() { why } else { format!("{why}\n\n") };
     let choice = |id: &str, name: &str, kind| Choice { id: id.to_owned(), name: name.to_owned(), kind };
     Request {
-        id: format!("settings-{}", ASKED.fetch_add(1, Ordering::Relaxed)),
+        id: format!("{SETTINGS_REQUEST}{}", ASKED.fetch_add(1, Ordering::Relaxed)),
         title,
         what: Some(format!("{why}{warning}{}", lines.join("\n"))),
         choices: vec![choice(YES, "Yes", ChoiceKind::AllowOnce), choice(NO, "No", ChoiceKind::RejectOnce)],
@@ -176,8 +171,9 @@ pub(crate) async fn change(host: &Arc<Host>, session: &SessionId, asked: Asked, 
         1..=MOST => {}
         more => bail!("That is {more} settings at once: {MOST} at most, so that the person can read them."),
     }
-    let theirs =
-        |change: &&SettingChange| setting(&change.key).is_some_and(|(one, _)| one.guard == SettingGuard::Person);
+    let theirs = |change: &&SettingChange| {
+        setting(&change.key).is_some_and(|(one, id)| one.guard_of(id) == SettingGuard::Person)
+    };
     if let Some(change) = asked.changes.iter().find(theirs) {
         if asked.changes.len() > 1 {
             bail!("Only the person changes {}. Change it by itself, and its page opens for them.", change.key)
@@ -217,7 +213,14 @@ async fn hand_over(host: &Arc<Host>, session: &SessionId, asked: &Asked, key: &s
     ))
 }
 
-/// A change that was made, as it is kept to be undone.
+/// What the changes on one card were, as they are kept to be undone from the session it is in.
+#[derive(Debug, Serialize, Deserialize)]
+struct Kept {
+    session: SessionId,
+    made: Vec<Made>,
+}
+
+/// A change that was made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Made {
     of: Which,
@@ -254,8 +257,10 @@ fn listed(label: &str, name: &str, went: String) -> PluginCardListItem {
 
 async fn made(host: &Arc<Host>, session: &SessionId, plans: Vec<Plan>) -> Result<String> {
     let (mut kept, mut items, mut lines, mut failed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    // Undo puts back all that is on the card, or is not offered.
+    let mut undoes = true;
     for Plan { held, changes } in &plans {
-        let all: Vec<ToSet<'_>> = changes.iter().map(|change| (held, &change.row, change.to.as_deref())).collect();
+        let all: Vec<ToSet<'_>> = changes.iter().map(|change| (held, &change.row, change.to.as_str())).collect();
         let went = set_all(host, &all).await;
         let of = held.which();
         let now = Held::again(host, &of, &held.name).await.ok();
@@ -268,7 +273,8 @@ async fn made(host: &Arc<Host>, session: &SessionId, plans: Vec<Plan>) -> Result
             // As it is kept, which may be put otherwise than it was asked for; one that takes a
             // while to change is not there yet.
             let is_now = now.as_ref().and_then(|now| now.row(&key).ok()).map(|row| row.value);
-            let after = is_now.filter(|now| *now != before).or_else(|| change.to.clone()).unwrap_or_default();
+            let after = is_now.filter(|now| *now != before).unwrap_or_else(|| change.to.clone());
+            undoes &= change.row.can_be_undone(&after);
             let detail = format!("{} \u{2192} {}", change.row.shown(&before), change.row.shown(&after));
             items.push(listed(&change.row.label, &held.name, detail));
             lines.push(format!("{} on {}", change.line(), held.name));
@@ -283,7 +289,8 @@ async fn made(host: &Arc<Host>, session: &SessionId, plans: Vec<Plan>) -> Result
         many => format!("Changed {many} settings"),
     };
     let id = format!("settings-{}-{}", now_ms(), ASKED.fetch_add(1, Ordering::Relaxed));
-    let undoes = host.keep_settings_change(&id, &serde_json::to_string(&kept)?).is_ok();
+    let kept = Kept { session: session.clone(), made: kept };
+    let undoes = undoes && host.keep_settings_change(&id, &serde_json::to_string(&kept)?).is_ok();
     host.record_spawned(session, card(&id, &title, items, undoes));
     let mut told = format!("Changed:\n- {}\nThe person sees this in the chat", lines.join("\n- "));
     told.push_str(if undoes { " and can undo it there." } else { "." });
@@ -293,8 +300,8 @@ async fn made(host: &Arc<Host>, session: &SessionId, plans: Vec<Plan>) -> Result
     Ok(told)
 }
 
-/// A setting of what holds it, and what to set it to: none for what it starts as.
-type ToSet<'a> = (&'a Held, &'a Row, Option<&'a str>);
+/// A setting of what holds it, and what to set it to.
+type ToSet<'a> = (&'a Held, &'a Row, &'a str);
 
 /// Sets each of `all`, trying again what could not be set before the rest was, as a proxy is turned
 /// on only once it has an address. Gives how each went.
@@ -304,7 +311,7 @@ async fn set_all(host: &Arc<Host>, all: &[ToSet<'_>]) -> Vec<Result<(), String>>
         let left = went.iter().filter(|went| went.is_err()).count();
         for ((held, row, to), went) in all.iter().zip(&mut went) {
             if went.is_err() {
-                *went = held.set(host, row, *to).await.map_err(|why| format!("{why:#}"));
+                *went = held.set(host, row, to).await.map_err(|why| format!("{why:#}"));
             }
         }
         let still = went.iter().filter(|went| went.is_err()).count();
@@ -325,7 +332,10 @@ pub(crate) async fn press(host: &Arc<Host>, session: &SessionId, id: &str, actio
 /// Puts back what the change of the card `id` changed, but for what was changed again since.
 async fn undo(host: &Arc<Host>, session: &SessionId, id: &str) -> Result<()> {
     let Some(kept) = host.settings_change(id)? else { bail!("That change is too old to undo.") };
-    let mut made: Vec<Made> = serde_json::from_str(&kept)?;
+    let Kept { session: of, mut made } = serde_json::from_str(&kept)?;
+    if of != *session {
+        bail!("That change was made in another session. Undo it there.")
+    }
     made.reverse();
     let mut held: Vec<Held> = Vec::new();
     let (mut items, mut todo) = (Vec::new(), Vec::new());
@@ -341,11 +351,11 @@ async fn undo(host: &Arc<Host>, session: &SessionId, id: &str) -> Result<()> {
         if row.value == one.after {
             todo.push((at, row, one));
         } else {
-            items.push(listed(&row.label, &one.name, "changed since, so left as it is".to_owned()));
+            items.push(listed(&row.label, &one.name, "Changed since, so left as it is".to_owned()));
         }
     }
     let all: Vec<ToSet<'_>> =
-        todo.iter().map(|(at, row, one): &(usize, Row, Made)| (&held[*at], row, Some(one.before.as_str()))).collect();
+        todo.iter().map(|(at, row, one): &(usize, Row, Made)| (&held[*at], row, one.before.as_str())).collect();
     let went = set_all(host, &all).await;
     let undone = went.iter().any(Result::is_ok);
     if let Some(Err(why)) = went.first().filter(|_| !undone) {

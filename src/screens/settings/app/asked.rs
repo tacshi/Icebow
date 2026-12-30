@@ -102,7 +102,7 @@ fn settings(desk: Desk) -> Vec<SettingNow> {
             all.push(SettingNow { of: host.computer_name().to_string(), ..one(&format!("ssh_host:{id}"), &ssh) });
         }
     }
-    if updates().is_some_and(|updates| is_desktop() && updates.stage() != Stage::NotHere) {
+    if updates().is_some_and(|updates| on_a_computer() && updates.stage() != Stage::NotHere) {
         all.push(yes("updates_auto", prefs.updates_auto()));
     }
     all.extend(prefs.pinned().iter().map(|(agent, model)| yes(&format!("pinned-model:{agent}:{model}"), true)));
@@ -114,9 +114,10 @@ fn settings(desk: Desk) -> Vec<SettingNow> {
         all.push(yes("couch_mode", keys.couch_mode()));
         all.push(one("arrival_guard_ms", &keys.arrival_guard_ms().to_string()));
         for action in ActionId::ALL.into_iter().filter(|action| keys.action_visible(*action)) {
-            let bound: Vec<String> = keys.bindings_for(action).iter().map(Binding::canonical).collect();
-            let now = one(&format!("shortcut:{}", action.id()), &bound.join(" "));
-            all.push(SettingNow { of: action.label().to_string(), ..now });
+            let written = |keys: Vec<Binding>| keys.iter().map(Binding::canonical).collect::<Vec<_>>().join(" ");
+            let now = one(&format!("shortcut:{}", action.id()), &written(keys.bindings_for(action)));
+            let usual = written(action.defaults(&keys.preset(), os(), &keys.plugin_presets()));
+            all.push(SettingNow { of: action.label().to_string(), usual: Some(usual), ..now });
         }
     }
     all
@@ -133,7 +134,7 @@ fn paired(desk: Desk) -> impl Iterator<Item = (String, Host)> {
 fn set(desk: Desk, elsewhere: bool, change: &SettingChange) -> Result<(), String> {
     let known = setting(&change.key).filter(|(one, _)| one.place == SettingPlace::Device);
     let (one, id) = known.ok_or_else(|| format!("This app has no setting {}.", change.key))?;
-    if one.guard == SettingGuard::Person || (one.own_screen && elsewhere) {
+    if one.guard_of(id) == SettingGuard::Person || (one.own_screen_of(id) && elsewhere) {
         return Err(format!("{} is changed in Settings on this device itself.", one.name));
     }
     let value = change.value.as_deref().or(one.usual).map(|value| one.clean(value)).transpose()?;
@@ -295,13 +296,13 @@ mod tests {
     fn every_setting_told_is_a_known_one_and_can_be_set_to_what_it_is() {
         with_desk("told", |desk| {
             for told in settings(desk) {
-                let (one, _) = setting(&told.key).unwrap_or_else(|| panic!("{} is in the catalog", told.key));
+                let (one, id) = setting(&told.key).unwrap_or_else(|| panic!("{} is in the catalog", told.key));
                 assert_eq!(one.place, SettingPlace::Device, "{}", told.key);
-                if let Some(usual) = one.usual {
+                if let Some(usual) = told.usual.as_deref().or(one.usual) {
                     assert_eq!(told.value, usual, "{} starts as the catalog says", told.key);
                 }
                 let again = set(desk, false, &to(&told.key, &told.value));
-                assert_eq!(again.is_ok(), one.guard != SettingGuard::Person, "{}: {again:?}", told.key);
+                assert_eq!(again.is_ok(), one.guard_of(id) != SettingGuard::Person, "{}: {again:?}", told.key);
             }
         });
     }
@@ -309,7 +310,7 @@ mod tests {
     #[test]
     fn every_setting_of_an_app_in_the_catalog_is_known_here() {
         with_desk("known", |desk| {
-            let theirs = |one: &&Setting| one.place == SettingPlace::Device && one.guard != SettingGuard::Person;
+            let theirs = |one: &&Setting| one.place == SettingPlace::Device && one.guard_of("") != SettingGuard::Person;
             for one in SETTINGS.iter().filter(theirs) {
                 let key = if one.key.ends_with(':') { format!("{}x:y", one.key) } else { one.key.to_owned() };
                 let why = set(desk, false, &SettingChange { key, value: None }).err().unwrap_or_default();
@@ -360,8 +361,16 @@ mod tests {
     #[test]
     fn another_computer_leaves_the_guards_of_this_device_alone() {
         with_desk("guards", |desk| {
-            assert!(set(desk, true, &to("arrival_guard_ms", "0")).is_err());
+            let primary = now(desk, "shortcut:card.primary");
+            let guards = [("arrival_guard_ms", "0"), ("couch_mode", "true"), ("shortcut:card.primary", "mod+shift+f9")];
+            for (key, value) in guards {
+                assert!(set(desk, true, &to(key, value)).is_err(), "{key}");
+            }
+            assert!(set(desk, true, &to("shortcut-preset", "default")).is_err());
             assert_eq!(now(desk, "arrival_guard_ms"), "300");
+            assert_eq!(now(desk, "couch_mode"), "false");
+            assert_eq!(now(desk, "shortcut:card.primary"), primary);
+            set(desk, true, &to("shortcut:nav.settings", "mod+shift+f9")).unwrap();
             set(desk, false, &to("arrival_guard_ms", "500")).unwrap();
             assert_eq!(now(desk, "arrival_guard_ms"), "500");
             assert!(set(desk, false, &to("local_host", "on")).is_err());

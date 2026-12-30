@@ -54,10 +54,10 @@ impl Apps {
         held(&self.open).iter().rev().find(|app| app.device.as_ref() == device).cloned()
     }
 
-    /// The app of the device the person last wrote to `session` from or, where that is not open, the
-    /// one on this computer, or the only one there is.
-    fn usual(&self, session: &SessionId) -> Option<App> {
-        let wrote = held(&self.wrote).get(session).cloned();
+    /// The app of the device the person last wrote to a session from, the first of `line` they wrote
+    /// to, or, where that is not open, the one on this computer, or the only one there is.
+    fn usual(&self, line: &[SessionId]) -> Option<App> {
+        let wrote = line.iter().find_map(|session| held(&self.wrote).get(session).cloned());
         let only = || match held(&self.open).as_slice() {
             [only] => Some(only.clone()),
             _ => None,
@@ -66,7 +66,19 @@ impl Apps {
     }
 }
 
+/// How many sessions up from one that an agent started the person's own is looked for.
+const FAR: usize = 8;
+
 impl Host {
+    /// `session`, then the one that asked for it or that it is beside, and so on up.
+    fn line_of(&self, session: &SessionId) -> Vec<SessionId> {
+        let above = |session: &SessionId| {
+            let summary = self.shared.store().summary(session).ok().flatten()?;
+            self.pushes.parent_of(&summary)
+        };
+        std::iter::successors(Some(session.clone()), above).take(FAR).collect()
+    }
+
     /// Takes note of an app that tells its settings, and gives the number it goes by while connected.
     pub(crate) fn app_opened(&self, device: Option<DeviceId>) -> u64 {
         let connection = self.apps.next.fetch_add(1, Ordering::Relaxed);
@@ -98,7 +110,7 @@ impl Host {
         };
         let wanted = wanted.trim();
         let found = match wanted {
-            "" => self.apps.usual(session),
+            "" => self.apps.usual(&self.line_of(session)),
             "here" => self.apps.on(None),
             _ => held(&self.apps.open).iter().rev().find(|app| called(app).eq_ignore_ascii_case(wanted)).cloned(),
         };
@@ -153,17 +165,22 @@ mod tests {
     fn the_app_the_person_wrote_from_is_the_one_changed() {
         let apps = Apps::default();
         let session = SessionId("w-1".into());
-        assert_eq!(apps.usual(&session), None);
+        // One that an agent there started, which the person wrote nothing to.
+        let started = [SessionId("w-2".into()), session.clone()];
+        let line = std::slice::from_ref(&session);
+        assert_eq!(apps.usual(line), None);
         opened(&apps, 1, Some("phone"));
-        assert_eq!(apps.usual(&session).unwrap().connection, 1, "the only one open");
+        assert_eq!(apps.usual(line).unwrap().connection, 1, "the only one open");
         opened(&apps, 2, Some("tablet"));
-        assert_eq!(apps.usual(&session), None, "one of two is not guessed");
+        assert_eq!(apps.usual(line), None, "one of two is not guessed");
         held(&apps.wrote).insert(session.clone(), Some(DeviceId("tablet".into())));
-        assert_eq!(apps.usual(&session).unwrap().connection, 2);
+        assert_eq!(apps.usual(line).unwrap().connection, 2);
         opened(&apps, 3, None);
-        assert_eq!(apps.usual(&session).unwrap().connection, 2);
+        assert_eq!(apps.usual(line).unwrap().connection, 2);
+        assert_eq!(apps.usual(&started).unwrap().connection, 2, "from where they wrote to what started it");
+        assert_eq!(apps.usual(&started[..1]).unwrap().connection, 3);
         held(&apps.open).retain(|app| app.connection != 2);
-        assert_eq!(apps.usual(&session).unwrap().connection, 3, "else the one on this computer");
+        assert_eq!(apps.usual(line).unwrap().connection, 3, "else the one on this computer");
     }
 
     #[tokio::test]

@@ -21,7 +21,8 @@ pub use control::{
     StepStatus, StepSubagent, StepTool, SubagentStep, Todo, TodoState,
 };
 pub use control::{
-    AppAct, SETTINGS, Setting, SettingChange, SettingGuard, SettingKind, SettingNow, SettingPlace, setting,
+    AppAct, ICEBOW, SETTINGS, SETTINGS_REQUEST, Setting, SettingChange, SettingGuard, SettingKind, SettingNow,
+    SettingPlace, setting,
 };
 pub use control::{
     PluginCardBlock, PluginCardColumn, PluginCardListItem, PluginCardOption, card_payload, check_card_action,

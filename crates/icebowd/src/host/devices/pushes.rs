@@ -119,7 +119,8 @@ impl Pushes {
         self.active_errands.lock().unwrap_or_else(|e| e.into_inner()).get(parent).copied().unwrap_or(0) > 0
     }
 
-    fn parent_of(&self, session: &SessionSummary) -> Option<SessionId> {
+    /// The session on this computer that `session` is beside, or that asked for it.
+    pub(in crate::host) fn parent_of(&self, session: &SessionSummary) -> Option<SessionId> {
         if let Some(role) = &session.role {
             return Some(role.parent.clone());
         }

@@ -1,7 +1,28 @@
 //! Workspace path resolution, canonicalization, and sensitive-path checks shared by `always` and
 //! `guardian`.
 
-use std::path::{Component, Path, PathBuf};
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::OnceLock,
+};
+
+/// What is in Icebow's own folder of keys, of programs it runs and of settings. The settings change by
+/// the `settings` tool, where the person has their say.
+const ICEBOWS_OWN: &[&str] = &[
+    "hosts",
+    "connectors",
+    "forges",
+    "tsnet",
+    "plugins",
+    "agents",
+    "runtimes",
+    "prefs",
+    "keybindings.json",
+    "shared_config.json",
+    "rex.json",
+    "profiles.json",
+    "agents.md",
+];
 
 const SENSITIVE_HOME_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gh"];
 
@@ -151,7 +172,31 @@ pub(in crate::agent) fn normalize_lexical(path: &Path) -> PathBuf {
     out
 }
 
+/// Whether `name` is something of Icebow's own, right in its folder.
+fn is_icebows_own(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("state.sqlite") || ICEBOWS_OWN.contains(&name.as_str())
+}
+
+/// Icebow's folder where the person put it elsewhere than in `.icebow`, as it is given and as it is.
+fn moved_home() -> &'static [PathBuf] {
+    static HOME: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    HOME.get_or_init(|| {
+        let Some(home) = std::env::var_os("ICEBOW_HOME").map(PathBuf::from) else { return Vec::new() };
+        let real = std::fs::canonicalize(&home).ok();
+        std::iter::once(home).chain(real).collect()
+    })
+}
+
 pub(in crate::agent) fn is_sensitive_path(path: &Path) -> bool {
+    is_sensitive_with(path, moved_home())
+}
+
+fn is_sensitive_with(path: &Path, homes: &[PathBuf]) -> bool {
+    let in_home = |home: &PathBuf| path.strip_prefix(home).ok().and_then(|rest| rest.components().next());
+    if homes.iter().filter_map(in_home).any(|first| first.as_os_str().to_str().is_some_and(is_icebows_own)) {
+        return true;
+    }
     let parts: Vec<String> =
         path.components().filter_map(|c| c.as_os_str().to_str()).map(str::to_ascii_lowercase).collect();
     for window in parts.windows(2) {
@@ -163,16 +208,7 @@ pub(in crate::agent) fn is_sensitive_path(path: &Path) -> bool {
         {
             return true;
         }
-        if window[0] == ".icebow"
-            && matches!(window[1].as_str(), "hosts" | "connectors" | "forges" | "tsnet" | "plugins")
-        {
-            return true;
-        }
-        // Icebow's own settings, which change by the `settings` tool, where the person has their say.
-        if window[0] == ".icebow"
-            && (window[1].starts_with("state.sqlite")
-                || matches!(window[1].as_str(), "prefs" | "keybindings.json" | "shared_config.json"))
-        {
+        if window[0] == ".icebow" && is_icebows_own(&window[1]) {
             return true;
         }
         if SENSITIVE_HOME_DIRS.iter().any(|dir| {
@@ -208,10 +244,15 @@ mod tests {
 
     #[test]
     fn icebows_own_settings_are_not_written_around_the_person() {
-        for name in ["state.sqlite", "state.sqlite-wal", "prefs", "keybindings.json", "shared_config.json"] {
+        let moved = [PathBuf::from("/Volumes/Work/icebow-home")];
+        for name in ["state.sqlite", "state.sqlite-wal"].iter().chain(ICEBOWS_OWN) {
             assert!(is_sensitive_path(Path::new(&format!("/Users/me/.icebow/{name}"))), "{name}");
             assert!(!is_sensitive_path(Path::new(&format!("/Users/me/.icebow/worktrees/w-1/{name}"))), "{name}");
+            let there = |path: &str| is_sensitive_with(&moved[0].join(path), &moved);
+            assert!(there(name) && !there(&format!("worktrees/w-1/{name}")), "{name}");
         }
+        assert!(is_sensitive_with(Path::new("/Volumes/Work/icebow-home/AGENTS.md"), &moved));
+        assert!(!is_sensitive_with(Path::new("/Volumes/Work/AGENTS.md"), &moved));
     }
 
     #[test]

@@ -68,6 +68,11 @@ fn proxy_settings_validate_normalize_and_redact() {
 
     assert_eq!(ProxySettings::redact_url("http://alice:secret@proxy.corp:8080"), "http://<redacted>@proxy.corp:8080");
     assert_eq!(ProxySettings::redact_url("http://127.0.0.1:7890"), "http://127.0.0.1:7890");
+    assert_eq!(ProxySettings::redact_url("alice:secret@proxy.corp:8080"), "<redacted>@proxy.corp:8080");
+    assert_eq!(ProxySettings::redact_url("tailscale"), "tailscale");
+    // The host that is dialled is shown, not one it is dressed up as.
+    let dressed = r"http://evil.example\@proxy.corp:8080";
+    assert_eq!(ProxySettings::redact_url(dressed), dressed);
     assert_eq!(
         ProxySettings::normalize_no_proxy(" localhost ; 127.0.0.1, LOCALHOST , .local \n"),
         "localhost,127.0.0.1,.local"

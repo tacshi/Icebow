@@ -179,6 +179,10 @@ pub struct ProxySettings {
     pub no_proxy: String,
 }
 
+/// What ends the host of an address. Programs that dial one read `\\` as `/`, so what follows it is
+/// no host either.
+const AFTER_AUTHORITY: [char; 4] = ['/', '\\', '?', '#'];
+
 impl ProxySettings {
     fn is_default(&self) -> bool {
         self.mode == ProxyMode::System && self.url.is_empty() && self.no_proxy.is_empty()
@@ -194,7 +198,7 @@ impl ProxySettings {
             return Err("Proxy URL cannot contain spaces or control characters.".to_owned());
         }
         let (scheme, rest) = parse_proxy_scheme(trimmed)?;
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let authority = rest.split(AFTER_AUTHORITY).next().unwrap_or("");
         let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
         let (host, port_str) = split_proxy_host_port(host_port)?;
         if host.is_empty() {
@@ -214,18 +218,16 @@ impl ProxySettings {
             || lower.starts_with("socks4a://")
     }
 
-    /// Returns `url` with embedded `user:pass@` credentials replaced by `<redacted>@`.
+    /// Returns `raw`, one address with or without its scheme, with embedded `user:pass@` credentials
+    /// replaced by `<redacted>@`. Not for prose: what stands before an `@` in it is no credential.
     pub fn redact_url(raw: &str) -> String {
         let trimmed = raw.trim();
-        let Some((scheme, rest)) = trimmed.split_once("://") else {
-            return trimmed.to_owned();
-        };
-        let split_at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let (authority, suffix) = rest.split_at(split_at);
-        if let Some((_, host_port)) = authority.rsplit_once('@') {
-            format!("{scheme}://<redacted>@{host_port}{suffix}")
-        } else {
-            trimmed.to_owned()
+        let at = trimmed.find("://").map_or(0, |scheme| scheme + "://".len());
+        let (scheme, rest) = trimmed.split_at(at);
+        let (authority, suffix) = rest.split_at(rest.find(AFTER_AUTHORITY).unwrap_or(rest.len()));
+        match authority.rsplit_once('@') {
+            Some((_, host_port)) => format!("{scheme}<redacted>@{host_port}{suffix}"),
+            None => trimmed.to_owned(),
         }
     }
 

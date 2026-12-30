@@ -605,11 +605,23 @@ impl Host {
         self.results.past(asking, look).await
     }
 
-    pub(crate) async fn consult_on(&self, req: ConsultSidecar, screen: Screen, agent_peer: bool) -> Result<Value> {
+    pub(crate) async fn consult_on(
+        &self,
+        req: ConsultSidecar,
+        from: Option<&DeviceId>,
+        screen: Screen,
+        agent_peer: bool,
+    ) -> Result<Value> {
         if let Some(ref parent) = req.session {
             self.reject_if_sidecar(parent, "consult")?;
         }
-        self.sessions.consult_sidecar_async(&req, screen, agent_peer).await
+        let answer = self.sessions.consult_sidecar_async(&req, screen, agent_peer).await?;
+        // From a blank message box, the session it is beside is new.
+        let beside = answer["sidecar_invoked"]["parent"].as_str().map(|id| SessionId(id.to_owned()));
+        if let Some(session) = beside.or(req.session).filter(|_| !agent_peer) {
+            self.wrote_from(session, from);
+        }
+        Ok(answer)
     }
 
     pub(crate) fn is_own_or_paired_computer(&self, screen: Screen, from: Option<&DeviceId>) -> bool {
@@ -646,11 +658,14 @@ impl Host {
                 Ok(sent)
             }
             Call::StartTeam { session, team } => {
+                if !agent_peer {
+                    self.wrote_from(session.clone(), from);
+                }
                 let sessions = Arc::clone(sessions);
                 let sent = tokio::task::spawn_blocking(move || sessions.start_team(&session, &team, screen)).await??;
                 Ok(sent.answer())
             }
-            Call::Consult(req) => self.consult_on(req, screen, agent_peer).await,
+            Call::Consult(req) => self.consult_on(req, from, screen, agent_peer).await,
             Call::ResetSidecar { session, agent } => sessions.reset_sidecar(&session, &agent).map(done),
             Call::SetSidecarAccess { session, access, retry } => {
                 let sessions = Arc::clone(sessions);
@@ -738,7 +753,12 @@ impl Host {
                 sessions.compact(&session, instructions, mode).map(|turn| json!({ "turn": turn }))
             }
             Call::Fork { session, before } => sessions.fork(&session, before).await,
-            Call::Rewind { session, to, then, files } => sessions.rewind(&session, to, then, files, screen).await,
+            Call::Rewind { session, to, then, files } => {
+                if !agent_peer {
+                    self.wrote_from(session.clone(), from);
+                }
+                sessions.rewind(&session, to, then, files, screen).await
+            }
             Call::GitStatus { session } => {
                 Ok(json!({ "session": session, "checkouts": self.git.checkouts(&session).await? }))
             }

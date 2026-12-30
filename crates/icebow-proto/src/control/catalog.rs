@@ -12,6 +12,11 @@ use crate::{
     },
 };
 
+/// Who the card of a change of settings is from, which no plugin can be called.
+pub const ICEBOW: &str = "icebow";
+/// What the id of a request to change settings starts with.
+pub const SETTINGS_REQUEST: &str = "settings-";
+
 /// What keeps a setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingPlace {
@@ -57,6 +62,10 @@ pub enum SettingKind {
     Text {
         most: usize,
     },
+    /// An address, which may have a password in it: `most` characters at most.
+    Address {
+        most: usize,
+    },
     /// Ids, with commas between them.
     List,
     /// What Icebow's own screens send, of no use to an agent.
@@ -74,9 +83,11 @@ pub struct Setting {
     /// Its value until somebody changes it, when it is the same everywhere.
     pub usual: Option<&'static str>,
     pub place: SettingPlace,
-    pub guard: SettingGuard,
+    guard: SettingGuard,
     /// Whether a computer takes it from its own screen alone.
-    pub own_screen: bool,
+    own_screen: bool,
+    /// Whether it changes others too, so that setting it back does not undo it.
+    pub for_good: bool,
     /// The page of Settings it is on.
     pub page: &'static str,
 }
@@ -89,6 +100,9 @@ pub struct SettingNow {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub of: String,
     pub value: String,
+    /// What it starts as there, where the catalog cannot know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usual: Option<String>,
     /// The values it takes there, where the catalog cannot know them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
@@ -126,6 +140,21 @@ pub fn setting(key: &str) -> Option<(&'static Setting, &str)> {
 }
 
 impl Setting {
+    /// How much say the person has in the one of `id`, which is empty for one there is one of.
+    pub fn guard_of(&self, id: &str) -> SettingGuard {
+        if self.answers_cards(id) { SettingGuard::Guardrail } else { self.guard }
+    }
+
+    /// Whether the one of `id` is taken from the screen it is on alone, not from another computer.
+    pub fn own_screen_of(&self, id: &str) -> bool {
+        self.own_screen || self.answers_cards(id)
+    }
+
+    /// Whether the one of `id` is a key that answers what agents ask.
+    fn answers_cards(&self, id: &str) -> bool {
+        self.key == "shortcut:" && id.starts_with("card.")
+    }
+
     /// `value` as this setting keeps it, or why it takes no such value.
     pub fn clean(&self, value: &str) -> Result<String, String> {
         let value = value.trim();
@@ -153,7 +182,7 @@ impl Setting {
                 }
             },
             SettingKind::Line { most } => fits(name, most, value.split_whitespace().collect::<Vec<_>>().join(" ")),
-            SettingKind::Text { most } => fits(name, most, value.to_owned()),
+            SettingKind::Text { most } | SettingKind::Address { most } => fits(name, most, value.to_owned()),
             SettingKind::List => {
                 let mut ids: Vec<&str> = Vec::new();
                 for id in value.split(',').map(str::trim).filter(|id| !id.is_empty()) {
@@ -175,7 +204,9 @@ impl Setting {
             SettingKind::Whole { least, most, zero } => {
                 format!("{least} to {most}{}", zero.map(|zero| format!(", or 0 {zero}")).unwrap_or_default())
             }
-            SettingKind::Line { most } | SettingKind::Text { most } => format!("text, {most} characters at most"),
+            SettingKind::Line { most } | SettingKind::Text { most } | SettingKind::Address { most } => {
+                format!("text, {most} characters at most")
+            }
             SettingKind::List => "ids with commas between them".to_owned(),
             SettingKind::Screens => String::new(),
         }
@@ -201,6 +232,11 @@ impl Setting {
         self.own_screen = true;
         self
     }
+
+    const fn for_good(mut self) -> Self {
+        self.for_good = true;
+        self
+    }
 }
 
 fn fits(name: &str, most: usize, value: String) -> Result<String, String> {
@@ -220,7 +256,7 @@ fn either(choices: &[&str]) -> String {
 }
 
 /// The longest command, path or address that is kept.
-const ADDRESS: usize = 4_096;
+const LONGEST_ADDRESS: usize = 4_096;
 /// The longest a plugin's own setting is set to by an agent.
 const PLUGIN_WORDS: usize = 20_000;
 
@@ -234,6 +270,7 @@ const fn computer(page: &'static str, key: &'static str, name: &'static str, kin
         place: SettingPlace::Computer,
         guard: SettingGuard::Ask,
         own_screen: false,
+        for_good: false,
         page,
     }
 }
@@ -252,6 +289,10 @@ const fn line(most: usize) -> SettingKind {
 
 const fn text(most: usize) -> SettingKind {
     SettingKind::Text { most }
+}
+
+const fn address(most: usize) -> SettingKind {
+    SettingKind::Address { most }
 }
 
 const SWITCH: SettingKind = SettingKind::Switch;
@@ -300,7 +341,7 @@ pub static SETTINGS: &[Setting] = &[
         .about("The agent new sessions start with: an agent's id, or auto for the first that is ready.")
         .usual("auto")
         .at_home(),
-    computer("agent", "command", "Another agent's command", text(ADDRESS))
+    computer("agent", "command", "Another agent's command", text(LONGEST_ADDRESS))
         .about("The command that runs the agent called custom.")
         .guard(Guardrail)
         .at_home(),
@@ -313,7 +354,7 @@ pub static SETTINGS: &[Setting] = &[
         .usual("auto")
         .guard(Guardrail)
         .at_home(),
-    computer("agent", "agent-path:", "Agent path", text(ADDRESS))
+    computer("agent", "agent-path:", "Agent path", text(LONGEST_ADDRESS))
         .about("The program that runs an agent whose agent-source is custom.")
         .usual("")
         .guard(Guardrail)
@@ -408,13 +449,15 @@ pub static SETTINGS: &[Setting] = &[
     computer("plugins", "plugin-config:", "Plugin setting", text(PLUGIN_WORDS))
         .about("One of a plugin's own settings, by <plugin>:<setting>.")
         .at_home(),
+    computer("plugins", "plugin-schedule-host:", "Computer that runs a plugin's schedules", line(200))
+        .about("One of your computers, or empty for every one that has the plugin."),
     computer("plugins", "plugin-tool-auto-allow:", "Plugin tool runs unasked", SWITCH)
         .about("Whether agents use one of a plugin's tools without asking, by <plugin>:<tool>.")
         .guard(Guardrail)
         .at_home(),
     computer("plugins", "plugin-secret:", "Plugin secret", SCREENS).guard(Person),
     computer("connectors", "connection:", "Connection", SCREENS).guard(Person),
-    computer("network", "relays", "Reachability", text(ADDRESS))
+    computer("network", "relays", "Reachability", address(LONGEST_ADDRESS))
         .about("How this computer is reached: public, tailscale, off, or the address of a relay of your own.")
         .guard(Guardrail)
         .at_home(),
@@ -423,12 +466,12 @@ pub static SETTINGS: &[Setting] = &[
         .usual("system")
         .guard(Guardrail)
         .at_home(),
-    computer("network", "proxy_url", "Proxy URL", text(ADDRESS))
+    computer("network", "proxy_url", "Proxy URL", address(LONGEST_ADDRESS))
         .about("The proxy used while proxy_mode is custom.")
         .usual("")
         .guard(Guardrail)
         .at_home(),
-    computer("network", "proxy_no_proxy", "Bypass proxy for", text(ADDRESS))
+    computer("network", "proxy_no_proxy", "Bypass proxy for", text(LONGEST_ADDRESS))
         .about("The hosts reached without the proxy, with commas between them.")
         .usual("")
         .guard(Guardrail)
@@ -475,7 +518,7 @@ pub static SETTINGS: &[Setting] = &[
         .usual("")
         .guard(Ask),
     device("general", "remote_editor_name", "Custom editor name", line(80)).usual("").guard(Ask),
-    device("general", "remote_editor_uri", "Custom editor SSH URI", text(ADDRESS))
+    device("general", "remote_editor_uri", "Custom editor SSH URI", text(LONGEST_ADDRESS))
         .about("What opens a file in the custom editor, with {host}, {path} and {line} in it.")
         .usual("")
         .guard(Ask),
@@ -484,20 +527,23 @@ pub static SETTINGS: &[Setting] = &[
         .about("Whether a model is at the top of the model picker, by <agent>:<model>.")
         .usual("false"),
     device("about", "updates_auto", "Install updates automatically", SWITCH).usual("false").guard(Ask),
-    device("paired", "ssh_host:", "SSH address", text(ADDRESS))
+    device("paired", "ssh_host:", "SSH address", text(LONGEST_ADDRESS))
         .about("What your local editor calls a paired computer over SSH.")
         .usual("")
         .guard(Ask),
     device("shortcuts", "shortcut-preset", "Shortcut preset, which resets all shortcuts", line(80))
         .usual("default")
-        .guard(Ask),
+        .guard(Guardrail)
+        .at_home()
+        .for_good(),
     device("shortcuts", "shortcut-badges", "Card button badges", choice(&["auto", "always", "off"]))
         .about("When buttons show their shortcuts.")
         .usual("auto"),
     device("shortcuts", "couch_mode", "Couch / remote mode", SWITCH)
         .about("Whether single keys answer a card that arrives while the message box is empty.")
         .usual("false")
-        .guard(Ask),
+        .guard(Guardrail)
+        .at_home(),
     device(
         "shortcuts",
         "arrival_guard_ms",
@@ -565,14 +611,29 @@ mod tests {
         assert!(clean("name", &"x".repeat(41)).is_err());
     }
 
+    fn guard(key: &str) -> SettingGuard {
+        let (one, id) = setting(key).unwrap();
+        one.guard_of(id)
+    }
+
     #[test]
     fn what_loosens_agents_needs_more_than_a_yes_in_passing() {
         for key in ["guardian", "auto-allow:here", "team-access:x", "command", "agent-path:x", "own-words", "proxy_url"]
         {
-            assert_eq!(setting(key).unwrap().0.guard, Guardrail, "{key}");
+            assert_eq!(guard(key), Guardrail, "{key}");
         }
         for key in ["agent-sign-in:x", "plugin-secret:x", "connection:x", "pairing", "tailscale_login"] {
-            assert_eq!(setting(key).unwrap().0.guard, Person, "{key}");
+            assert_eq!(guard(key), Person, "{key}");
         }
+    }
+
+    #[test]
+    fn what_answers_cards_is_changed_on_the_device_itself_and_never_in_passing() {
+        for key in ["shortcut:card.primary", "shortcut-preset", "couch_mode", "arrival_guard_ms"] {
+            let (one, id) = setting(key).unwrap();
+            assert_eq!((one.guard_of(id), one.own_screen_of(id)), (Guardrail, true), "{key}");
+        }
+        let (one, id) = setting("shortcut:nav.settings").unwrap();
+        assert_eq!((one.guard_of(id), one.own_screen_of(id)), (Free, false));
     }
 }

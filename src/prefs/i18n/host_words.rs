@@ -120,6 +120,18 @@ pub(crate) fn said(text: &str) -> SharedString {
     SharedString::from(text.to_owned())
 }
 
+/// What a card or a request says of changes of settings, a line for each, in the person's language but
+/// for the names of settings and the values that are somebody's own words.
+pub(crate) fn said_changes(text: &str) -> SharedString {
+    const TO: &str = " \u{2192} ";
+    let line = |line: &str| {
+        let Some((before, after)) = line.split_once(TO) else { return word(line) };
+        let (of, before) = before.split_at(before.rfind(": ").map_or(0, |at| at + ": ".len()));
+        format!("{of}{}{TO}{}", word(before), word(after))
+    };
+    text.split('\n').map(line).collect::<Vec<_>>().join("\n").into()
+}
+
 /// A step's leading verb (`Read`, `Edit`), with the plugin or computer named before it kept.
 pub(crate) fn verb(verb: &str) -> SharedString {
     let (prefix, bare) = verb.rsplit_once(": ").map_or((None, verb), |(prefix, bare)| (Some(prefix), bare));
@@ -179,12 +191,41 @@ mod tests {
     }
 
     #[test]
+    fn changes_of_settings_are_read_back_as_they_were_written() {
+        for text in [
+            "So that work goes on.\n\nGuardian: on \u{2192} off\nDefault agent: Codex \u{2192} the first that is ready",
+            "Your own instructions: not set \u{2192} Read a: b \u{2192} c: off",
+            "off \u{2192} on",
+            ": a \u{2192} ",
+        ] {
+            assert_eq!(said_changes(text).as_str(), text);
+        }
+    }
+
+    #[test]
     fn own_tool_done_and_failed_sentences_translate_in_other_locales() {
         use nsh_core::prelude::*;
         use nsh_engine::{EngineConfig, Root};
         use nsh_testing::Headless;
 
-        use crate::prefs::i18n::{AppLanguage, translations};
+        use crate::{
+            prefs::i18n::{AppLanguage, translations},
+            timeline::PluginCardData,
+        };
+
+        /// What a card from `plugin` says, all on one line.
+        fn card(plugin: &'static str) -> SharedString {
+            let action = icebow_proto::PluginCardAction {
+                id: "undo".into(),
+                label: "Undo".into(),
+                primary: false,
+                open_canvas: String::new(),
+            };
+            let title = "Changed 3 settings".into();
+            let card = PluginCardData { plugin: plugin.into(), title, actions: vec![action], ..Default::default() };
+            let card = card.said();
+            format!("{plugin}: {}, {}", card.title, card.actions[0].label).into()
+        }
 
         #[component]
         fn HostWordsBench() -> impl IntoElement {
@@ -196,6 +237,11 @@ mod tests {
                     .child(text(|| said("Checked your computers")))
                     .child(text(|| said("Could not read CI logs: No linked pull request.")))
                     .child(text(|| said("Could not run Linear \u{00b7} Create issue: Unauthorized")))
+                    .child(text(|| said_changes("Guardian: on \u{2192} off")))
+                    .child(text(|| said_changes("Changed since, so left as it is")))
+                    .child(text(|| said("Guardian, as it would be")))
+                    .child(text(|| card(icebow_proto::ICEBOW)))
+                    .child(text(|| card("notes")))
                     .child(text(|| said("Started team (Auto)")))
                     .child(text(|| said("Started team \u{00b7} Claude Code, Codex")))
                     .child(
@@ -227,6 +273,11 @@ mod tests {
         app.wait_for("コンピュータを確認しました").expect("ja computers");
         app.wait_for("CI ログを読み取れませんでした：No linked pull request.").expect("ja failed ci");
         app.wait_for("Linear · Create issue を実行できませんでした：Unauthorized").expect("ja failed plugin");
+        app.wait_for("Guardian: オン \u{2192} オフ").expect("ja change of a setting");
+        app.wait_for("その後変更されたため、そのままにしました").expect("ja left as it is");
+        app.wait_for("Guardian（変更後）").expect("ja detail of a setting");
+        app.wait_for("text:icebow: 設定を 3 件変更しました, 元に戻す").expect("ja card of a change");
+        app.wait_for("text:notes: Changed 3 settings, Undo").expect("a plugin's card is in its own words");
         app.wait_for("チームを開始しました（自動）").expect("ja started team auto");
         app.wait_for("チームを開始しました \u{00b7} Claude Code, Codex").expect("ja started team members");
 

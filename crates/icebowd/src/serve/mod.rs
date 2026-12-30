@@ -1523,9 +1523,7 @@ impl Connection {
                 let asked = errand::settings::Asked { computer, device, changes, why };
                 Ok(json!({ "told": errand::settings::change(&host, &session, asked, wait).await? }))
             }
-            Call::PluginCardAction { session, plugin, card_id, action_id, .. }
-                if plugin == errand::settings::ICEBOW =>
-            {
+            Call::PluginCardAction { session, plugin, card_id, action_id, .. } if plugin == icebow_proto::ICEBOW => {
                 errand::settings::press(&host, &session, &card_id, &action_id).await?;
                 Ok(Value::Null)
             }
@@ -1583,7 +1581,7 @@ impl Connection {
                 errands_only()?;
                 host.answer_on(call, device.as_ref(), screen).await
             }
-            Call::Consult(req) => host.consult_on(req, screen, agent_peer).await,
+            Call::Consult(req) => host.consult_on(req, device.as_ref(), screen, agent_peer).await,
             call @ (Call::TeamRead { .. }
             | Call::BoardPost { .. }
             | Call::BoardTask { .. }

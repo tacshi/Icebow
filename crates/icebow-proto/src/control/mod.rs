@@ -12,7 +12,8 @@ pub use card::{
 };
 
 pub use catalog::{
-    AppAct, SETTINGS, Setting, SettingChange, SettingGuard, SettingKind, SettingNow, SettingPlace, setting,
+    AppAct, ICEBOW, SETTINGS, SETTINGS_REQUEST, Setting, SettingChange, SettingGuard, SettingKind, SettingNow,
+    SettingPlace, setting,
 };
 pub use git_act::{Checkout, GitAct, LooseFile};
 pub use items::{

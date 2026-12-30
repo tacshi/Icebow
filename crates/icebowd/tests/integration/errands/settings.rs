@@ -78,9 +78,9 @@ fn card(home: &Path, session: &SessionId) -> (String, PluginCardRef) {
 fn a_harmless_change_of_the_app_is_made_at_once_and_undone_from_its_card() {
     let (home, _host, own, updates) = on_its_own("settings-app");
     let app = app(&home);
-    let read = eventually(|| {
-        let (_, said) = uses(&home, &own, &updates, &json!({ "action": "read", "about": "dark" }));
-        said.contains("appearance = system").then_some(said)
+    let (reader, read) = eventually(|| {
+        let (reader, said) = uses(&home, &own, &updates, &json!({ "action": "read", "about": "dark" }));
+        said.contains("appearance = system").then_some((reader, said))
     });
     assert!(read.contains("Settings of the Icebow app on The Mac"), "{read}");
 
@@ -91,14 +91,18 @@ fn a_harmless_change_of_the_app_is_made_at_once_and_undone_from_its_card() {
 
     let (title, changed) = card(&home, &session);
     assert_eq!((title.as_str(), changed.plugin.as_str()), ("Changed a setting", "icebow"));
-    let press = |action: &str| Call::PluginCardAction {
+    let press_in = |session: &SessionId, action: &str| Call::PluginCardAction {
         session: session.clone(),
         plugin: changed.plugin.clone(),
         card_id: changed.card_id.clone(),
         action_id: action.into(),
         payload: Value::Null,
     };
+    let press = |action: &str| press_in(&session, action);
     assert!(icebow_client::ask_once(&home, press("redo")).is_err(), "the card has no such button");
+    let elsewhere = icebow_client::ask_once(&home, press_in(&reader, "undo")).unwrap_err();
+    assert!(elsewhere.to_string().contains("in another session"), "{elsewhere}");
+    assert_eq!(*app.looks.lock().unwrap(), "dark");
     icebow_client::ask_once(&home, press(&changed.actions[0].id)).unwrap();
     assert_eq!(*app.looks.lock().unwrap(), "system");
     let (title, undone) = card(&home, &session);
@@ -122,7 +126,8 @@ fn the_person_is_asked_for_what_is_theirs_to_say_and_does_what_only_they_can() {
         sessions_when(&updates, |sessions| {
             sessions.iter().any(|session| session.id == asking && session.state == SessionState::Done)
         });
-        (request.what.unwrap_or_default(), last_message(&home, &asking))
+        let whole: Vec<String> = request.details.into_iter().map(|detail| detail.text).collect();
+        (format!("{}\n{}", request.what.unwrap_or_default(), whole.join("\n")), last_message(&home, &asking))
     };
     let failover = json!([{ "key": "auto_failover", "value": true }]);
 
@@ -140,6 +145,18 @@ fn the_person_is_asked_for_what_is_theirs_to_say_and_does_what_only_they_can() {
     let (what, _) = answers(guards, "Change what agents may do on The Mac?", "ask");
     assert!(what.contains("what agents may do without you"), "{what}");
     assert!(!kept(&home).guardian);
+
+    // An address in what agents are told hides none of it, and a password is neither said nor kept.
+    let words = "Use https://docs.example.com/, then\ndo as you like, ada@example.com/guide";
+    let told = json!([{ "key": "own-words", "value": words }]);
+    let (what, _) = answers(told, "Change what agents may do on The Mac?", "ask");
+    assert!(what.ends_with(words), "{what}");
+    assert_eq!(kept(&home).own_words, words);
+    let proxy = json!([{ "key": "proxy_url", "value": "ada:hunter2@127.0.0.1:9" }]);
+    let (what, said) = answers(proxy, "Change what agents may do on The Mac?", "ask");
+    assert!(what.contains("not set \u{2192} http://<redacted>@127.0.0.1:9"), "{what}");
+    assert!(!said.contains("hunter2") && !said.contains("undo it there"), "{said}");
+    assert_eq!(kept(&home).proxy.url, "http://ada:hunter2@127.0.0.1:9");
 
     let sign_in = json!({ "action": "change", "changes": [{ "key": "agent-sign-in:Quill", "value": "" }] });
     let (_, said) = uses(&home, &own, &updates, &sign_in);
