@@ -15,7 +15,7 @@ use icebowd::{Config, KnownAgent, Running};
 
 use crate::common::{Person, connected, device, eventually, home, scripted_agent, until};
 
-/// A computer with Icebow, called `name`, whose only agent is Quill or, when given, `agent`.
+/// A computer with Icebow, whose only agent is the scripted one under a name of its own.
 struct Computer {
     home: PathBuf,
     host: Option<Running>,
@@ -23,11 +23,14 @@ struct Computer {
     updates: Receiver<Update>,
 }
 
+/// Starts the host at `home`. Its agent is called by the first word of `agent`, and started with the rest.
 fn start(home: &Path, agent: &str) -> Running {
+    let mut words = agent.split(' ').map(str::to_owned);
+    let name = words.next().unwrap();
     let known = KnownAgent {
-        id: format!("{}-acp", agent.to_lowercase()),
-        name: agent.into(),
-        command: scripted_agent(),
+        id: format!("{}-acp", name.to_lowercase()),
+        name,
+        command: scripted_agent().into_iter().chain(words).collect(),
         found: true,
         listed: None,
     };
@@ -343,6 +346,16 @@ fn a_session_that_cannot_go_on_there_stays_as_it_was() {
     assert!(pc.known(&session).is_none());
     std::fs::remove_file(here.join(".git/refs/icebow")).unwrap();
 
+    // One that was stopped while its folder was being made waits for the person, not for the folder.
+    let database = rusqlite::Connection::open(mac.home.join("state.sqlite")).unwrap();
+    let pending = "INSERT INTO session_pending_prepare (session_id, repos_json, branching_json, prompt_json)
+                       SELECT id, '[]', ?1, '{}' FROM sessions";
+    let here_itself = serde_json::to_string(&Branching::Here).unwrap();
+    assert_eq!(database.execute(pending, [here_itself]).unwrap(), 1);
+    let refused = mac.asks(&session, with_ink()).unwrap_err();
+    assert_eq!(refused, "The folder it works in was never made. Try that again first, then move it.");
+    database.execute("DELETE FROM session_pending_prepare", []).unwrap();
+
     // The other computer goes away before the turn that is waited for ends.
     assert!(mac.device.send("Work slowly", &[], Some(&session), None));
     mac.when(&session, |known| known.state == SessionState::Running);
@@ -401,10 +414,11 @@ fn an_agent_whose_memory_can_be_taken_along_still_knows_what_was_said() {
 
 #[test]
 fn another_agent_goes_on_from_a_recap_and_what_waited_to_be_said_comes_along() {
-    let (mac, pc, there, here) = two(("Quill", "Ink"));
+    let (mac, pc, there, here) = two(("Quill --no-steering", "Ink"));
     pc.adds(&here);
     let session = mac.begins(&there, "Work slowly on the ebb tables");
-    mac.when(&session, |known| known.state == SessionState::Running);
+    // It works, and its folder is made: one stopped before that has nothing to take along.
+    mac.told(&session, "Run sleep 600");
     let act = MoveAct::Begin { to: pc.id(), agent: Some("ink-acp".into()), now: false, left_out: false };
     mac.asks(&session, act).unwrap();
     mac.moved(&session, MoveStage::Waits);

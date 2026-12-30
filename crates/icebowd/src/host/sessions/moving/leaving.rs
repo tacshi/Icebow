@@ -185,6 +185,10 @@ impl Sessions {
         if known.moving.as_ref().is_some_and(SessionMove::is_copy) {
             return self.store().stays_here(&known.id);
         }
+        // Stopped or failed on the way: what it would take along is the person's own folder.
+        if !known.in_a_turn() && self.store().pending_prepare(&known.id)?.is_some() {
+            bail!("The folder it works in was never made. Try that again first, then move it.")
+        }
         for (name, path) in known.projects.iter().zip(&known.project_paths) {
             // A worktree cleared since is made again before it is packed.
             let path = Path::new(path);
@@ -393,7 +397,7 @@ impl Sessions {
             }
             // Folders that are still being made can be waited for only.
             let preparing = self.store().pending_prepare(session)?.is_some();
-            if preparing || (known.in_a_turn() && !asked.now) {
+            if known.in_a_turn() && (preparing || !asked.now) {
                 if known.moving.as_ref().is_none_or(|moved| moved.stage != MoveStage::Waits) {
                     self.keep_waiting_to_move(session, asked)?;
                 }
