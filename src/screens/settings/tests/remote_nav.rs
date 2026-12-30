@@ -1093,7 +1093,7 @@ fn tv_remote_navigate_focuses_and_toggles_docked_todos_card() {
 
     use crate::{
         keybindings::{NavZone, focus_scope},
-        ui::{NavFocusable, todos_card},
+        ui::{NavFocusable, docked_todos},
     };
 
     #[component]
@@ -1115,7 +1115,7 @@ fn tv_remote_navigate_focuses_and_toggles_docked_todos_card() {
                 false,
                 None,
                 move || {
-                    view().w(px(460.0)).gap_2().child(todos_card(todos, true, true)).child(
+                    view().w(px(460.0)).gap_2().child(docked_todos(todos, || true)).child(
                         nsh_base::button()
                             .test_id("cmp-send")
                             .h(px(30.0))

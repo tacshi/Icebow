@@ -199,9 +199,14 @@ impl TvRemotePlugin {
         if !in_use {
             return None;
         }
-        self.kb.bindings_for(ActionId::SessionSettle).iter().find_map(|binding| {
+        self.button_for(ActionId::SessionSettle).map(SharedString::from)
+    }
+
+    /// The remote's button bound to `action`, by name. None without one that can be heard.
+    pub(crate) fn button_for(self, action: ActionId) -> Option<String> {
+        self.kb.bindings_for(action).iter().find_map(|binding| {
             let Binding::Plugin(raw) = binding else { return None };
-            self.can_send(raw).then(|| RemoteTrigger::parse(raw).map(|trigger| trigger_name(trigger).into())).flatten()
+            RemoteTrigger::parse(raw).filter(|_| self.can_send(raw)).map(trigger_name)
         })
     }
 

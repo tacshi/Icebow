@@ -193,6 +193,10 @@ fn tv_remote_preset_enables_couch_mode_and_expected_bindings() {
             kb.bindings_for(ActionId::SessionPr),
             vec![Binding::plugin(RemoteTrigger::tap(RemoteButton::Tv).canonical())]
         );
+        assert_eq!(
+            kb.bindings_for(ActionId::SessionTodos),
+            vec![Binding::plugin(RemoteTrigger::tap(RemoteButton::Left).canonical()), Binding::key("left")]
+        );
         assert_eq!(kb.bindings_for(ActionId::StageToggleTerminal), vec![Binding::key("mod+j"), Binding::key("ctrl+`")]);
         assert_eq!(kb.bindings_for(ActionId::StageToggleFiles), vec![Binding::key("mod+shift+e")]);
         let sidebar = kb.bindings_for(ActionId::NavSidebar);

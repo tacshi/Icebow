@@ -1,13 +1,13 @@
 use crate::ui::room;
 use icebow_proto::{Todo, TodoState};
 use nsh_base::theme;
-use nsh_core::{color::Rgba, element::ImageSrc, prelude::*};
+use nsh_core::{RevealOptions, ScrollAlignment, color::Rgba, element::ImageSrc, prelude::*};
 
 use crate::{
     i18n::{tr, tr_args},
-    keybindings::NavZone,
+    keybindings::{ActionId, Keybindings, NavZone, current_keybindings},
     ui::{
-        button::{NavFocusable, focus_ring},
+        button::{NavFocusable, action_badge, focus_ring},
         icons::{Icon, data_url, icon, icon_of},
         motion,
         status::crisp_ring,
@@ -85,20 +85,64 @@ fn row(item: ReadSignal<(usize, Todo)>, live: bool) -> View {
             TodoState::Going => s.text_color(crate::ui::paint::FOREGROUND).font_weight(FontWeight::MEDIUM),
             TodoState::Waiting | TodoState::Failed => s.text_color(crate::ui::paint::FOREGROUND),
         });
-    view()
+    let row = view()
         .flex_row()
         .items_start()
         .gap_2()
         .child(view().h(px(ROW)).items_center().justify_center().child(marked))
-        .child(written)
+        .child(written);
+    if !live || untracked(state) != TodoState::Going {
+        return row;
+    }
+    // The one it is on shows as the list opens, however many come before it: a remote's arrows
+    // scroll the conversation. Only a row on screen can be scrolled to, which it is from the next frame.
+    let going = element_ref();
+    drop(spawn(async move {
+        next_frame().await;
+        going.reveal(RevealOptions::default().vertical(ScrollAlignment::Center).animated(false));
+    }));
+    row.element_ref(&going)
 }
 
-pub fn todos_card(items: impl Fn() -> Vec<Todo> + Copy + 'static, live: bool, docked: bool) -> View {
+/// The to-dos as a turn left them, among what it did.
+pub fn todos_card(items: impl Fn() -> Vec<Todo> + Copy + 'static) -> View {
+    card(items, signal(false), false, None)
+}
+
+/// The to-dos of the open session, above the Line. A remote's button opens and closes them, and Back
+/// closes them, while `in_reach`.
+pub fn docked_todos(
+    items: impl Fn() -> Vec<Todo> + Copy + 'static,
+    in_reach: impl Fn() -> bool + Copy + 'static,
+) -> View {
     let open = signal(false);
+    let badge = current_keybindings().map(|kb| answer_remote(kb, open, in_reach));
+    card(items, open, true, badge)
+}
+
+/// Lets a remote open and close the to-dos, and gives the badge that names its button while it does.
+fn answer_remote(kb: Keybindings, open: Signal<bool>, in_reach: impl Fn() -> bool + Copy + 'static) -> AnyElement {
+    let in_reach = move || kb.on_open_session() && in_reach();
+    kb.register_action_when(ActionId::SessionTodos, in_reach, move || {
+        open.update(|open| *open = !*open);
+        true
+    });
+    // A list closed by mistake opens again, and a card turned down does not come back.
+    kb.register_dismissed_first(move || open.get() && in_reach(), move || open.set(false));
+    action_badge(ActionId::SessionTodos, false, in_reach).into_element()
+}
+
+/// `docked` above the Line, where the to-dos are those of what goes on now.
+fn card(
+    items: impl Fn() -> Vec<Todo> + Copy + 'static,
+    open: Signal<bool>,
+    docked: bool,
+    badge: Option<AnyElement>,
+) -> View {
     let counts = move || counted(&items());
     let going = move || items().into_iter().find(|item| item.state == TodoState::Going).map(|item| item.text);
     let headline = move || {
-        let now = (live && !open.get()).then(going).flatten();
+        let now = (docked && !open.get()).then(going).flatten();
         now.map(SharedString::from).unwrap_or_else(|| tr("sessions.turn.todos.title"))
     };
     let tally = move || {
@@ -134,13 +178,14 @@ pub fn todos_card(items: impl Fn() -> Vec<Todo> + Copy + 'static, live: bool, do
         .child(ring(counts))
         .child(label(headline, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1).font_weight(FontWeight::MEDIUM))
         .child(label(tally, Type::Meta).tabular_nums().text_color(crate::ui::paint::MUTED_FG))
+        .child(badge)
         .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(chevron, 14.0)));
     let keyed = move || items().into_iter().enumerate().collect::<Vec<_>>();
     let list = when(
         move || open.get(),
         move || {
             let rows =
-                each(keyed, |(at, item): &(usize, Todo)| (*at, item.text.clone()), move |item, _| row(item, live));
+                each(keyed, |(at, item): &(usize, Todo)| (*at, item.text.clone()), move |item, _| row(item, docked));
             scroll()
                 .max_h(px(MOST))
                 .label(crate::i18n::Tr("sessions.turn.todos.title"))

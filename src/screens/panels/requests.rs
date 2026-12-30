@@ -284,12 +284,14 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
     let option_choices: Vec<Rc<dyn Fn() -> bool>> =
         (0..5).map(|idx| Rc::new(move || nav.toggle_option(idx)) as Rc<dyn Fn() -> bool>).collect();
     let primary_for_hold = primary.clone();
+    // A question alone has no others to turn to, and leaves the buttons for it to the session.
+    let several = request.questions.len() > 1;
     let handlers = CardHandlers {
         primary: Some(primary),
         reject: reject_handler,
         choices: option_choices,
-        prev_page: Some(Rc::new(move || nav.prev_page())),
-        next_page: Some(Rc::new(move || nav.next_page())),
+        prev_page: several.then(|| Rc::new(move || nav.prev_page()) as Rc<dyn Fn() -> bool>),
+        next_page: several.then(|| Rc::new(move || nav.next_page()) as Rc<dyn Fn() -> bool>),
         skip: Some(Rc::new(move || nav.skip())),
         ..CardHandlers::default()
     };

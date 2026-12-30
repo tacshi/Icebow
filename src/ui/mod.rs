@@ -82,7 +82,7 @@ pub(crate) use session::turn::{
     BOARD_BUILTIN_HANDLES, KeptInputs, Unfolded, brief_text, brief_text_with_mentions, history, known_board_handles,
     prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},
     reading, reading_document, said_by_person,
-    todos::todos_card,
+    todos::docked_todos,
 };
 pub(crate) use session::{
     Act, Answers, ErrandSelection, Face, Finding, Glanced, GlancedSidecar, HandBack, InlineCanvasRenderer, Marks,

@@ -202,6 +202,8 @@ struct RegisteredHandler {
     id: u64,
     in_overlay: bool,
     active: Option<ActionGate>,
+    /// Goes ahead of the active card, for a button they share.
+    before_cards: bool,
     run: ActionHandler,
 }
 type PluginCaptureCallback = Rc<dyn Fn(Binding)>;
@@ -639,7 +641,7 @@ impl Keybindings {
         let current_os = current_os();
         let presets = self.plugin_presets();
         let mut list = self.config.with(|cfg| cfg.bindings_for(action, current_os, &presets));
-        list.retain(|binding| self.can_be_sent(binding));
+        list.retain(|binding| self.can_be_sent(binding) && !self.is_taken_from(action, binding));
         if list.is_empty() {
             return None;
         }
@@ -1045,7 +1047,17 @@ impl Keybindings {
             NavMode::Navigate => self.nav.on_list(),
             NavMode::Stage => false,
         };
-        reaches && self.keys_of.get() == KeysOf::Sessions && self.nav.active_trapping_scope_id().is_none()
+        reaches && self.nothing_over_sessions()
+    }
+
+    /// Whether a plugin's buttons are about the open session now: in none of the modes that move
+    /// around the window, and with nothing over the sessions.
+    pub(crate) fn on_open_session(self) -> bool {
+        self.nav.mode() == NavMode::Session && self.nothing_over_sessions()
+    }
+
+    fn nothing_over_sessions(self) -> bool {
+        self.keys_of.get() == KeysOf::Sessions && self.nav.active_trapping_scope_id().is_none()
     }
 
     /// Whether a card in view asks for an answer. The others stay long after anyone is done with them,
@@ -1065,7 +1077,7 @@ impl Keybindings {
     // --- Scoped action & card registration -------------------------------------------------
 
     pub(crate) fn register_action(self, action: ActionId, handler: impl Fn() -> bool + 'static) {
-        self.register_action_entry(action, None, handler);
+        self.register_action_entry(action, None, false, handler);
     }
 
     /// Registers an action handler gated by a reactive `active` predicate. For actions marked
@@ -1078,12 +1090,32 @@ impl Keybindings {
         active: impl Fn() -> bool + 'static,
         handler: impl Fn() -> bool + 'static,
     ) {
-        self.register_action_entry(action, Some(Rc::new(active)), handler);
+        self.register_action_entry(action, Some(Rc::new(active)), false, handler);
     }
 
-    fn register_action_entry(self, action: ActionId, active: Option<ActionGate>, handler: impl Fn() -> bool + 'static) {
+    /// Registers what [`ActionId::NavDismiss`] closes first while it is `open`, ahead of a card that the
+    /// same button would turn down: a remote's Back, or the keys that stand for it in the remote's
+    /// preset. A draft waiting to be sent goes before it, and Escape is left alone without a remote.
+    pub(crate) fn register_dismissed_first(self, open: impl Fn() -> bool + 'static, close: impl Fn() + 'static) {
+        let by_remote =
+            move || matches!(self.last_input.get(), LastInput::Plugin(_)) || self.effective_preset_key() != "default";
+        let active = move || open() && !self.composer_confirm_active.get() && by_remote();
+        self.register_action_entry(ActionId::NavDismiss, Some(Rc::new(active)), true, move || {
+            close();
+            true
+        });
+    }
+
+    fn register_action_entry(
+        self,
+        action: ActionId,
+        active: Option<ActionGate>,
+        before_cards: bool,
+        handler: impl Fn() -> bool + 'static,
+    ) {
         let id = next_id();
-        let entry = RegisteredHandler { id, in_overlay: OverlayKeys::here(), active, run: Rc::new(handler) };
+        let run = Rc::new(handler);
+        let entry = RegisteredHandler { id, in_overlay: OverlayKeys::here(), active, before_cards, run };
         self.handlers.with(|map| {
             map.entry(action).or_default().push(entry);
         });
@@ -1117,6 +1149,38 @@ impl Keybindings {
                     .is_some_and(|c| actions.iter().any(|&a| c.handlers.has_handler(a)))
             })
             .unwrap_or(false)
+    }
+
+    /// The actions `trigger` is bound to.
+    fn bound_to(self, trigger: &Binding) -> Vec<ActionId> {
+        let os = current_os();
+        let presets = self.plugin_presets();
+        self.config.with(|cfg| {
+            let does = |action: &ActionId| {
+                cfg.bindings_for(*action, os, &presets).iter().any(|binding| binding.same_trigger(trigger, os))
+            };
+            ActionId::ALL.into_iter().filter(does).collect()
+        })
+    }
+
+    /// Whether `trigger` now closes something ahead of the active card.
+    fn dismisses_first(self, trigger: &Binding) -> bool {
+        let _ = self.handlers_version.get();
+        let gates: Vec<ActionGate> = self.handlers.with(|map| {
+            let entries = map.get(&ActionId::NavDismiss).into_iter().flatten();
+            entries.filter(|entry| entry.before_cards).filter_map(|entry| entry.active.clone()).collect()
+        });
+        gates.iter().any(|open| open()) && self.bound_to(trigger).contains(&ActionId::NavDismiss)
+    }
+
+    /// Whether `trigger` now does something else ahead of `action`, whose badge then can't name it.
+    fn is_taken_from(self, action: ActionId, trigger: &Binding) -> bool {
+        let by_card = || {
+            let mut on_card = self.bound_to(trigger);
+            on_card.retain(|other| other.scope() == ActionScope::Card);
+            self.active_card_handles(&on_card)
+        };
+        (action != ActionId::NavDismiss && self.dismisses_first(trigger)) || (action.yields_to_card() && by_card())
     }
 
     /// Whether [`Self::dispatch_action`] would find a handler for `action` now, also from an overlay.
@@ -1288,10 +1352,11 @@ impl Keybindings {
         }
 
         let keys_of = if action.conditional_capture() { self.keys_of.get_untracked() } else { KeysOf::Sessions };
-        let candidates: Vec<RegisteredHandler> = self
+        let mut candidates: Vec<RegisteredHandler> = self
             .handlers
             .with(|map| map.get(&action).map(|list| list.iter().rev().cloned().collect()))
             .unwrap_or_default();
+        candidates.sort_by_key(|entry| !entry.before_cards);
         for entry in candidates.into_iter().filter(|entry| keys_of.reaches(entry.in_overlay)) {
             if let Some(check) = &entry.active
                 && !untracked(|| check())
@@ -1399,20 +1464,11 @@ impl Keybindings {
     }
 
     fn dispatch_trigger(self, trigger: &Binding, repeat: bool) -> bool {
-        let current_os = current_os();
-        let presets = self.plugin_presets_untracked();
-        let mut matched: Vec<ActionId> = self.config.with_untracked(|cfg| {
-            ActionId::ALL
-                .into_iter()
-                .filter(|&action| {
-                    (!repeat || action.repeats_on_hold())
-                        && cfg
-                            .bindings_for(action, current_os, &presets)
-                            .iter()
-                            .any(|b| b.same_trigger(trigger, current_os))
-                })
-                .collect()
-        });
+        let mut matched = untracked(|| self.bound_to(trigger));
+        matched.retain(|action| !repeat || action.repeats_on_hold());
+        if !repeat && untracked(|| self.dismisses_first(trigger)) && self.dispatch_action(ActionId::NavDismiss) {
+            return true;
+        }
         // On the list a button that settles is about the session highlighted there, and never answers
         // a card of the open one. Elsewhere a card that asks has it first.
         if matches!(trigger, Binding::Plugin(_)) && matched.contains(&ActionId::SessionSettle) {
@@ -1437,7 +1493,7 @@ impl Keybindings {
         let on_card: Vec<ActionId> = matched.iter().copied().filter(|a| a.scope() == ActionScope::Card).collect();
         let is_cards = !composer_confirm && untracked(|| self.active_card_handles(&on_card));
         for action in matched {
-            if is_cards && action == ActionId::ComposerSendTo {
+            if is_cards && action.yields_to_card() {
                 continue;
             }
             if self.dispatch_action(action) {
