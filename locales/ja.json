@@ -1396,14 +1396,20 @@
       "settings": "設定"
     },
     "screens_simulator": {
+      "app_switcher": "アプリスイッチャー",
       "back_to_a_window": "ウィンドウに戻す",
       "choose_simulator": "シミュレーターを選択",
       "hide_the_bar": "バーを隠す",
       "hide_the_simulator": "シミュレーターを隠す",
       "home": "ホーム",
+      "lock": "ロック",
+      "name_screenshot": "%{name} スクリーンショット",
+      "rotate": "回転",
       "show_the_bar": "バーを表示",
       "simulator": "シミュレーター",
-      "simulator_name": "シミュレーター：%{name}"
+      "simulator_name": "シミュレーター：%{name}",
+      "switch_light_dark": "ライト/ダークを切り替え",
+      "take_a_screenshot": "スクリーンショットを撮る"
     },
     "screens_stage": {
       "close_surface": "パネルを閉じる",

@@ -91,6 +91,7 @@ pub enum Icon {
     Scan,
     Settings,
     Refresh,
+    Rotate,
     UpdateCheck,
     Update,
     Computer,
@@ -129,6 +130,7 @@ pub enum Icon {
     ShieldBlocked,
     Attach,
     Photo,
+    Camera,
     Video,
     At,
     Quote,
@@ -401,6 +403,9 @@ impl Icon {
             Icon::Refresh => {
                 r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#
             }
+            Icon::Rotate => {
+                r#"<path d="M5.49 8.61L8.61 5.49A1.8 1.8 0 0 1 11.15 5.49L18.51 12.85A1.8 1.8 0 0 1 18.51 15.39L15.39 18.51A1.8 1.8 0 0 1 12.85 18.51L5.49 11.15A1.8 1.8 0 0 1 5.49 8.61Z"/><path d="M14 2.5a9.7 9.7 0 0 1 7.5 7.5"/><path d="M10 21.5A9.7 9.7 0 0 1 2.5 14"/>"#
+            }
             Icon::UpdateCheck => {
                 r#"<path d="M12 2a10 10 0 0 1 7.38 16.75"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/><path d="M2.5 8.875a10 10 0 0 0-.5 3"/><path d="M2.83 16a10 10 0 0 0 2.43 3.4"/><path d="M4.636 5.235a10 10 0 0 1 .891-.857"/><path d="M8.644 21.42a10 10 0 0 0 7.631-.38"/>"#
             }
@@ -504,6 +509,9 @@ impl Icon {
             }
             Icon::Photo => {
                 r#"<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>"#
+            }
+            Icon::Camera => {
+                r#"<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>"#
             }
             Icon::Video => {
                 r#"<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect width="14" height="12" x="2" y="6" rx="2"/>"#
@@ -985,6 +993,8 @@ mod tests {
             Icon::MessageForward,
             Icon::Comment,
             Icon::Refresh,
+            Icon::Rotate,
+            Icon::Camera,
         ] {
             let markup = format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{}</svg>"##,

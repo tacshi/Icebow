@@ -15,6 +15,7 @@ use self::{android::Android, ios::Ios, picture::Rgb};
 
 const MIN_HOLD_MS: u32 = 100;
 const MAX_HOLD_MS: u32 = 10_000;
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 fn hold_duration(duration_ms: u32) -> Duration {
     Duration::from_millis(u64::from(duration_ms.clamp(MIN_HOLD_MS, MAX_HOLD_MS)))
@@ -90,6 +91,18 @@ impl Simulators {
             Reached::Ios(udid) => self.ios.touch(udid, touch).await,
         }
     }
+
+    /// The whole screen of `simulator` as a PNG, as sharp as it is there.
+    pub(crate) async fn screenshot(&self, simulator: &SimulatorId) -> Result<Bytes> {
+        let png = match reached(simulator)? {
+            Reached::Android(serial) => self.android.screenshot(serial).await?,
+            Reached::Ios(udid) => self.ios.screenshot(udid).await?,
+        };
+        if !png.starts_with(PNG) {
+            bail!("The simulator gave no picture of its screen.")
+        }
+        Ok(Bytes(png))
+    }
 }
 
 fn shown(whole: &Rgb, width: u32) -> Result<(Vec<u8>, u32, u32)> {
@@ -131,6 +144,10 @@ mod ios {
         }
 
         pub(super) async fn touch(&self, _: &str, _: Touch) -> Result<()> {
+            bail!(ON_A_MAC)
+        }
+
+        pub(super) async fn screenshot(&self, _: &str) -> Result<Vec<u8>> {
             bail!(ON_A_MAC)
         }
     }

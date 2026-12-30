@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use icebow_proto::{ClaimedDevice, Simulator, SimulatorId, SimulatorPicture, Touch};
+use icebow_proto::{Bytes, ClaimedDevice, Simulator, SimulatorId, SimulatorPicture, Touch};
 
 use super::super::shared::{Change, Shared};
 use crate::machine::simulators;
@@ -106,5 +106,10 @@ impl Simulators {
     pub(in crate::host) async fn touch(&self, simulator: &SimulatorId, touch: Touch) -> Result<()> {
         self.known(simulator)?;
         self.machine.touch(simulator, touch).await
+    }
+
+    pub(in crate::host) async fn screenshot(&self, simulator: &SimulatorId) -> Result<Bytes> {
+        self.known(simulator)?;
+        self.machine.screenshot(simulator).await
     }
 }

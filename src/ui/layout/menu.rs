@@ -105,9 +105,9 @@ fn drawn(
 }
 
 /// On a computer, a menu of `items` that hangs from `trigger`, where the system's would open at the
-/// pointer. `open` tells whether it is there.
+/// pointer. It is there while `open` is on.
 pub fn anchored_menu(
-    items: Vec<MenuButtonItem>,
+    items: impl Fn() -> Vec<MenuButtonItem> + 'static,
     open: Signal<bool>,
     on_select: impl Fn(&str) + 'static,
     trigger: nsh_base::ButtonElement,
@@ -119,6 +119,7 @@ pub fn anchored_menu(
         on_select(id);
     };
     of_the_app(|| false)
+        .open(move || Some(open.get()))
         .on_open_change(move |event: &MenuEvent| {
             if let MenuEvent::OpenChange(on, _) = event {
                 open.set(*on);
@@ -126,7 +127,7 @@ pub fn anchored_menu(
         })
         .align(Align::End)
         .trigger(trigger)
-        .child(dynamic(move || level(&items, false, choose)))
+        .child(dynamic(move || level(&items(), false, choose)))
 }
 
 /// A menu as the app draws it, without what opens it and its items.

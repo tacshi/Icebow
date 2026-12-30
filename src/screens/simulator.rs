@@ -3,19 +3,20 @@ use crate::i18n::{Tr, tr, tr_args};
 use std::{rc::Rc, time::Duration};
 
 use icebow_proto::{Simulator, SimulatorButton, SimulatorId, System};
-use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
+use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
 use crate::{
     desk::Desk,
     host::Host,
     keybindings::{NavZone, focus_scope},
+    screens::stage::{stage_action_btn_size, stage_header_icon_button},
     simulator::Simulators,
     stage::{Presentation, Stage, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        BarButton, INSTANT, Icon, Ink, MARGIN, NavFocusable, Size, Type, Variant, away_glyph, button as text_button,
-        compact, corner_icon_button_of, device_picture, icon_of, ink, label, room_above, room_below, small_icon_button,
-        system_menu, tool_button,
+        BarButton, INSTANT, Icon, Ink, MARGIN, NavFocusable, Size, Type, Variant, across, anchored_menu, away_glyph,
+        button as text_button, compact, corner_icon_button_of, device_picture, icon_of, ink, label, room_above,
+        room_below, small, small_icon_button, system_menu, tool_button, touch_target,
     },
 };
 
@@ -33,6 +34,12 @@ const MOST_PIXELS: f32 = 1080.0;
 const SCRIM: f32 = 0.85;
 const FADE: f32 = 22.0;
 const LINGER: Duration = Duration::from_secs(3);
+const GAP: f32 = 4.0;
+/// What the name of the simulator keeps of a phone's bar, with the bar's own edges.
+const NAME_ROOM: f32 = 84.0;
+const TAKE_SCREENSHOT: &str = "app.screens_simulator.take_a_screenshot";
+const ROTATE: &str = "app.screens_simulator.rotate";
+const MORE: &str = "app.sessions_bars.more";
 
 fn kind(system: System) -> &'static str {
     match system {
@@ -273,26 +280,170 @@ fn tab(head: Head) -> impl IntoElement {
     corner_icon_button_of(glyph, name).on_press(move || head.toggle()).test_id("simulator-tab")
 }
 
-fn phone_head(stage: Stage, simulators: Simulators, head: Head) -> impl IntoElement {
-    let android = move || simulators.current().is_some_and(|simulator| simulator.system == System::Android);
-    let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, l(name));
-    let back = move || {
-        tool(Icon::Back, "app.line_file_browser.back").on_press(move || simulators.press(SimulatorButton::Back))
+/// The bar that a button of the simulator stands in, which settles how the button looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bar {
+    /// Stage's own header.
+    Header,
+    /// What covers the top of the picture on a phone.
+    Phone,
+    /// A round one of its own.
+    Round,
+}
+
+impl Bar {
+    fn button(self, glyph: Icon, name: &'static str) -> ButtonElement {
+        match self {
+            Bar::Header => stage_header_icon_button(glyph, l(name)),
+            Bar::Phone => small_icon_button(glyph, l(name)),
+            Bar::Round => small_icon_button(glyph, l(name)).rounded_full(),
+        }
+    }
+
+    fn side(self) -> f32 {
+        if self == Bar::Header { stage_action_btn_size() } else { small() }
+    }
+
+    /// Whether every tool of a simulator of `system` fits beside its name. A narrow phone keeps the
+    /// likeliest, and has the others in the menu.
+    fn fits_all(self, system: System) -> bool {
+        // Hide, a screenshot, Rotate, Home and the menu.
+        let buttons = if system == System::Android { 6.0 } else { 5.0 };
+        self != Bar::Phone || across() - buttons * (self.side() + GAP) >= NAME_ROOM
+    }
+}
+
+/// What to press on the simulator shown, the same wherever its picture is: the likeliest as buttons,
+/// and the rest in a menu. A host that is too old for them has Home and Back.
+fn device_controls(
+    host: impl Fn() -> Host + Copy + 'static,
+    bar: Bar,
+    focusable: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    let simulators = move || host().simulators();
+    let system = move || simulators().current().map(|simulator| simulator.system);
+    let has_tools = move || simulators().has_tools();
+    let roomy = computed(move || system().is_none_or(|system| bar.fits_all(system)));
+    let control = move |glyph: Icon, name: &'static str, order: u16, act: fn(Host)| {
+        let act = move || act(untracked(host));
+        bar.button(glyph, name).on_press(act).nav_focus_scoped_when(
+            NavZone::Stage,
+            0,
+            order,
+            glyph == Icon::Home,
+            focusable,
+            move || {
+                act();
+                true
+            },
+        )
     };
+    let back = move || {
+        control(Icon::Back, "app.line_file_browser.back", 400, |host| host.press_simulator(SimulatorButton::Back))
+    };
+    let screenshot = move || {
+        control(Icon::Camera, TAKE_SCREENSHOT, 405, |host| host.save_simulator_screenshot())
+            .disabled(move || simulators().is_busy())
+            .test_id("simulator-screenshot")
+    };
+    let rotate = move || {
+        control(Icon::Rotate, ROTATE, 410, |host| host.press_simulator(SimulatorButton::Rotate))
+            .disabled(move || simulators().is_busy())
+            .test_id("simulator-rotate")
+    };
+    let home =
+        control(Icon::Home, "app.screens_simulator.home", 420, |host| host.press_simulator(SimulatorButton::Home))
+            .test_id("simulator-home");
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(GAP))
+        .child(when(move || system() == Some(System::Android), back))
+        .child(when(move || has_tools() && roomy.get(), screenshot))
+        .child(when(move || has_tools() && roomy.get(), rotate))
+        .child(home)
+        .child(when(has_tools, move || more_controls(host, bar, roomy, focusable)))
+}
+
+/// The buttons of a simulator that are pressed less often, in a menu, with those the bar is not
+/// `roomy` enough for.
+fn more_controls(
+    host: impl Fn() -> Host + Copy + 'static,
+    bar: Bar,
+    roomy: Memo<bool>,
+    focusable: impl Fn() -> bool + 'static,
+) -> AnyElement {
+    let items = move || {
+        let item = |id: &'static str, name: &str, symbol: &'static str, glyph: Icon| {
+            MenuButtonItem::new(id, tr(name)).icon(symbol).svg(glyph.bar_symbol())
+        };
+        let mut items = Vec::new();
+        if !roomy.get() {
+            let busy = host().simulators().is_busy();
+            items.push(item("screenshot", TAKE_SCREENSHOT, "camera", Icon::Camera).disabled(busy));
+            items.push(item("rotate", ROTATE, "rotate.left", Icon::Rotate).disabled(busy));
+        }
+        items.extend([
+            item("app-switcher", "app.screens_simulator.app_switcher", "square.stack", Icon::FloatPane),
+            item("lock", "app.screens_simulator.lock", "lock", Icon::Lock),
+            item("appearance", "app.screens_simulator.switch_light_dark", "circle.lefthalf.filled", Icon::Contrast),
+        ]);
+        items
+    };
+    let pick = move |picked: &str| {
+        let host = untracked(host);
+        match picked {
+            "screenshot" => host.save_simulator_screenshot(),
+            "rotate" => host.press_simulator(SimulatorButton::Rotate),
+            "app-switcher" => host.press_simulator(SimulatorButton::AppSwitcher),
+            "lock" => host.press_simulator(SimulatorButton::Lock),
+            "appearance" => host.press_simulator(SimulatorButton::Appearance),
+            _ => {}
+        }
+    };
+    if !is_desktop() {
+        // A finger's room, which reaches past a smaller button without taking more of the bar.
+        let side = touch_target();
+        let trigger = view()
+            .size(px(side))
+            .items_center()
+            .justify_center()
+            .text_color(crate::ui::paint::MUTED_FG)
+            .child(icon_of(|| Icon::More, 16.0));
+        return system_menu(l(MORE), items, pick, trigger)
+            .m(px((bar.side() - side) / 2.0))
+            .test_id("simulator-more")
+            .into_element();
+    }
+    let open = signal(false);
+    let trigger = bar
+        .button(Icon::More, MORE)
+        .style_when(move || open.get(), |s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+        .nav_focus_scoped_when(NavZone::Stage, 0, 430, false, focusable, move || {
+            open.update(|open| *open = !*open);
+            true
+        })
+        .test_id("simulator-more");
+    anchored_menu(items, open, pick, trigger).into_element()
+}
+
+fn phone_head(stage: Stage, host: Host, head: Head) -> impl IntoElement {
+    let simulators = host.simulators();
     let bar_h = crate::ui::touch_target().max(HEAD);
     let tools = view()
         .flex_row()
         .items_center()
-        .gap_1()
+        .gap(px(GAP))
         .h(px(bar_h))
         .pl_3()
         .pr_1p5()
         .pointer_events(PointerEvents::BoxNone)
         .child(view().flex_row().flex_1().min_w(px(0.0)).child(picker(simulators, Type::Meta)))
-        .child(when(android, back))
-        .child(tool(Icon::Home, "app.screens_simulator.home").on_press(move || simulators.press(SimulatorButton::Home)))
+        .child(device_controls(move || host, Bar::Phone, move || head.shown()))
         .child(
-            tool(away_glyph(), "app.screens_simulator.hide_the_simulator")
+            Bar::Phone
+                .button(away_glyph(), "app.screens_simulator.hide_the_simulator")
                 .on_press(move || stage.close_surface(&SurfaceId::simulator())),
         );
     view()
@@ -399,8 +550,48 @@ fn fit_device_frame_padded(
     }
 }
 
+/// The simulator's controls in a round bar of their own, `gap` apart, with what takes it back to a window
+/// where it is `full`, and what hides it where the bar is what `closes` it.
+fn round_bar(stage: Stage, host: Host, gap: f32, full: bool, closes: bool) -> View {
+    let button = move |glyph: Icon, name: &'static str, order: u16, act: fn(Stage)| {
+        Bar::Round.button(glyph, name).on_press(move || act(stage)).nav_focus_scoped(
+            NavZone::Stage,
+            0,
+            order,
+            false,
+            move || {
+                act(stage);
+                true
+            },
+        )
+    };
+    let dock = move || {
+        button(Icon::StageDock, "app.screens_simulator.back_to_a_window", 440, |stage| {
+            stage.toggle_full();
+        })
+    };
+    let hide = move || {
+        button(Icon::Close, "app.screens_simulator.hide_the_simulator", 460, |stage| {
+            stage.close_surface(&SurfaceId::simulator());
+        })
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(gap))
+        .rounded_full()
+        .border_1()
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
+        .shadow_sm()
+        .child(device_controls(move || host, Bar::Round, || true).gap(px(gap)))
+        .child(when(move || full, dock))
+        .child(when(move || closes, hide))
+}
+
 /// Top toolbar shown in fullscreen studio stage mode: always visible, quiet, never overlapping the device.
-fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
+fn stage_bar(stage: Stage, host: Host) -> impl IntoElement {
+    let simulators = host.simulators();
     let system_badge = move || -> SharedString {
         match simulators.current().map(|s| s.system) {
             Some(System::Ios) => "iOS".into(),
@@ -408,51 +599,6 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
             None => SharedString::default(),
         }
     };
-    let android = move || simulators.current().is_some_and(|simulator| simulator.system == System::Android);
-    let tool = |glyph: Icon, label_text: &'static str| small_icon_button(glyph, l(label_text)).rounded_full();
-    let back = move || {
-        tool(Icon::Back, "app.line_file_browser.back")
-            .on_press(move || simulators.press(SimulatorButton::Back))
-            .nav_focus_scoped(NavZone::Stage, 0, 400, false, move || {
-                simulators.press(SimulatorButton::Back);
-                true
-            })
-    };
-    let controls = view()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .p_1()
-        .rounded_full()
-        .border_1()
-        .border_color(crate::ui::paint::BORDER)
-        .bg(crate::ui::paint::CARD)
-        .shadow_sm()
-        .child(when(android, back))
-        .child(
-            tool(Icon::Home, "app.screens_simulator.home")
-                .on_press(move || simulators.press(SimulatorButton::Home))
-                .nav_focus_scoped(NavZone::Stage, 0, 420, true, move || {
-                    simulators.press(SimulatorButton::Home);
-                    true
-                }),
-        )
-        .child(
-            tool(Icon::StageDock, "app.screens_simulator.back_to_a_window")
-                .on_press(move || stage.toggle_full())
-                .nav_focus_scoped(NavZone::Stage, 0, 440, false, move || {
-                    stage.toggle_full();
-                    true
-                }),
-        )
-        .child(
-            tool(Icon::Close, "app.screens_simulator.hide_the_simulator")
-                .on_press(move || stage.close_surface(&SurfaceId::simulator()))
-                .nav_focus_scoped(NavZone::Stage, 0, 460, false, move || {
-                    stage.close_surface(&SurfaceId::simulator());
-                    true
-                }),
-        );
     let title = view()
         .flex_row()
         .flex_1()
@@ -484,14 +630,15 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
         .h(px(STAGE_HEAD))
         .px_4()
         .child(title)
-        .child(controls.flex_shrink_0())
+        .child(round_bar(stage, host, GAP, true, true).p_1().flex_shrink_0())
 }
 
 /// Tabletop presentation (`FoldPosture::Tabletop` when Simulator is not already in a Stage
 /// vertical split): places the live simulator display strictly in the upper half above `hinge_top`,
 /// a non-interactive hinge spacer of `hinge_height()`, and touch-friendly device controls below
 /// `hinge_bottom`.
-fn tabletop_view(stage: Stage, simulators: Simulators, full: bool, owns_chrome: bool) -> impl IntoElement {
+fn tabletop_view(stage: Stage, host: Host, full: bool, owns_chrome: bool) -> impl IntoElement {
+    let simulators = host.simulators();
     let root_ref = element_ref();
     let root_top_y = signal(0.0_f32);
     nsh_core::element::watch_measure(
@@ -553,57 +700,6 @@ fn tabletop_view(stage: Stage, simulators: Simulators, full: bool, owns_chrome: 
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .test_id("simulator-tabletop-hinge");
-    let android = move || simulators.current().is_some_and(|s| s.system == System::Android);
-    let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, l(name));
-    let controls_row = view()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .p_1p5()
-        .rounded_full()
-        .border_1()
-        .border_color(crate::ui::paint::BORDER)
-        .bg(crate::ui::paint::CARD)
-        .shadow_sm()
-        .child(when(android, move || {
-            tool(Icon::Back, "app.line_file_browser.back")
-                .on_press(move || simulators.press(SimulatorButton::Back))
-                .nav_focus_scoped(NavZone::Stage, 0, 400, false, move || {
-                    simulators.press(SimulatorButton::Back);
-                    true
-                })
-        }))
-        .child(
-            tool(Icon::Home, "app.screens_simulator.home")
-                .test_id("simulator-tabletop-home")
-                .on_press(move || simulators.press(SimulatorButton::Home))
-                .nav_focus_scoped(NavZone::Stage, 0, 420, true, move || {
-                    simulators.press(SimulatorButton::Home);
-                    true
-                }),
-        )
-        .child(when(
-            move || full,
-            move || {
-                tool(Icon::StageDock, "app.screens_simulator.back_to_a_window")
-                    .on_press(move || stage.toggle_full())
-                    .nav_focus_scoped(NavZone::Stage, 0, 440, false, move || {
-                        stage.toggle_full();
-                        true
-                    })
-            },
-        ))
-        .child(when(
-            move || owns_chrome,
-            move || {
-                tool(Icon::Close, "app.screens_simulator.hide_the_simulator")
-                    .on_press(move || stage.close_surface(&SurfaceId::simulator()))
-                    .nav_focus_scoped(NavZone::Stage, 0, 460, false, move || {
-                        stage.close_surface(&SurfaceId::simulator());
-                        true
-                    })
-            },
-        ));
     let lower = view()
         .flex_1()
         .min_h(px(0.0))
@@ -625,7 +721,7 @@ fn tabletop_view(stage: Stage, simulators: Simulators, full: bool, owns_chrome: 
                     .child(picker(simulators, Type::Step))
             },
         ))
-        .child(controls_row);
+        .child(round_bar(stage, host, 2.0 * GAP, full, owns_chrome).p_1p5());
     view()
         .element_ref(&root_ref)
         .flex_1()
@@ -638,7 +734,8 @@ fn tabletop_view(stage: Stage, simulators: Simulators, full: bool, owns_chrome: 
 }
 
 /// Studio fullscreen presentation (`Presentation::Full`).
-fn full_stage_view(stage: Stage, simulators: Simulators) -> impl IntoElement {
+fn full_stage_view(stage: Stage, host: Host) -> impl IntoElement {
+    let simulators = host.simulators();
     let shape = move || simulators.size().map_or(SHAPE, |(w, h)| (w / h.max(1.0)) as f32);
     let stage_room = signal(nsh_core::Size::<Points>::default());
     let stage_frame = move || {
@@ -671,7 +768,7 @@ fn full_stage_view(stage: Stage, simulators: Simulators) -> impl IntoElement {
         .min_h(px(0.0))
         .bg(|| ink(Ink::Stage))
         .overflow_hidden()
-        .child(stage_bar(stage, simulators))
+        .child(stage_bar(stage, host))
         .child(stage_area)
 }
 
@@ -719,7 +816,8 @@ fn docked_view(simulators: Simulators) -> impl IntoElement {
 
 /// Phone full-width presentation: fills across the phone with an auto-hiding bar + tab that
 /// reveals and hides the Line underneath.
-fn phone_sheet_view(ctx: SurfaceContext, simulators: Simulators) -> impl IntoElement {
+fn phone_sheet_view(ctx: SurfaceContext, host: Host) -> impl IntoElement {
+    let simulators = host.simulators();
     let room = signal(nsh_core::Size::<Points>::default());
     let below = room_below();
     let over = room_above();
@@ -801,7 +899,7 @@ fn phone_sheet_view(ctx: SurfaceContext, simulators: Simulators) -> impl IntoEle
         })
         .test_id("simulator")
         .child(screen_body(simulators, fitted_height))
-        .child(phone_head(ctx.stage, simulators, shown_head))
+        .child(phone_head(ctx.stage, host, shown_head))
         .child(toggle_tab);
     view()
         .flex_1()
@@ -849,7 +947,8 @@ impl Surface for SimulatorSurface {
             close_label: computed(|| tr("app.screens_simulator.hide_the_simulator")),
             icon: Icon::Phone,
             symbol: "iphone",
-            min_width: 320.0,
+            // Fingers need wider buttons, and the name of the simulator its room beside them.
+            min_width: if is_desktop() { 320.0 } else { 360.0 },
             can_split_bottom: false,
             keep_alive: true,
             available: computed(move || desk.current().simulators().current().is_some()),
@@ -895,31 +994,11 @@ impl Surface for SimulatorSurface {
 
     fn header_tools(&self, ctx: SurfaceContext) -> Option<AnyElement> {
         let desk = self.desk;
-        let simulators = move || desk.current().simulators();
-        let android = move || simulators().current().is_some_and(|s| s.system == System::Android);
-        let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, l(name));
-        let back = move || {
-            tool(Icon::Back, "app.line_file_browser.back")
-                .on_press(move || simulators().press(SimulatorButton::Back))
-                .nav_focus_scoped(NavZone::Stage, 0, 400, false, move || {
-                    simulators().press(SimulatorButton::Back);
-                    true
-                })
-        };
         let pres = ctx.presentation;
         Some(
             when(
                 move || !is_tabletop_unsplit(pres.get()),
-                move || {
-                    view().flex_row().items_center().gap_1().child(when(android, back)).child(
-                        tool(Icon::Home, "app.screens_simulator.home")
-                            .on_press(move || simulators().press(SimulatorButton::Home))
-                            .nav_focus_scoped(NavZone::Stage, 0, 420, true, move || {
-                                simulators().press(SimulatorButton::Home);
-                                true
-                            }),
-                    )
-                },
+                move || device_controls(move || desk.current(), Bar::Header, || true),
             )
             .into_element(),
         )
@@ -955,15 +1034,14 @@ impl Surface for SimulatorSurface {
 
         dynamic(move || {
             let (host, full, phone, owns_chrome, tabletop) = mode_key.get();
-            let simulators = host.simulators();
             if tabletop {
-                untracked(|| tabletop_view(ctx.stage, simulators, full, owns_chrome).into_element())
+                untracked(|| tabletop_view(ctx.stage, host, full, owns_chrome).into_element())
             } else if full {
-                untracked(|| full_stage_view(ctx.stage, simulators).into_element())
+                untracked(|| full_stage_view(ctx.stage, host).into_element())
             } else if phone {
-                untracked(|| phone_sheet_view(ctx, simulators).into_element())
+                untracked(|| phone_sheet_view(ctx, host).into_element())
             } else {
-                untracked(|| docked_view(simulators).into_element())
+                untracked(|| docked_view(host.simulators()).into_element())
             }
         })
         .into_element()
@@ -972,6 +1050,13 @@ impl Surface for SimulatorSurface {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use icebow_client::Update;
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
     use super::*;
 
     #[test]
@@ -985,11 +1070,125 @@ mod tests {
         assert_eq!(h2, 344.0);
     }
 
+    const TOOLS: [&str; 3] = ["id:simulator-screenshot", "id:simulator-rotate", "id:simulator-more"];
+
+    #[derive(Clone, PartialEq, Props)]
+    struct ControlsBenchProps {
+        #[prop(default)]
+        phone: Prop<bool>,
+        #[prop(default)]
+        android: Prop<bool>,
+    }
+
+    /// The controls in a phone's bar or Stage's header, on a host that has the tools once "Update" is pressed.
+    #[component]
+    fn ControlsBench(props: ControlsBenchProps) -> impl IntoElement {
+        static BENCHES: AtomicU32 = AtomicU32::new(0);
+        let bar = if props.phone.get_untracked() { Bar::Phone } else { Bar::Header };
+        let system = if props.android.get_untracked() { System::Android } else { System::Ios };
+        let bench = BENCHES.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("icebow-sim-controls-{}-{bench}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&root));
+        let host = untracked(|| desk.hosts())[0];
+        let id = SimulatorId("one".into());
+        host.hear_for_test(Update::Simulators(vec![Simulator { id, name: "Pixel 8".into(), system }]));
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&root);
+        });
+        let updated = move || host.hear_for_test(Update::HasSimulatorTools(true));
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .child(view().flex_row().child(device_controls(move || host, bar, || true).test_id("controls")))
+                .child(text_button(Variant::Default, Size::Sm, "Update").on_press(updated))
+        })
+    }
+
+    fn controls(bar: Bar, system: System, os: Os, idiom: Idiom, width: f32) -> Result<Headless, String> {
+        let root = Root::new::<ControlsBench>(move || ControlsBenchProps {
+            phone: Prop::new(bar == Bar::Phone),
+            android: Prop::new(system == System::Android),
+        });
+        let mut config = EngineConfig::new(root);
+        config.environment.os = os;
+        config.environment.idiom = idiom;
+        config.viewport = nsh_core::Size::new(Points(width), Points(400.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:simulator-home")?;
+        Ok(app)
+    }
+
+    #[test]
+    fn a_host_that_is_too_old_for_the_other_tools_offers_home_alone() -> Result<(), String> {
+        let mut app = controls(Bar::Header, System::Ios, Os::MacOs, Idiom::Desktop, 320.0)?;
+        assert_eq!(app.screen().count("label:Back")?, 0, "an iOS simulator has no Back button");
+        for tool in TOOLS {
+            assert_eq!(app.screen().count(tool)?, 0, "{tool} would do nothing on this host");
+        }
+        app.press("Update")?;
+        for tool in TOOLS {
+            app.wait_for(tool)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn on_a_computer_the_menu_of_the_other_tools_hangs_from_its_button() -> Result<(), String> {
+        let mut app = controls(Bar::Header, System::Ios, Os::MacOs, Idiom::Desktop, 480.0)?;
+        app.press("Update")?;
+        app.wait_for("id:simulator-more")?;
+        app.press("id:simulator-more")?;
+        for item in ["App switcher", "Lock", "Switch light/dark"] {
+            app.wait_for(item)?;
+        }
+        assert_eq!(app.screen().count("text:Rotate")?, 0, "it has a button already");
+        let button = app.screen().layout("id:simulator-more")?.ok_or("no button")?.bounds;
+        let first = app.screen().layout("text:App switcher")?.ok_or("no item")?.bounds;
+        let under = first.origin.y.0 - (button.origin.y.0 + button.size.height.0);
+        assert!((0.0..40.0).contains(&under), "the menu is right under its button: {button:?} {first:?}");
+        app.press("Lock")?;
+        app.wait_for_gone("App switcher", Duration::from_secs(5))?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_narrow_phone_keeps_room_for_the_name_and_has_the_rest_in_the_menu() -> Result<(), String> {
+        for (width, system, all) in
+            [(360.0, System::Android, false), (360.0, System::Ios, true), (412.0, System::Android, true)]
+        {
+            let mut app = controls(Bar::Phone, system, Os::Android, Idiom::Phone, width)?;
+            app.press("Update")?;
+            app.wait_for("id:simulator-more")?;
+            for tool in ["id:simulator-screenshot", "id:simulator-rotate"] {
+                assert_eq!(app.screen().count(tool)?, usize::from(all), "{tool} of {system:?} at {width}");
+            }
+            let tools = app.screen().layout("id:controls")?.ok_or("no controls")?.bounds.size.width.0;
+            let left = width - tools - GAP - touch_target_of(Os::Android);
+            assert!(left >= NAME_ROOM - GAP, "{left} is left for the name of {system:?} at {width}");
+        }
+        Ok(())
+    }
+
+    fn touch_target_of(os: Os) -> f32 {
+        if os == Os::Android { 48.0 } else { 44.0 }
+    }
+
+    #[test]
+    fn beside_stages_own_buttons_on_a_tablet_they_are_as_large_as_those() -> Result<(), String> {
+        let mut app = controls(Bar::Header, System::Android, Os::Ios, Idiom::Pad, 834.0)?;
+        app.press("Update")?;
+        app.wait_for("id:simulator-more")?;
+        let size = |id: &str| app.screen().layout(id).ok().flatten().map(|laid| laid.bounds.size.width.0);
+        assert_eq!(size("id:simulator-home"), Some(32.0));
+        assert_eq!(size("id:simulator-more"), Some(44.0), "a finger's room, though it takes no more of the bar");
+        assert_eq!(size("id:controls"), Some(5.0 * 32.0 + 4.0 * GAP));
+        Ok(())
+    }
+
     #[test]
     fn tabletop_pose_places_simulator_display_above_fold_and_controls_below_fold() -> Result<(), String> {
-        use nsh_core::platform::{Idiom, Os, ReservedRegion, ReservedRegionKind, ReservedRegions, SizeClass};
-        use nsh_engine::{EngineConfig, Root};
-        use nsh_testing::Headless;
+        use nsh_core::platform::{ReservedRegion, ReservedRegionKind, ReservedRegions, SizeClass};
 
         #[component]
         fn TabletopSimBench() -> impl IntoElement {
@@ -998,13 +1197,12 @@ mod tests {
             let _ = std::fs::create_dir_all(&root);
             let desk = Desk::test_with_homes(std::slice::from_ref(&root));
             let host = untracked(|| desk.hosts())[0];
-            let simulators = host.simulators();
             let stage = desk.stage();
             cleanup(move || {
                 host.end();
                 let _ = std::fs::remove_dir_all(&root);
             });
-            view().flex_1().child(tabletop_view(stage, simulators, false, true))
+            view().flex_1().child(tabletop_view(stage, host, false, true))
         }
 
         let mut config = EngineConfig::new(Root::of::<TabletopSimBench>());

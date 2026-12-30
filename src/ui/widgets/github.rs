@@ -408,7 +408,7 @@ pub fn gh_more_menu(items: Vec<MoreItem>, on_pick: impl Fn(&str) + 'static) -> A
         .accessibility_label(move || Some(name()))
         .test_id("gh-more")
         .child(icon(Icon::More, 16.0));
-    anchored_menu(listed, open, on_pick, trigger).into_element()
+    anchored_menu(move || listed.clone(), open, on_pick, trigger).into_element()
 }
 
 const FOLDED: f32 = 160.0;

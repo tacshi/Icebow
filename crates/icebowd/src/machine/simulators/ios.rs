@@ -29,9 +29,14 @@ const DRAG_SECONDS: &str = "0.6";
 const DRAG_DURATION: Duration = Duration::from_millis(600);
 const SELECTED: &str = "--input-mode selected";
 const AMBIGUOUS: &str = "Cannot choose between";
-const NO_TOUCH: &str =
-    "Tapping an iOS simulator needs AXe on the host. Install it there with brew install cameroncooke/axe/axe.";
+const NEEDS_AXE: &str = "That needs AXe on the host. Install it there with brew install cameroncooke/axe/axe.";
 const NO_BACK: &str = "An iOS simulator has no Back button.";
+/// Two presses of Home, close enough together to show the open apps.
+const HOME_TWICE: [&str; 7] = ["batch", "--input-mode", "selected", "--step", "button home", "--step", "button home"];
+/// How long an app has to turn with the device. One that will not is not waited for longer.
+const TURN_SECONDS: &str = "4";
+const DID_NOT_TURN: &str = "did not turn";
+const APP_STAYS: &str = "The simulator turned, but the app on its screen doesn\u{2019}t rotate.";
 const SLOW: &str = "The iOS simulator took too long to answer.";
 const CTL_KERN: c_int = 1;
 const KERN_ARGMAX: c_int = 8;
@@ -61,6 +66,16 @@ struct Screen {
     primary: bool,
     pixels: Option<(u32, u32)>,
     scale: Option<f64>,
+    /// How often it was turned: a picture from before a turn says nothing of how large the screen is after.
+    turns: u32,
+}
+
+impl Screen {
+    /// The way to turn it: on its side, or upright again. AXe goes by what the screen shows, whichever way
+    /// the device is held, and going on round would hang an iPhone upside down, which it does not show.
+    fn turn(self) -> Gesture {
+        Gesture::Rotate { back: self.pixels.is_some_and(|(width, height)| width > height) }
+    }
 }
 
 #[derive(Default)]
@@ -107,6 +122,12 @@ enum Gesture {
     Swipe((u32, u32), (u32, u32)),
     Drag((u32, u32), (u32, u32), Duration),
     Home,
+    AppSwitcher,
+    Lock,
+    /// A quarter to the left, or `back` to the right.
+    Rotate {
+        back: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,23 +216,34 @@ impl Ios {
     }
 
     pub(super) async fn look(&self, udid: &str) -> Result<Rgb> {
-        let primary = self.screen(udid).primary;
-        let whole = match screenshot(udid, primary).await {
-            Err(why) if !primary && why.to_string().contains(AMBIGUOUS) => {
-                self.keep(udid, |screen| screen.primary = true);
-                screenshot(udid, true).await?
+        let turns = self.screen(udid).turns;
+        let raw = self.capture(udid, "bmp").await?;
+        let whole = tokio::task::spawn_blocking(move || bitmap(&raw)).await??;
+        self.keep(udid, |screen| {
+            if screen.turns == turns {
+                screen.pixels = Some((whole.width, whole.height));
             }
-            taken => taken?,
-        };
-        self.keep(udid, |screen| screen.pixels = Some((whole.width, whole.height)));
+        });
         Ok(whole)
     }
 
-    pub(super) async fn touch(&self, udid: &str, touch: Touch) -> Result<()> {
-        if touch == (Touch::Button { button: SimulatorButton::Back }) {
-            bail!(NO_BACK)
+    pub(super) async fn screenshot(&self, udid: &str) -> Result<Vec<u8>> {
+        self.capture(udid, "png").await
+    }
+
+    /// The simulator's screen as a file of the type `form`.
+    async fn capture(&self, udid: &str, form: &str) -> Result<Vec<u8>> {
+        let primary = self.screen(udid).primary;
+        match captured(udid, form, primary).await {
+            Err(why) if !primary && why.to_string().contains(AMBIGUOUS) => {
+                self.keep(udid, |screen| screen.primary = true);
+                captured(udid, form, true).await
+            }
+            taken => taken,
         }
-        let Some(toucher) = Toucher::on(std::env::var_os("PATH")) else { bail!(NO_TOUCH) };
+    }
+
+    pub(super) async fn touch(&self, udid: &str, touch: Touch) -> Result<()> {
         let gesture = match touch {
             Touch::Tap { at } => Gesture::Tap(point(at, self.points(udid).await?)),
             Touch::Hold { at, duration_ms } => {
@@ -225,15 +257,39 @@ impl Ios {
                 let screen = self.points(udid).await?;
                 Gesture::Drag(point(from, screen), point(to, screen), hold_duration(hold_ms))
             }
-            Touch::Button { .. } => Gesture::Home,
+            Touch::Button { button } => match button {
+                SimulatorButton::Home => Gesture::Home,
+                SimulatorButton::AppSwitcher => Gesture::AppSwitcher,
+                SimulatorButton::Lock => Gesture::Lock,
+                SimulatorButton::Rotate => {
+                    if self.screen(udid).pixels.is_none() {
+                        self.look(udid).await?;
+                    }
+                    self.screen(udid).turn()
+                }
+                SimulatorButton::Appearance => return change_appearance(udid).await,
+                SimulatorButton::Back => bail!(NO_BACK),
+            },
         };
+        let Some(toucher) = Toucher::on(std::env::var_os("PATH")) else { bail!(NEEDS_AXE) };
         let limit = match gesture {
             Gesture::Hold(_, duration) => CAPTURE + duration,
             Gesture::Drag(_, _, hold) => CAPTURE + hold + DRAG_DURATION,
             _ => CAPTURE,
         };
-        let (program, args) = toucher.command(udid, gesture);
-        run(program, &args, limit).await.map(drop)
+        let (program, args) = toucher.command(udid, gesture).context(NEEDS_AXE)?;
+        let done = run(program, &args, limit).await.map(drop);
+        if !matches!(gesture, Gesture::Rotate { .. }) {
+            return done;
+        }
+        self.keep(udid, |screen| {
+            screen.pixels = None;
+            screen.turns = screen.turns.wrapping_add(1);
+        });
+        match done {
+            Err(why) if why.to_string().contains(DID_NOT_TURN) => bail!(APP_STAYS),
+            done => done,
+        }
     }
 
     async fn points(&self, udid: &str) -> Result<(u32, u32)> {
@@ -264,7 +320,8 @@ impl Toucher {
         found("axe").map(Toucher::Axe).or_else(|| found("idb").map(Toucher::Idb))
     }
 
-    fn command(&self, udid: &str, gesture: Gesture) -> (&OsStr, Vec<String>) {
+    /// The program and its arguments that make `gesture`. None where only AXe can, and this is not it.
+    fn command(&self, udid: &str, gesture: Gesture) -> Option<(&OsStr, Vec<String>)> {
         let (program, said) = match (self, gesture) {
             (Toucher::Axe(axe), Gesture::Tap((x, y))) => (axe, format!("tap -x {x} -y {y} {SELECTED}")),
             (Toucher::Axe(axe), Gesture::Hold((x, y), duration)) => {
@@ -281,6 +338,13 @@ impl Toucher {
                 (axe, format!("{drag} --hold {hold} --duration {DRAG_SECONDS} {SELECTED}"))
             }
             (Toucher::Axe(axe), Gesture::Home) => (axe, format!("button home {SELECTED}")),
+            (Toucher::Axe(axe), Gesture::AppSwitcher) => {
+                return Some((axe.as_os_str(), owned(HOME_TWICE.into_iter().chain(["--udid", udid]))));
+            }
+            (Toucher::Axe(axe), Gesture::Lock) => (axe, format!("button lock {SELECTED}")),
+            (Toucher::Axe(axe), Gesture::Rotate { back }) => {
+                (axe, format!("rotate {} --timeout {TURN_SECONDS}", if back { "right" } else { "left" }))
+            }
             (Toucher::Idb(idb), Gesture::Tap((x, y))) => (idb, format!("ui tap {x} {y}")),
             (Toucher::Idb(idb), Gesture::Hold((x, y), duration)) => {
                 let hold = seconds(duration);
@@ -294,10 +358,15 @@ impl Toucher {
                 (idb, format!("ui swipe {x} {y} {to_x} {to_y} --duration {total}"))
             }
             (Toucher::Idb(idb), Gesture::Home) => (idb, "ui button HOME".to_owned()),
+            (Toucher::Idb(idb), Gesture::Lock) => (idb, "ui button LOCK".to_owned()),
+            (Toucher::Idb(_), Gesture::AppSwitcher | Gesture::Rotate { .. }) => return None,
         };
-        let args = said.split_whitespace().chain(["--udid", udid]).map(str::to_owned).collect();
-        (program.as_os_str(), args)
+        Some((program.as_os_str(), owned(said.split_whitespace().chain(["--udid", udid]))))
     }
+}
+
+fn owned<'a>(words: impl Iterator<Item = &'a str>) -> Vec<String> {
+    words.map(str::to_owned).collect()
 }
 
 fn seconds(duration: Duration) -> String {
@@ -327,10 +396,16 @@ async fn simctl(args: &[&str], limit: Duration) -> Result<String> {
     run(OsStr::new("xcrun"), &args, limit).await
 }
 
-async fn screenshot(udid: &str, primary: bool) -> Result<Rgb> {
+async fn change_appearance(udid: &str) -> Result<()> {
+    let shown = simctl(&["ui", udid, "appearance"], QUICK).await?;
+    let other = if shown.trim() == "dark" { "light" } else { "dark" };
+    simctl(&["ui", udid, "appearance", other], QUICK).await.map(drop)
+}
+
+async fn captured(udid: &str, form: &str, primary: bool) -> Result<Vec<u8>> {
     static TAKEN: AtomicU64 = AtomicU64::new(0);
     let taken = TAKEN.fetch_add(1, Ordering::Relaxed);
-    let file = std::env::temp_dir().join(format!("icebow-simulator-{}-{taken}.bmp", std::process::id()));
+    let file = std::env::temp_dir().join(format!("icebow-simulator-{}-{taken}.{form}", std::process::id()));
     struct RemoveOnDrop(std::path::PathBuf);
     impl Drop for RemoveOnDrop {
         fn drop(&mut self) {
@@ -339,18 +414,14 @@ async fn screenshot(udid: &str, primary: bool) -> Result<Rgb> {
     }
     let _cleanup = RemoveOnDrop(file.clone());
     let path = file.to_string_lossy();
-    let mut args = vec!["io", udid, "screenshot", "--type=bmp"];
+    let form = format!("--type={form}");
+    let mut args = vec!["io", udid, "screenshot", &form];
     if primary {
         args.push("--display=primary");
     }
     args.push(&path);
-    let made = simctl(&args, CAPTURE).await;
-    let raw = match made {
-        Ok(_) => tokio::fs::read(&file).await.map_err(anyhow::Error::from)?,
-        Err(why) => return Err(why),
-    };
-    drop(_cleanup);
-    tokio::task::spawn_blocking(move || bitmap(&raw)).await?
+    simctl(&args, CAPTURE).await?;
+    Ok(tokio::fs::read(&file).await?)
 }
 
 fn runtime_label(runtime: &str) -> Option<String> {
@@ -640,8 +711,8 @@ mod tests {
     #[test]
     fn a_tap_a_hold_a_swipe_and_home_are_said_to_axe_in_points() {
         let axe = Toucher::Axe("/opt/homebrew/bin/axe".into());
-        let said = |gesture| axe.command("80768413", gesture).1.join(" ");
-        assert_eq!(axe.command("80768413", Gesture::Home).0, OsStr::new("/opt/homebrew/bin/axe"));
+        let said = |gesture| axe.command("80768413", gesture).unwrap().1.join(" ");
+        assert_eq!(axe.command("80768413", Gesture::Home).unwrap().0, OsStr::new("/opt/homebrew/bin/axe"));
         assert_eq!(said(Gesture::Tap((201, 437))), "tap -x 201 -y 437 --input-mode selected --udid 80768413");
         assert_eq!(
             said(Gesture::Hold((201, 437), Duration::from_millis(900))),
@@ -660,12 +731,25 @@ mod tests {
             "drag --start-x 201 --start-y 600 --end-x 80 --end-y 200 --hold 0.6 --duration 0.6 --input-mode selected --udid 80768413"
         );
         assert_eq!(said(Gesture::Home), "button home --input-mode selected --udid 80768413");
+        assert_eq!(said(Gesture::Lock), "button lock --input-mode selected --udid 80768413");
+        assert_eq!(said(Gesture::Rotate { back: false }), "rotate left --timeout 4 --udid 80768413");
+        assert_eq!(said(Gesture::Rotate { back: true }), "rotate right --timeout 4 --udid 80768413");
+        let switcher = axe.command("80768413", Gesture::AppSwitcher).unwrap().1;
+        let twice = ["--step", "button home", "--step", "button home"];
+        assert_eq!(switcher, [&["batch", "--input-mode", "selected"][..], &twice, &["--udid", "80768413"]].concat());
+    }
+
+    #[test]
+    fn a_device_shown_on_its_side_turns_back_and_any_other_goes_on_its_side() {
+        let shown = |pixels| Screen { pixels: Some(pixels), ..Screen::default() }.turn();
+        assert_eq!(shown((1206, 2622)), Gesture::Rotate { back: false });
+        assert_eq!(shown((2622, 1206)), Gesture::Rotate { back: true });
     }
 
     #[test]
     fn a_tap_a_hold_a_swipe_and_home_are_said_to_idb_in_points() {
         let idb = Toucher::Idb("/usr/local/bin/idb".into());
-        let said = |gesture| idb.command("80768413", gesture).1.join(" ");
+        let said = |gesture| idb.command("80768413", gesture).unwrap().1.join(" ");
         assert_eq!(said(Gesture::Tap((201, 437))), "ui tap 201 437 --udid 80768413");
         assert_eq!(
             said(Gesture::Hold((201, 437), Duration::from_millis(1250))),
@@ -680,6 +764,9 @@ mod tests {
             "ui swipe 201 600 80 200 --duration 1.2 --udid 80768413"
         );
         assert_eq!(said(Gesture::Home), "ui button HOME --udid 80768413");
+        assert_eq!(said(Gesture::Lock), "ui button LOCK --udid 80768413");
+        assert_eq!(idb.command("80768413", Gesture::Rotate { back: false }), None, "idb cannot turn a simulator");
+        assert_eq!(idb.command("80768413", Gesture::AppSwitcher), None);
     }
 
     #[test]

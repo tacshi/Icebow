@@ -19,6 +19,12 @@ const SWIPE_MS: u32 = 300;
 const DRAG_MS: u32 = 600;
 const HOME: u32 = 3;
 const BACK: u32 = 4;
+const POWER: u32 = 26;
+const APP_SWITCH: u32 = 187;
+/// On its side, or upright again. Turning by the sensors goes off, or they would turn it back.
+const ROTATE: &str = "r=$(settings get system user_rotation); settings put system accelerometer_rotation 0; \
+                      settings put system user_rotation $((1 - r % 2))";
+const APPEARANCE: &str = "case \"$(cmd uimode night)\" in *yes*) cmd uimode night no;; *) cmd uimode night yes;; esac";
 const PORT: u16 = 5037;
 const EMULATOR: &str = "emulator-";
 const QUICK: Duration = Duration::from_secs(3);
@@ -120,8 +126,7 @@ impl Android {
 
     pub(super) async fn touch(&self, serial: &str, touch: Touch) -> Result<()> {
         let (command, extra) = match touch {
-            Touch::Button { button: SimulatorButton::Home } => (format!("input keyevent {HOME}"), Duration::ZERO),
-            Touch::Button { button: SimulatorButton::Back } => (format!("input keyevent {BACK}"), Duration::ZERO),
+            Touch::Button { button } => (pressing(button), Duration::ZERO),
             Touch::Tap { at } => {
                 let (x, y) = point(at, self.screen(serial).await?);
                 (format!("input tap {x} {y}"), Duration::ZERO)
@@ -152,7 +157,15 @@ impl Android {
                 return Ok(());
             }
         };
-        self.adb.shell_within(serial, &command, QUICK + extra).await.map(drop)
+        self.adb.shell_within(serial, &command, QUICK + extra).await?;
+        if touch == (Touch::Button { button: SimulatorButton::Rotate }) {
+            self.screens().remove(serial);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn screenshot(&self, serial: &str) -> Result<Vec<u8>> {
+        within(CAPTURE, self.adb.on(serial, "exec:screencap -p")).await
     }
 
     async fn screen(&self, serial: &str) -> Result<(u32, u32)> {
@@ -162,6 +175,19 @@ impl Android {
             None => self.look(serial).await.map(|whole| (whole.width, whole.height)),
         }
     }
+}
+
+/// What the emulator's shell is told for `button` to be pressed.
+fn pressing(button: SimulatorButton) -> String {
+    let key = match button {
+        SimulatorButton::Home => HOME,
+        SimulatorButton::Back => BACK,
+        SimulatorButton::AppSwitcher => APP_SWITCH,
+        SimulatorButton::Lock => POWER,
+        SimulatorButton::Rotate => return ROTATE.to_owned(),
+        SimulatorButton::Appearance => return APPEARANCE.to_owned(),
+    };
+    format!("input keyevent {key}")
 }
 
 struct Adb {
@@ -505,5 +531,29 @@ pub(super) mod tests {
         );
         assert!(asked.iter().all(|asked| !asked.starts_with("host:transport:") || asked.ends_with("emulator-5554")));
         assert_eq!(asked.iter().filter(|asked| *asked == "exec:screencap").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_touch_after_a_turn_lands_on_the_screen_as_it_is_then() {
+        let adb = fake_adb(LISTED, "", screen(40, 80)).await;
+        let android = Android::at(adb.port);
+        let press = |button| android.touch("emulator-5554", Touch::Button { button });
+        android.look("emulator-5554").await.unwrap();
+        press(SimulatorButton::AppSwitcher).await.unwrap();
+        press(SimulatorButton::Lock).await.unwrap();
+        press(SimulatorButton::Rotate).await.unwrap();
+        android.touch("emulator-5554", Touch::Tap { at: Spot { x: 0.5, y: 1.0 } }).await.unwrap();
+        let asked = adb.asked.lock().unwrap().clone();
+        let said: Vec<&str> = asked.iter().map(String::as_str).filter(|asked| !asked.starts_with("host:")).collect();
+        let turn = format!("shell:{ROTATE}");
+        let expected = [
+            "exec:screencap",
+            "shell:input keyevent 187",
+            "shell:input keyevent 26",
+            &turn,
+            "exec:screencap",
+            "shell:input tap 20 79",
+        ];
+        assert_eq!(said, expected, "the screen is measured again once it turned");
     }
 }

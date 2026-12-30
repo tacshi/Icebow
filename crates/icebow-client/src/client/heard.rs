@@ -35,6 +35,7 @@ impl Keeper {
         emit(&self.hear, Update::SwitchesMidTurn(theirs.has(Feature::SwitchMidTurn)));
         emit(&self.hear, Update::SearchesSessions(theirs.has(Feature::SearchSessions)));
         emit(&self.hear, Update::ActsOnGit(theirs.has(Feature::GitActs)));
+        emit(&self.hear, Update::HasSimulatorTools(theirs.has(Feature::SimulatorTools)));
         emit(&self.hear, Update::ClockAhead(theirs.clock_ahead_ms(asked_ms, heard_ms)));
         self.named(theirs.name);
         if let Some(home) = theirs.home {

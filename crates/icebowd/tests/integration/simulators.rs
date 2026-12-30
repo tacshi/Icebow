@@ -9,9 +9,10 @@ use std::{
 
 use common::{Person, connected, device, home, host, scripted_agent, sessions_when, until};
 use icebow_client::Update;
-use icebow_proto::{Call, SimulatorId, Spot, System, Touch};
+use icebow_proto::{Bytes, Call, SimulatorButton, SimulatorId, Spot, System, Touch};
 use icebowd::{Config, KnownAgent, Program};
 
+const SCREENSHOT: &[u8] = b"\x89PNG\r\n\x1a\nand the rest of it";
 const DEVICES: &str = "emulator-5554 device product:sdk_gphone64 model:sdk_gphone64 transport_id:1\n";
 
 fn heard(stream: &mut TcpStream) -> Option<String> {
@@ -34,6 +35,7 @@ fn answer(stream: &mut TcpStream, asked: &Mutex<Vec<String>>) {
         let answer = match service.as_str() {
             "host:devices-l" => format!("{:04x}{DEVICES}", DEVICES.len()).into_bytes(),
             "exec:screencap" => screen(40, 80),
+            "exec:screencap -p" => SCREENSHOT.to_vec(),
             named if named.contains("avd_name") => b"Pixel_8_API_35\n".to_vec(),
             shell if shell.starts_with("shell:") => Vec::new(),
             _ => {
@@ -98,10 +100,18 @@ fn a_running_emulator_is_listed_to_a_device_that_sees_it_and_taps_it() {
     });
 
     let drag = Touch::Drag { from: Spot { x: 0.25, y: 0.5 }, to: Spot { x: 0.75, y: 0.25 }, hold_ms: 600 };
-    assert!(person.ask(Call::TouchSimulator { simulator, touch: drag }));
+    assert!(person.ask(Call::TouchSimulator { simulator: simulator.clone(), touch: drag }));
     common::eventually(|| {
         asked.lock().unwrap().iter().any(|asked| asked == "shell:input draganddrop 10 40 29 20 600").then_some(())
     });
+
+    let rotate = Touch::Button { button: SimulatorButton::Rotate };
+    assert!(person.ask(Call::TouchSimulator { simulator: simulator.clone(), touch: rotate }));
+    common::eventually(|| asked.lock().unwrap().iter().any(|asked| asked.contains("user_rotation")).then_some(()));
+
+    let answer = person.asker().ask(Call::ScreenshotSimulator { simulator }, Duration::from_secs(10)).unwrap();
+    let png = answer["simulator_screenshot"].as_str().and_then(Bytes::from_base64);
+    assert_eq!(png, Some(Bytes(SCREENSHOT.to_vec())), "the emulator's own PNG, as it made it");
 
     let gone = SimulatorId("android:emulator-5556".into());
     assert!(person.ask(Call::LookAtSimulator { simulator: gone, width: 20 }));

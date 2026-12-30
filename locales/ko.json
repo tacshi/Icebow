@@ -1396,14 +1396,20 @@
       "settings": "설정"
     },
     "screens_simulator": {
+      "app_switcher": "앱 전환기",
       "back_to_a_window": "창으로 돌아가기",
       "choose_simulator": "시뮬레이터 선택",
       "hide_the_bar": "막대 숨기기",
       "hide_the_simulator": "시뮬레이터 숨기기",
       "home": "홈",
+      "lock": "잠금",
+      "name_screenshot": "%{name} 스크린샷",
+      "rotate": "회전",
       "show_the_bar": "막대 보기",
       "simulator": "시뮬레이터",
-      "simulator_name": "시뮬레이터: %{name}"
+      "simulator_name": "시뮬레이터: %{name}",
+      "switch_light_dark": "라이트/다크 전환",
+      "take_a_screenshot": "스크린샷 찍기"
     },
     "screens_stage": {
       "close_surface": "패널 닫기",

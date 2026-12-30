@@ -1396,14 +1396,20 @@
       "settings": "设置"
     },
     "screens_simulator": {
+      "app_switcher": "App 切换器",
       "back_to_a_window": "返回窗口模式",
       "choose_simulator": "选择模拟器",
       "hide_the_bar": "隐藏工具栏",
       "hide_the_simulator": "隐藏模拟器",
       "home": "主屏幕",
+      "lock": "锁定",
+      "name_screenshot": "%{name} 截屏",
+      "rotate": "旋转",
       "show_the_bar": "显示工具栏",
       "simulator": "模拟器",
-      "simulator_name": "模拟器：%{name}"
+      "simulator_name": "模拟器：%{name}",
+      "switch_light_dark": "切换浅色/深色",
+      "take_a_screenshot": "截屏"
     },
     "screens_stage": {
       "close_surface": "关闭面板",

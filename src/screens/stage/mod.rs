@@ -128,7 +128,7 @@ fn stage_head_height() -> f32 {
     if is_desktop() { HEAD } else { touch_target() }
 }
 
-fn stage_action_btn_size() -> f32 {
+pub(in crate::screens) fn stage_action_btn_size() -> f32 {
     if is_desktop() { small() } else { 32.0 }
 }
 
@@ -140,7 +140,11 @@ fn stage_action_icon_size() -> f32 {
     if is_desktop() { 16.0 } else { 18.0 }
 }
 
-fn stage_header_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> nsh_base::ButtonElement {
+/// A button of Stage's header, and of what a surface puts beside them there.
+pub(in crate::screens) fn stage_header_icon_button(
+    glyph: Icon,
+    name: impl Fn() -> SharedString + Copy + 'static,
+) -> nsh_base::ButtonElement {
     sized_icon_button(glyph, stage_action_icon_size(), stage_action_btn_size(), stage_action_btn_slop(), name)
 }
 

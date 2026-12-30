@@ -1396,14 +1396,20 @@
       "settings": "Réglages"
     },
     "screens_simulator": {
+      "app_switcher": "Sélecteur d’apps",
       "back_to_a_window": "Revenir à une fenêtre",
       "choose_simulator": "Choisir un simulateur",
       "hide_the_bar": "Masquer la barre",
       "hide_the_simulator": "Masquer le simulateur",
       "home": "Accueil",
+      "lock": "Verrouiller",
+      "name_screenshot": "%{name} - capture d’écran",
+      "rotate": "Pivoter",
       "show_the_bar": "Afficher la barre",
       "simulator": "Simulateur",
-      "simulator_name": "Simulateur : %{name}"
+      "simulator_name": "Simulateur : %{name}",
+      "switch_light_dark": "Basculer clair/sombre",
+      "take_a_screenshot": "Prendre une capture d’écran"
     },
     "screens_stage": {
       "close_surface": "Fermer le panneau",

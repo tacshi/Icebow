@@ -384,12 +384,11 @@ impl Host {
         });
     }
 
-    fn write_downloaded_picture(name: &str, src: &str, bg: [u8; 3]) -> Result<(PathBuf, String), String> {
+    fn write_picture(folder: &Path, name: &str, src: &str, bg: [u8; 3]) -> Result<(PathBuf, String), String> {
         let (bytes, ext) = picture_bytes(src, bg)?;
-        let folder = downloads();
-        std::fs::create_dir_all(&folder)
+        std::fs::create_dir_all(folder)
             .map_err(|why| tr_args_string("app.host.could_not_prepare_downloads_folder_why", &[("why", &why)]))?;
-        let file_name = unique_file_name(&folder, &picture_file_name(name, ext));
+        let file_name = unique_file_name(folder, &picture_file_name(name, ext));
         let place = folder.join(&file_name);
         std::fs::write(&place, bytes)
             .map_err(|why| tr_args_string("app.host.that_picture_could_not_be_saved_why", &[("why", &why)]))?;
@@ -426,8 +425,10 @@ impl Host {
                 Err(why) => self.say(why),
             };
         }
+        // Asked here: only the thread that draws the app can tell which folder it is.
+        let folder = downloads();
         self.task(async move {
-            let saved = off_thread(move || Self::write_downloaded_picture(&name, &src, bg)).await;
+            let saved = off_thread(move || Self::write_picture(&folder, &name, &src, bg)).await;
             match saved {
                 Some(Ok((place, file_name))) => {
                     if cfg!(any(target_os = "ios", target_os = "android")) {
