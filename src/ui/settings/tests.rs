@@ -846,3 +846,46 @@ fn a_part_that_comes_while_settings_is_open_is_listed_too() -> Result<(), String
     }
     Ok(())
 }
+
+#[test]
+fn the_chevron_of_a_picker_held_wider_than_its_name_is_at_its_end() {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::{Pick, PickStyle, pick};
+
+    #[component]
+    fn PickBench() -> impl IntoElement {
+        let named = |test_id: &'static str, name: &'static str| {
+            view().min_w(px(160.0)).max_w(px(160.0)).test_id(test_id).child(pick(
+                PickStyle::Standard,
+                || "Project".into(),
+                move || vec![Pick { key: "one".into(), name: name.into(), about: "".into() }],
+                || "one".into(),
+                || false,
+                |_| {},
+            ))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .flex_row()
+                .gap_2()
+                .child(named("short", "nsh"))
+                .child(named("long", "a-name-far-longer-than-its-room"))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<PickBench>());
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:nsh").unwrap();
+    let right = |selector: &str| {
+        let bounds = app.screen().layout(selector).unwrap().unwrap().bounds;
+        bounds.origin.x.0 + bounds.size.width.0
+    };
+    // What is right of the name: the gap, the chevron, the padding and the border.
+    let beside_long = right("id:long") - right("text:a-name-far-longer-than-its-room");
+    let beside_short = right("id:short") - right("text:nsh");
+    assert!(beside_long > 20.0, "the chevron keeps its room beside a long name: {beside_long}");
+    assert!((beside_short - beside_long).abs() < 0.5, "short: {beside_short}, long: {beside_long}");
+}

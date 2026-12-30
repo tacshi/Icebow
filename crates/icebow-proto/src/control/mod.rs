@@ -36,7 +36,10 @@ use crate::{
         WebDoor,
     },
     errand::{JobId, JobShell, JobSync},
-    git::{Branching, ForgeKind, ForgeQuery, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict},
+    git::{
+        Branching, ForgeAuthor, ForgeKind, ForgeQuery, GitHubApproval, GitHubKind, GitHubLink, MergeMethod,
+        ReviewVerdict,
+    },
     id::{DeviceId, HostId, ProjectId, Seq, SessionId},
     plugin::{PluginHapticCommand, PluginProposal},
     rex::{RexAddMode, RexListSnapshot, RexPaneSnapshot, RexSplitDirection, RexSplitSide},
@@ -427,6 +430,9 @@ pub enum Call {
         state: String,
         #[serde(default)]
         query: String,
+        /// None lists everyone's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<ForgeAuthor>,
     },
     #[serde(rename = "github.detail")]
     GitHubDetail { project: ProjectId, kind: GitHubKind, number: u64 },

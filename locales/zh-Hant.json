@@ -1266,6 +1266,8 @@
       "viewing_in_side_panel": "正在側邊欄查看"
     },
     "screens_github": {
+      "all_authors": "所有作者",
+      "author": "作者",
       "back_to_sessions": "返回工作階段",
       "checks_failed": "檢查失敗",
       "checks_passed": "檢查通過",
@@ -1278,6 +1280,7 @@
       "hide_github_list": "隱藏列表",
       "issue_number_title": "議題 #%{number}：%{title}",
       "loading_from_github": "載入中…",
+      "me": "我",
       "needs_approval": "需要核准",
       "new_commits": "有新提交",
       "no_github_repositories_in_this_hosts_pro": "你的電腦上沒有支援的儲存庫。",

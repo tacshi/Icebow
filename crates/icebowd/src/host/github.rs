@@ -13,8 +13,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    Choice, ChoiceKind, ForgeKind, ForgeRemote, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink, GitHubList,
-    ProjectId, Request, ReviewVerdict, SessionId,
+    Choice, ChoiceKind, ForgeAuthor, ForgeKind, ForgeRemote, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink,
+    GitHubList, ProjectId, Request, ReviewVerdict, SessionId,
 };
 use rusqlite::params;
 
@@ -30,6 +30,7 @@ use super::{
 use crate::{
     files,
     files::forge::{ForgeCtx, ForgeFuture, ForgeProvider, ForgeRegistry, same_remote},
+    files::github::ListQuery,
 };
 
 static APPROVALS: AtomicU64 = AtomicU64::new(1);
@@ -107,6 +108,7 @@ impl GitHub {
         kind: GitHubKind,
         state: &str,
         query: &str,
+        author: Option<ForgeAuthor>,
         exclude_github: bool,
     ) -> Result<GitHubList> {
         let projects = self.shared.store().projects()?;
@@ -124,7 +126,7 @@ impl GitHub {
             }
         };
         let Some(first) = wanted.first() else {
-            return Ok(GitHubList::default());
+            return Ok(GitHubList { author, ..GitHubList::default() });
         };
         let quota_home = self.shared.home().to_path_buf();
         let quota_folder = PathBuf::from(&first.path);
@@ -134,10 +136,13 @@ impl GitHub {
         for (at, p) in wanted.iter().enumerate() {
             let (shared, forge, id, folder) =
                 (self.shared.clone(), self.forge.clone(), p.id.clone(), PathBuf::from(&p.path));
-            let (state, query) = (state.to_owned(), query.to_owned());
-            asked.spawn(async move { (at, list_in(&shared, &forge, &id, &folder, kind, &state, &query).await) });
+            let (state, query, author) = (state.to_owned(), query.to_owned(), author.clone());
+            asked.spawn(async move {
+                let wanted = ListQuery { state: &state, query: &query, author: author.as_ref(), limit: LISTED };
+                (at, list_in(&shared, &forge, &id, &folder, kind, wanted).await)
+            });
         }
-        let mut list = GitHubList::default();
+        let mut list = GitHubList { author, ..GitHubList::default() };
         let mut failed = Vec::new();
         let mut why = None;
         while let Some(done) = asked.join_next().await {
@@ -632,15 +637,14 @@ async fn list_in(
     project: &ProjectId,
     folder: &Path,
     kind: GitHubKind,
-    state: &str,
-    query: &str,
+    asked: ListQuery<'_>,
 ) -> Result<GitHubList> {
     let remote = forge.detect_remote(folder).unwrap_or_default();
     let mut list = GitHubList::default();
     match kind {
         GitHubKind::Issue => {
-            let ask = |state| forge.list_issues(ForgeCtx::of(folder), state, query, LISTED);
-            (list.issues, list.capped) = open_first(state, ask, |issue| issue.number).await?;
+            let ask = |state| forge.list_issues(ForgeCtx::of(folder), ListQuery { state, ..asked });
+            (list.issues, list.capped) = open_first(asked.state, ask, |issue| issue.number).await?;
             let linked = shared.store().linked_sessions_map(&remote, GitHubKind::Issue)?;
             for issue in &mut list.issues {
                 issue.linked_sessions = linked.get(&issue.number).cloned().unwrap_or_default();
@@ -648,8 +652,8 @@ async fn list_in(
             }
         }
         _ => {
-            let ask = |state| forge.list_pulls(ForgeCtx::of(folder), state, query, LISTED);
-            (list.pulls, list.capped) = open_first(state, ask, |pull| pull.number).await?;
+            let ask = |state| forge.list_pulls(ForgeCtx::of(folder), ListQuery { state, ..asked });
+            (list.pulls, list.capped) = open_first(asked.state, ask, |pull| pull.number).await?;
             let linked = shared.store().linked_sessions_map(&remote, GitHubKind::PullRequest)?;
             let reviewed = reviewed_shas(shared, &remote)?;
             for pull in &mut list.pulls {

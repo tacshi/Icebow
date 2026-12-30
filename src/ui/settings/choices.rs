@@ -794,14 +794,19 @@ fn pick_trigger(
         .duration(motion::INSTANT)
         .ease_out()
         .hover(|s| s.bg(crate::ui::paint::MUTED))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(focus_ring)
         .disabled(disabled)
         .disabled_style(|s| s.opacity(0.5))
+        .selected(move || listed.get())
+        .style_when(move || listed.get(), |s| s.bg(crate::ui::paint::MUTED))
         .accessibility_label(move || Some(spoken()))
         .child(
+            // Where the trigger is held wider than a short name, the chevron is still at its end.
             label(says, if quiet { Type::Meta } else { Type::Step })
                 .style_when(move || quiet, |s| s.font_weight(FontWeight::MEDIUM))
                 .number_of_lines(1)
+                .flex_grow(1.0)
                 .flex_shrink(1.0)
                 .min_w(px(0.0)),
         )

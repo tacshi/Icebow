@@ -3,18 +3,18 @@
 use crate::i18n::tr_string;
 use icebow_client::ForgeItem;
 use icebow_proto::{
-    Call, CheckItem, CiState, ForgeKind, GitHubDetail, GitHubKind, GitHubLink, Mergeability, PrOffer, Project,
-    ProjectId, PullDetail, SessionId, SessionSummary,
+    Call, CheckItem, CiState, ForgeAuthor, ForgeKind, GitHubDetail, GitHubKind, GitHubLink, Mergeability, PrOffer,
+    Project, ProjectId, PullDetail, SessionId, SessionSummary,
 };
 use nsh_core::prelude::*;
 
 use super::{
     queue::{Entry, Queue, beside},
-    repos::{Picked, Source, hosts_to_ask},
+    repos::{self, Picked, Source, hosts_to_ask},
 };
 use crate::{
     desk::Desk,
-    host::{Host, canonical_remote_key},
+    host::{Host, canonical_remote_key, everyones},
     screens::settings,
     stage::{Presentation, SurfaceContext, SurfaceId},
     ui::{is_safe_http_url, panes},
@@ -29,12 +29,14 @@ pub(in crate::screens) struct Browse {
     /// Whether those merged and closed are listed too.
     closed: bool,
     query: String,
+    /// Whose alone are listed, if not everyone's.
+    author: Option<ForgeAuthor>,
     picked: Option<Picked>,
 }
 
 impl Browse {
     fn of(source: Option<Source>, kind: GitHubKind) -> Self {
-        Self { source, kind, closed: false, query: String::new(), picked: None }
+        Self { source, kind, closed: false, query: String::new(), author: None, picked: None }
     }
 }
 
@@ -122,6 +124,30 @@ impl Open {
         })
     }
 
+    /// Whose pull requests or issues alone are listed, if not everyone's.
+    pub(super) fn author(self) -> Option<ForgeAuthor> {
+        self.page.with(|page| match page {
+            Some(GitHubPage::Browse(b)) => b.author.clone(),
+            _ => None,
+        })
+    }
+
+    /// Everyone else whose alone can be listed, by name: who has some among everyone's, and the one chosen.
+    pub(super) fn others(self) -> Vec<String> {
+        let mut all = repos::others(self.desk, self.kind());
+        if let Some(ForgeAuthor::Login(login)) = self.author() {
+            all.push(login);
+        }
+        all.sort_by_cached_key(|login| login.to_lowercase());
+        all.dedup_by_key(|login| login.to_lowercase());
+        all
+    }
+
+    /// Lists only what `author` opened, or everyone's.
+    pub(super) fn set_author(self, author: Option<ForgeAuthor>) {
+        self.browse_with(|b| b.author = author);
+    }
+
     pub(super) fn shows_closed(self) -> bool {
         self.page.with(|page| matches!(page, Some(GitHubPage::Browse(b)) if b.closed))
     }
@@ -159,7 +185,7 @@ impl Open {
     pub(super) fn queue(self) -> Queue {
         let typed = self.typed.get();
         let narrow = if typed == self.query() { "" } else { typed.as_str() };
-        Queue::of(self.desk, self.kind(), self.source().as_ref(), narrow)
+        Queue::of(self.desk, self.kind(), self.source().as_ref(), self.author().as_ref(), narrow)
     }
 
     fn seen(self) -> Vec<Entry> {
@@ -272,10 +298,12 @@ impl Open {
     /// What the GitHub view browses now, asked of GitHub: a repository's own computer lists it, and
     /// all of them are listed by as few computers as have them. Another list does not show the last one
     /// while it comes, as if they were what was asked; the same list asked again, with those closed or
-    /// without, stays until the new one is here.
+    /// without, stays until the new one is here. So does everyone's, of which one author's show at once.
     fn browse(self, next: Browse) {
-        let fresh = untracked(browsed(self))
-            .is_none_or(|b| b.source != next.source || b.kind != next.kind || b.query != next.query);
+        let fresh = untracked(browsed(self)).is_none_or(|b| {
+            let narrows = b.author == next.author || b.author.is_none();
+            b.source != next.source || b.kind != next.kind || b.query != next.query || !narrows
+        });
         let asked = match &next.source {
             Some(source) => vec![source.host],
             None => untracked(|| hosts_to_ask(self.desk)),
@@ -600,6 +628,8 @@ pub(super) fn pull_needs_auto_poll(detail: &PullDetail, live: &PrLiveSignal, now
         || live.head_sha_differs_from(&detail.summary.head_sha)
 }
 
+/// Asks `host` for the list browsed, and for everyone's too where only one author's is and whom else
+/// to choose from is not known.
 fn ask_list(host: Host, of: &Browse, fresh: bool) {
     let call = Call::GitHubList {
         exclude_github: of.source.is_none() && !untracked(|| host.github_available()),
@@ -607,6 +637,7 @@ fn ask_list(host: Host, of: &Browse, fresh: bool) {
         kind: of.kind,
         state: if of.closed { "all" } else { "open" }.to_owned(),
         query: of.query.clone(),
+        author: of.author.clone(),
     };
     host.github().update(|g| {
         if fresh || g.list_request.is_none() {
@@ -617,6 +648,10 @@ fn ask_list(host: Host, of: &Browse, fresh: bool) {
         g.list_interrupted = false;
         g.list_error = None;
     });
+    let of_everyone = everyones(&call);
+    if of_everyone != call && host.github().with_untracked(|g| g.everyones_list().is_none()) {
+        host.ask(of_everyone);
+    }
     if !host.ask(call) {
         host.github().update(|g| {
             g.list_loading = false;

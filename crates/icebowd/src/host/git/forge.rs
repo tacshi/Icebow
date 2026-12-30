@@ -20,6 +20,7 @@ use icebow_proto::{
 use crate::files::{
     self,
     forge::{ForgeConnectors, ForgeCtx, ForgeProvider, ForgeRegistry, same_remote},
+    github::ListQuery,
 };
 
 /// The most of anything one question is answered with.
@@ -274,11 +275,12 @@ pub(in crate::host) async fn answer(
         }
         ForgeQuery::Items { kind, host, repo, state, query, limit } => {
             let remote = at(&host, &repo)?;
-            let (ctx, limit) = (ForgeCtx::at(home, &remote), bounded(limit));
+            let ctx = ForgeCtx::at(home, &remote);
+            let asked = ListQuery { state: &state, query: &query, author: None, limit: bounded(limit) };
             let mut list = GitHubList::default();
             match kind {
-                GitHubKind::Issue => list.issues = forge.list_issues(ctx, &state, &query, limit).await?,
-                _ => list.pulls = forge.list_pulls(ctx, &state, &query, limit).await?,
+                GitHubKind::Issue => list.issues = forge.list_issues(ctx, asked).await?,
+                _ => list.pulls = forge.list_pulls(ctx, asked).await?,
             }
             Ok(ForgeAnswer::Items { remote, list })
         }

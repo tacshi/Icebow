@@ -1266,6 +1266,8 @@
       "viewing_in_side_panel": "Affiché dans le panneau latéral"
     },
     "screens_github": {
+      "all_authors": "Tous les auteurs",
+      "author": "Auteur",
       "back_to_sessions": "Retour aux sessions",
       "checks_failed": "Vérifications en échec",
       "checks_passed": "Vérifications réussies",
@@ -1278,6 +1280,7 @@
       "hide_github_list": "Masquer la liste",
       "issue_number_title": "Issue nº %{number} : %{title}",
       "loading_from_github": "Chargement…",
+      "me": "Moi",
       "needs_approval": "Approbation requise",
       "new_commits": "Nouveaux commits",
       "no_github_repositories_in_this_hosts_pro": "Aucun dépôt pris en charge sur vos ordinateurs.",

@@ -1266,6 +1266,8 @@
       "viewing_in_side_panel": "サイドパネルに表示中"
     },
     "screens_github": {
+      "all_authors": "すべての作成者",
+      "author": "作成者",
       "back_to_sessions": "セッションに戻る",
       "checks_failed": "チェック失敗",
       "checks_passed": "チェック成功",
@@ -1278,6 +1280,7 @@
       "hide_github_list": "一覧を隠す",
       "issue_number_title": "イシュー #%{number}：%{title}",
       "loading_from_github": "読み込み中…",
+      "me": "自分",
       "needs_approval": "承認が必要",
       "new_commits": "新しいコミット",
       "no_github_repositories_in_this_hosts_pro": "お使いのコンピューターに対応するリポジトリがありません。",

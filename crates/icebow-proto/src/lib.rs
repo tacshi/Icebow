@@ -42,7 +42,7 @@ pub use files::{
     Found, FoundFile, HandedFile, ShownFile, change_pictures, shows_kept_pictures,
 };
 pub use git::{
-    AutoMerge, AutoMergeStop, Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, ForgeAnswer,
+    AutoMerge, AutoMergeStop, Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, ForgeAnswer, ForgeAuthor,
     ForgeCapabilities, ForgeCliStatus, ForgeConnectionSummary, ForgeKind, ForgeQuery, ForgeRemote, ForgeRepo,
     ForgeRepos, ForgeReposResponse, GitHubApproval, GitHubComment, GitHubDetail, GitHubKind, GitHubLink, GitHubList,
     IssueDetail, IssueSummary, KnownBranch, MergeMethod, Mergeability, OpenPull, PrOffer, PrWatchState, PullDetail,

@@ -8,7 +8,10 @@ use tokio::{
 };
 
 use super::*;
-use crate::files::forge::{BitbucketProvider, ForgeConnectors, ForgeCtx, ForgeProvider, ForgeRegistry};
+use crate::files::{
+    forge::{BitbucketProvider, ForgeConnectors, ForgeCtx, ForgeProvider, ForgeRegistry},
+    github::ListQuery,
+};
 
 fn write_file(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
@@ -683,8 +686,8 @@ async fn bitbucket_plugin_conformance_matches_builtin_provider_against_mock_serv
     assert_eq!(pl_repos[0].full_name, bb_repos[0].full_name);
 
     // 2. Pulls list
-    let bb_pulls = builtin.list_pulls(ForgeCtx::of(&bb_repo), "open", "", 30).await.unwrap();
-    let pl_pulls = registry.list_pulls(ForgeCtx::of(&plug_repo), "open", "", 30).await.unwrap();
+    let bb_pulls = builtin.list_pulls(ForgeCtx::of(&bb_repo), ListQuery::open(30)).await.unwrap();
+    let pl_pulls = registry.list_pulls(ForgeCtx::of(&plug_repo), ListQuery::open(30)).await.unwrap();
     assert_eq!(pl_pulls.len(), bb_pulls.len());
     assert_eq!(pl_pulls[0].forge, ForgeKind::Plugin);
     assert_eq!(pl_pulls[0].title, bb_pulls[0].title);
@@ -717,7 +720,7 @@ async fn bitbucket_plugin_conformance_matches_builtin_provider_against_mock_serv
     assert!(!pl_snap.remarks.iter().find(|r| r.author == "stranger").unwrap().trusted_for_auto_wake());
 
     // 6. Issues unsupported -> empty list (no breaker trip!)
-    let issues = registry.list_issues(ForgeCtx::of(&plug_repo), "open", "", 20).await.unwrap();
+    let issues = registry.list_issues(ForgeCtx::of(&plug_repo), ListQuery::open(20)).await.unwrap();
     assert!(issues.is_empty());
     let scorecard = mgr.summary_of("bb-conformance").unwrap().scorecard;
     assert!(!scorecard.breaker_open, "application errors must not trip circuit breaker");
@@ -915,7 +918,7 @@ async fn bundled_azure_devops_plugin_handles_three_segment_repos_git_diff_and_mu
     assert_eq!(repos.len(), 1);
     assert_eq!(repos[0].full_name, "acme/My Project/web-app");
 
-    let pulls = registry.list_pulls(ForgeCtx::of(&repo_dir), "open", "", 30).await.unwrap();
+    let pulls = registry.list_pulls(ForgeCtx::of(&repo_dir), ListQuery::open(30)).await.unwrap();
     assert_eq!(pulls.len(), 1);
     assert_eq!(pulls[0].number, 17);
     assert_eq!(pulls[0].review_decision, ReviewDecision::Approved);

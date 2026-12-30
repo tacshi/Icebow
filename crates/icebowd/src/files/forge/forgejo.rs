@@ -17,10 +17,10 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 use super::{
-    ForgeCtx, ForgeFuture, ForgeProvider, NewPull, OpenedPull,
+    ForgeCtx, ForgeFuture, ForgeProvider, ListQuery, NewPull, OpenedPull,
     auth::ForgeConnectors,
     common::{
-        BranchTip, MAX_PAGES, encode_path_segment, ensure_head, first_matching, merged_branch, parse_iso_ms,
+        BranchTip, MAX_PAGES, encode_path_segment, ensure_head, first_matching, me_for, merged_branch, parse_iso_ms,
         repo_named, split_git_remote, split_unified_diff,
     },
     glob::Glob,
@@ -346,6 +346,12 @@ impl ForgejoProvider {
     }
 }
 
+/// The part of a list's query that asks for what `me` opened, by the `name` it has there. Anyone
+/// else's name is not asked for: a server that does not know it refuses the whole list.
+fn opened_by_me(name: &str, me: &str) -> String {
+    if me.is_empty() { String::new() } else { format!("&{name}={}", encode_path_segment(me)) }
+}
+
 impl ForgeProvider for ForgejoProvider {
     fn parse_repo_slug(&self, url: &str) -> Option<String> {
         self.parse_remote(url).map(|r| r.repo)
@@ -466,35 +472,32 @@ impl ForgeProvider for ForgejoProvider {
         })
     }
 
-    fn list_pulls<'a>(
-        &'a self,
-        ctx: ForgeCtx<'a>,
-        state: &'a str,
-        query: &'a str,
-        limit: usize,
-    ) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
+    fn list_pulls<'a>(&'a self, ctx: ForgeCtx<'a>, asked: ListQuery<'a>) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
         Box::pin(async move {
             let remote = self.remote_at(ctx)?;
             let (owner, name) = split_owner_repo(&remote.repo)?;
-            let gitea_state = match state {
+            let gitea_state = match asked.state {
                 "all" => "all",
                 "closed" | "merged" => "closed",
                 _ => "open",
             };
-            let needle = query.trim().to_ascii_lowercase();
+            let me = me_for(&asked, &remote.host, self.fetch_viewer_login(&remote)).await?;
+            let needle = asked.query.trim().to_ascii_lowercase();
             // Gitea neither searches pull requests nor tells merged ones apart, so more are read.
-            let filtered = state == "merged" || !needle.is_empty();
+            let filtered = asked.state == "merged" || !needle.is_empty() || asked.author.is_some();
             let wanted = |pull: &PullSummary| {
-                (state != "merged" || pull.state == "merged")
+                (asked.state != "merged" || pull.state == "merged")
+                    && asked.wants(&pull.author, &me)
                     && (needle.is_empty()
                         || pull.title.to_ascii_lowercase().contains(&needle)
                         || pull.head_branch.to_ascii_lowercase().contains(&needle)
                         || pull.number.to_string() == needle)
             };
-            let path = &format!("/repos/{owner}/{name}/pulls?state={gitea_state}&sort=recentupdate");
-            let per_page = if filtered { LARGEST_PAGE } else { limit.min(LARGEST_PAGE) };
+            let mine = opened_by_me("poster", &me);
+            let path = &format!("/repos/{owner}/{name}/pulls?state={gitea_state}&sort=recentupdate{mine}");
+            let per_page = if filtered { LARGEST_PAGE } else { asked.limit.min(LARGEST_PAGE) };
             let remote = &remote;
-            first_matching(limit, wanted, |page| async move {
+            first_matching(asked.limit, wanted, |page| async move {
                 let (items, more) = self.page(remote, path, per_page, page).await?;
                 Ok((items.iter().filter_map(|v| parse_pull_summary(v, remote)).collect(), more))
             })
@@ -505,29 +508,30 @@ impl ForgeProvider for ForgejoProvider {
     fn list_issues<'a>(
         &'a self,
         ctx: ForgeCtx<'a>,
-        state: &'a str,
-        query: &'a str,
-        limit: usize,
+        asked: ListQuery<'a>,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>> {
         Box::pin(async move {
             let remote = self.remote_at(ctx)?;
             let (owner, name) = split_owner_repo(&remote.repo)?;
-            let gitea_state = match state {
+            let gitea_state = match asked.state {
                 "all" => "all",
                 "closed" => "closed",
                 _ => "open",
             };
-            let mut path = format!("/repos/{owner}/{name}/issues?type=issues&state={gitea_state}");
-            if !query.trim().is_empty() {
+            let me = me_for(&asked, &remote.host, self.fetch_viewer_login(&remote)).await?;
+            let mine = opened_by_me("created_by", &me);
+            let mut path = format!("/repos/{owner}/{name}/issues?type=issues&state={gitea_state}{mine}");
+            if !asked.query.trim().is_empty() {
                 path.push_str("&q=");
-                path.push_str(&encode_path_segment(query.trim()));
+                path.push_str(&encode_path_segment(asked.query.trim()));
             }
+            let per_page = if asked.author.is_none() { asked.limit.min(LARGEST_PAGE) } else { LARGEST_PAGE };
             let (remote, path) = (&remote, &path);
             first_matching(
-                limit,
-                |_| true,
+                asked.limit,
+                |issue: &IssueSummary| asked.wants(&issue.author, &me),
                 |page| async move {
-                    let (items, more) = self.page(remote, path, limit.min(LARGEST_PAGE), page).await?;
+                    let (items, more) = self.page(remote, path, per_page, page).await?;
                     Ok((items.iter().filter_map(|v| parse_issue_summary(v, remote)).collect(), more))
                 },
             )
@@ -1162,6 +1166,7 @@ fn parse_review(r: &Value) -> Option<GitHubComment> {
 mod tests {
     use std::sync::Mutex;
 
+    use icebow_proto::ForgeAuthor;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -1362,7 +1367,7 @@ mod tests {
         let base = spawn_mock_forgejo(routes, seen.clone()).await;
         let fj = ForgejoProvider::with_api_base(conns, base);
 
-        let pulls = fj.list_pulls(ForgeCtx::of(&repo_dir), "open", "", 30).await.unwrap();
+        let pulls = fj.list_pulls(ForgeCtx::of(&repo_dir), ListQuery::open(30)).await.unwrap();
         assert_eq!(pulls.len(), 1);
         assert_eq!(pulls[0].forge, ForgeKind::Codeberg);
         assert_eq!(pulls[0].forge_host, "codeberg.org");
@@ -1452,13 +1457,52 @@ mod tests {
         assert_eq!(found.iter().map(|r| r.full_name.as_str()).collect::<Vec<_>>(), ["ada/r6", "ada/r60"]);
 
         let r1 = on("ada/r1");
-        let issues = fj.list_issues(ForgeCtx::at(&home, &r1), "open", "cra sh", 30).await.unwrap();
+        let issues = fj
+            .list_issues(ForgeCtx::at(&home, &r1), ListQuery { query: "cra sh", ..ListQuery::open(30) })
+            .await
+            .unwrap();
         assert_eq!((issues[0].number, issues[0].repo.as_str()), (4, "ada/r1"));
-        let pulls = fj.list_pulls(ForgeCtx::at(&home, &r1), "open", "fix", 30).await.unwrap();
+        let pulls =
+            fj.list_pulls(ForgeCtx::at(&home, &r1), ListQuery { query: "fix", ..ListQuery::open(30) }).await.unwrap();
         assert_eq!(pulls.iter().map(|p| p.number).collect::<Vec<_>>(), [1]);
 
         let refused = fj.issue_detail(ForgeCtx::at(&home, &on("ada/gone")), 1).await.unwrap_err();
         assert!(!format!("{refused:?}").contains("cb-secret"), "{refused:?}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn forgejo_lists_only_what_the_author_asked_for_opened() {
+        let home = std::env::temp_dir().join(format!("icebow-fj-author-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let conns = ForgeConnectors::open(&home).unwrap();
+        conns.set(ForgeKind::Codeberg, "codeberg.org", Some("cb-token"), None).unwrap();
+        let item = |n: u64, by: &str| json!({ "number": n, "title": "t", "state": "open", "user": { "login": by } });
+        let get = |path: &str, body: Value| ("GET".to_owned(), format!("/api/v1{path}"), 200, body.to_string());
+        let all = json!([item(1, "ada"), item(2, "bob"), item(3, "Ada")]);
+        let routes = Arc::new(Mutex::new(vec![
+            get("/user", json!({ "login": "ada" })),
+            // One too old to know of `poster` lists everyone's.
+            get("/repos/ada/r1/pulls?state=open&sort=recentupdate&poster=ada&limit=50", all.clone()),
+            get("/repos/ada/r1/issues?type=issues&state=open&created_by=ada&limit=50", json!([item(4, "ada")])),
+            // It refuses a list by someone it does not know, so it is not asked for one.
+            get("/repos/ada/r1/pulls?state=open&sort=recentupdate&limit=50", all),
+        ]));
+        let base = spawn_mock_forgejo(routes.clone(), Arc::new(Mutex::new(Vec::new()))).await;
+        let fj = ForgejoProvider::with_api_base(conns, base);
+        let r1 = ForgeRemote { kind: ForgeKind::Codeberg, host: "codeberg.org".into(), repo: "ada/r1".into() };
+        let ctx = ForgeCtx::at(&home, &r1);
+        let numbers = |pulls: Vec<PullSummary>| pulls.iter().map(|pull| pull.number).collect::<Vec<_>>();
+
+        let mine = ListQuery { author: Some(&ForgeAuthor::Me), ..ListQuery::open(30) };
+        assert_eq!(numbers(fj.list_pulls(ctx, mine).await.unwrap()), [1, 3]);
+        assert_eq!(fj.list_issues(ctx, mine).await.unwrap()[0].number, 4);
+        let bob = ForgeAuthor::Login("bob".into());
+        assert_eq!(numbers(fj.list_pulls(ctx, ListQuery { author: Some(&bob), ..mine }).await.unwrap()), [2]);
+
+        routes.lock().unwrap()[0].2 = 401;
+        let untold = fj.list_pulls(ctx, mine).await.unwrap_err();
+        assert!(untold.to_string().contains("who is signed in to codeberg.org"), "{untold:?}");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

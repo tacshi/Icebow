@@ -4,9 +4,9 @@
 use std::future::Future;
 
 use anyhow::{Result, bail};
-use icebow_proto::{ForgeRepo, PullFile};
+use icebow_proto::{ForgeAuthor, ForgeRepo, PullFile};
 
-use crate::files::github::{MergedBranch, file_patch, same_commit, short_sha};
+use crate::files::github::{ListQuery, MergedBranch, file_patch, same_commit, short_sha};
 
 /// How many pages of a paginated list are read at most.
 pub(super) const MAX_PAGES: u32 = 10;
@@ -28,6 +28,18 @@ pub(super) async fn first_matching<T, F: Future<Output = Result<(Vec<T>, bool)>>
     }
     found.truncate(limit);
     Ok(found)
+}
+
+/// Who is signed in to `host`, as `ask` tells, when only what they opened is wanted; else no one.
+pub(super) async fn me_for(asked: &ListQuery<'_>, host: &str, ask: impl Future<Output = String>) -> Result<String> {
+    if asked.author != Some(&ForgeAuthor::Me) {
+        return Ok(String::new());
+    }
+    let me = ask.await;
+    if me.is_empty() {
+        bail!("Could not tell who is signed in to {host}.");
+    }
+    Ok(me)
 }
 
 /// Whether `query` is in the name of `repo`, for a forge that does not search its own.
