@@ -177,7 +177,10 @@ pub(super) fn panel(desk: Desk, host: Host, open: Open, state: Signal<HistorySta
 #[cfg(test)]
 mod tests {
     use icebow_proto::SessionId;
-    use nsh_core::geometry::Points;
+    use nsh_core::{
+        geometry::Points,
+        platform::{Idiom, Os},
+    };
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
@@ -186,6 +189,10 @@ mod tests {
 
     #[component]
     fn RunsBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(runs)
+    }
+
+    fn runs() -> impl IntoElement {
         let home = std::env::temp_dir().join(format!("icebow-schedule-runs-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&home);
         let desk = Desk::test_with_homes(std::slice::from_ref(&home));
@@ -227,11 +234,18 @@ mod tests {
             .child(settings)
     }
 
+    /// The runs on a computer, as only there do the arrow keys go through what is on screen.
+    fn on_a_computer() -> Result<Headless, String> {
+        let mut config = EngineConfig::new(Root::of::<RunsBench>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = Idiom::Desktop;
+        config.viewport = nsh_core::Size::new(Points(680.0), Points(320.0));
+        Headless::start(config).map_err(|why| why.to_string())
+    }
+
     #[test]
     fn each_run_that_had_a_session_opens_it_with_an_icon_named_for_that_run() -> Result<(), String> {
-        let mut config = EngineConfig::new(Root::of::<RunsBench>());
-        config.viewport = nsh_core::Size::new(Points(680.0), Points(320.0));
-        let mut app = Headless::start(config).map_err(|why| why.to_string())?;
+        let mut app = on_a_computer()?;
         app.wait_for("label:/^Open session: All clear, /")?;
         assert_eq!(app.screen().count("label:/^Open session: /")?, 1);
         assert_eq!(app.screen().count("text:/^(Open|Last) session$/")?, 0);
@@ -240,9 +254,7 @@ mod tests {
 
     #[test]
     fn a_run_is_opened_with_the_arrow_keys_too() -> Result<(), String> {
-        let mut config = EngineConfig::new(Root::of::<RunsBench>());
-        config.viewport = nsh_core::Size::new(Points(680.0), Points(320.0));
-        let mut app = Headless::start(config).map_err(|why| why.to_string())?;
+        let mut app = on_a_computer()?;
         app.wait_for("label:/^Open session: All clear, /")?;
         app.wait_for("text:Settings open")?;
         app.press("id:navigate")?;
