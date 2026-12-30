@@ -221,8 +221,30 @@ pub fn stacked_over_picture<M>(
     on_back: impl Fn() + 'static,
     content: impl IntoChild<M>,
 ) -> NavPage {
+    over_picture_from(|| safe_area().left.0, key, bar, on_back, content)
+}
+
+/// The page of a tablet's pane, [`stacked_over_picture`]: it starts where the frame's columns before
+/// it end, and its picture goes on from theirs.
+pub fn pane_over_picture<M>(key: impl Into<SharedString>, bar: Option<PageBar>, content: impl IntoChild<M>) -> NavPage {
+    over_picture_from(hinge::pane_from(), key, bar, || {}, content)
+}
+
+/// The side panel, `panel`, with the picture chosen behind it.
+pub fn panel_over_picture(panel: View) -> View {
+    tokens::pictured_panel(panel, hinge::status_height())
+}
+
+fn over_picture_from<M>(
+    from: impl Fn() -> f32 + Copy + 'static,
+    key: impl Into<SharedString>,
+    bar: Option<PageBar>,
+    on_back: impl Fn() + 'static,
+    content: impl IntoChild<M>,
+) -> NavPage {
     let content = view().flex_1().min_h(px(0.0)).child(content);
-    stacked_in(nav_page().child(tokens::page_ground()), content, key, bar, tokens::bar_ground, on_back)
+    let page = nav_page().child(tokens::page_ground(from, hinge::status_height()));
+    stacked_in(page, content, key, bar, tokens::bar_ground, on_back)
 }
 
 fn stacked_in(

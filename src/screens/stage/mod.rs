@@ -1643,7 +1643,7 @@ fn docked_with(
             kb.nav().mode() == NavMode::Navigate && kb.nav().zone() == crate::keybindings::NavZone::Stage
         })
     };
-    let panel = crate::ui::pictured_panel(view().absolute())
+    let panel = crate::ui::panel_over_picture(view().absolute())
         .element_ref(&whole)
         .top(px(0.0))
         .bottom(px(0.0))
