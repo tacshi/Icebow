@@ -1487,11 +1487,6 @@
       "computer_tools": "電腦工具",
       "computer_tools_a_computer_is_asking": "電腦工具：有電腦正在要求",
       "continue_in_icebow": "在 Icebow 中繼續",
-      "filter_rex": "篩選 Rex",
-      "filter_rex_active_only": "篩選 Rex，僅使用中",
-      "filter_rex_active_only_hiding_empty_sess": "篩選 Rex，僅使用中，隱藏空白工作階段",
-      "filter_rex_hiding_empty_sessions": "篩選 Rex，隱藏空白工作階段",
-      "hide_empty_sessions": "隱藏空白工作階段",
       "hide_the_list_of_sessions": "隱藏工作階段列表",
       "more": "更多",
       "new_rex_session": "新增 Rex 工作階段",
@@ -3348,10 +3343,6 @@
       "conversation": "僅對話",
       "files": "對話和檔案",
       "title": "回到這則訊息？"
-    },
-    "rex": {
-      "active": "活躍",
-      "active_count": "活躍 (%{count})"
     },
     "search": {
       "no_rex": "沒有符合的 Rex 工作階段",

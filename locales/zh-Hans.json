@@ -1487,11 +1487,6 @@
       "computer_tools": "电脑工具",
       "computer_tools_a_computer_is_asking": "电脑工具：有电脑正在请求",
       "continue_in_icebow": "在 Icebow 中继续",
-      "filter_rex": "筛选 Rex",
-      "filter_rex_active_only": "筛选 Rex，仅活跃",
-      "filter_rex_active_only_hiding_empty_sess": "筛选 Rex，仅活跃，隐藏空会话",
-      "filter_rex_hiding_empty_sessions": "筛选 Rex，隐藏空会话",
-      "hide_empty_sessions": "隐藏空会话",
       "hide_the_list_of_sessions": "隐藏会话列表",
       "more": "更多",
       "new_rex_session": "新建 Rex 会话",
@@ -3348,10 +3343,6 @@
       "conversation": "仅对话",
       "files": "对话和文件",
       "title": "回到这条消息？"
-    },
-    "rex": {
-      "active": "活跃",
-      "active_count": "活跃 (%{count})"
     },
     "search": {
       "no_rex": "没有匹配的 Rex 会话",

@@ -1487,11 +1487,6 @@
       "computer_tools": "Computer tools",
       "computer_tools_a_computer_is_asking": "Computer tools: a computer is asking",
       "continue_in_icebow": "Continue in Icebow",
-      "filter_rex": "Filter Rex",
-      "filter_rex_active_only": "Filter Rex, Active only",
-      "filter_rex_active_only_hiding_empty_sess": "Filter Rex, Active only, Hiding empty sessions",
-      "filter_rex_hiding_empty_sessions": "Filter Rex, Hiding empty sessions",
-      "hide_empty_sessions": "Hide empty sessions",
       "hide_the_list_of_sessions": "Hide the list of sessions",
       "more": "More",
       "new_rex_session": "New Rex session",
@@ -3348,10 +3343,6 @@
       "conversation": "Conversation only",
       "files": "Conversation and files",
       "title": "Go back to this message?"
-    },
-    "rex": {
-      "active": "Active",
-      "active_count": "Active (%{count})"
     },
     "search": {
       "no_rex": "No Rex session matches",

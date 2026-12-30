@@ -310,8 +310,9 @@ pub fn find_field<M>(
         .child(stop_searching(on_end))
 }
 
-/// The field that searches the sidebar list, always at its top: quiet until focused or typed in,
-/// with a reactive placeholder and screen-reader label (`Search` / `Search Rex`).
+/// The field that searches the list under it, with a reactive placeholder and screen-reader label
+/// (`Search` / `Search Rex`). On a computer it is quiet until it is pointed at or focused; on touch,
+/// where nothing points, it shows at rest, and the keyboard's Search key puts the keyboard away.
 pub fn side_search_with(
     at: ElementRef,
     placeholder: impl Fn() -> SharedString + Copy + 'static,
@@ -320,13 +321,16 @@ pub fn side_search_with(
     on_type: impl Fn(String) + 'static,
     on_end: impl Fn() + Copy + 'static,
 ) -> View {
+    let quiet = is_desktop();
+    let submits = if quiet { SubmitBehavior::Submit } else { SubmitBehavior::BlurAndSubmit };
     search_frame()
-        .border_color(|| theme().border.opacity(0.0))
+        .border_color(move || theme().border.opacity(if quiet { 0.0 } else { 1.0 }))
+        .when(!quiet, |s| s.bg(crate::ui::paint::CARD))
         .hover(|s| s.bg(|| if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted }))
         .focus_within(|s| s.bg(crate::ui::paint::CARD).border_color(crate::ui::paint::RING))
         .child(
             search_input(at, move || placeholder().to_string(), named, typed, on_type, escape_ends(on_end))
-                .submit_behavior(SubmitBehavior::Submit),
+                .submit_behavior(submits),
         )
         .child(when(move || !typed().is_empty(), move || stop_searching(on_end)))
 }

@@ -1487,11 +1487,6 @@
       "computer_tools": "Outils d’ordinateur",
       "computer_tools_a_computer_is_asking": "Outils d’ordinateur : un ordinateur demande",
       "continue_in_icebow": "Continuer dans Icebow",
-      "filter_rex": "Filtrer Rex",
-      "filter_rex_active_only": "Filtrer Rex, actives uniquement",
-      "filter_rex_active_only_hiding_empty_sess": "Filtrer Rex, actives uniquement, sessions vides masquées",
-      "filter_rex_hiding_empty_sessions": "Filtrer Rex, sessions vides masquées",
-      "hide_empty_sessions": "Masquer les sessions vides",
       "hide_the_list_of_sessions": "Masquer la liste des sessions",
       "more": "Plus",
       "new_rex_session": "Nouvelle session Rex",
@@ -3348,10 +3343,6 @@
       "conversation": "Conversation seule",
       "files": "Conversation et fichiers",
       "title": "Revenir à ce message ?"
-    },
-    "rex": {
-      "active": "Actives",
-      "active_count": "Actives (%{count})"
     },
     "search": {
       "no_rex": "Aucune session Rex correspondante",
