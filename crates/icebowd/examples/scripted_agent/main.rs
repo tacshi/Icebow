@@ -303,7 +303,12 @@ impl Agent {
 
     fn place(&mut self, params: &Value) {
         self.place = params["cwd"].as_str().unwrap_or("").to_owned();
-        self.prompted = params["systemPrompt"]["content"][0]["text"].as_str().unwrap_or_default().to_owned();
+        let prompted = if self.antigravity {
+            &params["_meta"]["antigravity"]["systemPrompt"]["append"]
+        } else {
+            &params["systemPrompt"]["content"][0]["text"]
+        };
+        self.prompted = prompted.as_str().unwrap_or_default().to_owned();
         self.folder = self.place.rsplit(['/', '\\']).next().unwrap_or("").to_owned();
         let more: Vec<&str> =
             params["additionalDirectories"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -1212,7 +1217,7 @@ test tides ... ok
                     "promptCapabilities": { "image": true },
                     "sessionCapabilities": { "additionalDirectories": {}, "resume": {}, "fork": {} },
                     "_meta": if self.antigravity {
-                        json!({ "antigravity": { "tier": true } })
+                        json!({ "antigravity": { "tier": true, "systemPrompt": { "append": true } } })
                     } else if self.opencode {
                         json!({ CHILDREN: true })
                     } else {

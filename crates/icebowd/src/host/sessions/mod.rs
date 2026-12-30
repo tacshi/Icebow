@@ -35,7 +35,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
     AGENT_AUTO, Base, Branching, Call, Event, ForgeRemote, HandedFile, Item, OptionKind, Point, Project, ProjectId,
-    Quote, Saying, Seq, SessionId, SessionState, SessionSummary, StepDetail, StepStatus, Task, active_option_name,
+    Quote, Saying, Seq, SessionId, SessionSidecar, SessionState, SessionSummary, StepDetail, StepStatus, Task,
+    active_option_name,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -1375,11 +1376,8 @@ impl Sessions {
         let desktop = agent::Desktop::for_session(session);
         let (outbox, inbox) = (self.results.outbox(session)?, self.results.inbox(session)?);
         let folders = self.folders(session)?;
-        let git = folders.iter().any(|folder| files::is_repository(folder));
-        let github = self.setup.github() && folders.iter().any(|folder| self.forge.repo_slug(folder).is_some());
         let role_meta = self.store().summary(session)?.and_then(|summary| summary.role);
-        let has = Has { tools: tool.is_some(), git, handed: &outbox, received: &inbox };
-        let mut told = self.setup.told(&has);
+        let antigravity = taking.as_ref().is_some_and(|(_, command)| self.setup.runs_antigravity(session, command));
         let read_only = role_meta.as_ref().is_some_and(|r| r.access == icebow_proto::SidecarAccess::ReadOnly);
         let before = if turn > 1 {
             let now = match &ask {
@@ -1414,22 +1412,6 @@ impl Sessions {
                 &mut env,
             );
         }
-        if let Some(sidecar) = &role_meta {
-            let (sidecar_extra, sidecar_disabled) = self.sidecar_system_prompt(sidecar);
-            told.push_str(&sidecar_extra);
-            for name in sidecar_disabled {
-                if !disabled_tools.contains(&name) {
-                    disabled_tools.push(name);
-                }
-            }
-        } else {
-            for &name in agent::SIDECAR_ONLY_TOOLS {
-                if !disabled_tools.iter().any(|existing| existing == name) {
-                    disabled_tools.push(name.to_owned());
-                }
-            }
-        }
-        self.apply_context_disabled_tools(&mut disabled_tools, github);
         let workspace_conflict = role_meta
             .as_ref()
             .filter(|sidecar| sidecar.parent_host.is_none())
@@ -1444,7 +1426,7 @@ impl Sessions {
             allowed,
             browser: browser.clone(),
             desktop,
-            told,
+            told: String::new(),
             instructions: self.setup.scoped_words(session),
             before,
             guardian: self.setup.guardian(),
@@ -1512,6 +1494,7 @@ impl Sessions {
                     None => true,
                 };
                 if ready {
+                    host.brief(&mut start, role_meta.as_ref(), antigravity);
                     let words = start.instructions.read().all_models.text;
                     if !words.trim().is_empty() {
                         start.told.push_str("\n\n");
@@ -1528,32 +1511,34 @@ impl Sessions {
         Ok(())
     }
 
+    /// What Icebow tells the agent of `start`, and the tools it keeps from it, which both go by the
+    /// folders it works in: said once those are there. Whether it is `antigravity` was settled with
+    /// the command that starts it.
+    fn brief(&self, start: &mut Start, role: Option<&SessionSidecar>, antigravity: bool) {
+        let git = start.folders.iter().any(|folder| files::is_repository(folder));
+        let github = self.setup.github() && start.folders.iter().any(|folder| self.forge.repo_slug(folder).is_some());
+        let has = Has { tools: start.tool.is_some(), git, antigravity, handed: &start.outbox, received: &start.inbox };
+        start.told = self.setup.told(&has);
+        if let Some(sidecar) = role {
+            let (extra, kept_from_it) = self.sidecar_system_prompt(sidecar);
+            start.told.push_str(&extra);
+            disable(&mut start.disabled_tools, &kept_from_it);
+        } else {
+            disable(&mut start.disabled_tools, agent::SIDECAR_ONLY_TOOLS);
+        }
+        let reaches = Reaches {
+            github,
+            forges: self.setup.has_forges(),
+            computers: self.has_paired_computers(),
+            rex: self.setup.has_rex_hosts(),
+        };
+        extend_context_disabled_tools(&mut start.disabled_tools, &reaches);
+    }
+
     async fn prepare_apart(self: &Arc<Self>, session: &SessionId, spec: PrepareSpec, start: &mut Start) -> bool {
-        let Some((summary, folders)) = self.prepare_managed_and_worktrees(session, spec).await else {
+        let Some(folders) = self.prepare_managed_and_worktrees(session, spec).await else {
             return false;
         };
-        let git = folders.iter().any(|folder| files::is_repository(folder));
-        let github = self.setup.github() && folders.iter().any(|folder| self.forge.repo_slug(folder).is_some());
-        let has = Has { tools: start.tool.is_some(), git, handed: &start.outbox, received: &start.inbox };
-        start.told = self.setup.told(&has);
-        let mut disabled_tools = self.setup.profile_for(session).map(|p| p.disabled_tools).unwrap_or_default();
-        if let Some(sidecar) = summary.role.as_ref() {
-            let (sidecar_extra, sidecar_disabled) = self.sidecar_system_prompt(sidecar);
-            start.told.push_str(&sidecar_extra);
-            for name in sidecar_disabled {
-                if !disabled_tools.contains(&name) {
-                    disabled_tools.push(name);
-                }
-            }
-        } else {
-            for &name in agent::SIDECAR_ONLY_TOOLS {
-                if !disabled_tools.iter().any(|existing| existing == name) {
-                    disabled_tools.push(name.to_owned());
-                }
-            }
-        }
-        self.apply_context_disabled_tools(&mut disabled_tools, github);
-        start.disabled_tools = disabled_tools;
         start.folders = folders;
         if !self.plugin_prepare_worktree(session, start).await {
             self.clear_worktrees(session);
@@ -1565,16 +1550,6 @@ impl Sessions {
 
     fn has_paired_computers(&self) -> bool {
         icebow_link::others(self.shared.home()).into_iter().any(|folder| icebow_link::host_of(&folder).is_some())
-    }
-
-    fn apply_context_disabled_tools(&self, disabled: &mut Vec<String>, github: bool) {
-        let has = Reaches {
-            github,
-            forges: self.setup.has_forges(),
-            computers: self.has_paired_computers(),
-            rex: self.setup.has_rex_hosts(),
-        };
-        extend_context_disabled_tools(disabled, &has);
     }
 
     /// Stops the agent `old`, already taken out of `live`, which leaves the session to another: what
@@ -1964,24 +1939,26 @@ struct Reaches {
     rex: bool,
 }
 
-fn extend_context_disabled_tools(disabled: &mut Vec<String>, has: &Reaches) {
-    let mut disable = |tools: &[&str]| {
-        for &name in tools {
-            if !disabled.iter().any(|existing| existing == name) {
-                disabled.push(name.to_owned());
-            }
+/// Adds `tools` to those `disabled`, each once.
+fn disable(disabled: &mut Vec<String>, tools: &[impl AsRef<str>]) {
+    for name in tools.iter().map(AsRef::as_ref) {
+        if !disabled.iter().any(|existing| existing == name) {
+            disabled.push(name.to_owned());
         }
-    };
+    }
+}
+
+fn extend_context_disabled_tools(disabled: &mut Vec<String>, has: &Reaches) {
     if !has.github {
-        disable(agent::GITHUB_TOOLS);
+        disable(disabled, agent::GITHUB_TOOLS);
     }
     if !has.forges {
-        disable(agent::FORGE_TOOLS);
+        disable(disabled, agent::FORGE_TOOLS);
     }
     if !has.computers {
-        disable(agent::REMOTE_JOB_TOOLS);
+        disable(disabled, agent::REMOTE_JOB_TOOLS);
     }
     if !has.rex {
-        disable(agent::REX_TOOLS);
+        disable(disabled, agent::REX_TOOLS);
     }
 }

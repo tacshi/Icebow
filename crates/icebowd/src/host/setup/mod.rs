@@ -451,21 +451,25 @@ impl Setup {
         self.profile(&self.choice_for(session))
     }
 
+    /// The id of the agent `choice` starts, or of the one its profile extends; none when a written
+    /// command line starts it.
+    fn started_by(&self, choice: &str) -> Option<String> {
+        match choice {
+            AGENT_CUSTOM => None,
+            AGENT_AUTO if self.given.is_some() => None,
+            AGENT_AUTO => self.steady_auto_id(),
+            id => Some(self.profile(id).and_then(|p| p.base_agent).unwrap_or_else(|| id.to_owned())),
+        }
+    }
+
+    /// Whether the agent a session takes, started with `command`, is Antigravity.
+    pub(super) fn runs_antigravity(&self, session: &SessionId, command: &[String]) -> bool {
+        let id = self.started_by(&self.choice_for(session)).filter(|id| self.agents.knows(id));
+        agent::is_antigravity(id.as_deref(), command)
+    }
+
     pub(super) fn agent_env_by(&self, choice: &str) -> std::collections::BTreeMap<String, String> {
-        let id = match choice {
-            AGENT_CUSTOM => return std::collections::BTreeMap::new(),
-            AGENT_AUTO => {
-                if self.given.is_some() {
-                    return std::collections::BTreeMap::new();
-                }
-                let Some(id) = self.steady_auto_id() else {
-                    return std::collections::BTreeMap::new();
-                };
-                id
-            }
-            id => self.profile(id).and_then(|p| p.base_agent).unwrap_or_else(|| id.to_owned()),
-        };
-        self.agents.env_of(&id)
+        self.started_by(choice).map(|id| self.agents.env_of(&id)).unwrap_or_default()
     }
 
     pub(super) fn effective_agent_env_by(&self, choice: &str) -> std::collections::BTreeMap<String, String> {
