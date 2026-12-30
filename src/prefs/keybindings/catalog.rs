@@ -140,6 +140,7 @@ pub(crate) enum ActionId {
     SessionChanges,
     SessionFiles,
     SessionPr,
+    SessionTodos,
     NavGlance,
     NavSidebar,
     NavBack,
@@ -193,7 +194,7 @@ pub(crate) enum ActionId {
 }
 
 impl ActionId {
-    pub(crate) const ALL: [Self; 73] = [
+    pub(crate) const ALL: [Self; 74] = [
         // Card actions
         Self::CardPrimary,
         Self::CardSecondary,
@@ -223,6 +224,7 @@ impl ActionId {
         Self::SessionChanges,
         Self::SessionFiles,
         Self::SessionPr,
+        Self::SessionTodos,
         Self::NavGlance,
         Self::NavSidebar,
         Self::NavBack,
@@ -321,6 +323,7 @@ impl ActionId {
             Self::SessionChanges => "session.changes",
             Self::SessionFiles => "session.files",
             Self::SessionPr => "session.pr",
+            Self::SessionTodos => "session.todos",
             Self::NavGlance => "nav.glance",
             Self::NavSidebar => "nav.sidebar",
             Self::NavBack => "nav.back",
@@ -403,6 +406,7 @@ impl ActionId {
             Self::SessionChanges => tr("app.keybindings_catalog.open_changes"),
             Self::SessionFiles => tr("app.keybindings_catalog.open_handed_files"),
             Self::SessionPr => tr("app.keybindings_catalog.open_pull_request"),
+            Self::SessionTodos => tr("app.keybindings_catalog.show_or_hide_to_dos"),
             Self::NavGlance => tr("app.keybindings_catalog.toggle_glance"),
             Self::NavSidebar => tr("app.keybindings_catalog.toggle_sessions_sidebar"),
             Self::NavBack => tr("app.keybindings_catalog.back"),
@@ -481,6 +485,7 @@ impl ActionId {
             Self::SessionChanges => tr("app.keybindings_catalog.open_the_current_sessions_file_diff_in_r"),
             Self::SessionFiles => tr("app.keybindings_catalog.open_handed_files_for_the_current_sessio"),
             Self::SessionPr => tr("app.keybindings_catalog.open_or_close_the_linked_pull_request_fo"),
+            Self::SessionTodos => tr("app.keybindings_catalog.open_or_close_the_to_dos_above_the_messa"),
             Self::NavGlance => tr("app.keybindings_catalog.show_or_hide_the_glance_grid_of_active_s"),
             Self::NavSidebar => tr("app.keybindings_catalog.show_or_hide_the_left_session_list"),
             Self::NavBack => tr("app.keybindings_catalog.navigate_back_in_session_history_or_clos"),
@@ -560,6 +565,7 @@ impl ActionId {
             | Self::SessionChanges
             | Self::SessionFiles
             | Self::SessionPr
+            | Self::SessionTodos
             | Self::NavGlance
             | Self::NavSidebar
             | Self::NavBack
@@ -624,7 +630,8 @@ impl ActionId {
                 | Self::SessionMute
                 | Self::SessionChanges
                 | Self::SessionFiles
-                | Self::SessionPr => ActionScope::Session,
+                | Self::SessionPr
+                | Self::SessionTodos => ActionScope::Session,
                 _ => ActionScope::Global,
             },
             ActionGroup::Composer => ActionScope::Session,
@@ -686,6 +693,7 @@ impl ActionId {
                 | Self::SessionChanges
                 | Self::SessionFiles
                 | Self::SessionPr
+                | Self::SessionTodos
                 | Self::NavGlance
                 | Self::NavSidebar
                 | Self::NavBack
@@ -826,6 +834,7 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::SessionChanges => Vec::new(),
         ActionId::SessionFiles => Vec::new(),
         ActionId::SessionPr => Vec::new(),
+        ActionId::SessionTodos => Vec::new(),
         ActionId::NavGlance => vec![k("mod+shift+\\")],
         ActionId::NavSidebar => vec![k("mod+/")],
         ActionId::NavBack => {

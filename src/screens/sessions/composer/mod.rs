@@ -29,9 +29,9 @@ use crate::{
         Emblem, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker, NavFocusable, Offer,
         OfferPin, PhoneComposerMenu, Place, ReplyNames, SessionContextPicker, SessionOffer, SessionPlace,
         SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Type, Variant, WherePicker, add_menu, afloat,
-        afloat_surface, branch_mark, button, compact, context_nudge_reason, file_size, icon_of, ink, label,
-        line_glider, merge_dictation, offer_list, offer_list_pinnable, place_mark, quota_subtitle_for, quoted,
-        session_place_chip, short_touch, small_icon_button, todos_card, where_chip, where_chip_group, worktree_check,
+        afloat_surface, branch_mark, button, compact, context_nudge_reason, docked_todos, file_size, icon_of, ink,
+        label, line_glider, merge_dictation, offer_list, offer_list_pinnable, place_mark, quota_subtitle_for, quoted,
+        session_place_chip, short_touch, small_icon_button, where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
@@ -498,7 +498,7 @@ fn placeholder(quoting: bool, open: bool, going: bool, planned: bool, team_mode:
     crate::i18n::tr_string(key)
 }
 
-fn dock(desk: Desk) -> impl IntoElement {
+fn dock(desk: Desk, blocked: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
     let host = move || desk.current();
     let open = move || host().open_session();
     let todos = move || {
@@ -516,7 +516,7 @@ fn dock(desk: Desk) -> impl IntoElement {
                     .test_id("pinned-todos")
                     .gap_1p5()
                     .pointer_events(PointerEvents::BoxNone)
-                    .child(todos_card(todos, true, true))
+                    .child(docked_todos(todos, move || !blocked()))
             })
         })
     })
@@ -1613,7 +1613,7 @@ pub(super) fn bar(
     view()
         .gap(px(if phone { 6.0 } else { 8.0 }))
         .pointer_events(PointerEvents::BoxNone)
-        .child(when(move || host().open_session().is_some() && !tight_keyboard(), move || dock(desk)))
+        .child(when(move || host().open_session().is_some() && !tight_keyboard(), move || dock(desk, composer_blocked)))
         .child(quick_actions)
         .child(line)
         .child(phone_dock)
@@ -1621,3 +1621,5 @@ pub(super) fn bar(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod todos_tests;

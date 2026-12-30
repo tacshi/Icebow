@@ -220,11 +220,7 @@ fn lines(
                         Line::Pictures(_) | Line::Subagents(_) => Vec::new(),
                     })
                 };
-                return view()
-                    .bind_motion(&arrives)
-                    .py_1p5()
-                    .child(todos::todos_card(items, false, false))
-                    .into_element();
+                return view().bind_motion(&arrives).py_1p5().child(todos::todos_card(items)).into_element();
             }
             Look::Proposal => {
                 let read = move || acts.read(words());

@@ -1045,7 +1045,33 @@ impl Keybindings {
             NavMode::Navigate => self.nav.on_list(),
             NavMode::Stage => false,
         };
-        reaches && self.keys_of.get() == KeysOf::Sessions && self.nav.active_trapping_scope_id().is_none()
+        reaches && self.nothing_over_sessions()
+    }
+
+    /// Whether a plugin's buttons are about the open session now: in none of the modes that move
+    /// around the window, and with nothing over the sessions.
+    pub(crate) fn on_open_session(self) -> bool {
+        self.nav.mode() == NavMode::Session && self.nothing_over_sessions()
+    }
+
+    fn nothing_over_sessions(self) -> bool {
+        self.keys_of.get() == KeysOf::Sessions && self.nav.active_trapping_scope_id().is_none()
+    }
+
+    /// Whether the active card has a use of its own for a button that also does `action`, even one it
+    /// has nothing to do for just now, as to go back from the first of its questions.
+    pub(crate) fn kept_by_card(self, action: ActionId) -> bool {
+        let os = current_os();
+        let presets = self.plugin_presets();
+        let cards: Vec<ActionId> = self.config.with(|cfg| {
+            let ours = cfg.bindings_for(action, os, &presets);
+            let shares = |other: &ActionId| {
+                let theirs = cfg.bindings_for(*other, os, &presets);
+                theirs.iter().any(|one| ours.iter().any(|our| our.same_trigger(one, os)))
+            };
+            ActionId::ALL.into_iter().filter(|other| other.scope() == ActionScope::Card).filter(shares).collect()
+        });
+        self.active_card_handles(&cards)
     }
 
     /// Whether a card in view asks for an answer. The others stay long after anyone is done with them,

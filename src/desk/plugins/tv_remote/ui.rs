@@ -515,6 +515,7 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
         let dpad_desc = move || match nav.mode() {
             NavMode::Session => hints(&[
                 hint(UP_DOWN, tr("app.tv_remote.feed")),
+                hint(LEFT, tr("sessions.turn.todos.title")),
                 hint("\u{25b6}/2\u{00d7}\u{25b6}", tr("app.tv_remote.suggestion")),
                 hint(&held(RemoteButton::Right), NavMode::Stage.label()),
             ]),
