@@ -421,15 +421,13 @@ fn each_computer_is_told_with_its_agents_projects_and_sessions_and_one_not_reach
     };
     assert_eq!(
         listed(&[mac.clone(), pc]),
-        "The Mac (this computer) [idle], macOS\n  Agents: Claude Code (its usual), Codex\n  Projects:\n  - web: \
-         /Users/me/web\n  Recent sessions:\n  - w2 \u{201c}Fix the tax totals\u{201d} (done, Codex): Fixed them.\n\n\
-         The studio PC: not reached. It did not answer.\n\nInspect full model lists and options with list_agents, \
-         start work with start_session, run a command with run_on_computer, or say something to a session with \
-         message_session."
+        "The Mac (here) [idle], macOS\n  Agents: Claude Code (usual), Codex\n  Projects:\n  - /Users/me/web\n  \
+         Recent:\n  - w2 \u{201c}Fix the tax totals\u{201d} (Codex): Fixed them.\n\nThe studio PC [offline]: It did \
+         not answer."
     );
-    assert!(listed(std::slice::from_ref(&mac)).contains("No other computer is paired with this one."));
+    assert!(listed(std::slice::from_ref(&mac)).contains("No paired computers."));
     assert!(
-        !listed_with_options(&[mac], 0, true, false).contains("No other computer is paired with this one."),
+        !listed_with_options(&[mac], 0, true, false, None).contains("No paired computers."),
         "filtered single-computer check should not claim no peers are paired"
     );
 }
@@ -467,7 +465,7 @@ fn list_agents_tool_and_compact_agent_details_are_exposed() {
         ..Described::default()
     };
     let text = listed(&[detailed]);
-    assert!(text.contains("Claude Code (claude-agent-acp, usual, default: Sonnet 4.6, 5h: 72%)"), "{text}");
+    assert!(text.contains("Claude Code (usual, Sonnet 4.6, 5h 72% left)"), "{text}");
 }
 
 #[test]
@@ -491,7 +489,7 @@ fn list_computers_surfaces_machine_specs_capabilities_and_note() {
     let text = listed(&[workstation]);
     assert!(
         text.contains(
-            "Studio PC (this computer) [idle], Windows 11 24H2, x86_64 \u{b7} AMD Ryzen 9 7950X (32 cores) \u{b7} 64 GB RAM \u{b7} NVIDIA GeForce RTX 4090 (24 GB)"
+            "Studio PC (here) [idle], Windows 11 24H2, x86_64 \u{b7} AMD Ryzen 9 7950X (32 cores) \u{b7} 64 GB RAM \u{b7} NVIDIA GeForce RTX 4090 (24 GB)"
         ),
         "{text}"
     );
@@ -558,7 +556,7 @@ fn list_computers_formats_live_resources_including_running_only_and_omits_when_o
         }),
         ..Described::default()
     };
-    let full = listed_with_options(&[busy_workstation.clone(), laptop], 1_700_000_000_000, false, false);
+    let full = listed_with_options(&[busy_workstation.clone(), laptop], 1_700_000_000_000, false, false, None);
     assert!(
         full.contains(
             "  Resources: CPU 88% (load 29.1/32) \u{b7} RAM 3.1/64 GB free \u{b7} Disk 180 GB free \u{b7} GPU: 91% util, 2.4/24 GB VRAM free [constrained]"
@@ -572,14 +570,16 @@ fn list_computers_formats_live_resources_including_running_only_and_omits_when_o
         "{full}"
     );
 
-    // `running_only: true` keeps the live Resources line.
-    let running = listed_with_options(std::slice::from_ref(&busy_workstation), 1_700_000_000_000, true, true);
-    assert!(running.contains("  Resources: CPU 88%"), "{running}");
+    // `running_only: true` keeps the live Resources line and omits static specs/capabilities.
+    let running = listed_with_options(std::slice::from_ref(&busy_workstation), 1_700_000_000_000, true, true, None);
+    assert!(running.contains("LinuxBox (here) [idle]\n  Resources: CPU 88%"), "{running}");
+    assert!(!running.contains("Capabilities:"), "{running}");
+    assert!(!running.contains("Ryzen"), "{running}");
 
     // Offline peer never prints a Resources line.
     let mut offline = busy_workstation;
     offline.unreached = Some("Asleep".into());
-    let offline_text = listed_with_options(&[offline], 1_700_000_000_000, true, false);
+    let offline_text = listed_with_options(&[offline], 1_700_000_000_000, true, false, None);
     assert!(!offline_text.contains("Resources:"), "{offline_text}");
 }
 
@@ -656,7 +656,6 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
             errand_defaults_only: true,
             errand_pick: false,
             keep_awake: icebow_proto::KeepAwake::WhileBusy,
-            awake_now: true,
             allow_tunnels: true,
             guardian: true,
             auto_failover: true,
@@ -707,36 +706,36 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
         ..Described::default()
     };
 
-    let full = listed_with_options(&[studio.clone(), offline_mac.clone()], now, false, false);
-    assert!(full.contains("Studio PC (this computer) [busy: 1 session, 1 job], Windows"), "{full}");
+    let full = listed_with_options(&[studio.clone(), offline_mac.clone()], now, false, false, None);
+    assert!(full.contains("Studio PC (here) [1 active, 1 job], Windows"), "{full}");
     assert!(
-        full.contains(
-            "  Config: auto-allow (defaults only), keep-awake: while_busy (awake), tunnels, guardian, auto-failover"
-        ),
+        full.contains("  Config: auto-allow (defaults only), keep-awake: while_busy, tunnels, guardian, auto-failover"),
         "{full}"
     );
-    assert!(full.contains("  Plugins: Linear"), "{full}");
-    assert!(full.contains("  Running now:"), "{full}");
-    assert!(
-        full.contains(
-            "  - session w7 \u{201c}Build release\u{201d} (working, Claude Code, in Icebow, 4m): Compiling crate"
-        ),
-        "{full}"
-    );
-    assert!(full.contains(r"  - job j3-abcd1234 (running, in C:\repo\Icebow, 2m): cargo test --workspace"), "{full}");
-    assert!(full.contains("  Claimed, for one session at a time"), "{full}");
-    assert!(full.contains("  Projects:\n  - Icebow:"), "{full}");
-    assert!(full.contains("  Recent sessions:\n  - w2 \u{201c}Old task\u{201d}"), "{full}");
-    assert!(full.contains("MacBook Pro [offline, last seen 2h ago], macOS 15.4, arm64"), "{full}");
+    assert!(!full.contains("  Plugins:"), "local host plugins are already exposed via MCP tools: {full}");
+    assert!(full.contains("  Running:"), "{full}");
+    assert!(full.contains("  - w7 \u{201c}Build release\u{201d} (Claude Code, Icebow, 4m): Compiling crate"), "{full}");
+    assert!(full.contains(r"  - job j3-abcd1234 (C:\repo\Icebow, 2m): cargo test --workspace"), "{full}");
+    assert!(full.contains("  Claimed:\n  - the screen (w7): Taking screenshot"), "{full}");
+    assert!(full.contains("  Projects:\n  - C:\\repo\\Icebow"), "{full}");
+    assert!(full.contains("  Recent:\n  - w2 \u{201c}Old task\u{201d} (Claude Code, Icebow): All set."), "{full}");
+    assert!(full.contains("MacBook Pro [offline, 2h ago], macOS 15.4, arm64"), "{full}");
     assert!(full.contains("  Capabilities: metal, ios-sim"), "{full}");
     assert!(full.contains("  Note: Travel laptop"), "{full}");
-    assert!(full.contains("  Status: It did not answer now."), "{full}");
+    assert!(!full.contains("  Status:"), "cached offline peer should not repeat generic Status line: {full}");
 
-    let active_only = listed_with_options(&[studio], now, true, true);
-    assert!(active_only.contains("  Running now:"), "{active_only}");
-    assert!(active_only.contains("  Claimed, for one session at a time"), "{active_only}");
+    let mut remote_studio = studio.clone();
+    remote_studio.here = false;
+    let remote_full = listed_with_options(&[remote_studio], now, true, false, None);
+    assert!(remote_full.contains("  Plugins: Linear"), "{remote_full}");
+
+    let active_only = listed_with_options(&[studio, offline_mac], now, false, true, None);
+    assert!(active_only.contains("Studio PC (here) [1 active, 1 job]\n  Running:"), "{active_only}");
+    assert!(active_only.contains("  Claimed:\n  - the screen (w7): Taking screenshot"), "{active_only}");
+    assert!(!active_only.contains("  Config:"), "{active_only}");
     assert!(!active_only.contains("  Projects:"), "{active_only}");
-    assert!(!active_only.contains("  Recent sessions:"), "{active_only}");
+    assert!(!active_only.contains("  Recent:"), "{active_only}");
+    assert!(active_only.ends_with("MacBook Pro [offline, 2h ago]"), "{active_only}");
 }
 
 #[test]
@@ -890,12 +889,9 @@ fn list_computers_and_rex_tool_schemas_surface_connected_rex_hosts_and_wait_seco
         ..Described::default()
     };
     let text = listed(&[host]);
-    assert!(
-        text.contains(
-            "  Rex servers: LinuxBox (connected, 2 sessions, 1 blocked, rex -C icebow), GpuBox (connecting) (list_rex, start_rex, message_rex, read_rex)"
-        ),
-        "{text}"
-    );
+    assert!(text.contains("  Rex: LinuxBox (2 sessions, 1 blocked), GpuBox (connecting)"), "{text}");
+    assert!(!text.contains("rex -C"), "{text}");
+    assert!(!text.contains("list_rex"), "{text}");
 }
 
 #[test]
@@ -988,15 +984,10 @@ fn resource_aware_routing_schemas_and_fleet_summaries_surface_load_and_capabilit
     };
     let text = listed(&[busy_mac, idle_linux]);
     assert!(text.contains("1 active"), "{text}");
-    assert!(text.contains("  Auto route: Codex (idle, 90% quota left)"), "{text}");
-    assert!(
-        text.contains(
-            "Routing order (best available first): GPU Box (idle, Codex 95%) > MacBook (1 active, Codex 90%)"
-        ),
-        "{text}"
-    );
+    assert!(text.contains("  Auto route: Codex\n"), "{text}");
+    assert!(text.contains("Routing: GPU Box (idle, Codex 95%) > MacBook (1 active, Codex 90%)"), "{text}");
 
-    // When a host has a pinned default (`auto_agent: false`), the hint explicitly notes `with agent: "auto"`.
+    // When a host has a pinned default (`auto_agent: false`), the hint explicitly notes `agent: "auto"`.
     let pinned_mac = Described {
         name: "PinnedMac".into(),
         here: true,
@@ -1007,7 +998,7 @@ fn resource_aware_routing_schemas_and_fleet_summaries_surface_load_and_capabilit
         ..Described::default()
     };
     let pinned_text = listed(&[pinned_mac]);
-    assert!(pinned_text.contains("  Auto route (with agent: \"auto\"): Codex (idle, 90% quota left)"), "{pinned_text}");
+    assert!(pinned_text.contains("  Auto route (agent: \"auto\"): Codex\n"), "{pinned_text}");
 }
 
 #[test]
@@ -1119,7 +1110,7 @@ fn list_computers_shows_recent_project_branch_changes_pr_ci_retrying_and_filters
         }),
         ..base
     };
-    let mut computers = vec![Described {
+    let computers = vec![Described {
         name: "Mac".into(),
         here: true,
         system: "macOS".into(),
@@ -1127,28 +1118,182 @@ fn list_computers_shows_recent_project_branch_changes_pr_ci_retrying_and_filters
         ..Described::default()
     }];
 
-    let text = listed_with_options(&computers, now, true, false);
-    assert!(
-        text.contains("- session w10 \u{201c}Refactor auth\u{201d} (working, Codex, in Icebow, branch icebow/w10, 2m)"),
-        "{text}"
-    );
+    let text = listed_with_options(&computers, now, true, false, None);
+    assert!(text.contains("- w10 \u{201c}Refactor auth\u{201d} (Codex, Icebow, branch icebow/w10, 2m)"), "{text}");
     assert!(
         text.contains(
-            "- w11 \u{201c}Ship checks\u{201d} (done, Codex, in Icebow, 3 files, PR #401 CI failed: clippy): Opened PR."
+            "- w11 \u{201c}Ship checks\u{201d} (Codex, Icebow, 3 files, PR #401 CI failed: clippy): Opened PR."
         ),
         "{text}"
     );
-    assert!(text.contains("- w12 \u{201c}Fix lint\u{201d} (done, Codex, in Icebow, 1 file, PR #42 open)"), "{text}");
-    assert!(text.contains("- w13 \u{201c}Other repo\u{201d} (retrying, Codex, in Docs)"), "{text}");
+    assert!(text.contains("- w12 \u{201c}Fix lint\u{201d} (Codex, Icebow, 1 file, PR #42 open)"), "{text}");
+    assert!(text.contains("- w13 \u{201c}Other repo\u{201d} (retrying, Codex, Docs)"), "{text}");
 
-    let mut by_name = computers.clone();
-    super::dispatch::retain_project_sessions(&mut by_name, "icebow");
-    assert_eq!(by_name[0].sessions.len(), 3);
-    assert!(by_name[0].sessions.iter().all(|s| s.id.0 != "w13"));
+    let filtered_text = listed_with_options(&computers, now, true, false, Some("icebow"));
+    assert!(
+        filtered_text.contains("- w10 \u{201c}Refactor auth\u{201d} (Codex, branch icebow/w10, 2m)"),
+        "{filtered_text}"
+    );
+    assert!(
+        filtered_text
+            .contains("- w11 \u{201c}Ship checks\u{201d} (Codex, 3 files, PR #401 CI failed: clippy): Opened PR."),
+        "{filtered_text}"
+    );
+    assert!(!filtered_text.contains("w13"), "non-matching project session must be hidden: {filtered_text}");
+    assert!(!filtered_text.contains("Icebow"), "filtered project should not repeat on every session: {filtered_text}");
 
-    super::dispatch::retain_project_sessions(&mut computers, "/code/acme/docs/");
-    assert_eq!(computers[0].sessions.len(), 1);
-    assert_eq!(computers[0].sessions[0].id.0, "w13");
+    // Filtering to another project hides non-matching sessions while preserving true active load.
+    let by_path_text = listed_with_options(&computers, now, true, false, Some("/code/acme/docs/"));
+    assert!(by_path_text.contains("Mac (here) [1 active], macOS"), "{by_path_text}");
+    assert!(by_path_text.contains("- w13 \u{201c}Other repo\u{201d} (retrying, Codex)"), "{by_path_text}");
+    assert!(!by_path_text.contains("w10"), "{by_path_text}");
+    assert!(!by_path_text.contains("Docs"), "{by_path_text}");
+}
+
+#[test]
+fn list_computers_compacts_running_only_shared_project_own_branch_and_ac_power() {
+    let now = 1_700_003_600_000_u64;
+    let make_running = |id: &str, title: &str, agent: &str, files: u32, mins: u64, says: &str| SessionSummary {
+        id: SessionId(id.into()),
+        title: title.into(),
+        asked: None,
+        projects: vec!["Icebow".into()],
+        project_paths: vec!["/code/Icebow".into()],
+        state: SessionState::Running,
+        says: says.into(),
+        updated_ms: now,
+        settled: false,
+        next: None,
+        request: None,
+        changes: Some(icebow_proto::Changes { files, turn: 1, projects: vec!["Icebow".into()] }),
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: agent.into(),
+        agents: Vec::new(),
+        since_ms: now - mins * 60_000,
+        turns: 1,
+        archived: false,
+        created_ms: 0,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: Some(id.into()),
+        claims: Vec::new(),
+        links: Vec::new(),
+        plugin_links: Vec::new(),
+        pr_watch: None,
+        paused: None,
+        from: None,
+        role: None,
+        team: None,
+        pinned: false,
+        context_usage: None,
+        draft: None,
+        recovery: None,
+        stall_warning: None,
+        prepare_failure: None,
+        git_work: None,
+    };
+    let mut s_waiting = make_running("w-9cznst", "Optimize CPU", "Antigravity", 32, 52, "Edit src/perf_bench.rs");
+    s_waiting.state = SessionState::Waiting;
+    s_waiting.worktree_branch = None;
+    let mut s_multi = make_running("w-w9aza5", "TV remote UX", "Claude Code", 64, 5, "Rerun test");
+    s_multi.projects = vec!["Icebow".into(), "Docs".into()];
+    s_multi.project_paths = vec!["/code/Icebow".into(), "/code/Docs".into()];
+
+    let mac = Described {
+        name: "RockyMac".into(),
+        here: true,
+        system: "macOS".into(),
+        machine: icebow_proto::MachineInfo {
+            os_version: "macOS 27.3.1".into(),
+            arch: "arm64".into(),
+            cpu: "Apple M1 Pro".into(),
+            cores: 10,
+            memory_mb: 16_384,
+            capabilities: vec!["android-emu".into(), "docker".into(), "ios-sim".into(), "metal".into()],
+            ..icebow_proto::MachineInfo::default()
+        },
+        resources: Some(icebow_proto::MachineResources {
+            sampled_ms: now,
+            cpu_used_pct: Some(50),
+            load_avg_1m_x100: Some(780),
+            memory_avail_mb: Some(5_734),
+            disk_avail_mb: Some(110_592),
+            on_battery: Some(false),
+            battery_pct: Some(80),
+            ..icebow_proto::MachineResources::default()
+        }),
+        config: Some(DescribedConfig {
+            auto_allow: true,
+            keep_awake: icebow_proto::KeepAwake::Always,
+            allow_tunnels: true,
+            guardian: true,
+            plugins: vec!["Discord Channels & Messages".into(), "Linear Issues & Triage".into()],
+            ..DescribedConfig::default()
+        }),
+        rex_hosts: vec![icebow_proto::RexHostStatus {
+            id: "rocky".into(),
+            label: "rockymac-rex".into(),
+            enabled: true,
+            state: icebow_proto::RexHostState::Connected,
+            client_label: Some("icebow".into()),
+            session_count: 1,
+            ..Default::default()
+        }],
+        projects: vec![Project {
+            id: ProjectId("p1".into()),
+            name: "Frontend".into(),
+            path: "/code/web".into(),
+            repository: true,
+            branch: None,
+            github: false,
+            github_repo: None,
+            forge: None,
+            forge_host: None,
+            forge_repo: None,
+            added_ms: 0,
+            logo: None,
+            managed: false,
+        }],
+        sessions: vec![
+            make_running("w-cz001g", "Plugin schedules", "Claude Code", 148, 25, "Read failing test"),
+            s_waiting,
+        ],
+        ..Described::default()
+    };
+
+    let running = listed_with_options(std::slice::from_ref(&mac), now, true, true, None);
+    assert_eq!(
+        running,
+        "RockyMac (here) [2 active]\n  Resources: CPU 50% (load 7.8/10) \u{b7} RAM 5.6/16 GB free \u{b7} Disk 108 \
+         GB free\n  Running (Icebow):\n  - w-cz001g \u{201c}Plugin schedules\u{201d} (Claude Code, worktree, 148 \
+         files, 25m): Read failing test\n  - w-9cznst \u{201c}Optimize CPU\u{201d} (needs person, Antigravity, 32 \
+         files, 52m): Edit src/perf_bench.rs"
+    );
+
+    // Filtering by project omits the filtered project and marks additional projects with `+`.
+    let mut with_multi = mac.clone();
+    with_multi.sessions.push(s_multi);
+    let filtered = listed_with_options(&[with_multi], now, true, true, Some("Icebow"));
+    assert!(filtered.contains("  Running:\n"), "{filtered}");
+    assert!(
+        filtered.contains("- w-cz001g \u{201c}Plugin schedules\u{201d} (Claude Code, worktree, 148 files, 25m):"),
+        "{filtered}"
+    );
+    assert!(
+        filtered.contains("- w-w9aza5 \u{201c}TV remote UX\u{201d} (Claude Code, +Docs, worktree, 64 files, 5m):"),
+        "{filtered}"
+    );
+    assert!(!filtered.contains("Icebow"), "{filtered}");
+
+    // Non-matching project display name stays visible alongside its path in full mode.
+    let full = listed_with_options(&[mac], now, true, false, None);
+    assert!(full.contains("  Projects:\n  - Frontend: /code/web"), "{full}");
+    assert!(!full.contains("AC (80%)"), "{full}");
+    assert!(!full.contains("Inspect full model lists"), "{full}");
 }
 
 #[test]

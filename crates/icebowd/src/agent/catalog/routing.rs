@@ -869,19 +869,7 @@ pub(crate) fn computer_auto_route_hint(computer: &Described) -> Option<(bool, St
     if !host_auto && best.usual {
         return None;
     }
-    let active = agent_active_load(&best.id, &best.name, &load);
-    let mut parts = Vec::new();
-    if active == 0 {
-        parts.push("idle".to_owned());
-    } else if active == 1 {
-        parts.push("1 active".to_owned());
-    } else {
-        parts.push(format!("{active} active"));
-    }
-    if let Some(pct) = described_glance_pct(best) {
-        parts.push(format!("{pct}% quota left"));
-    }
-    Some((host_auto, format!("{} ({})", best.name, parts.join(", "))))
+    Some((host_auto, best.name.clone()))
 }
 
 struct RankedFleetComputer<'a> {
@@ -954,7 +942,7 @@ pub(crate) fn fleet_routing_summary(computers: &[Described]) -> Option<String> {
             format!("{} ({})", entry.computer.name, parts.join(", "))
         })
         .collect();
-    Some(format!("Routing order (best available first): {}", items.join(" > ")))
+    Some(format!("Routing: {}", items.join(" > ")))
 }
 
 #[cfg(test)]
@@ -1387,7 +1375,7 @@ mod tests {
 
         // Fleet routing summary demotes the constrained host and states why.
         let summary = fleet_routing_summary(&[local, busy_remote]).unwrap();
-        assert!(summary.starts_with("Routing order (best available first): StudioBox"), "{summary}");
+        assert!(summary.starts_with("Routing: StudioBox"), "{summary}");
         assert!(summary.contains("LocalMac (idle, constrained: CPU 92%"), "{summary}");
     }
 

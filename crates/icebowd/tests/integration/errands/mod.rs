@@ -572,8 +572,7 @@ fn a_claim_held_elsewhere_says_who_holds_it_and_why_and_is_listed_with_the_compu
     });
     let lister = all.iter().find(|session| session.id != holder.id && session.id != waiter).unwrap().id.clone();
     let said = last_message(&home, &lister);
-    let listed =
-        format!("Claimed, for one session at a time (claim waits for them):\n  - the screen, by {}", holder.id.0);
+    let listed = format!("Claimed:\n  - the screen ({}): Clicking through Settings", holder.id.0);
     assert!(said.contains(&listed), "{said}");
 }
 

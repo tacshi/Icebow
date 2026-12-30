@@ -28,16 +28,6 @@ fn client_timeout_for_wait(wait_secs: u64) -> Duration {
     Duration::from_secs(wait_secs.saturating_add(30).max(120))
 }
 
-pub(super) fn retain_project_sessions(computers: &mut [Described], project: &str) {
-    let needle = project.trim().trim_end_matches(['/', '\\']);
-    for described in computers {
-        described.sessions.retain(|s| {
-            s.projects.iter().any(|name| name.eq_ignore_ascii_case(needle))
-                || s.project_paths.iter().any(|path| path.trim_end_matches(['/', '\\']).eq_ignore_ascii_case(needle))
-        });
-    }
-}
-
 pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Option<Errand>), String> {
     let (name, given) = (params["name"].as_str().unwrap_or_default(), &params["arguments"]);
     let maybe = |key: &str| given[key].as_str().map(str::to_owned).filter(|value| !value.trim().is_empty());
@@ -110,10 +100,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     ));
                 }
             }
-            if let Some(proj) = project.as_deref() {
-                retain_project_sessions(&mut computers, proj);
-            }
-            Ok((listed_with_options(&computers, now_ms(), filtered_single, running_only), None))
+            Ok((listed_with_options(&computers, now_ms(), filtered_single, running_only, project.as_deref()), None))
         }
         LIST_AGENTS => {
             let call = Call::ListAgents {
