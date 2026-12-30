@@ -17,10 +17,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use icebow_proto::{
-    Choice, ChoiceKind, PrepareFailure, PrepareFailureKind, Request, Saying, SessionId, SessionState, SessionSummary,
-    Task, TaskState,
-};
+use icebow_proto::{Choice, ChoiceKind, Request, Saying, SessionId, SessionState, SessionSummary, Task, TaskState};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -980,18 +977,9 @@ impl Sessions {
         if let Some(cancel_tx) = self.preparing_cancels.lock().unwrap_or_else(|p| p.into_inner()).remove(session) {
             let _ = cancel_tx.send(());
         }
-        if let Ok(Some(pending)) = self.store().pending_prepare(session) {
-            let first = pending.repos.first();
-            let failure = PrepareFailure {
-                message: "Stopped while preparing the repository.".into(),
-                kind: PrepareFailureKind::Interrupted,
-                forge: first.map(|r| r.kind),
-                forge_host: first.map(|r| r.host.clone()),
-                retryable: true,
-            };
-            if let Ok(event) = self.store().set_prepare_failure(session, Some(&failure)) {
-                self.tell(Change::Shell(event));
-            }
+        let cut_off = self.store().cut_off_prepare(session, "Stopped while preparing the repository.");
+        if let Ok(Some(event)) = cut_off {
+            self.tell(Change::Shell(event));
         }
         if let Some(agent) = self.live().get_mut(session) {
             for task in &mut agent.agent_tasks {
@@ -1003,7 +991,9 @@ impl Sessions {
             agent.user_stops.clear();
             let _ = agent.asks.send(Ask::Stop);
         }
-        if let Ok(Some(mut summary)) = self.store().summary(session)
+        // The store is let go of first: keeping the tasks asks for it again.
+        let known = self.store().summary(session);
+        if let Ok(Some(mut summary)) = known
             && summary.tasks.iter().any(|t| crate::agent::live(t.state))
         {
             for task in &mut summary.tasks {

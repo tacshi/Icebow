@@ -5,8 +5,9 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    Asker, Branching, Ci, Event, ForgeKind, ForgeRemote, Handed, HandedFile, Held, Item, PrepareFailure, Project,
-    ProjectId, Request, Seq, SessionId, SessionSchedule, SessionSidecar, SessionState, SessionSummary,
+    Asker, Branching, Ci, Event, ForgeKind, ForgeRemote, Handed, HandedFile, Held, Item, PrepareFailure,
+    PrepareFailureKind, Project, ProjectId, Request, Seq, SessionId, SessionSchedule, SessionSidecar, SessionState,
+    SessionSummary,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -898,6 +899,20 @@ impl Store {
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(event)
+    }
+
+    /// Keeps `why` making the folders of `session` was cut off, if they were still being made.
+    pub(crate) fn cut_off_prepare(&mut self, session: &SessionId, why: &str) -> Result<Option<Event>> {
+        let Some(pending) = self.pending_prepare(session)? else { return Ok(None) };
+        let first = pending.repos.first();
+        let failure = PrepareFailure {
+            message: why.to_owned(),
+            kind: PrepareFailureKind::Interrupted,
+            forge: first.map(|repo| repo.kind),
+            forge_host: first.map(|repo| repo.host.clone()),
+            retryable: true,
+        };
+        self.set_prepare_failure(session, Some(&failure)).map(Some)
     }
 
     /// Re-opens a stopped session back to `Running` for `sessions.retryPrepare`, clearing
