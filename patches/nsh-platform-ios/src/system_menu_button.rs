@@ -231,6 +231,7 @@ fn level(
                     &children,
                     mtm,
                 );
+                // Local patch for https://github.com/longbridge/nsh/issues/9196
                 if !entry.subtitle.is_empty() {
                     menu.setSubtitle(Some(&NSString::from_str(&entry.subtitle)));
                 }
@@ -242,6 +243,7 @@ fn level(
 }
 
 thread_local! {
+    /// Local patch for https://github.com/longbridge/nsh/issues/9195
     /// Active `NshMenuButton` pointers currently presenting a system `UIMenu` on the main thread,
     /// paired with a weak handle to their enclosing `RootView` so `end_presenting` can still flush
     /// deferred keyboard height even if an ancestor detached before `willMoveToWindow: nil`.
@@ -250,8 +252,11 @@ thread_local! {
 }
 
 /// Whether any `MenuButton` is currently presenting a system `UIMenu` on the main thread.
+/// None is once the thread's values are gone: the keyboard also hides as the app exits.
 pub(crate) fn is_presenting() -> bool {
-    PRESENTING.with(|list| !list.borrow().is_empty())
+    PRESENTING
+        .try_with(|list| !list.borrow().is_empty())
+        .unwrap_or(false)
 }
 
 fn find_weak_root(button: &NshMenuButton) -> Option<Weak<crate::surface::RootView>> {
@@ -340,12 +345,6 @@ define_class!(
         #[unsafe(method(willMoveToWindow:))]
         fn will_move_to_window(&self, window: Option<&UIWindow>) {
             if window.is_none() {
-                // Explicitly dismiss any open context menu before detaching (e.g. when rotating
-                // an iPhone Pro Max across the split-pane breakpoint) so UIKit never animates a
-                // menu against a detached button.
-                if let Some(interaction) = self.contextMenuInteraction() {
-                    interaction.dismissMenu();
-                }
                 end_presenting(self);
             }
             if window.is_none()

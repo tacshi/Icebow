@@ -207,6 +207,7 @@ define_class!(
             inset(bounds, self.ivars().insets.get())
         }
 
+        /// Local patch for https://github.com/longbridge/nsh/issues/9188
         /// Hides the caret with zero size while keeping its origin in the
         /// visible viewport: returning `CGRect::ZERO` on a scrolled sink
         /// (`contentOffset.y > 0`) puts UIKit's cursor/language indicator
@@ -892,6 +893,7 @@ define_class!(
             )
         }
 
+        /// Local patch for https://github.com/longbridge/nsh/issues/9188
         /// Hides the caret with zero size while keeping its origin in the
         /// visible viewport: returning `CGRect::ZERO` on a scrolled sink
         /// (`contentOffset.y > 0`) puts UIKit's cursor/language indicator
@@ -3119,6 +3121,7 @@ fn traits(view: &AnyObject, config: &InputConfig) {
     } else {
         UITextAutocorrectionType::No
     };
+    // Local patch for https://github.com/longbridge/nsh/issues/9167
     // Smart quotes, dashes, and insert/delete spacing follow iOS Settings whenever `auto_correct`
     // is enabled (including `RichEditor` prose sinks, while staying off for terminals, code blocks,
     // and password fields which disable `auto_correct`).

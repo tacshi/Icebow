@@ -30,6 +30,8 @@ use crate::{
     press::{PressAt, PressRecognizer},
 };
 
+/// Local patch for https://github.com/longbridge/nsh/issues/9165
+/// Work for the mounter or the engine, kept in the order UIKit gave it.
 enum PendingAction {
     Mounter(Box<dyn FnOnce(&mut crate::mount::Mounter) + 'static>),
     Dispatch {
@@ -492,18 +494,15 @@ define_class!(
 
         #[unsafe(method(gestureRecognizerShouldBegin:))]
         fn should_begin(&self, recognizer: &UIGestureRecognizer) -> bool {
-            if recognizer.isKindOfClass(UITapGestureRecognizer::class()) {
-                if self.ivars().held.get() {
-                    return false.into();
-                }
-                if self.ivars().tap_start.borrow().is_some() {
-                    return self
-                        .still_tap(
-                            recognizer.locationInView(None),
-                            objc2_quartz_core::CACurrentMediaTime(),
-                        )
-                        .into();
-                }
+            if recognizer.isKindOfClass(UITapGestureRecognizer::class())
+                && self.ivars().tap_start.borrow().is_some()
+            {
+                return self
+                    .still_tap(
+                        recognizer.locationInView(None),
+                        objc2_quartz_core::CACurrentMediaTime(),
+                    )
+                    .into();
             }
             self.pan_should_begin(recognizer)
         }
@@ -528,6 +527,7 @@ define_class!(
                 && recognizer.cancelsTouchesInView()
                 && other.isKindOfClass(UITapGestureRecognizer::class())
                 && match (recognizer.view(), other.view()) {
+                    // Local patch for https://github.com/longbridge/nsh/issues/9191
                     // Not the root's: it takes only taps on nothing that
                     // handles them, so the taps under it never wait for it.
                     (Some(scroll), Some(inside)) => {
@@ -563,6 +563,7 @@ define_class!(
                 return true.into();
             }
             self.ivars().held.set(false);
+            // Local patch for https://github.com/longbridge/nsh/issues/9191
             // The root's keyboard tap takes the taps outside every scroll
             // view; each scroll view's own takes those inside it.
             if recognizer
@@ -779,6 +780,7 @@ fn on_input(view: &UIView) -> bool {
     false
 }
 
+/// Local patch for https://github.com/longbridge/nsh/issues/9190
 /// Whether something under the touch handles taps: a control, an input, or a
 /// press recognizer that takes taps (not only long presses or pressed styles).
 fn handles_touches(touch: &UITouch, view: &UIView) -> bool {
@@ -1223,6 +1225,7 @@ impl EventTarget {
         }
     }
 
+    /// Local patch for https://github.com/longbridge/nsh/issues/9191
     /// Whether `view` is in one of the app's scroll views; when that cannot
     /// be told, as if it were, so the root's keyboard tap leaves it alone.
     fn in_scroll(&self, view: &UIView) -> bool {

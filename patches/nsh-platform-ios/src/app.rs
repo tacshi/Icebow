@@ -339,6 +339,7 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
     let Some((source, options)) = LAUNCH.lock().expect("launch lock").take() else {
         return log::error!("no app to launch");
     };
+    // Local patch for https://github.com/longbridge/nsh/issues/9168
     if cfg!(target_abi = "macabi")
         && let Some(restrictions) = scene.sizeRestrictions()
     {

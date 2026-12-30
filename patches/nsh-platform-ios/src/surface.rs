@@ -17,7 +17,7 @@ use nsh_engine::{
 };
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
-    rc::{Retained, Weak},
+    rc::{Allocated, Retained, Weak},
     runtime::{AnyClass, AnyObject, ProtocolObject},
     sel,
 };
@@ -38,8 +38,7 @@ use objc2_ui_kit::{
     UIResponder, UISceneActivationState, UISceneDidActivateNotification,
     UISceneDidEnterBackgroundNotification, UISceneWillDeactivateNotification,
     UISceneWillEnterForegroundNotification, UITraitCollection, UITraitEnvironment,
-    UIUserInterfaceIdiom, UIUserInterfaceStyle, UIView,
-    UIViewControllerTransitionCoordinatorContext, UIViewLayoutRegion,
+    UIUserInterfaceIdiom, UIUserInterfaceStyle, UIView, UIViewLayoutRegion,
     UIViewLayoutRegionAdaptivityAxis, UIWindowScene,
 };
 
@@ -79,6 +78,7 @@ impl MountSink for MainThreadSink {
         let mounter = self.mounter.clone();
         DispatchQueue::main().exec_async(move || {
             let mtm = MainThreadMarker::new().expect("main queue runs on the main thread");
+            // Local patch for https://github.com/longbridge/nsh/issues/9165
             let target = {
                 let mut guard = mounter.get(mtm).borrow_mut();
                 if let Some(mounter) = guard.as_mut() {
@@ -193,18 +193,13 @@ pub(crate) struct RootViewIvars {
     pending: RefCell<Option<App>>,
     running: RefCell<Option<Running>>,
     size: Cell<CGSize>,
-    /// Viewport resize waiting to flush alongside settled safe-area and trait
-    /// updates at the end of the current UIKit layout pass.
-    pending_resize: Cell<Option<Size<Points>>>,
-    /// Whether a coalesced `(resize, environment)` flush is already queued on
-    /// the main queue.
-    sync_pending: Cell<bool>,
     options: SurfaceOptions,
     on_error: SharedErrorHandler,
     /// A development update could not be applied in place.
     on_hot_failed: SharedHandler,
     /// Keyboard state and its published animation duration in milliseconds.
     keyboard: Cell<(Keyboard, f32)>,
+    /// Local patch for https://github.com/longbridge/nsh/issues/9195
     /// A keyboard height reduction deferred while a `MenuButton`'s system `UIMenu` is open so
     /// anchored triggers stay pinned beside the menu until it closes.
     keyboard_deferred: Cell<Option<(Keyboard, crate::mount::KeyboardMotion)>>,
@@ -273,13 +268,7 @@ define_class!(
             if size.width <= 0.0 || size.height <= 0.0 {
                 return;
             }
-            // UIKit tracks reserved region changes only when queried during
-            // layout. Keep tracking even when a resize defers publication.
-            let regions = self.reserved_regions();
             if size == self.ivars().size.get() {
-                if self.ivars().sync_pending.get() {
-                    return;
-                }
                 // UIKit updates the layout regions as it lays the view
                 // out: publish when they moved the safe area without a
                 // resize.
@@ -290,7 +279,7 @@ define_class!(
                     .get()
                     .map(|env| (env.safe_area, env.reserved_regions));
                 if published.is_some_and(|(safe, reserved)| {
-                    safe != self.safe_area() || reserved != regions
+                    safe != self.safe_area() || reserved != self.reserved_regions()
                 }) {
                     self.publish_environment();
                 }
@@ -298,13 +287,17 @@ define_class!(
             }
             self.ivars().size.set(size);
             let viewport = Size::new(Points(size.width as f32), Points(size.height as f32));
-            if let Some(running) = self.ivars().running.borrow().as_ref() {
-                if let Ok(mut slot) = running.mounter.get(self.mtm()).try_borrow_mut()
-                    && let Some(mounter) = slot.as_mut()
-                {
-                    mounter.set_resize_motion(self.resize_motion());
+            let control = self
+                .ivars()
+                .running
+                .borrow()
+                .as_ref()
+                .map(|r| r.engine.control());
+            if let Some(control) = control {
+                control.resize(viewport);
+                if !self.reconcile_keyboard(false) {
+                    self.publish_environment();
                 }
-                self.schedule_resize(viewport);
                 return;
             }
             let pending = self.ivars().pending.borrow_mut().take();
@@ -369,18 +362,14 @@ define_class!(
         fn safe_area_insets_did_change(&self) {
             // SAFETY: calling the superclass implementation.
             let _: () = unsafe { msg_send![super(self), safeAreaInsetsDidChange] };
-            if !self.ivars().sync_pending.get() {
-                self.publish_environment();
-            }
+            self.publish_environment();
         }
 
         #[unsafe(method(traitCollectionDidChange:))]
         fn trait_collection_did_change(&self, previous: Option<&UITraitCollection>) {
             // SAFETY: calling the superclass implementation.
             let _: () = unsafe { msg_send![super(self), traitCollectionDidChange: previous] };
-            if !self.ivars().sync_pending.get() {
-                self.publish_environment();
-            }
+            self.publish_environment();
             let Some(mounter) = self
                 .ivars()
                 .running
@@ -486,8 +475,6 @@ impl RootView {
             pending: RefCell::new(Some(app)),
             running: RefCell::new(None),
             size: Cell::new(CGSize::new(0.0, 0.0)),
-            pending_resize: Cell::new(None),
-            sync_pending: Cell::new(false),
             options,
             on_error: Arc::new(MainThreadBound::new(RefCell::new(None), mtm)),
             on_hot_failed: Arc::new(MainThreadBound::new(RefCell::new(None), mtm)),
@@ -523,13 +510,17 @@ impl RootView {
         mounter.as_ref().map(|m| m.target().clone())
     }
 
-    /// Only iPad window controls warrant extending a corner inset along
-    /// the whole edge. A phone's display corners can themselves be asymmetric.
+    /// The surface's safe area (`safe_area()`): UIKit's, and from iOS 26
+    /// on the corner a windowed iPad app's window controls cover, as an
+    /// inset of the whole leading edge. That inset comes from the safe-area
+    /// layout region adapted horizontally to the corners, which also pads
+    /// both sides alike for the display's rounded corners (9pt on an iPad
+    /// Pro 11-inch in full screen): only a side the region insets further
+    /// than the other, where the window controls are, takes it, so full
+    /// screen and iPhone keep the plain safe area.
     fn safe_area(&self) -> Edges<Points> {
         let mut insets = self.safeAreaInsets();
-        if os_version(self.mtm()).0 >= 26
-            && UIDevice::currentDevice(self.mtm()).userInterfaceIdiom() == UIUserInterfaceIdiom::Pad
-        {
+        if os_version(self.mtm()).0 >= 26 {
             let region = UIViewLayoutRegion::safeAreaLayoutRegionWithCornerAdaptation(
                 UIViewLayoutRegionAdaptivityAxis::Horizontal,
             );
@@ -574,7 +565,7 @@ impl RootView {
         ] {
             // SAFETY: `reservedRegionsOfKind:` answers an array of
             // `UIViewReservedRegion`, whose `frame` is a `CGRect` in this
-            // view's coordinates, including interactive margins.
+            // view's coordinates.
             let found: Retained<NSArray<AnyObject>> =
                 unsafe { msg_send![self, reservedRegionsOfKind: &**object] };
             for region in found.iter() {
@@ -596,6 +587,40 @@ impl RootView {
             }
         }
         ReservedRegions::new(regions)
+    }
+
+    /// The reserved regions follow the hinge: a display that folds or
+    /// opens keeps its size, so no layout pass reports the fold coming or
+    /// going. A `UIHingeInteraction` (iOS 27.1 on) hears each change of the
+    /// hinge's status; the regions are read again then.
+    fn observe_hinge(this: &Retained<Self>) {
+        let Some(class) = AnyClass::get(c"UIHingeInteraction") else {
+            return;
+        };
+        let weak = Weak::from_retained(this);
+        let status = Cell::new(None::<isize>);
+        let block = RcBlock::new(move |_: NonNull<AnyObject>, update: NonNull<AnyObject>| {
+            let Some(view) = weak.load() else { return };
+            // SAFETY: `UIHingeInteractionUpdate.hinge` (nullable) and
+            // `UIHinge.status` (an `NSInteger` enum).
+            let now: Option<isize> = unsafe {
+                let hinge: Option<Retained<AnyObject>> = msg_send![update.as_ref(), hinge];
+                hinge.map(|h| msg_send![&*h, status])
+            };
+            // The angle changes as the user moves the display: only a new
+            // status (closed, partly or fully open) can move the regions.
+            if status.replace(now) != now {
+                view.publish_environment();
+            }
+        });
+        // SAFETY: `initWithUpdateHandler:` copies the block; the handler
+        // runs on the main thread, where it touches the view.
+        let interaction: Retained<AnyObject> = unsafe {
+            let allocated: Allocated<AnyObject> = msg_send![class, alloc];
+            msg_send![allocated, initWithUpdateHandler: &*block]
+        };
+        // SAFETY: a `UIInteraction`, which the view keeps.
+        let () = unsafe { msg_send![&**this, addInteraction: &*interaction] };
     }
 
     /// What JS sees through `windowSize()`, `safeArea()`, `keyboard()`...
@@ -709,60 +734,6 @@ impl RootView {
             self.ivars().environment.set(Some(env));
             running.engine.control().set_environment(env);
         }
-    }
-
-    /// Timing of an animated resize UIKit is running on this surface (such as
-    /// a rotation), so the engine's layout batch for the new size animates in
-    /// lockstep with the window instead of snapping mid-rotation.
-    fn resize_motion(&self) -> Option<crate::mount::KeyboardMotion> {
-        let controller = crate::navigation::controller_of(self)?;
-        let coordinator = controller.transitionCoordinator()?;
-        if !coordinator.isAnimated() {
-            return None;
-        }
-        let duration = coordinator.transitionDuration();
-        if duration <= 0.0 || !duration.is_finite() {
-            return None;
-        }
-        Some(crate::mount::KeyboardMotion {
-            curve: coordinator.completionCurve().0,
-            duration,
-            start: objc2_quartz_core::CACurrentMediaTime(),
-        })
-    }
-
-    /// Coalesces a viewport resize with the safe-area and trait updates UIKit
-    /// delivers later in the same layout pass, so the engine lays out once
-    /// against the settled `(window, safe_area, size_class)` tuple.
-    fn schedule_resize(&self, viewport: Size<Points>) {
-        self.ivars().pending_resize.set(Some(viewport));
-        if self.ivars().sync_pending.replace(true) {
-            return;
-        }
-        let mtm = self.mtm();
-        let weak = MainThreadBound::new(Weak::from_retained(&self.retain()), mtm);
-        DispatchQueue::main().exec_async(move || {
-            let mtm = MainThreadMarker::new().expect("main queue");
-            let Some(view) = weak.into_inner(mtm).load() else {
-                return;
-            };
-            view.ivars().sync_pending.set(false);
-            let viewport = view.ivars().pending_resize.take();
-            if let Some(viewport) = viewport {
-                let control = view
-                    .ivars()
-                    .running
-                    .borrow()
-                    .as_ref()
-                    .map(|r| r.engine.control());
-                if let Some(control) = control {
-                    control.resize(viewport);
-                }
-            }
-            if !view.reconcile_keyboard(false) {
-                view.publish_environment();
-            }
-        });
     }
 
     /// The environment follows the system's time zone: the user changed
@@ -882,6 +853,7 @@ impl RootView {
             };
             if ours {
                 view.ivars().lifecycle.set(state);
+                // Local patch for https://github.com/longbridge/nsh/issues/9185
                 if let Ok(running) = view.ivars().running.try_borrow()
                     && let Some(running) = running.as_ref()
                     && let Ok(mut mounter) = running.mounter.get(view.mtm()).try_borrow_mut()
@@ -1197,6 +1169,7 @@ impl RootView {
     }
 
     fn publish_keyboard(&self, keyboard: Keyboard, motion: crate::mount::KeyboardMotion) {
+        // Local patch for https://github.com/longbridge/nsh/issues/9195
         if crate::system_menu_button::is_presenting()
             && keyboard.inset() < self.ivars().keyboard.get().0.inset()
         {
@@ -1260,6 +1233,7 @@ impl RootView {
         }
     }
 
+    /// Local patch for https://github.com/longbridge/nsh/issues/9195
     /// Flushes any keyboard height reduction that was deferred while a system `UIMenu` was open.
     pub(crate) fn system_menu_ended(&self) {
         if let Some((keyboard, motion)) = self.ivars().keyboard_deferred.take()
@@ -1629,6 +1603,7 @@ impl Surface {
         RootView::observe_time_zone(&view);
         RootView::observe_locale(&view);
         RootView::observe_network(&view);
+        RootView::observe_hinge(&view);
         Ok(Surface { view })
     }
 

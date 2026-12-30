@@ -94,6 +94,7 @@ impl SurfaceGpu {
         }
     }
 
+    /// Local patch for https://github.com/longbridge/nsh/issues/9185
     pub(crate) fn set_suspended(&mut self, suspended: bool) {
         if self.suspended == suspended {
             return;
