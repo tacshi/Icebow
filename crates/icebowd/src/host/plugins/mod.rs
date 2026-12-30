@@ -35,13 +35,16 @@ use anyhow::{Context, Result, anyhow, bail};
 #[cfg(test)]
 use icebow_proto::PluginProposal;
 use icebow_proto::{
-    BuiltInPlugin, CanvasDisplay, CanvasScope, PluginScheduleSummary, PluginSecretStatus, PluginSourceInfo,
-    PluginSourceItem, PluginSourceKind, PluginSummary, PluginSyncState, PluginTier, PluginToolApproval, PluginToolSpec,
-    PluginToolSummary, SessionId, valid_plugin_id, valid_source_item_id,
+    BuiltInPlugin, CanvasDisplay, CanvasScope, KeeperState, PluginScheduleSummary, PluginSecretStatus,
+    PluginSourceInfo, PluginSourceItem, PluginSourceKind, PluginSummary, PluginSyncState, PluginTier,
+    PluginToolApproval, PluginToolSpec, PluginToolSummary, SessionId, valid_plugin_id, valid_source_item_id,
 };
 use serde_json::{Value, json};
 
-use super::shared::Shared;
+use super::shared::{
+    Shared,
+    schedule_book::{Newcomers, ScheduleBook},
+};
 use crate::{
     files::forge::{ForgeCallError, ForgeConnectors},
     machine::{disk::folders, vault::SecretVault},
@@ -67,13 +70,14 @@ use self::{
     },
     manifest::{
         CachedUpdateCheck, MANIFEST_FILE, McpTransport, PluginManifest, PluginSource, PluginsState, ResolvedSeedCanvas,
-        read_plugin_asset,
+        SCHEDULES, read_plugin_asset,
     },
     outbox::Outbox,
     runtime::{
         dispatch::spawn_persistent_supervisor,
         mcp_bridge::{McpBridgeProcess, StreamableHttpMcpClient},
         node::NodeRuntime,
+        schedules::KeptSchedules,
         subprocess::{
             self, CALL_TIMEOUT, DeclaredToolPolicy, HOOK_TIMEOUT, HostContext, PgidRegistry, PluginProcess,
             RpcCallError, is_plugin_peer, sanitize_plugin_link,
@@ -170,6 +174,7 @@ struct PluginSlot {
     storage: Arc<PluginStorage>,
     secrets: Arc<SecretVault>,
     connectors: Arc<HostConnectors>,
+    book: ScheduleBook,
     pgids: PgidRegistry,
     node: Arc<NodeRuntime>,
     backend: Arc<tokio::sync::Mutex<SlotBackend>>,
@@ -344,7 +349,8 @@ impl PluginSlot {
             secrets: self.secrets.clone(),
             connectors: self.connectors.clone(),
             bridge: bridge.clone(),
-            schedules: triggers.clone(),
+            triggers: triggers.clone(),
+            kept: KeptSchedules::new(&self.manifest.id, &self.manifest.name, self.book.clone()),
             pgids: self.pgids.clone(),
         })
     }
@@ -641,6 +647,7 @@ pub(crate) struct PluginManager {
     bridge: Arc<dyn HostBridge>,
     outbox: Arc<Outbox>,
     triggers: Arc<Schedules>,
+    book: ScheduleBook,
     state: Mutex<PluginsState>,
     slots: RwLock<BTreeMap<String, Arc<PluginSlot>>>,
     lifecycle_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -692,7 +699,8 @@ impl PluginManager {
             node,
             bridge,
             outbox: Arc::new(Outbox::new(shared.clone())),
-            triggers: Arc::new(Schedules::new(shared)),
+            triggers: Arc::new(Schedules::new(shared.clone())),
+            book: ScheduleBook::new(shared),
             state: Mutex::new(state),
             slots: RwLock::new(BTreeMap::new()),
             lifecycle_locks: Mutex::new(HashMap::new()),
@@ -881,6 +889,7 @@ impl PluginManager {
             storage,
             secrets: self.secrets.clone(),
             connectors: self.connectors.clone(),
+            book: self.book.clone(),
             pgids: self.pgids.clone(),
             node: self.node.clone(),
             backend: Arc::new(tokio::sync::Mutex::new(SlotBackend::None)),
@@ -950,6 +959,7 @@ impl PluginManager {
             }
             let _ = self.triggers.declare(&plugin_id, &fresh.manifest.schedules, now_unix_ms());
         }
+        self.keep_shipped_schedules(&fresh, if fresh.enabled { Newcomers::Off } else { Newcomers::Wait });
 
         let prev = self.slots.write().unwrap_or_else(|p| p.into_inner()).insert(plugin_id.clone(), fresh.clone());
         if let Some(old) = &prev {
@@ -978,6 +988,35 @@ impl PluginManager {
         }
         crate::agent::sync_plugin_tool_policies(&self.tools());
         prev
+    }
+
+    /// Has the schedules that come with the plugin of `slot` kept with the person's own.
+    fn keep_shipped_schedules(&self, slot: &PluginSlot, newcomers: Newcomers) {
+        let id = &slot.manifest.id;
+        let kept = if slot.manifest.can(SCHEDULES) {
+            self.book.declare(id, slot.manifest.shipped_schedules.clone(), newcomers)
+        } else {
+            self.book.forget(id)
+        };
+        if let Err(why) = kept {
+            crate::host_log!("could not keep the schedules of plugin `{id}`: {why:#}");
+        }
+    }
+
+    fn forget_schedules(&self, id: &str) {
+        if let Err(why) = self.book.forget(id) {
+            crate::host_log!("could not remove the schedules of plugin `{id}`: {why:#}");
+        }
+    }
+
+    /// Whether the schedules plugin `id` keeps run on this computer.
+    pub(in crate::host) fn schedule_standing(&self, id: &str) -> KeeperState {
+        match self.get_slot(id) {
+            Err(_) => KeeperState::Gone,
+            Ok(_) if self.runs_schedules_elsewhere(id) => KeeperState::Elsewhere,
+            Ok(slot) if !slot.enabled => KeeperState::Off,
+            Ok(_) => KeeperState::On,
+        }
     }
 
     fn unwind_removed_slot(&self, slot: &PluginSlot) {
@@ -1295,6 +1334,11 @@ impl PluginManager {
         self.staged_updates.lock().unwrap_or_else(|p| p.into_inner()).remove(&plugin_id);
 
         let (slot, seeds) = prepared;
+        // What comes with a plugin the person adds here is on, as they saw it when they added it.
+        // Whatever comes later waits for them: with an update, or from a computer paired with this.
+        if record_sync && target_enabled && existing_slot.is_none() {
+            self.keep_shipped_schedules(&slot, Newcomers::On);
+        }
         let prev = self.commit_slot_swap(slot.clone(), seeds, false);
         drop(existing_backend);
         if let Some(old) = prev {
@@ -1364,6 +1408,7 @@ impl PluginManager {
         self.secrets.forget_plugin(id);
         self.outbox.forget(id);
         self.triggers.forget(id);
+        self.forget_schedules(id);
         for dir in [slot.dir.clone(), self.data_root.join(id)] {
             if let Err(why) = folders::remove_folder(&dir).await {
                 crate::host_log!("could not remove all of plugin `{id}` in {}: {why}", dir.display());

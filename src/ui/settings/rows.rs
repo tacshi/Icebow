@@ -231,10 +231,26 @@ pub fn toggle(
     checked: impl Fn() -> bool + Copy + 'static,
     on_change: impl Fn(bool) + Copy + 'static,
 ) -> impl IntoElement {
-    toggle_inner(name.into_reactive(), stored(Rc::new(checked)), stored(Rc::new(on_change)))
+    toggle_when(name, || true, checked, on_change)
 }
 
-fn toggle_inner(name: Reactive<SharedString>, checked: BoolFn, on_change: Stored<Rc<dyn Fn(bool)>>) -> AnyElement {
+/// A [`toggle`] that is faded and cannot be pressed while `usable` is not so.
+pub fn toggle_when(
+    name: impl IntoReactive<SharedString>,
+    usable: impl Fn() -> bool + Copy + 'static,
+    checked: impl Fn() -> bool + Copy + 'static,
+    on_change: impl Fn(bool) + Copy + 'static,
+) -> impl IntoElement {
+    toggle_inner(name.into_reactive(), stored(Rc::new(usable)), stored(Rc::new(checked)), stored(Rc::new(on_change)))
+}
+
+fn toggle_inner(
+    name: Reactive<SharedString>,
+    usable: BoolFn,
+    checked: BoolFn,
+    on_change: Stored<Rc<dyn Fn(bool)>>,
+) -> AnyElement {
+    let usable = move || usable.get()();
     let checked = move || checked.get()();
     let on_change = move |val| on_change.get()(val);
     let track = move || if checked() { tokens::ink(Ink::Live) } else { theme().muted_foreground.opacity(0.72) };
@@ -248,18 +264,14 @@ fn toggle_inner(name: Reactive<SharedString>, checked: BoolFn, on_change: Stored
     switch()
         .hit_slop(hit)
         .checked(checked)
+        .disabled(move || !usable())
+        .style_when(move || !usable(), |s| s.opacity(0.45))
         .on_change(move |value: &bool| on_change(*value))
-        .nav_focus_ring_in_scope_when(
-            2,
-            100,
-            false,
-            || true,
-            move || {
-                let next = !untracked(checked);
-                on_change(next);
-                true
-            },
-        )
+        .nav_focus_ring_in_scope_when(2, 100, false, usable, move || {
+            let next = !untracked(checked);
+            on_change(next);
+            true
+        })
         .accessibility_label(move || Some(name.get()))
         .rounded_full()
         .focus_visible(focus_ring)

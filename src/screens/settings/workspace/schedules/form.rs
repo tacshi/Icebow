@@ -2,8 +2,7 @@
 //! pre-flight checks, power, and sleep policies behind `More options`.
 
 use icebow_proto::{
-    AgentOption, Base, Branching, Call, Chosen, Gate, GateCheck, GateVerdict, HourRange, Memory, OnMiss, OnOverlap,
-    OptionKind, Schedule, When,
+    Base, Branching, Call, Gate, GateCheck, GateVerdict, HourRange, Memory, OnMiss, OnOverlap, Schedule, When,
 };
 use nsh_core::prelude::*;
 
@@ -11,14 +10,14 @@ use super::{
     CUSTOM_DEFAULT_HOURS, DAILY, DAY_HOURS, EVERY_FEW, GATE_WAIT, HOUR_STEPS, HOURLY, HOURS_ALL, HOURS_CUSTOM,
     HOURS_DAY, HOURS_WORK, MINUTES, ONCE, SLOW, WEEKDAYS, WEEKLY, WORK_HOURS, clock_parts, day_name, default_once_date,
     hours_preset, is_custom_hours, is_subdaily, more_options_summary, parse_ymd, picks, repeating, repeats,
+    runs_with::{agent_rows, project_row, row},
 };
 use crate::{
     host::Host,
-    i18n::{Tr, said, tr, tr_args_string, tr_string},
+    i18n::{Tr, tr, tr_args_string, tr_string},
     ui::{
-        Icon, NavFocusable, Pick, PickStyle, Size, Type, Variant, button, compact, confirm_destructive, glides,
-        group_of, label, note, pick, row_button, rule, setting, settings_input, soft_toggle_button, toggle,
-        words_input,
+        Icon, NavFocusable, PickStyle, Size, Type, Variant, button, compact, confirm_destructive, glides, group_of,
+        label, note, pick, row_button, rule, setting, settings_input, soft_toggle_button, toggle, words_input,
     },
 };
 
@@ -32,79 +31,6 @@ fn gate_kind(gate: Option<&Gate>) -> &'static str {
         Some(Gate::Command { .. }) => GATE_COMMAND,
         Some(Gate::Unknown) | None => GATE_ALWAYS,
     }
-}
-
-fn agent_option(host: Host, agent_id: &str, kind: OptionKind) -> Option<AgentOption> {
-    host.agents()
-        .into_iter()
-        .find(|agent| agent.id == agent_id)
-        .and_then(|agent| agent.options.into_iter().find(|opt| opt.kind() == Some(kind) && !opt.choices.is_empty()))
-}
-
-fn option_row(
-    host: Host,
-    written: Signal<Option<Schedule>>,
-    kind: OptionKind,
-    label_key: &'static str,
-) -> impl IntoElement {
-    let chosen_agent = move || written.with(|one| one.as_ref().and_then(|one| one.agent.clone()));
-    dynamic(move || {
-        let Some(agent_id) = chosen_agent() else {
-            return view().into_element();
-        };
-        let Some(opt) = agent_option(host, &agent_id, kind) else {
-            return view().into_element();
-        };
-        let opt_id = stored(opt.id.clone());
-        let choices = stored(
-            opt.choices
-                .iter()
-                .map(|c| (c.value.clone(), opt.choice_display_name(c).to_owned(), c.about.clone()))
-                .collect::<Vec<_>>(),
-        );
-        let all_picks = move || {
-            let default = Pick {
-                key: SharedString::default(),
-                name: tr("settings.schedules.default_option"),
-                about: SharedString::default(),
-            };
-            std::iter::once(default)
-                .chain(choices.get().into_iter().map(|(value, name, about)| Pick {
-                    key: value.into(),
-                    name: said(&name),
-                    about: said(&about),
-                }))
-                .collect::<Vec<_>>()
-        };
-        let selected = move || {
-            let id = opt_id.get();
-            written.with(|one| {
-                one.as_ref()
-                    .and_then(|one| one.chosen.iter().find(|c| c.id == id))
-                    .map(|c| SharedString::from(c.value.clone()))
-                    .unwrap_or_default()
-            })
-        };
-        let picker = pick(
-            PickStyle::Standard,
-            move || tr(label_key),
-            all_picks,
-            selected,
-            || false,
-            move |key| {
-                let id = opt_id.get();
-                written.update(|one| {
-                    if let Some(schedule) = one.as_mut() {
-                        schedule.chosen.retain(|c| c.id != id);
-                        if !key.is_empty() {
-                            schedule.chosen.push(Chosen { id: id.clone(), value: key.to_string() });
-                        }
-                    }
-                });
-            },
-        );
-        view().child(rule()).child(setting(Tr(label_key), "", picker, compact())).into_element()
-    })
 }
 
 fn initial_date_str(when: &When, now_ms: u64, tz_offset_mins: i16) -> String {
@@ -126,9 +52,11 @@ enum GateTestState {
 fn gate_section(host: Host, written: Signal<Option<Schedule>>) -> impl IntoElement {
     let testing = signal(GateTestState::Idle);
     let gate_picks = move || {
-        let has_project = written.with(|one| one.as_ref().is_some_and(|s| !s.projects.is_empty()));
+        // One copied from a plugin can wait for its project.
+        let watches = written
+            .with(|one| one.as_ref().is_some_and(|s| !s.projects.is_empty() || s.gate == Some(Gate::NewCommits)));
         let mut items = vec![(GATE_ALWAYS, tr("settings.schedules.gate_always"))];
-        if has_project {
+        if watches {
             items.push((GATE_COMMITS, tr("settings.schedules.gate_new_commits")));
         }
         items.push((GATE_COMMAND, tr("settings.schedules.gate_command")));
@@ -286,13 +214,9 @@ fn gate_section(host: Host, written: Signal<Option<Schedule>>) -> impl IntoEleme
 
 pub(super) fn form(host: Host, written: Signal<Option<Schedule>>) -> impl IntoElement {
     let change = move |change: &dyn Fn(&mut Schedule)| written.update(|one| one.iter_mut().for_each(change));
-    let of = move |read: fn(&Schedule) -> SharedString| {
-        move || written.with(|one| one.as_ref().map(read).unwrap_or_default())
-    };
+    let one = move || written.get().unwrap_or_default();
     let when_val = move || written.with(|one| one.as_ref().map(|one| one.when.clone()).unwrap_or_default());
     let set_when = move |next: When| change(&|one| one.when = next.clone());
-    let row =
-        |name: &'static str, control: AnyElement| view().child(rule()).child(setting(Tr(name), "", control, compact()));
     let never = || false;
 
     let initial_when = untracked(when_val);
@@ -308,64 +232,12 @@ pub(super) fn form(host: Host, written: Signal<Option<Schedule>>) -> impl IntoEl
             .on_change(move |text: &str| change(&|one| one.title = text.to_owned()));
 
     let text = words_input(
-        of(|one| one.text.clone().into()),
+        move || one().text.into(),
         move |text| change(&|one| one.text = text.to_owned()),
         tr("settings.schedules.what"),
         move || tr_string("settings.schedules.what_for_example"),
     )
     .test_id("schedule-text");
-
-    let projects = move || {
-        let none = (String::new(), tr_string("settings.schedules.no_project"));
-        let all = host.projects_by_recent().into_iter().map(|(project, _)| (project.id.0, project.name));
-        picks(std::iter::once(none).chain(all))
-    };
-    let project = pick(
-        PickStyle::Standard,
-        || tr("settings.schedules.project"),
-        projects,
-        of(|one| one.projects.first().map(|id| id.0.clone()).unwrap_or_default().into()),
-        never,
-        move |key| {
-            let chosen: Vec<_> = host
-                .projects_by_recent()
-                .into_iter()
-                .map(|(project, _)| project.id)
-                .filter(|id| *id.0 == **key)
-                .collect();
-            change(&|one| {
-                one.projects = chosen.clone();
-                if one.projects.is_empty() {
-                    one.branching = None;
-                    if matches!(one.gate, Some(Gate::NewCommits)) {
-                        one.gate = None;
-                    }
-                }
-            });
-        },
-    );
-    let agents = move || {
-        let usual = (String::new(), tr_string("settings.schedules.usual_agent"));
-        picks(std::iter::once(usual).chain(host.agents().into_iter().map(|agent| (agent.id, agent.name))))
-    };
-    let agent = pick(
-        PickStyle::Standard,
-        || tr("settings.schedules.agent"),
-        agents,
-        of(|one| one.agent.clone().unwrap_or_default().into()),
-        never,
-        move |key| {
-            let next = (!key.is_empty()).then(|| key.to_string());
-            change(&|one| {
-                if one.agent != next {
-                    one.agent = next.clone();
-                    one.chosen.clear();
-                }
-            });
-        },
-    );
-    let model = option_row(host, written, OptionKind::Model, "settings.schedules.model");
-    let effort = option_row(host, written, OptionKind::Effort, "settings.schedules.effort");
 
     let often = pick(
         PickStyle::Standard,
@@ -984,11 +856,9 @@ pub(super) fn form(host: Host, written: Signal<Option<Schedule>>) -> impl IntoEl
     let content = view()
         .child(named)
         .child(what)
-        .child(row("settings.schedules.project", project))
+        .child(project_row(host, one, change))
         .child(own_branch)
-        .child(row("settings.schedules.agent", agent))
-        .child(model)
-        .child(effort)
+        .child(agent_rows(host, one, change))
         .child(row("settings.schedules.repeats", often))
         .child(once_date_row)
         .child(every_hours_row)

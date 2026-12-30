@@ -568,24 +568,17 @@ impl Sessions {
     }
 
     /// Starts a new scheduled session with an explicit clean display `title` so prepended run
-    /// context (`Memory::LastSummary`) never pollutes the session title.
-    pub(in crate::host) fn send_scheduled(self: &Arc<Self>, said: &Saying, title: &str) -> Result<Sent> {
-        self.send_inner_titled(said, Screen::Own, QueueMode::Live, TurnOrigin::Automated, Some(title))
-    }
-
-    pub(super) fn send_from_plugin(
+    /// context (`Memory::LastSummary`) never pollutes the session title. `plugin` is the one that
+    /// keeps the schedule, if one does.
+    pub(in crate::host) fn send_scheduled(
         self: &Arc<Self>,
         said: &Saying,
-        plugin: &str,
-        origin_meta: Option<Value>,
+        title: &str,
+        plugin: Option<&str>,
     ) -> Result<Sent> {
-        self.send_inner_titled(
-            said,
-            Screen::Own,
-            QueueMode::Live,
-            TurnOrigin::Plugin { plugin: plugin.to_owned(), meta: origin_meta },
-            None,
-        )
+        let origin =
+            plugin.map_or(TurnOrigin::Automated, |plugin| TurnOrigin::Plugin { plugin: plugin.to_owned(), meta: None });
+        self.send_inner_titled(said, Screen::Own, QueueMode::Live, origin, Some(title))
     }
 
     fn send_inner(

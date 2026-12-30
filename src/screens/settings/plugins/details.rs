@@ -5,13 +5,17 @@ use std::rc::Rc;
 use icebow_proto::{
     Call, CanvasScope, MAX_PINNED_DOCK_ITEMS, PluginAuthSpec, PluginCommandSpec, PluginConfigKind, PluginDockItem,
     PluginScheduleSummary, PluginSecretStatus, PluginSourceKind, PluginSyncState, PluginTier, PluginToolApproval,
-    PluginToolSummary, SyncedPlugin, valid_pinned_spell,
+    PluginToolSummary, Schedule, SyncedPlugin, valid_pinned_spell,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
 use serde_json::Value;
 
-use crate::screens::settings::{CONNECTORS, connectors::merged_accounts, workspace::Open};
+use crate::screens::settings::{
+    CONNECTORS,
+    connectors::merged_accounts,
+    workspace::{Aim, Open, schedule_line},
+};
 use crate::{
     desk::Desk,
     i18n::{
@@ -29,9 +33,9 @@ use crate::{
 use super::agent_model::plugin_agent_model_field;
 use super::badges::{ConnectorReadiness, connector_display_label, connector_status};
 use super::fleet::{
-    ConfigRow, HostPluginEntry, MergedPlugin, config_rows, host_by_home, host_has_error, host_status_text, now_unix_ms,
-    stage_host_for_plugin, synced_pinned_dock, target_host_for_plugin, toggle_pin_key, update_host_for_plugin,
-    write_synced_pinned_dock,
+    ConfigRow, HostPluginEntry, MergedPlugin, config_rows, host_by_home, host_has_error, host_status_text,
+    kept_schedules, now_unix_ms, stage_host_for_plugin, synced_pinned_dock, target_host_for_plugin, toggle_pin_key,
+    update_host_for_plugin, write_synced_pinned_dock,
 };
 
 pub(super) fn remove_plugin_button(
@@ -73,7 +77,7 @@ pub(super) fn remove_plugin_button(
 pub(super) fn plugin_details(
     desk: Desk,
     open: Open,
-    connect: Signal<Option<String>>,
+    aim: Signal<Option<Aim>>,
     item: ReadSignal<MergedPlugin>,
     pid: String,
     expanded: Signal<Option<String>>,
@@ -262,7 +266,7 @@ pub(super) fn plugin_details(
             item.with(|m| {
                 m.synced
                     && m.hosts.len() > 1
-                    && (!m.canonical.schedules.is_empty() || m.canonical.single_host)
+                    && m.canonical.runs_on_one_host()
                     && m.hosts.iter().any(|h| !h.host_id.is_empty())
             })
         };
@@ -370,6 +374,28 @@ pub(super) fn plugin_details(
                     label(line, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG)
                 };
                 view().gap_1().child(each(schedules, |s: &PluginScheduleSummary| s.id.clone(), one_sched))
+            },
+        )
+    };
+
+    let kept_schedules_section = {
+        let kept = computed(move || item.with(|m| kept_schedules(desk, m)));
+        when(
+            move || kept.with(|all| !all.is_empty()),
+            move || {
+                let line = move |one: ReadSignal<Schedule>, _| {
+                    label(move || SharedString::from(one.with(schedule_line)), Type::Micro)
+                        .text_pretty()
+                        .text_color(crate::ui::paint::MUTED_FG)
+                };
+                view()
+                    .gap_1()
+                    .child(
+                        label(Tr("settings.schedules.title"), Type::Meta)
+                            .font_weight(STRONG)
+                            .text_color(crate::ui::paint::MUTED_FG),
+                    )
+                    .child(each(move || kept.get(), |one: &Schedule| one.id.clone(), line))
             },
         )
     };
@@ -701,7 +727,7 @@ pub(super) fn plugin_details(
                             connector_status(&p, &accounts),
                             ConnectorReadiness::NotConnected | ConnectorReadiness::NeedsReauth
                         ) {
-                            connect.set(Some(p));
+                            aim.set(Some(Aim::Connector(p)));
                         }
                         open.set(Some(CONNECTORS));
                     };
@@ -1068,6 +1094,7 @@ pub(super) fn plugin_details(
         .child(update_panel)
         .child(trouble)
         .child(schedules_row)
+        .child(kept_schedules_section)
         .child(schedule_owner_row)
         .child(canvases_row)
         .child(dock_row)

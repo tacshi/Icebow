@@ -49,8 +49,8 @@ pub(super) const STARTERS: &[(&str, &str)] = &[
 ];
 
 pub(super) const DEFAULT_CREATOR_PROMPT: &str = "Help me create an Icebow host plugin (`icebow-plugin.json`). Ask what `/spells`, \
-    `@prefix:` context chips, Right Stage Canvas, MCP bridge, or background schedule I want, scaffold and test it, \
-    and install it via `propose_plugin`.";
+    `@prefix:` context chips, Right Stage Canvas, MCP bridge, background schedule (`schedules`), or sessions that start on \
+    a schedule (`scheduled_sessions`) I want, scaffold and test it, and install it via `propose_plugin`.";
 
 /// Converts a human plugin name or command into a valid `1..=40` char Icebow plugin id (`[a-z][a-z0-9_-]*`).
 pub(super) fn slugify_plugin_id(name: &str, command: &[String]) -> String {

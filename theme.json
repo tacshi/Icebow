@@ -61,7 +61,12 @@
       "term-agent": "#6FD3C8",
       "term-you": "#F2D45C",
       "term-ok": "#7CCB9A",
-      "term-bad": "#FF9A91"
+      "term-bad": "#FF9A91",
+      "tag-source": "#15803D",
+      "tag-command": "#1D4ED8",
+      "tag-canvas": "#B45309",
+      "tag-tool": "#6D28D9",
+      "tag-skill": "#0F766E"
     },
     "dark": {
       "background": "#151615",
@@ -113,7 +118,12 @@
       "term-agent": "#6FD3C8",
       "term-you": "#F2D45C",
       "term-ok": "#7CCB9A",
-      "term-bad": "#FF9A91"
+      "term-bad": "#FF9A91",
+      "tag-source": "#4ADE80",
+      "tag-command": "#60A5FA",
+      "tag-canvas": "#FBBF24",
+      "tag-tool": "#C084FC",
+      "tag-skill": "#2DD4BF"
     }
   }
 }

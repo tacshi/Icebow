@@ -17,7 +17,7 @@ pub(crate) use button::{
     NavFocusable, Size, Updates, Updating, Variant, action_badge, action_button, action_tooltip, away_glyph, bindable,
     button, command_hint, corner_icon_button_of, focus_ring, foot_dock_button, foot_icon_button, forge_tile,
     frosted_interactive, glyph_tile, hint_on, hint_with_detail, icon_action_button, icon_button, icon_text_button,
-    picked_tile_row, picker_button, pressable, provider_tile, sidebar_icon_button, sized_icon_button,
+    marked_tile_row, picked_tile_row, picker_button, pressable, provider_tile, sidebar_icon_button, sized_icon_button,
     sized_refresh_button, small_icon_button, small_icon_button_of, small_icon_button_sized, small_refresh_button,
     tile_row, tool_button, update_button, waiting_foot_icon_button, waiting_icon_button, way_button,
 };
@@ -93,6 +93,7 @@ pub(crate) use session::{
 };
 pub(crate) use settings::{
     HostStatus, Part,
+    badges::{BadgeTone, badge, glyph_badge},
     choices::{
         Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segment_tab, segment_track, segmented, segmented_named,
         share_slider, swatches, touch_hit_slop, ways,
@@ -109,7 +110,7 @@ pub(crate) use settings::{
         Allowance, RowIconTone, StatusPillTone, allowances, card_status_header, group_footnote, group_of,
         group_of_with_action, group_of_with_footnote, listed, note, off_card, preview_box, row_button,
         row_ghost_icon_button, row_icon_button, rule, rule_inset, setting, setting_with_status, soft_toggle_button,
-        spaced, status_note, toggle,
+        spaced, status_note, toggle, toggle_when,
     },
     settings_frame, settings_list,
 };

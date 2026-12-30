@@ -485,3 +485,34 @@ fn agent_team_access_orders_parses_and_merges_with_shared_config() {
     assert_eq!(settings.provider_team_access("codex-acp"), AgentTeamAccess::ManualOnly);
     assert_eq!(settings.provider_team_access("claude-agent-acp"), AgentTeamAccess::Allowed);
 }
+
+#[test]
+fn of_a_plugins_schedule_the_person_chooses_whether_it_is_on_its_agent_and_project() {
+    let keeper =
+        ScheduleKeeper { plugin: "linear".into(), key: "triage".into(), name: "Linear".into(), ..Default::default() };
+    let kept =
+        Schedule { id: "linear:triage".into(), text: "Triage".into(), plugin: Some(keeper), ..Default::default() };
+    let asked = Schedule {
+        text: "Do something else".into(),
+        title: "Mine".into(),
+        paused: true,
+        agent: Some("codex-acp".into()),
+        projects: vec![crate::ProjectId("p1".into())],
+        ..Schedule::default()
+    };
+    let expected = Schedule {
+        paused: true,
+        agent: Some("codex-acp".into()),
+        projects: vec![crate::ProjectId("p1".into())],
+        ..kept.clone()
+    };
+    assert_eq!(kept.with_choices_of(&asked), expected);
+
+    let wire = serde_json::to_value(&kept).unwrap();
+    assert!(wire["plugin"].get("state").is_none() && wire["plugin"].get("new").is_none());
+    assert_eq!(serde_json::from_value::<Schedule>(wire).unwrap(), kept);
+    let own = serde_json::to_value(&asked).unwrap();
+    assert!(own.get("plugin").is_none(), "the person's own says nothing of plugins");
+    let newer = serde_json::json!({ "plugin": "linear", "key": "triage", "state": "resting" });
+    assert_eq!(serde_json::from_value::<ScheduleKeeper>(newer).unwrap().state, KeeperState::Unknown);
+}

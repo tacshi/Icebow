@@ -93,7 +93,7 @@ fn schedules_page_places_add_in_header_templates_outside_card_and_splits_descrip
             let _ = std::fs::remove_dir_all(&dir_to_clean);
         });
         let open = signal(Some(super::super::SCHEDULES));
-        view().w(px(720.0)).h(px(900.0)).p_4().child(super::super::schedules(desk, open))
+        view().w(px(720.0)).h(px(900.0)).p_4().child(super::super::schedules(desk, open, |_| {}))
     }
 
     let mut cfg = EngineConfig::new(Root::of::<SchedulesPolishBench>());
@@ -375,7 +375,7 @@ fn phone_icon_buttons_meet_platform_touch_targets_without_overlapping() -> Resul
             .w_full()
             .p_4()
             .gap_4()
-            .child(super::super::schedules(desk, open))
+            .child(super::super::schedules(desk, open, |_| {}))
             .child(super::super::paired_here(desk, mac, open))
     }
 

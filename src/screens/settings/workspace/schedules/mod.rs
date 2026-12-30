@@ -2,6 +2,8 @@
 
 mod form;
 mod history;
+mod managed;
+mod runs_with;
 
 use std::time::Duration;
 
@@ -16,7 +18,7 @@ use crate::{
     timeline,
     ui::{
         Icon, NavFocusable, Pick, RowIconTone, Type, compact, glides, glyph_tile, group_of_with_action, grouped, label,
-        note, row_ghost_icon_button, rule, spaced, suggestion, tile_row, toggle,
+        marked_tile_row, note, row_ghost_icon_button, rule, spaced, suggestion,
     },
 };
 
@@ -299,7 +301,7 @@ fn schedule_timing(now_ms: f64, schedule: &Schedule) -> String {
         if !matches!(schedule.missed, Some(Missed::PausedAfterFailures)) {
             timing.push(tr_string("settings.schedules.paused"));
         }
-    } else if let Some(next) = schedule.next_ms {
+    } else if let Some(next) = schedule.next_ms.filter(|_| managed::runs(schedule)) {
         timing.push(tr_args_string("settings.schedules.next", &[("wait", &timeline::resets_in(now_ms, next))]));
     }
     timing.join(" \u{00b7} ")
@@ -368,25 +370,42 @@ fn picks<K: Into<SharedString>, N: Into<SharedString>>(all: impl IntoIterator<It
         .collect()
 }
 
-pub(in crate::screens::settings) fn schedules(desk: Desk, open: Open) -> impl IntoElement {
+/// What a schedule is called and when it comes, on one line.
+pub(in crate::screens::settings) fn schedule_line(schedule: &Schedule) -> String {
+    format!("{} \u{00b7} {}", display_title(schedule), says_when(&schedule.when))
+}
+
+/// `show_plugin` opens the plugin of that id in Settings.
+pub(in crate::screens::settings) fn schedules(
+    desk: Desk,
+    open: Open,
+    show_plugin: impl Fn(&str) + Copy + 'static,
+) -> impl IntoElement {
     per_computer(desk, open, move |host, open| {
         // The one being written: with no id when it is new.
         let written = signal(None::<Schedule>);
+        // The id of the plugin's one being looked at.
+        let looked_at = signal(None::<String>);
+        let shown = computed(move || (written.with(Option::is_some), looked_at.with(Option::is_some)));
         dynamic(move || {
-            let writing = written.with(Option::is_some);
-            untracked(|| {
-                if writing {
-                    form::form(host, written).into_element()
-                } else {
-                    list(desk, host, open, written).into_element()
-                }
+            let shown = shown.get();
+            untracked(|| match shown {
+                (true, _) => form::form(host, written).into_element(),
+                (false, true) => managed::page(host, looked_at, written, show_plugin).into_element(),
+                (false, false) => list(desk, host, open, written, looked_at).into_element(),
             })
         })
         .into_element()
     })
 }
 
-fn list(desk: Desk, host: Host, open: Open, written: Signal<Option<Schedule>>) -> impl IntoElement {
+fn list(
+    desk: Desk,
+    host: Host,
+    open: Open,
+    written: Signal<Option<Schedule>>,
+    looked_at: Signal<Option<String>>,
+) -> impl IntoElement {
     let kept = computed(move || host.settings().and_then(|settings| settings.schedules));
     let all = move || kept.get().unwrap_or_default();
     let expanded_history = signal(None::<String>);
@@ -397,7 +416,7 @@ fn list(desk: Desk, host: Host, open: Open, written: Signal<Option<Schedule>>) -
         let order = move |at: u16| 10 + (untracked(|| index.get()).min(200) as u16) * 5 + at;
         let title = move || one.with(|one| SharedString::from(display_title(one)));
         let timing = move || SharedString::from(one.with(|one| schedule_timing(host.now_ms(), one)));
-        let status = move || one.with(|one| schedule_status(one.missed.as_ref()).map(SharedString::from));
+        let status = move || one.with(managed::standing);
         let has_dots = move || one.with(|one| !one.recent.is_empty());
         let timing_line = view()
             .flex_row()
@@ -424,9 +443,26 @@ fn list(desk: Desk, host: Host, open: Open, written: Signal<Option<Schedule>>) -
             },
         );
         let under = view().min_w(px(0.0)).gap_0p5().child(timing_line).child(status_line);
-        let edit = move || written.set(Some(one.get_untracked()));
-        let edits = tile_row(glyph_tile(Icon::Calendar), title, under, view())
-            .accessibility_label(move || Some(tr_args("settings.schedules.edit", &[("title", &title())])))
+        let edit = move || {
+            let one = one.get_untracked();
+            if one.plugin.is_some() {
+                looked_at.set(Some(one.id));
+            } else {
+                written.set(Some(one));
+            }
+        };
+        let spoken = move || {
+            one.with(|one| match &one.plugin {
+                Some(keeper) => {
+                    let name = managed::keeper_name(keeper);
+                    tr_args("settings.schedules.open_managed", &[("title", &title()), ("name", &name)])
+                }
+                None => tr_args("settings.schedules.edit", &[("title", &title())]),
+            })
+        };
+        let marks = managed::marks(move || one.get());
+        let edits = marked_tile_row(glyph_tile(Icon::Calendar), title, marks, under, view())
+            .accessibility_label(move || Some(spoken()))
             .on_press(edit)
             .nav_focus_in_trap(2, order(0), false, move || {
                 edit();
@@ -458,7 +494,7 @@ fn list(desk: Desk, host: Host, open: Open, written: Signal<Option<Schedule>>) -
         // Pressed twice, it would start two.
         let begins = signal(false);
         let begin = move || {
-            if begins.get_untracked() {
+            if begins.get_untracked() || !one.with_untracked(managed::runs) {
                 return;
             }
             begins.set(true);
@@ -512,20 +548,20 @@ fn list(desk: Desk, host: Host, open: Open, written: Signal<Option<Schedule>>) -
                     || tr("settings.schedules.start_now"),
                     move || SharedString::from(format!("{}: {}", tr("settings.schedules.start_now"), title())),
                 )
-                .disabled(move || begins.get())
+                .disabled(move || begins.get() || !one.with(managed::runs))
                 .on_press(begin)
-                .nav_focus_in_trap(2, order(3), false, move || {
-                    begin();
-                    true
-                }),
+                .nav_focus_in_trap_when(
+                    2,
+                    order(3),
+                    false,
+                    move || one.with(managed::runs),
+                    move || {
+                        begin();
+                        true
+                    },
+                ),
             )
-            .child(view().pl_0p5().child(toggle(
-                title,
-                move || !one.with(|one| one.paused),
-                move |on| {
-                    host.command(Call::SaveSchedule { schedule: Schedule { paused: !on, ..one.get_untracked() } })
-                },
-            )));
+            .child(view().pl_0p5().child(managed::switch(host, move || one.get())));
         let across = !compact();
         view()
             .child(when(move || index.get() > 0, rule))

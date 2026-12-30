@@ -10,7 +10,7 @@ use icebow_proto::{Call, ConnectorAccountSummary, ConnectorStatus, ForgeCliStatu
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::workspace::{Open, offline_sync_note};
+use super::workspace::{Aim, Open, offline_sync_note};
 use crate::{
     desk::Desk,
     i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
@@ -1014,15 +1014,15 @@ impl ConnectorsState {
     }
 }
 
-pub(super) fn page(desk: Desk, _open: Open, pending_connect: Signal<Option<String>>) -> impl IntoElement {
+pub(super) fn page(desk: Desk, _open: Open, aim: Signal<Option<Aim>>) -> impl IntoElement {
     desk.look_all_settings();
     let st = ConnectorsState::new(desk);
 
     // Open a specific provider's connect dialog when jumped here from Settings → Plugins.
     effect(move || {
-        if let Some(provider) = pending_connect.get() {
+        if let Some(Aim::Connector(provider)) = aim.get() {
             untracked(|| {
-                pending_connect.set(None);
+                aim.set(None);
                 if !provider.trim().is_empty() {
                     st.open_provider(provider);
                 }

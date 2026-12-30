@@ -5,6 +5,7 @@ mod one_each;
 mod recent_shell;
 mod returns;
 mod said_once;
+pub(super) mod schedule_book;
 mod settings;
 
 use std::{

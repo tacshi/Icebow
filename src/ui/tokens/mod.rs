@@ -185,6 +185,12 @@ pub enum Ink {
     Stage,
     Toast,
     ToastForeground,
+    /// What a plugin adds, each kind in its own colour.
+    TagSource,
+    TagCommand,
+    TagCanvas,
+    TagTool,
+    TagSkill,
 }
 
 fn role(name: &str, fallback: AdaptiveColor) -> AdaptiveColor {
@@ -214,6 +220,11 @@ pub fn ink(which: Ink) -> AdaptiveColor {
         Ink::Stage => role("stage", theme().muted),
         Ink::Toast => role("toast", theme().primary),
         Ink::ToastForeground => role("toast-foreground", theme().primary_foreground),
+        Ink::TagSource => role("tag-source", theme().muted_foreground),
+        Ink::TagCommand => role("tag-command", theme().muted_foreground),
+        Ink::TagCanvas => role("tag-canvas", theme().muted_foreground),
+        Ink::TagTool => role("tag-tool", theme().muted_foreground),
+        Ink::TagSkill => role("tag-skill", theme().muted_foreground),
     }
 }
 

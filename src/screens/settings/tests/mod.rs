@@ -1,5 +1,6 @@
 mod polish;
 mod remote_nav;
+mod schedules;
 mod shortcuts;
 
 use icebow_proto::{
