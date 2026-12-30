@@ -518,6 +518,11 @@ impl SpatialNav {
         self.focused_id.get().is_some()
     }
 
+    /// Whether the arrows move along the list of sessions, rather than among the buttons around it.
+    pub(crate) fn on_list(self) -> bool {
+        self.mode() == NavMode::Navigate && self.zone() == NavZone::Sidebar && !self.has_focused_item()
+    }
+
     pub(crate) fn has_active_trap_scope(self) -> bool {
         let _ = self.focus_version.get();
         self.active_trapping_scope().is_some()

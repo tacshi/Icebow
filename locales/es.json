@@ -2883,6 +2883,10 @@
         "sub": "Configurar equipos, agentes y apariencia",
         "title": "Abrir ajustes"
       },
+      "settle": {
+        "sub": "Pasar esta sesión terminada a Cerradas",
+        "title": "Dar por cerrada la sesión"
+      },
       "shortcuts": {
         "sub": "Definir teclas para botones, tarjetas y mandos de TV",
         "title": "Personalizar atajos"

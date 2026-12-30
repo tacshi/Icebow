@@ -610,3 +610,44 @@ fn hold_left_goes_back_on_a_remote_whose_back_button_is_lost() {
     config.viewport = Size::new(Points(400.0), Points(300.0));
     let _app = Headless::start(config).unwrap();
 }
+
+#[test]
+fn a_remote_without_back_and_volume_still_sends_a_tap_of_back_and_the_rest() {
+    let sends = |trigger| sent_without_back_and_volume(trigger);
+    assert!(sends(RemoteTrigger::tap(RemoteButton::Back)), "holding Left stands in for it");
+    assert!(!sends(RemoteTrigger::hold(RemoteButton::Back)));
+    assert!(!sends(RemoteTrigger::tap(RemoteButton::VolUp)));
+    assert!(!sends(RemoteTrigger::tap(RemoteButton::VolDown)));
+    assert!(sends(RemoteTrigger::hold(RemoteButton::Ok)));
+    assert!(sends(RemoteTrigger::hold(RemoteButton::Left)));
+}
+
+#[test]
+fn no_badge_names_a_button_the_remote_can_not_send() -> Result<(), String> {
+    #[component]
+    fn BadgeHarness() -> impl IntoElement {
+        let kb = Keybindings::in_memory(KeybindingsConfig::default());
+        kb.register_input_plugin(InputPluginSpec {
+            plugin_id: TV_REMOTE_PLUGIN_ID,
+            namespace: TV_REMOTE_NAMESPACE,
+            icon: InputPluginIcon::Remote,
+            recorder_prompt: "",
+            display_trigger: |raw| RemoteTrigger::parse(raw).map(RemoteTrigger::label),
+            can_send: Rc::new(|raw| RemoteTrigger::parse(raw).is_none_or(sent_without_back_and_volume)),
+            preset: Some(preset::TV_REMOTE_PRESET_SPEC),
+            is_connected: Rc::new(|| true),
+            suppress_keystroke: Rc::new(|_, _| false),
+            on_preset_applied: Rc::new(|_| ()),
+            on_binding_added: Rc::new(|_| ()),
+        });
+        kb.set_preset(Preset::plugin(TV_REMOTE_PRESET_KEY));
+        let badge = move |action| kb.primary_badge(action).unwrap_or_else(|| "none".into());
+        let says = move || {
+            let (settle, send_to) = (badge(ActionId::SessionSettle), badge(ActionId::ComposerSendTo));
+            SharedString::from(format!("settle: {settle}, send to: {send_to}"))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(move || text(says))
+    }
+    let mut app = Headless::start(EngineConfig::new(Root::of::<BadgeHarness>())).map_err(|e| e.to_string())?;
+    app.wait_for("text:settle: none, send to: Hold OK")
+}

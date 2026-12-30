@@ -2883,6 +2883,10 @@
         "sub": "Configure hosts, agents, and appearance",
         "title": "Open Settings"
       },
+      "settle": {
+        "sub": "Move this finished session to Settled",
+        "title": "Settle session"
+      },
       "shortcuts": {
         "sub": "Define custom keys for buttons, cards, and TV remotes",
         "title": "Customize Shortcuts"

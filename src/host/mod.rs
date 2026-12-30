@@ -582,6 +582,23 @@ impl PartialEq for Host {
 
 impl Eq for Host {}
 
+#[cfg(test)]
+thread_local! {
+    /// What this thread asked of hosts, none of which hears it in a test.
+    static ASKED: std::cell::RefCell<Vec<Call>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn note_asked(call: &Call) {
+    ASKED.with_borrow_mut(|asked| asked.push(call.clone()));
+}
+
+/// Takes what was asked of hosts on this thread since the last time.
+#[cfg(test)]
+pub(crate) fn take_asked() -> Vec<Call> {
+    ASKED.with_borrow_mut(std::mem::take)
+}
+
 impl Host {
     pub(crate) fn elsewhere(&self) -> bool {
         self.elsewhere
@@ -1161,6 +1178,8 @@ impl Host {
     }
 
     pub(crate) fn ask(&self, call: Call) -> bool {
+        #[cfg(test)]
+        note_asked(&call);
         self.client.with(|client| client.ask(call))
     }
 

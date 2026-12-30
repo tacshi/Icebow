@@ -2883,6 +2883,10 @@
         "sub": "Configurer les hôtes, les agents et l’apparence",
         "title": "Ouvrir les réglages"
       },
+      "settle": {
+        "sub": "Déplacer cette session terminée vers Closes",
+        "title": "Clore la session"
+      },
       "shortcuts": {
         "sub": "Définir des touches pour les boutons, cartes et télécommandes",
         "title": "Personnaliser les raccourcis"

@@ -74,6 +74,8 @@ pub(crate) struct InputPluginSpec {
     pub(crate) icon: InputPluginIcon,
     pub(crate) recorder_prompt: &'static str,
     pub(crate) display_trigger: fn(&str) -> Option<String>,
+    /// Whether the device in use can send a trigger: the buttons of some never get here.
+    pub(crate) can_send: Rc<dyn Fn(&str) -> bool>,
     pub(crate) preset: Option<PluginPresetSpec>,
     pub(crate) is_connected: Rc<dyn Fn() -> bool>,
     pub(crate) suppress_keystroke: Rc<dyn Fn(Keystroke, Instant) -> bool>,
@@ -222,6 +224,8 @@ pub(crate) struct Keybindings {
     keys_of: Signal<KeysOf>,
     /// Whether the composer currently owns `OK`/`Enter` and `Back` confirmation.
     composer_confirm_active: Signal<bool>,
+    /// Whether the Line holds anything not sent yet, or words still being heard.
+    line_in_use: Signal<bool>,
     /// Active quick-bind modal target (opened by right-click -> "Bind key..." on any button).
     quick_bind: Signal<Option<ActionId>>,
     /// Active input-plugin trigger capture listener while recording in Settings or Quick-Bind.
@@ -280,6 +284,7 @@ impl Keybindings {
             used_shortcut: signal(false),
             keys_of,
             composer_confirm_active: signal(false),
+            line_in_use: signal(false),
             quick_bind: signal(None),
             plugin_capture: stored(None),
             is_recording: signal(false),
@@ -397,6 +402,15 @@ impl Keybindings {
                 })
                 .flatten()
         })
+    }
+
+    /// Whether the device in use has what `binding` asks for. A key always does.
+    pub(crate) fn can_be_sent(self, binding: &Binding) -> bool {
+        let Binding::Plugin(raw) = binding else { return true };
+        let can_send = self.input_plugins.try_with(|list| {
+            list.iter().find(|entry| binding.is_plugin_namespace(entry.namespace)).map(|entry| entry.can_send.clone())
+        });
+        can_send.flatten().is_none_or(|can_send| can_send(raw))
     }
 
     /// Returns the icon contributed by the input plugin owning `binding`, if any.
@@ -624,7 +638,8 @@ impl Keybindings {
     pub(crate) fn primary_badge_info(self, action: ActionId) -> Option<ActionBadge> {
         let current_os = current_os();
         let presets = self.plugin_presets();
-        let list = self.config.with(|cfg| cfg.bindings_for(action, current_os, &presets));
+        let mut list = self.config.with(|cfg| cfg.bindings_for(action, current_os, &presets));
+        list.retain(|binding| self.can_be_sent(binding));
         if list.is_empty() {
             return None;
         }
@@ -1011,6 +1026,42 @@ impl Keybindings {
         }
     }
 
+    pub(crate) fn set_line_in_use(self, in_use: bool) {
+        if self.line_in_use.get_untracked() != in_use {
+            self.line_in_use.set(in_use);
+        }
+    }
+
+    pub(crate) fn line_in_use(self) -> bool {
+        self.line_in_use.get()
+    }
+
+    /// Whether a plugin's button for [`ActionId::SessionSettle`] would reach a session now: the one
+    /// highlighted in the list, whatever goes on in the open one, or else the open one, unless a card
+    /// there asks for an answer or the Line holds something. Neither while anything lies over them.
+    pub(crate) fn can_settle_now(self) -> bool {
+        let reaches = match self.nav.mode() {
+            NavMode::Session => !self.line_in_use.get() && !self.a_card_asks(),
+            NavMode::Navigate => self.nav.on_list(),
+            NavMode::Stage => false,
+        };
+        reaches && self.keys_of.get() == KeysOf::Sessions && self.nav.active_trapping_scope_id().is_none()
+    }
+
+    /// Whether a card in view asks for an answer. The others stay long after anyone is done with them,
+    /// as a notice does, or an offer that can't be turned down, such as to resume a stopped session.
+    fn a_card_asks(self) -> bool {
+        let _ = self.cards_version.get();
+        let reach = CardReach::of(self.keys_of.get(), self.nav.mode(), None);
+        self.cards.with(|cards| {
+            cards.iter().any(|card| {
+                let asks = card.priority > CardPriority::Offer
+                    || (card.priority == CardPriority::Offer && card.handlers.reject.is_some());
+                asks && reach.covers(card) && card.visible.is_none_or(|gate| gate.get())
+            })
+        })
+    }
+
     // --- Scoped action & card registration -------------------------------------------------
 
     pub(crate) fn register_action(self, action: ActionId, handler: impl Fn() -> bool + 'static) {
@@ -1068,8 +1119,13 @@ impl Keybindings {
             .unwrap_or(false)
     }
 
+    /// Whether [`Self::dispatch_action`] would find a handler for `action` now, also from an overlay.
+    pub(crate) fn has_active_handler(self, action: ActionId) -> bool {
+        let keys_of = if action.conditional_capture() { self.keys_of.get() } else { KeysOf::Sessions };
+        self.a_handler_is_active(&[action], keys_of)
+    }
+
     fn any_conditional_handler_active(self, actions: &[ActionId]) -> bool {
-        let _ = self.handlers_version.get();
         let keys_of = self.keys_of.get();
         if self.is_recording.get() || self.quick_bind.with(Option::is_some) || keys_of == KeysOf::Nobody {
             return false;
@@ -1077,6 +1133,11 @@ impl Keybindings {
         if actions.iter().any(|a| a.scope() == ActionScope::Card) && self.active_card_handles(actions) {
             return true;
         }
+        self.a_handler_is_active(actions, keys_of)
+    }
+
+    fn a_handler_is_active(self, actions: &[ActionId], keys_of: KeysOf) -> bool {
+        let _ = self.handlers_version.get();
         let predicates: Vec<Option<ActionGate>> = self
             .handlers
             .try_with(|map| {
@@ -1352,6 +1413,15 @@ impl Keybindings {
                 })
                 .collect()
         });
+        // On the list a button that settles is about the session highlighted there, and never answers
+        // a card of the open one. Elsewhere a card that asks has it first.
+        if matches!(trigger, Binding::Plugin(_)) && matched.contains(&ActionId::SessionSettle) {
+            let (settles, on_list) = untracked(|| (self.can_settle_now(), self.nav.on_list()));
+            matched.retain(|action| match action {
+                ActionId::SessionSettle => settles,
+                other => !on_list || other.scope() != ActionScope::Card,
+            });
+        }
         let composer_confirm = self.composer_confirm_active.get_untracked();
         matched.sort_by_key(|action| {
             if composer_confirm

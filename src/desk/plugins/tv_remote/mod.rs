@@ -22,8 +22,8 @@ use nsh_core::{
 use serde_json::Value;
 
 use crate::keybindings::{
-    Binding, ExternalMicProvider, InputPluginIcon, InputPluginSpec, Keybindings, LastInput, NavAction, NavDirection,
-    NavMode, Preset, hardware_input_enabled,
+    ActionId, Binding, ExternalMicProvider, InputPluginIcon, InputPluginSpec, Keybindings, LastInput, NavAction,
+    NavDirection, NavMode, Preset, hardware_input_enabled,
 };
 
 pub(crate) const TV_REMOTE_PLUGIN_ID: &str = "tv-remote";
@@ -186,6 +186,27 @@ impl TvRemotePlugin {
         }
     }
 
+    /// The button that settles a session now, as its hints name it, while the remote is what the
+    /// person uses. None on a remote whose button for it can't be heard.
+    pub(crate) fn settles_with(self) -> Option<SharedString> {
+        let in_use = self.enabled.get()
+            && !self.paused.get()
+            && self.kb.last_input() == LastInput::Plugin(TV_REMOTE_NAMESPACE)
+            && self.kb.can_settle_now();
+        if !in_use {
+            return None;
+        }
+        self.kb.bindings_for(ActionId::SessionSettle).iter().find_map(|binding| {
+            let Binding::Plugin(raw) = binding else { return None };
+            self.can_send(raw).then(|| RemoteTrigger::parse(raw).map(|trigger| trigger.label().into())).flatten()
+        })
+    }
+
+    /// Whether the connected remote can send `raw`.
+    fn can_send(self, raw: &str) -> bool {
+        !self.loses_back_and_volume() || RemoteTrigger::parse(raw).is_none_or(sent_without_back_and_volume)
+    }
+
     pub(crate) fn prompt(self) -> Option<RemoteInfo> {
         self.prompt.get()
     }
@@ -303,6 +324,7 @@ impl TvRemotePlugin {
             icon: InputPluginIcon::Remote,
             recorder_prompt: "Press or hold any remote button or key\u{2026}",
             display_trigger: |raw| RemoteTrigger::parse(raw).map(RemoteTrigger::label),
+            can_send: Rc::new(move |raw| self.can_send(raw)),
             preset: Some(preset::TV_REMOTE_PRESET_SPEC),
             is_connected: Rc::new(move || self.connected.with(Option::is_some)),
             suppress_keystroke: Rc::new(move |stroke, now| self.should_suppress_keystroke(stroke, now)),
@@ -506,6 +528,13 @@ impl TvRemotePlugin {
     ) {
         self.attach_event_loop(rx, control);
     }
+}
+
+/// Whether a remote whose Back and Volume buttons can't be heard still sends `trigger`: Hold Left stands
+/// in for a tap of Back, and nothing for holding it.
+fn sent_without_back_and_volume(trigger: RemoteTrigger) -> bool {
+    trigger == RemoteTrigger::tap(RemoteButton::Back)
+        || !matches!(trigger.button, RemoteButton::Back | RemoteButton::VolUp | RemoteButton::VolDown)
 }
 
 fn remote_trigger_to_nav_action(trigger: RemoteTrigger) -> Option<NavAction> {

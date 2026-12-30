@@ -7,7 +7,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::{
-    keybindings::{NavMode, NavZone, Preset, focus_scope},
+    keybindings::{ActionId, NavMode, NavZone, Preset, focus_scope},
     ui::{
         INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, icon, label, mono, overlay_presence,
         palette_closes, palette_opens, pressable, remote_strip_arrives, remote_strip_moves, rule, small_icon_button,
@@ -269,6 +269,24 @@ fn with_back_button(plugin: TvRemotePlugin, hint: SharedString) -> SharedString 
     if plugin.loses_back_and_volume() { SharedString::from(hint.replace("< ", &format!("{HOLD_LEFT} "))) } else { hint }
 }
 
+/// What the buttons do on the list of sessions, settling the highlighted one among it while it can be.
+fn list_hints(plugin: TvRemotePlugin) -> SharedString {
+    let kb = plugin.keybindings();
+    let beside = if kb.nav().has_focus_in_zone(NavZone::Session) {
+        " \u{00b7} \u{25b6} Pane"
+    } else if kb.nav().has_focus_in_zone(NavZone::Stage) {
+        " \u{00b7} \u{25b6} Stage"
+    } else {
+        ""
+    };
+    let settle = plugin
+        .settles_with()
+        .filter(|_| kb.has_active_handler(ActionId::SessionSettle))
+        .map(|button| format!(" \u{00b7} {button} Settle"))
+        .unwrap_or_default();
+    format!("\u{25b2}\u{25bc} Pick{beside} \u{00b7} OK Open{settle} \u{00b7} < Back").into()
+}
+
 /// Slim docked contextual D-pad hint strip placed directly below the top bar whenever TV remote
 /// mode is expanded (`New session`, `Navigate`, `Stage`, or `Paused`).
 pub(crate) fn remote_mode_hint_strip(
@@ -361,23 +379,10 @@ pub(crate) fn remote_mode_hint_strip(
                                     )
                                 } else {
                                     match nav.zone() {
-                                        NavZone::Sidebar => {
-                                            if nav.has_focused_item() {
-                                                SharedString::from(
-                                                    "\u{25c0}\u{25b6} Controls \u{00b7} \u{25b2}\u{25bc} List \u{00b7} OK Act \u{00b7} < Back",
-                                                )
-                                            } else if nav.has_focus_in_zone(NavZone::Session) {
-                                                SharedString::from(
-                                                    "\u{25b2}\u{25bc} Pick \u{00b7} \u{25b6} Pane \u{00b7} OK Open \u{00b7} < Back",
-                                                )
-                                            } else if nav.has_focus_in_zone(NavZone::Stage) {
-                                                SharedString::from(
-                                                    "\u{25b2}\u{25bc} Pick \u{00b7} \u{25b6} Stage \u{00b7} OK Open \u{00b7} < Back",
-                                                )
-                                            } else {
-                                                SharedString::from("\u{25b2}\u{25bc} Pick \u{00b7} OK Open \u{00b7} < Back")
-                                            }
-                                        }
+                                        NavZone::Sidebar if nav.has_focused_item() => SharedString::from(
+                                            "\u{25c0}\u{25b6} Controls \u{00b7} \u{25b2}\u{25bc} List \u{00b7} OK Act \u{00b7} < Back",
+                                        ),
+                                        NavZone::Sidebar => list_hints(plugin),
                                         NavZone::Session => {
                                             if nav.has_focus_in_zone(NavZone::Stage) {
                                                 SharedString::from(
@@ -525,8 +530,10 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
         };
         let ok_desc = move || -> SharedString {
             match nav.mode() {
-                NavMode::Session => SharedString::from("Approve or send draft / Allow always, or pick who gets it"),
-                NavMode::Navigate => SharedString::from("Open session / Settle or pin"),
+                NavMode::Session => {
+                    SharedString::from("Approve, quote, or send draft / Allow always, or pick who gets it")
+                }
+                NavMode::Navigate => SharedString::from("Open session / Pin or unpin"),
                 NavMode::Stage => SharedString::from("Quote, approve or merge / Toggle zoom"),
             }
         };
@@ -626,7 +633,9 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
                                         move || !plugin.loses_back_and_volume(),
                                         || {
                                             hud_legend_row("< / Hold <", || {
-                                                SharedString::from("Exit mode, reject, or dismiss / Never allow")
+                                                SharedString::from(
+                                                    "Exit mode, reject, or dismiss / Settle session, or never allow",
+                                                )
                                             })
                                         },
                                     ))

@@ -65,6 +65,7 @@ fn default_tv_remote(action: ActionId) -> Vec<Binding> {
         ActionId::SessionPrev => vec![tap(RemoteButton::VolUp), k("pageup")],
         ActionId::SessionNext => vec![tap(RemoteButton::VolDown), k("pagedown")],
         ActionId::SessionNew => vec![double(RemoteButton::Home)],
+        ActionId::SessionSettle => vec![hold(RemoteButton::Back)],
         ActionId::SessionPr => vec![tap(RemoteButton::Tv)],
         ActionId::NavGlance => vec![tap(RemoteButton::Home), k("f1"), k("home")],
         ActionId::NavBack => vec![tap(RemoteButton::Back), k("escape"), k("backspace")],

@@ -370,6 +370,7 @@ fn open_session_commands_reflect_pin_mute_and_results() {
         team: None,
         sidecars: Vec::new(),
         send_to: true,
+        settles: true,
     };
     let toggled = build_commands(true, Some(true), true, true, true, &with_results, desktop);
     assert!(toggled.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenGitHub))));
@@ -383,6 +384,8 @@ fn open_session_commands_reflect_pin_mute_and_results() {
 
     let asks = |cmds: &[Entry]| cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::SendTo)));
     assert!(asks(&toggled) && !asks(&cmds), "another agent is offered only when it can be asked");
+    let settles = |cmds: &[Entry]| cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::Settle)));
+    assert!(settles(&toggled) && !settles(&cmds), "a session is settled from here only once it can be");
     let written = SessionResults { send_to: true, ..SessionResults::default() };
     assert!(asks(&build_commands(false, None, false, false, false, &written, desktop)), "for a new session too");
 

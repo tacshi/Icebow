@@ -1359,6 +1359,8 @@ impl Host {
 
     /// Gives the host `call`, which carries what was said, kept until the host takes it.
     pub(super) fn give(&self, call: Call, outgoing: Outgoing) {
+        #[cfg(test)]
+        super::note_asked(&call);
         let mut unqueued = Some(outgoing);
         let sent = self.client.with(|client| {
             client.say_with(call, |said| {

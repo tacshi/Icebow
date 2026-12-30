@@ -7,8 +7,8 @@ use crate::i18n::{tr, tr_args, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{
-    AgentCommand, ArtifactFile, Base, Branching, Call, HandedFile, OptionKind, ProjectId, SessionId, SessionState,
-    SidecarContextMode, active_option_name, valid_pinned_spell,
+    AgentCommand, ArtifactFile, Base, Branching, Call, HandedFile, OptionKind, ProjectId, Quote, SessionId,
+    SessionState, SidecarContextMode, active_option_name, valid_pinned_spell,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -22,7 +22,7 @@ use super::{
 use crate::{
     desk::{self, AttachKind, Desk, ForAnother, Listed, Offered, ProviderOffer},
     host::Host,
-    keybindings::{ActionId, NavMode, NavZone},
+    keybindings::{ActionId, LastInput, NavMode, NavZone},
     timeline,
     ui::{
         AUTO_MACHINE_KEY, BranchChoice, BranchMenu, Choosing, Computer, ContextMeter, ContextNudgeBar, ContextSnapshot,
@@ -1368,15 +1368,14 @@ pub(super) fn bar(
         };
         // Holding OK is about the Line, and never answers a card, wherever OK would send from it, and
         // while the words are still being heard.
-        let held_on_line = move || {
+        let line_in_use = move || {
             let written = || desk.for_another() == Some(ForAnother::Draft);
-            untracked(|| {
-                remote_draft_ready.get().is_some()
-                    || auto_send_pending.get()
-                    || dictating()
-                    || (field.is_focused() && written())
-            })
+            remote_draft_ready.get().is_some()
+                || auto_send_pending.get()
+                || dictating()
+                || (field.is_focused() && written())
         };
+        let held_on_line = move || untracked(line_in_use);
         let dismiss_remote_composer = move || -> bool {
             if untracked(composer_blocked) {
                 return false;
@@ -1397,6 +1396,16 @@ pub(super) fn bar(
                 desk.drafts().draft().set(restored);
                 return true;
             }
+            // A reply only just quoted, with nothing said about it yet, goes as it came: by the remote.
+            let by_remote = matches!(untracked(|| kb.last_input()), LastInput::Plugin(_));
+            if by_remote && desk.drafts().draft().with_untracked(|text| text.trim().is_empty()) {
+                let quotes = desk.drafts().quotes();
+                let is_reply = |quote: &Quote| quote.quoted_sidecar().is_some() && quote.reply.trim().is_empty();
+                if quotes.with_untracked(|quotes| quotes.last().is_some_and(is_reply)) {
+                    quotes.update(|quotes| _ = quotes.pop());
+                    return true;
+                }
+            }
             false
         };
         effect(move || {
@@ -1405,8 +1414,10 @@ pub(super) fn bar(
                 && (remote_draft_ready.get().is_some() || auto_send_pending.get() || send_to.is_open());
             kb.set_composer_confirm_active(active);
         });
+        effect(move || kb.set_line_in_use(line_in_use() || desk.line_says_something()));
         cleanup(move || {
             kb.set_composer_confirm_active(false);
+            kb.set_line_in_use(false);
         });
         kb.nav().register_nav(
             crate::keybindings::NavPriority::Composer,

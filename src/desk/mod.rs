@@ -17,7 +17,7 @@ pub(crate) mod sidecars;
 pub(crate) mod sign_in;
 mod tsnet;
 
-pub(crate) use list::order;
+pub(crate) use list::{order, settling};
 
 use crate::i18n::tr;
 use std::{

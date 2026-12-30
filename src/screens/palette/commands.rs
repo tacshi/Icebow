@@ -16,6 +16,7 @@ pub(super) fn command_action(cmd: CommandId) -> Option<ActionId> {
         CommandId::OpenPullRequest => Some(ActionId::SessionPr),
         CommandId::OpenFiles => Some(ActionId::SessionFiles),
         CommandId::SendTo => Some(ActionId::ComposerSendTo),
+        CommandId::Settle => Some(ActionId::SessionSettle),
         CommandId::TogglePin => Some(ActionId::SessionPin),
         CommandId::ToggleMute => Some(ActionId::SessionMute),
         CommandId::BrowseCloudRepos
@@ -260,6 +261,16 @@ pub(super) fn build_commands(
                 CommandId::OpenBackground,
             ));
         }
+        if results.settles {
+            items.push(cmd(
+                "settle",
+                t("palette.cmd.settle.title"),
+                t("palette.cmd.settle.sub"),
+                "",
+                Icon::Settle,
+                CommandId::Settle,
+            ));
+        }
         if let Some(is_pinned) = open_pinned {
             items.push(if is_pinned {
                 cmd(
@@ -437,6 +448,14 @@ pub(super) fn run_command(cmd: CommandId, actions: Actions) {
                 desk.stage().reveal_main_composer();
             });
             kb.dispatch_action(ActionId::ComposerSendTo);
+        }
+        CommandId::Settle => {
+            let (kb, host) = (desk.keybindings(), desk.current());
+            if untracked(|| kb.nav().on_list()) {
+                kb.dispatch_action(ActionId::SessionSettle);
+            } else if let Some(session) = host.open_session() {
+                settle_session(desk, host, &session.id);
+            }
         }
         CommandId::TogglePin => {
             let host = desk.current();

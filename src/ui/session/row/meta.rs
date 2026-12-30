@@ -6,11 +6,11 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::{
-    Face, FoldSummary, ID_COPIED_FOR, PluginOrigin, SessionFoldTone, SidecarRowBadge, SidecarRowState,
+    Face, FoldSummary, ID_COPIED_FOR, PluginOrigin, SessionFoldTone, SettlesWith, SidecarRowBadge, SidecarRowState,
     custom_worktree_branch, lead_line,
 };
 use crate::ui::{
-    button::{focus_ring, hint_on},
+    button::{focus_ring, hint_on, remote_cap},
     icons::{Icon, emblem_of, icon, icon_of},
     motion, room,
     status::{crisp_ring, session_badge_with_plugin},
@@ -86,17 +86,50 @@ const BRANCH_LEAST: f32 = 48.0;
 /// least, and before the time does. The marks between them never do.
 const ORIGIN_GIVES: f32 = 30.0;
 
+/// Names the button of a remote that settles a row, where the pointer finds its Settle button, and
+/// says whether it does now.
+pub(super) fn settle_hint(
+    settles_with: Option<SettlesWith>,
+    small: Type,
+) -> (impl Fn() -> bool + Copy + 'static, impl IntoElement) {
+    let button = computed(move || settles_with.as_ref().and_then(|with| with()));
+    let hinted = move || button.with(Option::is_some);
+    let hint = when(hinted, move || {
+        view()
+            .test_id("session-row-settles-with")
+            .flex_row()
+            .flex_grow(1.0)
+            .flex_shrink_0()
+            .items_center()
+            .justify_end()
+            .gap_1()
+            .group_hover(|s| s.opacity(0.0))
+            .child(remote_cap(move || button.get().unwrap_or_default()))
+            .child(label(|| crate::i18n::tr("sessions.act.settle"), small).font_weight(STRONG))
+    });
+    (hinted, hint)
+}
+
+/// What the top line of a session may have besides the session itself.
+#[derive(Default)]
+pub(in crate::ui::session) struct TopLineExtras<'a> {
+    pub(in crate::ui::session) hide_pin: bool,
+    pub(in crate::ui::session) promoted: Option<FoldSummary>,
+    pub(in crate::ui::session) copy_key: Option<&'a str>,
+    pub(in crate::ui::session) settles_with: Option<SettlesWith>,
+}
+
 /// The top line of a session's row or tile: its mark, its project and id, and its trailing flags
-/// and time, which a row that settles fades together for its Settle button when pointed at.
+/// and time, which a row that settles fades together for its Settle button when pointed at, and gives
+/// over to the button a remote settles it with.
 pub(in crate::ui::session) fn top_line(
     face: Memo<Face>,
     small: Type,
     height: f32,
     surface: impl Fn() -> AdaptiveColor + Copy + 'static,
-    hide_pin: bool,
-    promoted: Option<FoldSummary>,
-    copy_key: Option<&str>,
+    extras: TopLineExtras<'_>,
 ) -> View {
+    let TopLineExtras { hide_pin, promoted, copy_key, settles_with } = extras;
     let state = move || face.with(|face| face.state);
     let settles = move || face.with(|face| face.settles);
     let folders = move || face.with(|face| face.folders.clone());
@@ -223,6 +256,7 @@ pub(in crate::ui::session) fn top_line(
     let muted_icon = when(muted, || {
         view().flex_shrink_0().text_color(|| theme().muted_foreground.opacity(0.75)).child(icon(Icon::BellOff, 11.0))
     });
+    let (hinted, hint) = settle_hint(settles_with, small);
     let trail = view()
         .flex_row()
         .flex_grow(1.0)
@@ -232,6 +266,7 @@ pub(in crate::ui::session) fn top_line(
         .justify_end()
         .gap_1p5()
         .style_with(move |s| if settles() { s.group_hover(|s| s.opacity(0.0)) } else { s })
+        .style_when(hinted, |s| s.hidden())
         .child(pinned_icon)
         .child(sidecar_mark)
         .child(beside_mark)
@@ -249,6 +284,7 @@ pub(in crate::ui::session) fn top_line(
         .child(origin)
         .child(copy_btn)
         .child(trail)
+        .child(hint)
 }
 
 /// At most this many distinct provider icons are stacked on a session row.
