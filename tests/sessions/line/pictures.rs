@@ -106,6 +106,9 @@ fn pictures_that_go_with_what_is_said_are_looked_at_one_after_another() -> Resul
     assert_eq!(phone.screen().count("id:quote-picture")?, 0, "a picture still waiting in the Line is not quoted");
     phone.press("id:copy-picture")?;
     phone.wait_for("label:Copied")?;
+    phone.press("id:save-picture")?;
+    phone.wait_for("label:Saved")?;
+    assert!(bench.downloads_dir().join("Pasted image.png").is_file(), "the picture is among the downloads");
     assert_eq!(phone.screen().count("label:Next picture")?, 0, "a phone turns its pictures by a swipe");
     phone.press("label:Close")?;
     phone.wait_for_gone("id:pictures", GONE)?;

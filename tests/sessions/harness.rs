@@ -375,18 +375,27 @@ pub(crate) fn results(app: &mut Headless) -> Result<(), String> {
 /// `bench` via [`Bench::use_adb_port`] without mutating process-wide environment variables.
 pub(crate) struct Emulator {
     serving: std::process::Child,
+    told: PathBuf,
 }
 
 impl Emulator {
     pub(crate) fn start(bench: &mut Bench) -> Self {
+        let told = bench.home.join("emulator-was-told");
         let mut serving = std::process::Command::new(built("examples/fake_adb"))
+            .arg("0")
+            .arg(&told)
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         let (mut port, said) = (String::new(), serving.stdout.take().unwrap());
         std::io::BufRead::read_line(&mut std::io::BufReader::new(said), &mut port).unwrap();
         bench.use_adb_port(port.trim().parse().expect("fake_adb prints a TCP port"));
-        Self { serving }
+        Self { serving, told }
+    }
+
+    /// Whether one of its shell's commands so far has `words`.
+    pub(crate) fn was_told(&self, words: &str) -> bool {
+        std::fs::read_to_string(&self.told).is_ok_and(|told| told.contains(words))
     }
 }
 

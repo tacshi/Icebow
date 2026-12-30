@@ -1518,6 +1518,9 @@ pub enum Call {
     LookAtSimulator { simulator: SimulatorId, width: u32 },
     #[serde(rename = "simulators.touch")]
     TouchSimulator { simulator: SimulatorId, touch: Touch },
+    /// Answers `simulator_screenshot`: the simulator's whole screen as a PNG, in base64.
+    #[serde(rename = "simulators.screenshot")]
+    ScreenshotSimulator { simulator: SimulatorId },
     #[serde(rename = "terminals.list")]
     Terminals {},
     #[serde(rename = "terminals.read")]

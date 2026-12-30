@@ -329,7 +329,9 @@ impl Host {
             | Update::TerminalFailed { .. }
             | Update::Output { .. }
             | Update::Copied { .. } => self.shells.hear(update),
-            Update::Simulators(_) | Update::SimulatorPicture(_) => self.simulators.hear(update),
+            Update::Simulators(_) | Update::SimulatorPicture(_) | Update::HasSimulatorTools(_) => {
+                self.simulators.hear(update)
+            }
             Update::Canvas(canvas) => self.hear_canvas(*canvas),
             Update::CanvasRemoved { scope, producer, id } => self.hear_canvas_removed(scope, producer, id),
             Update::PreviewCommand { request_id, session, command } => {

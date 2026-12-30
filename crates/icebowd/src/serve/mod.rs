@@ -927,7 +927,8 @@ impl Connection {
             .with(Feature::TeamTasks, true)
             .with(Feature::TeamStart, true)
             .with(Feature::SwitchMidTurn, true)
-            .with(Feature::AppSettings, true);
+            .with(Feature::AppSettings, true)
+            .with(Feature::SimulatorTools, true);
         let hello_wait =
             tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
                 .await
@@ -1220,6 +1221,7 @@ impl Connection {
                 | Call::Introduce { .. }
                 | Call::LookAtSimulator { .. }
                 | Call::TouchSimulator { .. }
+                | Call::ScreenshotSimulator { .. }
                 | Call::Folders { .. }
                 | Call::BrowseFiles { .. }
                 | Call::OpenIn { .. }

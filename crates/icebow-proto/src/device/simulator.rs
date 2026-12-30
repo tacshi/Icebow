@@ -31,6 +31,15 @@ pub struct Spot {
 pub enum SimulatorButton {
     Home,
     Back,
+    /// Shows the apps that are open. Like those below, for a host with
+    /// [`Feature::SimulatorTools`](crate::Feature::SimulatorTools).
+    AppSwitcher,
+    /// Locks the device, or wakes it while it is locked.
+    Lock,
+    /// Turns the device a quarter: on its side, or upright again.
+    Rotate,
+    /// Goes from the light appearance to the dark one, or back.
+    Appearance,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -79,5 +88,8 @@ mod tests {
         assert_eq!(serde_json::from_value::<Touch>(wire).unwrap(), drag);
         let back = Touch::Button { button: SimulatorButton::Back };
         assert_eq!(serde_json::to_value(back).unwrap(), serde_json::json!({ "kind": "button", "button": "back" }));
+        let switcher = Touch::Button { button: SimulatorButton::AppSwitcher };
+        let wire = serde_json::to_value(switcher).unwrap();
+        assert_eq!(wire, serde_json::json!({ "kind": "button", "button": "app_switcher" }));
     }
 }

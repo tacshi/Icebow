@@ -1,8 +1,11 @@
 use std::time::Duration;
 
-use icebow_client::{Client, Update};
+use icebow_client::{Asker, Client, Update};
 use icebow_proto::{Call, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, Touch};
 use nsh_core::prelude::*;
+use serde_json::Value;
+
+use crate::i18n::tr_string;
 
 const AGAIN: Duration = Duration::from_millis(400);
 const AGAIN_IDLE_MAX: Duration = Duration::from_millis(2400);
@@ -13,6 +16,8 @@ const DRAG_MOVE_MS: u32 = 600;
 const MAX_HOLD_MS: u32 = 10_000;
 const MOVED: f64 = 0.02;
 const FIRST_WIDTH: u32 = 640;
+/// How long the host has to press a button of a simulator, or to take a screenshot of it.
+const ANSWERS: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Seen {
@@ -128,6 +133,10 @@ pub(crate) struct Simulators {
     running: Signal<Vec<Simulator>>,
     chosen: Signal<Option<SimulatorId>>,
     seen: Signal<Seen>,
+    /// Whether the host can do more with a simulator than touch it and press Home and Back.
+    tools: Signal<bool>,
+    /// Whether the host is turning the simulator, or taking a screenshot of it, until it answers.
+    busy: Signal<bool>,
     active: Signal<bool>,
     width: Stored<u32>,
     poll_gen: Stored<u64>,
@@ -142,6 +151,8 @@ impl Simulators {
             running: signal(Vec::new()),
             chosen: signal(None),
             seen: signal(Seen::default()),
+            tools: signal(false),
+            busy: signal(false),
             active: signal(false),
             width: stored(FIRST_WIDTH),
             poll_gen: stored(0),
@@ -153,6 +164,8 @@ impl Simulators {
         self.running.set(Vec::new());
         self.chosen.set(None);
         self.seen.set(Seen::default());
+        self.tools.set(false);
+        self.busy.set(false);
     }
 
     fn ask(&self, call: Call) -> bool {
@@ -161,6 +174,7 @@ impl Simulators {
 
     pub(crate) fn hear(&self, update: Update) {
         match update {
+            Update::HasSimulatorTools(yes) => self.tools.set(yes),
             Update::Simulators(running) => {
                 let before = self.current_untracked().map(|current| current.id);
                 if let Some(started) = self.running.with_untracked(|was| newest_started(was, &running)) {
@@ -219,6 +233,14 @@ impl Simulators {
                 .or_else(|| running.first())
                 .cloned()
         })
+    }
+
+    pub(crate) fn has_tools(&self) -> bool {
+        self.tools.get()
+    }
+
+    pub(crate) fn is_busy(&self) -> bool {
+        self.busy.get()
     }
 
     pub(crate) fn running(&self) -> Vec<Simulator> {
@@ -282,8 +304,7 @@ impl Simulators {
     pub(crate) fn touched(&self, from: (f64, f64), to: (f64, f64)) {
         let (Some(current), Some(touch)) = (self.current_untracked(), touch(from, to)) else { return };
         if self.ask(Call::TouchSimulator { simulator: current.id, touch }) {
-            self.seen.update(Seen::reset_backoff);
-            self.look_in(AFTER);
+            self.look_soon();
         }
     }
 
@@ -311,12 +332,56 @@ impl Simulators {
         }
     }
 
-    pub(crate) fn press(&self, button: SimulatorButton) {
-        let Some(current) = self.current_untracked() else { return };
-        if self.ask(Call::TouchSimulator { simulator: current.id, touch: Touch::Button { button } }) {
-            self.seen.update(Seen::reset_backoff);
-            self.look_in(AFTER);
+    /// Presses `button` of the simulator shown, and gives why it could not be. Asked for on its own,
+    /// so a refusal is told and the picture stays.
+    pub(crate) async fn press(self, button: SimulatorButton) -> Result<(), String> {
+        let Some(current) = self.current_untracked() else { return Ok(()) };
+        let call = Call::TouchSimulator { simulator: current.id, touch: Touch::Button { button } };
+        let pressed = if button == SimulatorButton::Rotate {
+            let Some(turned) = self.alone(call).await else { return Ok(()) };
+            turned
+        } else {
+            self.asker().answer(call, ANSWERS).await
+        };
+        if self.ended.try_get() == Some(false) {
+            self.look_soon();
         }
+        pressed.map(drop)
+    }
+
+    fn asker(&self) -> Asker {
+        self.client.with(|client| client.asker())
+    }
+
+    /// Asks for what takes the simulator a while, one at a time: None while the last is under way.
+    async fn alone(self, call: Call) -> Option<Result<Value, String>> {
+        if self.busy.get_untracked() {
+            return None;
+        }
+        self.busy.set(true);
+        let answer = self.asker().answer(call, ANSWERS).await;
+        if self.ended.try_get() == Some(false) {
+            self.busy.set(false);
+        }
+        Some(answer)
+    }
+
+    /// The name of the simulator shown, and its whole screen as the address of a PNG.
+    pub(crate) async fn screenshot(self) -> Result<Option<(String, SharedString)>, String> {
+        let Some(current) = self.current_untracked() else { return Ok(None) };
+        let Some(answer) = self.alone(Call::ScreenshotSimulator { simulator: current.id }).await else {
+            return Ok(None);
+        };
+        let answer = answer?;
+        let png = answer["simulator_screenshot"].as_str().filter(|png| !png.is_empty());
+        let png = png.ok_or_else(|| tr_string("app.host.that_picture_could_not_be_saved"))?;
+        Ok(Some((current.name, format!("data:image/png;base64,{png}").into())))
+    }
+
+    /// Looks again shortly, and often from then on: what is shown is about to change.
+    fn look_soon(&self) {
+        self.seen.update(Seen::reset_backoff);
+        self.look_in(AFTER);
     }
 
     fn look(&self) {

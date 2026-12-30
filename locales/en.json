@@ -1393,14 +1393,20 @@
       "settings": "Settings"
     },
     "screens_simulator": {
+      "app_switcher": "App switcher",
       "back_to_a_window": "Back to a window",
       "choose_simulator": "Choose simulator",
       "hide_the_bar": "Hide the bar",
       "hide_the_simulator": "Hide the simulator",
       "home": "Home",
+      "lock": "Lock",
+      "name_screenshot": "%{name} screenshot",
+      "rotate": "Rotate",
       "show_the_bar": "Show the bar",
       "simulator": "Simulator",
-      "simulator_name": "Simulator: %{name}"
+      "simulator_name": "Simulator: %{name}",
+      "switch_light_dark": "Switch light/dark",
+      "take_a_screenshot": "Take a screenshot"
     },
     "screens_stage": {
       "close_surface": "Close surface",

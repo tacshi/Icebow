@@ -19,7 +19,7 @@ use icebow_proto::{
     ForgeCliStatus, ForgeRemote, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity, HostId,
     HostSettings, KeptFolder, ManagedProjectStatus, Opener, PasswordAsk, Patched, Permissions, PluginSourceItem,
     PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SettingNow,
-    SharedConfig, ShownFile, SidecarAccess, SidecarContextMode, TeamSnapshot, TeamTaskEdit,
+    SharedConfig, ShownFile, SidecarAccess, SidecarContextMode, SimulatorButton, TeamSnapshot, TeamTaskEdit,
 };
 use nsh_core::{element::create_root, platform::Lifecycle, prelude::*, time::unix_ms};
 
@@ -1385,6 +1385,31 @@ impl Host {
 
     pub(crate) fn simulators(&self) -> Simulators {
         self.simulators
+    }
+
+    /// Presses `button` of the simulator shown.
+    pub(crate) fn press_simulator(&self, button: SimulatorButton) {
+        let host = *self;
+        self.task(async move {
+            if let Err(why) = host.simulators.press(button).await {
+                host.say(why);
+            }
+        });
+    }
+
+    /// Saves the whole screen of the simulator shown as a picture on this device.
+    pub(crate) fn save_simulator_screenshot(&self) {
+        let host = *self;
+        self.task(async move {
+            match host.simulators.screenshot().await {
+                Ok(Some((name, png))) => {
+                    let name = tr_args("app.screens_simulator.name_screenshot", &[("name", &name)]);
+                    host.save_picture(name, png, Rc::new(|| {}));
+                }
+                Ok(None) => {}
+                Err(why) => host.say(why),
+            }
+        });
     }
 
     pub(crate) fn all_canvases(&self) -> Vec<Canvas> {

@@ -20,6 +20,13 @@ fn on_a_phone_the_simulator_fills_the_screen_across_and_the_line_comes_and_goes_
     assert_eq!(phone.screen().count(fill)? + phone.screen().count(back)?, 0, "nothing to fill or shrink");
     phone.wait_for(hide)?;
     assert!(bottom_of(&phone, "id:simulator")? <= line + 0.5, "the Line shows with the bar");
+    for tool in ["screenshot", "rotate", "home", "more"] {
+        let tool = format!("id:simulator-{tool}");
+        let at = phone.screen().layout(&tool)?.ok_or("a tool of the simulator is not laid out")?.bounds;
+        assert!(at.origin.x.0 + at.size.width.0 <= PHONE, "{tool} is on the screen");
+    }
+    let name = phone.screen().layout("text:Pixel 8 API 35")?.ok_or("the simulator's name is not laid out")?.bounds;
+    assert!(name.size.width.0 >= 60.0, "the tools leave room to tell which simulator it is: {name:?}");
     phone.wait_for_within(show, GONE * 2)?;
     assert!(bottom_of(&phone, "id:simulator")? > line, "the simulator covers the Line once the bar goes");
     phone.press(show)?;
@@ -42,5 +49,51 @@ fn on_a_phone_the_simulator_fills_the_screen_across_and_the_line_comes_and_goes_
     wider.press("id:simulator-button")?;
     wider.wait_for("id:simulator")?;
     assert_eq!(wider.screen().count(fill)?, 1, "a wider screen's stands beside the conversation and offers to");
+    wider.press("id:simulator-screenshot")?;
+    wider.wait_for("text:/^Saved Pixel 8 API 35 screenshot\\.png to downloads\\.$/")?;
+    let saved = bench.downloads_dir().join("Pixel 8 API 35 screenshot.png");
+    let saved = std::fs::read(saved).map_err(|why| why.to_string())?;
+    assert!(saved.starts_with(b"\x89PNG"), "the emulator's own picture, as it made it");
+    assert!(!on_its_side(wider.screen()), "the emulator starts upright");
+    wider.press("id:simulator-rotate")?;
+    wider.wait_until("the picture to turn with the emulator", GONE * 2, on_its_side)?;
     Ok(())
+}
+
+#[test]
+fn on_a_computer_every_tool_of_the_simulator_reaches_it() -> Result<(), String> {
+    let mut bench = Bench::new("mac-simulator");
+    let emulator = Emulator::start(&mut bench);
+    let _host = bench.host(5);
+    let mut mac = bench.mac(1200.0);
+    mac.wait_for("Nothing here yet")?;
+    mac.wait_for_within("id:simulator-button", GONE * 5)?;
+    mac.press("id:simulator-button")?;
+    mac.wait_for("id:simulator-more")?;
+    for (item, command) in [
+        ("App switcher", "input keyevent 187"),
+        ("Lock", "input keyevent 26"),
+        ("Switch light/dark", "cmd uimode night"),
+    ] {
+        assert!(!emulator.was_told(command), "{item} is yet to be chosen");
+        mac.press("id:simulator-more")?;
+        mac.wait_for(item)?;
+        mac.press(item)?;
+        mac.wait_until(item, GONE * 2, |_| emulator.was_told(command))?;
+        mac.wait_for_gone(item, GONE)?;
+    }
+    mac.wait_until("the picture", GONE * 2, |screen| {
+        screen.count("id:simulator-screen").is_ok_and(|shown| shown == 1)
+    })?;
+    assert!(!on_its_side(mac.screen()), "the emulator starts upright");
+    mac.press("id:simulator-rotate")?;
+    mac.wait_until("the picture to turn with the emulator", GONE * 2, on_its_side)?;
+    mac.press("id:simulator-rotate")?;
+    mac.wait_until("the picture to turn back", GONE * 2, |screen| !on_its_side(screen))?;
+    Ok(())
+}
+
+fn on_its_side(screen: &nsh_testing::Screen) -> bool {
+    let picture = screen.layout("id:simulator-screen").ok().flatten().map(|laid| laid.bounds.size);
+    picture.is_some_and(|picture| picture.width.0 > picture.height.0)
 }

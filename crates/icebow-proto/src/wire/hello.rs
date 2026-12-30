@@ -64,6 +64,9 @@ pub enum Feature {
     /// The app reads the board of a team itself (`team.read`), so what it hears of the team comes
     /// without posts.
     BoardReads,
+    /// Simulators can be turned, locked and more, and a screenshot of them taken
+    /// (`simulators.screenshot`, and every `SimulatorButton` but Home and Back).
+    SimulatorTools,
 }
 
 impl Feature {
@@ -90,6 +93,7 @@ impl Feature {
             Feature::AppSettings => "app_settings",
             Feature::FrameParts => "frame_parts",
             Feature::BoardReads => "board_reads",
+            Feature::SimulatorTools => "simulator_tools",
         }
     }
 }

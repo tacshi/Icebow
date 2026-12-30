@@ -12,6 +12,7 @@ const HEIGHT: u32 = 1170;
 struct Phone {
     tapped: Option<(u32, u32)>,
     pressed: u32,
+    on_its_side: bool,
 }
 
 fn heard(stream: &mut TcpStream) -> Option<String> {
@@ -45,9 +46,10 @@ fn color(phone: &Phone, x: u32, y: u32) -> [u8; 3] {
 }
 
 fn screencap(phone: &Phone) -> Vec<u8> {
-    let mut raw: Vec<u8> = [WIDTH, HEIGHT, 1, 0].iter().flat_map(|word| word.to_le_bytes()).collect();
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
+    let (width, height) = if phone.on_its_side { (HEIGHT, WIDTH) } else { (WIDTH, HEIGHT) };
+    let mut raw: Vec<u8> = [width, height, 1, 0].iter().flat_map(|word| word.to_le_bytes()).collect();
+    for y in 0..height {
+        for x in 0..width {
             let [red, green, blue] = color(phone, x, y);
             raw.extend_from_slice(&[red, green, blue, 255]);
         }
@@ -69,9 +71,19 @@ fn heard_touch(phone: &mut Phone, command: &str) {
 
 fn answer(mut stream: TcpStream, phone: &Mutex<Phone>) {
     while let Some(service) = heard(&mut stream) {
+        if let (Some(command), Some(told)) = (service.strip_prefix("shell:"), std::env::args().nth(2)) {
+            let told = std::fs::OpenOptions::new().create(true).append(true).open(told);
+            writeln!(told.expect("a file for what the emulator is told"), "{command}").expect("it takes a line");
+        }
         let answer = match service.as_str() {
             "host:devices-l" => format!("{:04x}{DEVICES}", DEVICES.len()).into_bytes(),
             "exec:screencap" => screencap(&phone.lock().unwrap()),
+            "exec:screencap -p" => b"\x89PNG\r\n\x1a\nand the rest of it".to_vec(),
+            turned if turned.contains("put system user_rotation") => {
+                let mut phone = phone.lock().unwrap();
+                phone.on_its_side = !phone.on_its_side;
+                Vec::new()
+            }
             named if named.contains("avd_name") => b"Pixel_8_API_35\n".to_vec(),
             shell if shell.starts_with("shell:input") => {
                 heard_touch(&mut phone.lock().unwrap(), &shell["shell:".len()..]);

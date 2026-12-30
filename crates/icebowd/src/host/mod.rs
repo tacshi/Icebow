@@ -1367,6 +1367,9 @@ impl Host {
                 Ok(json!({ "simulator_picture": self.simulators.look(&simulator, width).await? }))
             }
             Call::TouchSimulator { simulator, touch } => self.simulators.touch(&simulator, touch).await.map(done),
+            Call::ScreenshotSimulator { simulator } => {
+                Ok(json!({ "simulator_screenshot": self.simulators.screenshot(&simulator).await? }))
+            }
             Call::Attached { session } => {
                 let base = results.open_attached(&session)?;
                 Ok(json!({ "attached": results.attached_files(&session), "from": base, "by": session }))
