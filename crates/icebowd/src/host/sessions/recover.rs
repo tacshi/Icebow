@@ -620,7 +620,7 @@ impl Sessions {
             return Err(why);
         }
         self.keep_recovery(session, Some(&recovery));
-        self.ask(session, &retry_prompt(&recovery.why), Vec::new(), None, None)
+        self.ask(session, &retry_prompt(&recovery.why), Vec::new(), None, None, None)
             .or_else(|why| self.end_by_itself(session, &why.to_string(), false).map(drop))
     }
 
@@ -722,7 +722,7 @@ impl Sessions {
         }
         let said = Item::Step { text: "Restarted stuck turn".to_owned(), moment: true, detail: None };
         self.again(session, said, hops, None, false)?;
-        self.ask(session, &retry_prompt(&why), Vec::new(), None, None).inspect_err(|err| {
+        self.ask(session, &retry_prompt(&why), Vec::new(), None, None, None).inspect_err(|err| {
             let _ = self.asking.end(session, SessionState::Stopped, &err.to_string());
         })
     }
@@ -1117,7 +1117,7 @@ impl Sessions {
         self.forget_recovery(session);
         let said = Item::Step { text: "Resumed where it stopped".to_owned(), moment: true, detail: None };
         self.again(session, said, hops, None, false)?;
-        self.ask(session, prompt, Vec::new(), None, None).inspect_err(|why| {
+        self.ask(session, prompt, Vec::new(), None, None, None).inspect_err(|why| {
             let _ = self.asking.end(session, SessionState::Stopped, &why.to_string());
         })
     }

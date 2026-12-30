@@ -131,15 +131,7 @@ pub(in crate::screens::settings) fn archived(desk: Desk, open: Open) -> impl Int
     let row = move |item: ReadSignal<Listed>, index: ReadSignal<usize>| {
         let (host, id) = item.with_untracked(|listed| (listed.host, listed.session.id.clone()));
         let id = stored(id);
-        let title = move || {
-            item.with(|listed| {
-                if listed.session.title.is_empty() {
-                    SharedString::from(listed.session.id.0.clone())
-                } else {
-                    SharedString::from(listed.session.title.clone())
-                }
-            })
-        };
+        let title = move || item.with(|listed| SharedString::from(listed.session.display_title().to_owned()));
         let subtitle = move || item.with(|listed| archived_subtitle(listed, desk.several()));
         let under = label(subtitle, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG);
         let open_row = tile_row(glyph_tile(Icon::Archive), title, under, view())

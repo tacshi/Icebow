@@ -161,11 +161,11 @@ impl HostBridge for HostPluginBridge {
             .collect()
     }
 
-    fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>) -> Result<()> {
-        self.shared.store().set_session_plugin_origin(session, plugin)
+    fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>, meta: Option<&Value>) -> Result<()> {
+        self.shared.store().set_session_plugin_origin(session, plugin, meta)
     }
 
-    fn session_origin(&self, session: &SessionId) -> Result<Option<String>> {
+    fn session_origin(&self, session: &SessionId) -> Result<Option<(String, Option<Value>)>> {
         self.shared.store().session_plugin_origin(session)
     }
 
@@ -190,22 +190,35 @@ impl HostBridge for HostPluginBridge {
         Ok(())
     }
 
-    fn session_create(&self, plugin: &str, prompt: &str, folders: &[String], agent: Option<&str>) -> Result<SessionId> {
+    fn session_create(
+        &self,
+        plugin: &str,
+        prompt: &str,
+        folders: &[String],
+        agent: Option<&str>,
+        origin_meta: Option<&Value>,
+    ) -> Result<SessionId> {
         let sessions = self
             .sessions
             .get()
             .and_then(|w| w.upgrade())
             .ok_or_else(|| anyhow::anyhow!("Host sessions are shutting down."))?;
-        sessions.plugin_wake_create(plugin, prompt, folders, agent)
+        sessions.plugin_wake_create(plugin, prompt, folders, agent, origin_meta)
     }
 
-    fn session_send(&self, plugin: &str, session: &SessionId, prompt: &str) -> Result<SessionId> {
+    fn session_send(
+        &self,
+        plugin: &str,
+        session: &SessionId,
+        prompt: &str,
+        origin_meta: Option<&Value>,
+    ) -> Result<SessionId> {
         let sessions = self
             .sessions
             .get()
             .and_then(|w| w.upgrade())
             .ok_or_else(|| anyhow::anyhow!("Host sessions are shutting down."))?;
-        sessions.plugin_wake_send(plugin, session, prompt)
+        sessions.plugin_wake_send(plugin, session, prompt, origin_meta)
     }
 
     fn session_reply_question(&self, plugin: &str, session: &SessionId, text: &str) -> Result<bool> {

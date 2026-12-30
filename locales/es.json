@@ -3339,7 +3339,8 @@
         "session": "Sesión",
         "session_on": "Sesión · %{on}",
         "uploading_named": "Subiendo %{name}",
-        "uploading_picture": "Subiendo imagen"
+        "uploading_picture": "Subiendo imagen",
+        "via_plugin": "vía %{plugin}"
       },
       "step": {
         "arguments": "ARGUMENTOS",

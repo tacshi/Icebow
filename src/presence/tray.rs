@@ -328,10 +328,11 @@ pub(crate) fn compute_state_with_agents(
         } else {
             continue;
         };
-        let title = if session.title.trim().is_empty() {
+        let clean = session.clean_title();
+        let title = if clean.is_empty() {
             crate::i18n::tr_string("tray.untitled_session")
         } else {
-            shorten(&session.title, MAX_TITLE_CHARS)
+            shorten(clean, MAX_TITLE_CHARS)
         };
         let item = TraySession { host_home: host_home.clone(), id: session.id.clone(), title, detail, attention };
         if attention {

@@ -49,7 +49,7 @@ pub(crate) fn said_in(path: &Path, query: &str) -> Result<Vec<SessionMatch>> {
             }
             _ => continue,
         };
-        let Some(excerpt) = excerpt(&text, &words) else { continue };
+        let Some(excerpt) = excerpt(icebow_proto::clean_plugin_title(&text), &words) else { continue };
         found.push(SessionMatch { session: SessionId(session), seq, at_ms: at, by_person, excerpt });
     }
     found.reverse();
@@ -75,7 +75,8 @@ fn begun_with(db: &Connection, words: &[String], found: &mut Vec<SessionMatch>) 
         if already.contains(&session) {
             continue;
         }
-        let Some(excerpt) = excerpt(&row.get::<_, String>(2)?, words) else { continue };
+        let asked_text: String = row.get(2)?;
+        let Some(excerpt) = excerpt(icebow_proto::clean_plugin_title(&asked_text), words) else { continue };
         let at_ms = row.get::<_, i64>(1)?.try_into().unwrap_or(0);
         found.push(SessionMatch { session: SessionId(session), seq: Seq(0), at_ms, by_person: row.get(3)?, excerpt });
     }

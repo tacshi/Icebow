@@ -1297,7 +1297,7 @@ impl Sessions {
                 self.moment(&child, &files::bundle::shown_missed(one));
             }
         }
-        let (turn_of, ask) = self.turn_ask(&child, &telling.asked, files, of, None).map_err(fail_back)?;
+        let (turn_of, ask) = self.turn_ask(&child, &telling.asked, files, of, None, None).map_err(fail_back)?;
         let armed_local_report = req.remote_parent.is_none();
         let mut caller_cancelled = false;
         if armed_local_report {

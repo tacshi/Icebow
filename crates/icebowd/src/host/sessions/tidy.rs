@@ -696,6 +696,7 @@ impl Sessions {
             files: pending.files.into_iter().map(PathBuf::from).collect(),
             chosen,
             origin_plugin: None,
+            origin_meta: None,
         };
         self.hand(session, turn, ask, Some(spec))
     }

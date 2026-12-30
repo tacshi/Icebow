@@ -624,6 +624,8 @@ impl Drop for StagedUpdate {
     }
 }
 
+type SessionOrigin = (String, Option<Value>);
+
 pub(crate) struct PluginManager {
     icebow_home: PathBuf,
     plugins_root: PathBuf,
@@ -641,7 +643,7 @@ pub(crate) struct PluginManager {
     state: Mutex<PluginsState>,
     slots: RwLock<BTreeMap<String, Arc<PluginSlot>>>,
     lifecycle_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    session_origins: Mutex<HashMap<SessionId, Option<String>>>,
+    session_origins: Mutex<HashMap<SessionId, Option<SessionOrigin>>>,
     staged_updates: Mutex<HashMap<String, StagedUpdate>>,
     update_stop: Arc<AtomicBool>,
     update_stop_notify: Arc<tokio::sync::Notify>,
@@ -1472,15 +1474,26 @@ impl PluginManager {
         Ok(self.slot_summary(&fresh))
     }
 
-    /// Persists the `origin_plugin` (or `None` for human/non-plugin turns) when a session turn begins.
-    pub(crate) fn set_session_turn_origin(&self, session: &SessionId, origin_plugin: Option<&str>) {
+    /// Persists the `origin_plugin` and optional per-turn `origin_meta` (or `None` for
+    /// human/non-plugin turns) when a session turn begins.
+    pub(crate) fn set_session_turn_origin(
+        &self,
+        session: &SessionId,
+        origin_plugin: Option<&str>,
+        origin_meta: Option<&Value>,
+    ) {
         let normalized = origin_plugin.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-        let _ = self.bridge.set_session_origin(session, normalized.as_deref());
-        self.session_origins.lock().unwrap_or_else(|p| p.into_inner()).insert(session.clone(), normalized);
+        let meta = normalized.as_ref().and_then(|_| origin_meta.filter(|v| !v.is_null()).cloned());
+        let _ = self.bridge.set_session_origin(session, normalized.as_deref(), meta.as_ref());
+        self.session_origins
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(session.clone(), normalized.map(|plugin| (plugin, meta)));
     }
 
-    /// Returns the `origin_plugin` of the most recent turn in `session` (loading from SQLite on miss).
-    pub(crate) fn last_session_origin(&self, session: &SessionId) -> Option<String> {
+    /// Returns the `(origin_plugin, origin_meta)` of the most recent turn in `session`
+    /// (loading from SQLite on miss).
+    pub(crate) fn last_session_origin_with_meta(&self, session: &SessionId) -> Option<(String, Option<Value>)> {
         {
             let guard = self.session_origins.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(cached) = guard.get(session) {
@@ -1490,6 +1503,11 @@ impl PluginManager {
         let loaded = self.bridge.session_origin(session).ok().flatten();
         self.session_origins.lock().unwrap_or_else(|p| p.into_inner()).insert(session.clone(), loaded.clone());
         loaded
+    }
+
+    /// Returns the `origin_plugin` of the most recent turn in `session` (loading from SQLite on miss).
+    pub(crate) fn last_session_origin(&self, session: &SessionId) -> Option<String> {
+        self.last_session_origin_with_meta(session).map(|(plugin, _)| plugin)
     }
 
     fn find_source_slot(&self, prefix_lc: &str) -> Option<Arc<PluginSlot>> {
@@ -1772,7 +1790,7 @@ impl PluginManager {
                             match budget {
                                 Ok(()) => self
                                     .bridge
-                                    .session_create(&slot.manifest.id, prompt_text.trim(), &spec.folders, None)
+                                    .session_create(&slot.manifest.id, prompt_text.trim(), &spec.folders, None, None)
                                     .map(|sid| format!("started {}", sid.0)),
                                 Err(why) => Err(why),
                             }

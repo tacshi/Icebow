@@ -1039,7 +1039,7 @@ pub(super) fn sheet(host: Host, gh: github::Open) -> impl IntoElement {
         move || {
             let title = move || {
                 let session = host.tray().and_then(|id| host.session(&id));
-                SharedString::from(session.map(|session| session.title).unwrap_or_default())
+                SharedString::from(session.map(|session| session.clean_title().to_owned()).unwrap_or_default())
             };
             let body =
                 view().px_2().pt_3().pb_1().child(lines(host, gh, move || host.tray(), move || host.close_tray()));

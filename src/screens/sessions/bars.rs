@@ -13,7 +13,8 @@ use super::super::{
 };
 use super::chrome::{
     Showing, any_rex_shown, away_badge, away_badge_for, bar_title, beside, effective_sidebar_tab, list_away_badge,
-    list_showing_connecting, nav_bar_tab_bar, new_session, new_session_label, quota_entries, showing, start_new_rex,
+    list_showing_connecting, nav_bar_tab_bar, new_session, new_session_label, plugin_origin, quota_entries, showing,
+    start_new_rex,
 };
 use super::{dock, files, team};
 use crate::{
@@ -552,7 +553,10 @@ impl Bars {
                 Some(badge) => badge.into_bar_title(),
                 None => rex_open
                     .bar_title(desk)
-                    .or_else(|| desk.current().shown_session().as_ref().map(bar_title))
+                    .or_else(|| {
+                        let host = desk.current();
+                        host.shown_session().as_ref().map(|session| bar_title(host, session))
+                    })
                     .unwrap_or_default(),
             }
         };
@@ -601,9 +605,19 @@ impl Bars {
         let desk = self.desk;
         let title = move || match away_badge_for(desk, host) {
             Some(badge) => badge.into_bar_title(),
-            None => BarTitle::plain(
-                host.session(&id()).map(|session| SharedString::from(session.title)).unwrap_or_default(),
-            ),
+            None => host
+                .session(&id())
+                .map(|session| {
+                    let text = SharedString::from(session.clean_title().to_owned());
+                    if session.projects.is_empty()
+                        && let Some(origin) = plugin_origin(host, &session)
+                    {
+                        BarTitle::with_emblem(origin.emblem, origin.name, text)
+                    } else {
+                        BarTitle::plain(text)
+                    }
+                })
+                .unwrap_or_default(),
         };
         let show_subtitle = move || away_badge_for(desk, host).is_none() && host.session(&id()).is_some();
         let subtitle = when(show_subtitle, move || {

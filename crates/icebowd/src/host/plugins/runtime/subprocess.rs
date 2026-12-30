@@ -305,11 +305,11 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         Vec::new()
     }
 
-    fn set_session_origin(&self, _session: &SessionId, _plugin: Option<&str>) -> Result<()> {
+    fn set_session_origin(&self, _session: &SessionId, _plugin: Option<&str>, _meta: Option<&Value>) -> Result<()> {
         Ok(())
     }
 
-    fn session_origin(&self, _session: &SessionId) -> Result<Option<String>> {
+    fn session_origin(&self, _session: &SessionId) -> Result<Option<(String, Option<Value>)>> {
         Ok(None)
     }
 
@@ -331,11 +331,18 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         _prompt: &str,
         _folders: &[String],
         _agent: Option<&str>,
+        _origin_meta: Option<&Value>,
     ) -> Result<SessionId> {
         bail!("Session creation is unavailable on this bridge.")
     }
 
-    fn session_send(&self, _plugin: &str, _session: &SessionId, _prompt: &str) -> Result<SessionId> {
+    fn session_send(
+        &self,
+        _plugin: &str,
+        _session: &SessionId,
+        _prompt: &str,
+        _origin_meta: Option<&Value>,
+    ) -> Result<SessionId> {
         bail!("Session wake is unavailable on this bridge.")
     }
 
@@ -1313,6 +1320,7 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             let folders: Vec<String> =
                 params.get("folders").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
             let agent = params["agent"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let origin_meta = sanitize_origin_meta(params.get("origin_meta"))?;
             {
                 let mut scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
                 if scope.in_self_origin_hook() {
@@ -1323,7 +1331,7 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
                 }
                 scope.try_consume_wake_budget(&ctx.plugin_id)?;
             }
-            let created = ctx.bridge.session_create(&ctx.plugin_id, prompt, &folders, agent)?;
+            let created = ctx.bridge.session_create(&ctx.plugin_id, prompt, &folders, agent, origin_meta.as_ref())?;
             Ok(json!({ "session": created.0 }))
         }
         "sessions.send" => {
@@ -1337,6 +1345,7 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             if session_raw.is_empty() {
                 bail!("`sessions.send` requires non-empty `session`.");
             }
+            let origin_meta = sanitize_origin_meta(params.get("origin_meta"))?;
             {
                 let mut scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
                 if scope.in_self_origin_hook() {
@@ -1347,7 +1356,12 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
                 }
                 scope.try_consume_wake_budget(&ctx.plugin_id)?;
             }
-            let sent = ctx.bridge.session_send(&ctx.plugin_id, &SessionId(session_raw.to_owned()), prompt)?;
+            let sent = ctx.bridge.session_send(
+                &ctx.plugin_id,
+                &SessionId(session_raw.to_owned()),
+                prompt,
+                origin_meta.as_ref(),
+            )?;
             Ok(json!({ "session": sent.0 }))
         }
         "sessions.reply_question" => {
@@ -1427,6 +1441,23 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
         }
         _ => bail!("Unhandled host method `{method}`."),
     }
+}
+
+const MAX_ORIGIN_META_BYTES: usize = 4 * 1024;
+
+fn sanitize_origin_meta(raw: Option<&Value>) -> Result<Option<Value>> {
+    let Some(val) = raw else { return Ok(None) };
+    if val.is_null() {
+        return Ok(None);
+    }
+    if !val.is_object() {
+        bail!("`origin_meta` must be a JSON object.");
+    }
+    let encoded = serde_json::to_string(val).context("invalid `origin_meta` JSON")?;
+    if encoded.len() > MAX_ORIGIN_META_BYTES {
+        bail!("`origin_meta` exceeds the {MAX_ORIGIN_META_BYTES}-byte limit.");
+    }
+    Ok(Some(val.clone()))
 }
 
 pub(in crate::host::plugins) fn sanitize_plugin_link(

@@ -6,14 +6,14 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::{
-    Face, FoldSummary, ID_COPIED_FOR, SessionFoldTone, SidecarRowBadge, SidecarRowState, custom_worktree_branch,
-    project_line,
+    Face, FoldSummary, ID_COPIED_FOR, PluginOrigin, SessionFoldTone, SidecarRowBadge, SidecarRowState,
+    custom_worktree_branch, lead_line,
 };
 use crate::ui::{
     button::{focus_ring, hint_on},
-    icons::{Icon, icon, icon_of},
+    icons::{Icon, emblem_of, icon, icon_of},
     motion, room,
-    status::{crisp_ring, session_badge_on},
+    status::{crisp_ring, session_badge_with_plugin},
     text::{STRONG, Type, label},
     tokens::{self, Ink},
 };
@@ -100,8 +100,9 @@ pub(in crate::ui::session) fn top_line(
     let state = move || face.with(|face| face.state);
     let settles = move || face.with(|face| face.settles);
     let folders = move || face.with(|face| face.folders.clone());
-    let glyph = session_badge_on(folders, state, surface);
-    let project = label(move || face.with(|face| project_line(&face.folders)), small)
+    let plugin_emblem = move || face.with(|face| face.plugin.as_ref().map(|p| p.emblem));
+    let glyph = session_badge_with_plugin(folders, plugin_emblem, state, surface);
+    let project = label(move || face.with(lead_line), small)
         .number_of_lines(1_u32)
         .flex_shrink(room::GIVES_WAY)
         .min_w(px(PROJECT_LEAST));
@@ -344,12 +345,49 @@ fn claim_segment(
     )
 }
 
+/// Quiet plugin origin segment (`· [Emblem] Discord`) shown in the metadata line for
+/// project-bound plugin sessions (where line 1 keeps the project tile and name).
+fn plugin_segment(
+    plugin: impl Fn() -> Option<PluginOrigin> + Copy + 'static,
+    preceded: impl Fn() -> bool + Copy + 'static,
+    size: Type,
+) -> impl IntoElement {
+    when(
+        move || plugin().is_some(),
+        move || {
+            let sep = when(preceded, move || label("\u{00b7}", size).flex_shrink_0());
+            let emblem = move || plugin().map_or(crate::ui::icons::Emblem::Glyph(Icon::Plugin), |p| p.emblem);
+            let name = move || plugin().map(|p| p.name).unwrap_or_default();
+            view()
+                .test_id("session-row-plugin-meta")
+                .flex_row()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1p5()
+                .child(sep)
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .items_center()
+                        .gap_1()
+                        .child(emblem_of(emblem, 13.0))
+                        .child(label(name, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0))),
+                )
+        },
+    )
+}
+
 /// Third line for sidebar `SessionRow`: always rendered with the session's computer (muted for
-/// the local machine, slightly stronger contrast for remote hosts), any custom worktree branch
-/// and active resource claim on the left, and its provider icon stack on the right.
+/// the local machine, slightly stronger contrast for remote hosts), any plugin origin (for
+/// project-bound plugin sessions), custom worktree branch, and active resource claim on the left,
+/// and its provider icon stack on the right.
 pub(in crate::ui::session) fn row_meta(key: &str, face: Memo<Face>, size: Type, height: f32) -> View {
     let computer = move || face.with(|face| face.computer.clone());
     let remote = move || face.with(|face| face.remote);
+    let plugin_meta = move || face.with(|face| (!face.folders.is_empty()).then(|| face.plugin.clone()).flatten());
     let branch = move || face.with(custom_worktree_branch);
     let holds = move || face.with(|face| face.holds.clone());
     let agents = move || face.with(|face| face.agents.clone());
@@ -371,10 +409,12 @@ pub(in crate::ui::session) fn row_meta(key: &str, face: Memo<Face>, size: Type, 
             .child(icon(Icon::Computer, 13.0).flex_shrink_0())
             .child(label(computer, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)))
     });
+    let from_plugin = plugin_segment(plugin_meta, has_computer, size);
+    let has_before_branch = move || has_computer() || plugin_meta().is_some();
     let on_branch = when(
         move || branch().is_some(),
         move || {
-            let sep = when(has_computer, move || label("\u{00b7}", size).flex_shrink_0());
+            let sep = when(has_before_branch, move || label("\u{00b7}", size).flex_shrink_0());
             view()
                 .flex_row()
                 .flex_shrink(room::GIVES_WAY)
@@ -391,7 +431,7 @@ pub(in crate::ui::session) fn row_meta(key: &str, face: Memo<Face>, size: Type, 
                 )
         },
     );
-    let held = claim_segment(holds, move || has_computer() || branch().is_some(), size);
+    let held = claim_segment(holds, move || has_before_branch() || branch().is_some(), size);
     let left = view()
         .flex_row()
         .flex_1()
@@ -399,6 +439,7 @@ pub(in crate::ui::session) fn row_meta(key: &str, face: Memo<Face>, size: Type, 
         .items_center()
         .gap_1p5()
         .child(on_computer)
+        .child(from_plugin)
         .child(on_branch)
         .child(held);
     let agents_id = stored(format!("{key}-agents"));
@@ -419,15 +460,17 @@ pub(in crate::ui::session) fn row_meta(key: &str, face: Memo<Face>, size: Type, 
         .child(by)
 }
 
-/// Where a session runs: its computer, any custom worktree branch and what it holds there, and its
-/// agent(s) at the end (used by Glance tiles).
+/// Where a session runs: its computer, any project-bound plugin origin, custom worktree branch
+/// and what it holds there, and its agent(s) at the end (used by Glance tiles).
 pub(in crate::ui::session) fn place(
     computer: impl Fn() -> SharedString + Copy + 'static,
+    plugin: impl Fn() -> Option<PluginOrigin> + Copy + 'static,
     branch: impl Fn() -> Option<SharedString> + Copy + 'static,
     holds: impl Fn() -> SharedString + Copy + 'static,
     agents: impl Fn() -> Vec<SharedString> + Copy + 'static,
     size: Type,
 ) -> View {
+    let from_plugin = plugin_segment(plugin, || true, size);
     let on_branch = when(
         move || branch().is_some(),
         move || {
@@ -456,6 +499,7 @@ pub(in crate::ui::session) fn place(
         .gap_1p5()
         .child(icon(Icon::Computer, 14.0).flex_shrink_0())
         .child(label(computer, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)))
+        .child(from_plugin)
         .child(on_branch)
         .child(held);
     let marks = computed(move || agent_icons(&agents()));
@@ -465,6 +509,10 @@ pub(in crate::ui::session) fn place(
     });
     let spoken = move || {
         let mut said = computer().to_string();
+        if let Some(plugin) = plugin() {
+            said.push_str(", ");
+            said.push_str(&crate::i18n::tr_args_string("sessions.turn.said.via_plugin", &[("plugin", &plugin.name)]));
+        }
         if let Some(branch) = branch() {
             said.push_str(&format!(", branch {branch}"));
         }

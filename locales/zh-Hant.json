@@ -3339,7 +3339,8 @@
         "session": "工作階段",
         "session_on": "工作階段 · %{on}",
         "uploading_named": "正在上傳 %{name}",
-        "uploading_picture": "正在上傳圖片"
+        "uploading_picture": "正在上傳圖片",
+        "via_plugin": "來自 %{plugin}"
       },
       "step": {
         "arguments": "參數",

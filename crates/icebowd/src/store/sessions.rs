@@ -1550,10 +1550,19 @@ fn insert_forked_session(
 ) -> Result<i64> {
     let now = now_ms();
     let public_id = alloc_public_id(tx)?;
+    let (raw_title, raw_asked): (String, Option<String>) = tx
+        .query_row("SELECT title, asked FROM sessions WHERE id = ?1", [source], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?
+        .context("That session is no longer on this host.")?;
+    // A user-forked session is an independent local session, not a live bot-bridge thread; strip
+    // any leading `[Plugin `<id>`]` wire prefix from its title and opening `asked` metadata so it
+    // does not inherit the parent's plugin origin or fold into the bot's sidebar thread.
+    let fork_title = icebow_proto::clean_plugin_title(&raw_title).to_owned();
+    let fork_asked = icebow_proto::clean_plugin_title(raw_asked.as_deref().unwrap_or(&raw_title)).to_owned();
     let made = tx.execute(
         "INSERT INTO sessions (public_id, title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops,
              created_ms, agent_session, forks, items, attached, title_settled)
-         SELECT ?8, title, coalesce(asked, title), 'done', ?2, ?3, ?4, agent, agents, ?3, agent_choice, 0, ?3, ?5, forks, ?6, ?7, 1
+         SELECT ?8, ?9, ?10, 'done', ?2, ?3, ?4, agent, agents, ?3, agent_choice, 0, ?3, ?5, forks, ?6, ?7, 1
          FROM sessions WHERE id = ?1",
         params![
             source,
@@ -1563,7 +1572,9 @@ fn insert_forked_session(
             agent_session,
             kept.len() as i64,
             serde_json::to_string(attachments)?,
-            public_id.0
+            public_id.0,
+            fork_title,
+            fork_asked,
         ],
     )?;
     if made == 0 {

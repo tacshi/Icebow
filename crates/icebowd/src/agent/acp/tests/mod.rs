@@ -1432,6 +1432,7 @@ async fn idle_runner_auto_wakes_on_unsolicited_autonomous_updates_and_settles_cl
             files: Vec::new(),
             chosen: Vec::new(),
             origin_plugin: None,
+            origin_meta: None,
         })
         .await
         .unwrap();

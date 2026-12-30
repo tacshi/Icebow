@@ -16,7 +16,7 @@ use super::{
     glanced_tall, pressed_by,
     sidecar::{Drawn, GlancedSidecar, sidecar_box},
 };
-use crate::ui::session::row::{Face, custom_worktree_branch, place, project_line, top_line};
+use crate::ui::session::row::{Face, custom_worktree_branch, lead_line, place, top_line};
 use crate::{
     timeline::Glimpse,
     ui::{
@@ -223,6 +223,7 @@ fn foot(seen: Memo<Glanced>, face: Memo<Face>, accompanied: Memo<bool>) -> View 
     let agents = move || if accompanied.get() { Vec::new() } else { face.with(|face| face.agents.clone()) };
     let on = place(
         move || face.with(|face| face.computer.clone()),
+        move || face.with(|face| (!face.folders.is_empty()).then(|| face.plugin.clone()).flatten()),
         move || face.with(custom_worktree_branch),
         move || face.with(|face| face.holds.clone()),
         agents,
@@ -281,7 +282,13 @@ fn pull_chip(seen: Memo<Glanced>) -> impl IntoElement {
 /// What a screen reader says of a tile.
 fn spoken(seen: &Glanced) -> SharedString {
     let Glanced { face, own, glimpse, asks, pull, sidecars } = seen;
-    let mut said = vec![format!("{} {}", project_line(&face.folders), face.id)];
+    let mut said = vec![format!("{} {}", lead_line(face), face.id)];
+    if !face.folders.is_empty()
+        && let Some(plugin) = &face.plugin
+        && !plugin.name.is_empty()
+    {
+        said.push(tr_args_string("sessions.turn.said.via_plugin", &[("plugin", &plugin.name)]));
+    }
     if let Some(branch) = &face.worktree_branch {
         said.push(format!("branch {branch}"));
     }
@@ -364,6 +371,7 @@ mod tests {
             beside: false,
             quiet: false,
             sidecar: None,
+            plugin: None,
         };
         let asks = (own == SessionState::Waiting).then(|| LONG.into());
         let handles = ["codex", "claude", "grok", "qwen"];

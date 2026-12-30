@@ -51,6 +51,7 @@ struct ActivityItem {
     id_label: String,
     title: String,
     folder: String,
+    plugin_search: String,
     computer: SharedString,
     kind: Kind,
     updated_ms: u64,
@@ -114,8 +115,19 @@ fn collect_activity(desk: Desk, rex_open: rex::Open) -> Vec<ActivityItem> {
             let effective_state = sc.map_or(own_state, |s| s.effective_state(own_state));
             let settled = session.settled && !sc.is_some_and(SidecarActivity::is_active);
             let kind = classify(effective_state, settled, session.archived)?;
-            let folder = session.projects.first().cloned().unwrap_or_else(|| tr_string("app.screens_activity.chat"));
-            let title = if session.title.is_empty() { session.id.0.clone() } else { session.title };
+            let origin = crate::screens::plugin_origin(host, &session);
+            let plugin_search = match (icebow_proto::session_plugin_origin(&session), origin.as_ref()) {
+                (Some(id), Some(o)) => format!("{id} {}", o.name),
+                (Some(id), None) => format!("{id} {}", icebow_proto::plugin_short_name(id)),
+                _ => String::new(),
+            };
+            let folder = session
+                .projects
+                .first()
+                .cloned()
+                .or_else(|| origin.map(|o| o.name.to_string()))
+                .unwrap_or_else(|| tr_string("app.screens_activity.chat"));
+            let title = session.display_title().to_owned();
             let id_label = session.id.0.clone();
             Some(ActivityItem {
                 host,
@@ -123,6 +135,7 @@ fn collect_activity(desk: Desk, rex_open: rex::Open) -> Vec<ActivityItem> {
                 id_label,
                 title,
                 folder,
+                plugin_search,
                 computer: host.computer_name(),
                 kind,
                 updated_ms: session.updated_ms,
@@ -146,6 +159,7 @@ fn collect_activity(desk: Desk, rex_open: rex::Open) -> Vec<ActivityItem> {
                 id_label,
                 title,
                 folder,
+                plugin_search: String::new(),
                 computer,
                 kind,
                 updated_ms: 0,
@@ -164,6 +178,7 @@ fn matches_filter(item: &ActivityItem, filter: &str) -> bool {
     q.split_whitespace().all(|token| {
         item.title.to_lowercase().contains(token)
             || item.folder.to_lowercase().contains(token)
+            || item.plugin_search.to_lowercase().contains(token)
             || item.id_label.to_lowercase().contains(token)
             || item.computer.to_lowercase().contains(token)
             || item.kind.text().to_lowercase().contains(token)

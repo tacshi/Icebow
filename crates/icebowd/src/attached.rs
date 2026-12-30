@@ -408,9 +408,11 @@ pub(crate) fn elsewhere(told: &str, on: &str) -> String {
     )
 }
 
-/// `words` as a title reads them: a file they name by a link whose words are `@` and its name
-/// (`[@moon.rs](src/moon.rs)`, as the app writes one the person picked) is that name.
+/// `words` as a title reads them: strips any leading `[Plugin `<id>`]` wire prefix, and turns a
+/// file link whose words are `@` and its name (`[@moon.rs](src/moon.rs)`, as the app writes one
+/// the person picked) into that name.
 pub(crate) fn titled(words: &str) -> String {
+    let words = icebow_proto::clean_plugin_title(words);
     let mut out = String::with_capacity(words.len());
     let mut rest = words;
     while let Some(at) = rest.find("[@") {
@@ -673,6 +675,8 @@ mod tests {
     fn a_title_names_a_file_its_words_link_by_its_name() {
         assert_eq!(titled("Check [@moon.rs](src/moon.rs) with w12"), "Check moon.rs with w12");
         assert_eq!(titled(r"Read [@a \[b\].md](<notes/a b.md>) and [@x.rs](x.rs)."), "Read a [b].md and x.rs.");
+        assert_eq!(titled("[Plugin `discord`]\n\nCan you hear me?"), "Can you hear me?");
+        assert_eq!(titled("[Plugin `slack`]\n\nCheck [@moon.rs](src/moon.rs) please"), "Check moon.rs please");
         for words in ["Mail ada@example.com", "A [@broken](link", "[@open", "See [docs](https://x.org)"] {
             assert_eq!(titled(words), words);
         }

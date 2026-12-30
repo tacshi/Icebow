@@ -594,8 +594,17 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
             Shape::Said => {
                 let animate_enter = block.with_untracked(|((at, _), _)| *at >= initial_total.get());
                 let of = move || said_of().unwrap_or_default();
+                let clean_words = move || {
+                    let s = of();
+                    if s.from.is_none()
+                        && let Some((_, body)) = icebow_proto::parse_plugin_message(&s.text)
+                    {
+                        return SharedString::from(body.to_owned());
+                    }
+                    s.text
+                };
                 let shown = signal(false);
-                let acts = said_acts(move || of().text, move || of().at, move || of().back, now, shown, on_go);
+                let acts = said_acts(clean_words, move || of().at, move || of().back, now, shown, on_go);
                 said(of, animate_enter, on_ask, on_look, acts, shown).into_element()
             }
             Shape::Automated => {

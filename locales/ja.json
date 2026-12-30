@@ -3339,7 +3339,8 @@
         "session": "セッション",
         "session_on": "セッション · %{on}",
         "uploading_named": "%{name} をアップロード中",
-        "uploading_picture": "画像をアップロード中"
+        "uploading_picture": "画像をアップロード中",
+        "via_plugin": "%{plugin} 経由"
       },
       "step": {
         "arguments": "引数",

@@ -152,8 +152,9 @@ impl Sessions {
         turn: u64,
         text: String,
         origin_plugin: Option<&str>,
+        origin_meta: Option<&Value>,
     ) -> String {
-        self.plugins.set_session_turn_origin(session, origin_plugin);
+        self.plugins.set_session_turn_origin(session, origin_plugin, origin_meta);
         let is_sidecar = self.store().summary(session).ok().flatten().is_some_and(|s| s.role.is_some());
         if is_sidecar || self.woken_by_icebow(session).unwrap_or(false) {
             return text;
@@ -266,6 +267,7 @@ impl Sessions {
         session: &SessionId,
         files: Vec<HandedFile>,
         origin_plugin: Option<&str>,
+        origin_meta: Option<&Value>,
     ) {
         self.plugins.emit_hook(
             "file.handed",
@@ -274,18 +276,21 @@ impl Sessions {
                 "session": session.0,
                 "files": files,
                 "origin_plugin": origin_plugin,
+                "origin_meta": origin_meta,
             }),
         );
     }
 
     /// Enqueues durable `session.turn.after` (enriched with Git `turns` checkpoints) and
-    /// `session.state.changed` events after a turn finishes, bound to this turn's `origin_plugin`.
+    /// `session.state.changed` events after a turn finishes, bound to this turn's `origin_plugin`
+    /// and per-turn `origin_meta`.
     pub(in crate::host::sessions) fn plugin_turn_ended(
         &self,
         session: &SessionId,
         turn: u64,
         finished: bool,
         origin_plugin: Option<&str>,
+        origin_meta: Option<&Value>,
     ) {
         let (summary, checkpoints, checks, projects, reply) = {
             let store = self.store();
@@ -337,6 +342,7 @@ impl Sessions {
                 "folders": folders_str,
                 "projects": projects,
                 "origin_plugin": origin_plugin,
+                "origin_meta": origin_meta,
             }),
         );
         self.plugins.emit_hook(
@@ -347,6 +353,7 @@ impl Sessions {
                 "state": summary.state,
                 "turn": turn,
                 "origin_plugin": origin_plugin,
+                "origin_meta": origin_meta,
             }),
         );
     }
@@ -454,13 +461,14 @@ impl Sessions {
     }
 
     /// Starts a new session on behalf of `plugin` (`sessions.create` / declarative schedule),
-    /// attaching `origin_plugin` directly to the queued `Ask::Turn`.
+    /// attaching `origin_plugin` and optional per-turn `origin_meta` directly to the queued `Ask::Turn`.
     pub(in crate::host) fn plugin_wake_create(
         self: &Arc<Self>,
         plugin: &str,
         prompt: &str,
         folders: &[String],
         agent: Option<&str>,
+        origin_meta: Option<&Value>,
     ) -> Result<SessionId> {
         let mut validated_folders = Vec::with_capacity(folders.len());
         if !folders.is_empty() {
@@ -494,17 +502,19 @@ impl Sessions {
             agent: agent.map(str::to_owned),
             ..Saying::default()
         };
-        let sent = self.send_from_plugin(&said, plugin)?;
+        let sent = self.send_from_plugin(&said, plugin, origin_meta.cloned())?;
         Ok(sent.session)
     }
 
     /// Sends a follow-up turn to an existing session on behalf of `plugin` (`sessions.send`),
-    /// attaching `origin_plugin` to the turn (or its persisted `held` entry if the session is busy).
+    /// attaching `origin_plugin` and optional per-turn `origin_meta` to the turn (or its persisted
+    /// `held` entry if the session is busy).
     pub(in crate::host) fn plugin_wake_send(
         self: &Arc<Self>,
         plugin: &str,
         session: &SessionId,
         prompt: &str,
+        origin_meta: Option<&Value>,
     ) -> Result<SessionId> {
         if self.store().summary(session)?.is_none() {
             bail!("Session `{}` does not exist on this host.", session.0);
@@ -514,7 +524,7 @@ impl Sessions {
             text: format!("[Plugin `{plugin}`]\n\n{}", prompt.trim()),
             ..Saying::default()
         };
-        let sent = self.send_from_plugin(&said, plugin)?;
+        let sent = self.send_from_plugin(&said, plugin, origin_meta.cloned())?;
         Ok(sent.session)
     }
 

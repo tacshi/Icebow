@@ -190,7 +190,7 @@ impl Host {
                 let load = setup.active_agent_load();
                 said.agent = crate::agent::routing::resolve_rex_start_agent(&settings, &load, said.agent.as_deref())?;
             }
-            let sent = sessions.send_from_plugin(&said, origin)?;
+            let sent = sessions.send_from_plugin(&said, origin, None)?;
             Ok(RexSessionDelivery { session: sent.session, turn: sent.turn, held: sent.held })
         }));
         let weak_sessions_consult = Arc::downgrade(&sessions);

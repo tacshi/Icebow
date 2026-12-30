@@ -52,6 +52,7 @@ impl Sessions {
         // again a while after, so what it changed shows while it works, not only once it ends.
         let mut stepped: Option<u64> = None;
         let mut active_origin: Option<String> = None;
+        let mut active_origin_meta: Option<serde_json::Value> = None;
         let mut out_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut pr_tracker = TurnPrTracker::default();
         let mut looks = tokio::time::interval(LOOK_AGAIN);
@@ -118,7 +119,7 @@ impl Sessions {
                     }
                 }
                 ask = asked.recv(), if there && open => match ask {
-                    Some(Ask::Turn { turn, of, text, files, chosen, origin_plugin }) => {
+                    Some(Ask::Turn { turn, of, text, files, chosen, origin_plugin, origin_meta }) => {
                         watch.began(turn);
                         if let Some(live) = self.live().get_mut(session).filter(|l| l.id == id) {
                             live.quiet = recover::QuietControl::default();
@@ -131,18 +132,35 @@ impl Sessions {
                         }
                         self.touch_live_progress(session, id);
                         active_origin = origin_plugin;
+                        active_origin_meta = origin_meta.map(|meta| *meta);
                         self.keep_before(session, turn, of, continues).await;
-                        let text = self.plugin_before_turn(session, turn, text, active_origin.as_deref()).await;
+                        let text = self
+                            .plugin_before_turn(
+                                session,
+                                turn,
+                                text,
+                                active_origin.as_deref(),
+                                active_origin_meta.as_ref(),
+                            )
+                            .await;
                         self.touch_live_progress(session, id);
-                        let _ = to_agent.as_ref().map(|to| {
-                            to.send(Ask::Turn { turn, of, text, files, chosen, origin_plugin: active_origin.clone() })
-                        });
+                        if let Some(to) = &to_agent {
+                            let _ = to.send(Ask::Turn {
+                                turn,
+                                of,
+                                text,
+                                files,
+                                chosen,
+                                origin_plugin: active_origin.clone(),
+                                origin_meta: active_origin_meta.clone().map(Box::new),
+                            });
+                        }
                     }
                     Some(Ask::Compact { turn, compaction_id, instructions, mode, chosen }) => {
                         let instructions = self.plugin_before_compact(session, mode, instructions).await;
-                        let _ = to_agent.as_ref().map(|to| {
-                            to.send(Ask::Compact { turn, compaction_id, instructions, mode, chosen })
-                        });
+                        if let Some(to) = &to_agent {
+                            let _ = to.send(Ask::Compact { turn, compaction_id, instructions, mode, chosen });
+                        }
                     }
                     Some(Ask::Steer { turn, text, files }) => {
                         let (check_in_at, steer_at) = self
@@ -164,9 +182,15 @@ impl Sessions {
                                 warning_shown = false;
                             }
                         }
-                        let _ = to_agent.as_ref().map(|to| to.send(Ask::Steer { turn, text, files }));
+                        if let Some(to) = &to_agent {
+                            let _ = to.send(Ask::Steer { turn, text, files });
+                        }
                     }
-                    Some(other) => drop(to_agent.as_ref().map(|to| to.send(other))),
+                    Some(other) => {
+                        if let Some(to) = &to_agent {
+                            let _ = to.send(other);
+                        }
+                    }
                     None => (open, to_agent) = (false, None),
                 },
                 report = reported.recv() => match report {
@@ -255,12 +279,24 @@ impl Sessions {
                             }
                             Vec::new()
                         };
+                        // A true self-woken (`OnItsOwn`) turn begins after the previous turn has
+                        // already ended (`active_origin` cleared), so clear the persisted session
+                        // origin too so self-woken `session.asked` hooks never inherit a prior
+                        // plugin channel's routing metadata.
+                        if matches!(did, Did::Woke(_)) && active_origin.is_none() {
+                            self.plugins.set_session_turn_origin(session, None, None);
+                        }
                         // A file handed over is offered as it lands, while the turn goes on, not
                         // only once it ends: looked for as the agent moves on, not as it writes.
                         if !matches!(did, Did::Saying(_))
                             && let Some(files) = self.results.look_handed(session)
                         {
-                            self.plugin_file_handed(session, files, active_origin.as_deref());
+                            self.plugin_file_handed(
+                                session,
+                                files,
+                                active_origin.as_deref(),
+                                active_origin_meta.as_ref(),
+                            );
                         }
                         if let Some(task) = self.did(session, id, turn, did) {
                             out_task = Some(task);
@@ -273,7 +309,15 @@ impl Sessions {
                             let (mentioned_prs, step_cwds, turn_started_ms) = pr_tracker.take_turn_end();
                             self.ci.turn_ended(session, pushes, mentioned_prs, step_cwds, turn_started_ms);
                             self.landings.turn_ended();
-                            self.plugin_turn_ended(session, turn, finished, active_origin.as_deref());
+                            self.plugin_turn_ended(
+                                session,
+                                turn,
+                                finished,
+                                active_origin.as_deref(),
+                                active_origin_meta.as_ref(),
+                            );
+                            active_origin = None;
+                            active_origin_meta = None;
                         }
                     }
                     None => break,

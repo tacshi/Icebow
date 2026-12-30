@@ -73,6 +73,7 @@ fn palette_balances_empty_all_view_and_assigns_quick_shortcuts() {
             id: SessionId(format!("w{i}")),
             title: format!("Session {i}"),
             folder: Some("Repo1".into()),
+            plugin: None,
             computer: "This Mac".into(),
             state: SessionState::Done,
             archived: false,
@@ -148,6 +149,7 @@ fn palette_lists_and_searches_repos() {
         id: SessionId("w1".into()),
         title: "Bump nsh".into(),
         folder: Some("Icebow".into()),
+        plugin: None,
         computer: "This Mac".into(),
         state: SessionState::Done,
         archived: false,
@@ -295,6 +297,7 @@ fn palette_keeps_name_matched_repos_ahead_of_sessions_even_when_title_mentions_r
         id: SessionId(id.into()),
         title: title.into(),
         folder: Some("Icebow".into()),
+        plugin: None,
         computer: "This Mac".into(),
         state: SessionState::Done,
         archived: false,
@@ -400,6 +403,7 @@ fn palette_ranks_pinned_above_working_and_below_waiting() {
         id: SessionId(id.into()),
         title: format!("Session {id}"),
         folder: Some("Icebow".into()),
+        plugin: None,
         computer: "ROCKYPC".into(),
         state,
         archived: false,
@@ -455,6 +459,7 @@ fn palette_commands_mode_lists_all_commands_without_sessions_or_repos() {
             id: SessionId("w73".into()),
             title: "Session reset flicker on new session".into(),
             folder: Some("Icebow".into()),
+            plugin: None,
             computer: "ROCKYPC".into(),
             state: SessionState::Waiting,
             archived: false,
@@ -467,6 +472,7 @@ fn palette_commands_mode_lists_all_commands_without_sessions_or_repos() {
             id: SessionId("w42".into()),
             title: "New Session Experience Redesign".into(),
             folder: Some("Icebow".into()),
+            plugin: None,
             computer: "ROCKYPC".into(),
             state: SessionState::Done,
             archived: false,
@@ -548,6 +554,7 @@ fn palette_labels_folderless_sessions_as_chat() {
         id: SessionId("w12".into()),
         title: "Quick question".into(),
         folder: None,
+        plugin: None,
         computer: "This Mac".into(),
         state: SessionState::Done,
         archived: false,
@@ -570,6 +577,62 @@ fn palette_labels_folderless_sessions_as_chat() {
         PalettePlatform::desktop_default(),
     );
     assert_eq!(found.entries[0].subtitle, "Chat · w12 · This Mac");
+
+    let plugin_sessions = vec![
+        SessionRow {
+            host_idx: 0,
+            id: SessionId("w-dc1".into()),
+            title: "Can you hear me?".into(),
+            folder: None,
+            plugin: Some(SessionPlugin {
+                id: "discord".into(),
+                name: "Discord".into(),
+                emblem: Emblem::Glyph(Icon::Plugin),
+            }),
+            computer: "ROCKYPC".into(),
+            state: SessionState::Done,
+            archived: false,
+            pinned: false,
+            updated_ms: 2,
+            muted: false,
+        },
+        SessionRow {
+            host_idx: 0,
+            id: SessionId("w-dc2".into()),
+            title: "Fix Safari OAuth".into(),
+            folder: Some("Icebow".into()),
+            plugin: Some(SessionPlugin {
+                id: "discord".into(),
+                name: "Discord".into(),
+                emblem: Emblem::Glyph(Icon::Plugin),
+            }),
+            computer: "ROCKYPC".into(),
+            state: SessionState::Done,
+            archived: false,
+            pinned: false,
+            updated_ms: 1,
+            muted: false,
+        },
+    ];
+    let discord_found = build_entries(
+        Mode::All,
+        "discord",
+        &[],
+        &plugin_sessions,
+        &[],
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        PalettePlatform::desktop_default(),
+    );
+    let discord_sessions: Vec<&Entry> =
+        discord_found.entries.iter().filter(|e| matches!(e.kind, EntryKind::Session { .. })).collect();
+    assert_eq!(discord_sessions.len(), 2);
+    assert_eq!(discord_sessions[0].subtitle, "Discord · w-dc1 · ROCKYPC");
+    assert_eq!(discord_sessions[1].subtitle, "Icebow · Discord · w-dc2 · ROCKYPC");
 }
 
 #[test]
@@ -605,6 +668,7 @@ fn palette_surfaces_blocked_rex_panes_on_empty_query_and_searches_all_live_panes
         id: SessionId("w1".into()),
         title: "Other work".into(),
         folder: Some("Icebow".into()),
+        plugin: None,
         computer: "This Mac".into(),
         state: SessionState::Done,
         archived: false,
