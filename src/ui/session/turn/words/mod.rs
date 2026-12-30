@@ -11,7 +11,7 @@ use std::{cell::RefCell, collections::HashSet};
 
 use nsh_base::{
     TextViewElement,
-    text_view::{MarkdownExtension, MarkdownOptions, MarkdownPlugins, MarkdownStream, Parser},
+    text_view::{Block, Document, Inline, MarkdownExtension, MarkdownOptions, MarkdownPlugins, MarkdownStream, Parser},
 };
 use nsh_core::prelude::*;
 
@@ -44,6 +44,28 @@ pub(super) fn provide(naming: Option<Naming>, look: pictures::Look) {
         provide_context(naming.clone());
     }
     provide_context(Reader { naming });
+}
+
+/// `shown` showing literal plain text `words` (never parsed as Markdown) while keeping Find
+/// highlights intact.
+pub(super) fn literal(shown: TextViewElement, words: impl Fn() -> SharedString + 'static) -> TextViewElement {
+    let doc = computed(move || literal_document(&words()));
+    let shown = shown.document(move || Some(doc.get()));
+    match use_context::<Finding>() {
+        Some(finding) => finding.mark(shown, move || doc.get()),
+        None => shown,
+    }
+}
+
+fn literal_document(raw: &str) -> Document {
+    let mut content = Vec::new();
+    for (idx, line) in raw.lines().enumerate() {
+        if idx > 0 {
+            content.push(Inline::Break);
+        }
+        content.push(Inline::text(line));
+    }
+    Document::new(vec![Block::Paragraph { content, align: Default::default() }])
 }
 
 /// `shown` showing Markdown `words`, read with `options` and `extensions`: as the views above it

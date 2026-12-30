@@ -1,3 +1,4 @@
+pub(in crate::ui::session::turn) mod background;
 pub(in crate::ui::session::turn) mod board;
 
 use crate::i18n::tr_args_string;
@@ -29,6 +30,8 @@ use crate::{
 /// Severity/tone of an automated Icebow wake notice, mapped directly to semantic theme tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tone {
+    /// Completed cleanly (`Ink::Success`).
+    Success,
     /// Merge conflicts or items needing attention (`Ink::Attention`).
     Attention,
     /// CI failures (`theme().destructive`).
@@ -485,8 +488,9 @@ fn paper_sheen_peak() -> AdaptiveColor {
     AdaptiveColor { light: t.card.light.alpha(0.55), dark: t.foreground.dark.alpha(0.06) }
 }
 
-fn accent_color(tone: Tone) -> AdaptiveColor {
+pub(super) fn accent_color(tone: Tone) -> AdaptiveColor {
     match tone {
+        Tone::Success => tokens::ink(Ink::Success),
         Tone::Attention => tokens::ink(Ink::Attention),
         Tone::Destructive => theme().destructive,
         Tone::Live | Tone::Sending => tokens::ink(Ink::Live),
@@ -494,17 +498,19 @@ fn accent_color(tone: Tone) -> AdaptiveColor {
     }
 }
 
-fn badge_bg(tone: Tone) -> AdaptiveColor {
+pub(super) fn badge_bg(tone: Tone) -> AdaptiveColor {
     match tone {
+        Tone::Success => tokens::ink(Ink::SuccessWash),
         Tone::Attention => tokens::ink(Ink::AttentionWash),
-        Tone::Destructive => theme().destructive.opacity(0.12),
+        Tone::Destructive => tokens::ink(Ink::DangerWash),
         Tone::Live => tokens::ink(Ink::LiveWash),
         Tone::Sending | Tone::Quiet => theme().muted,
     }
 }
 
-fn badge_fg(tone: Tone) -> AdaptiveColor {
+pub(super) fn badge_fg(tone: Tone) -> AdaptiveColor {
     match tone {
+        Tone::Success => tokens::ink(Ink::Success),
         Tone::Attention => tokens::ink(Ink::AttentionText),
         Tone::Destructive => theme().destructive,
         Tone::Live => tokens::ink(Ink::Live),

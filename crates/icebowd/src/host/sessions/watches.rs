@@ -362,12 +362,18 @@ fn format_workflow_wakeup(name: &str, snap: &WorkflowRunSnapshot, on_done: Optio
         let failed: Vec<&str> = snap
             .jobs
             .iter()
-            .filter(|(_, _, c)| !c.is_empty() && !matches!(c.as_str(), "success" | "neutral" | "skipped"))
+            .filter(|(_, _, c)| {
+                !c.is_empty()
+                    && !matches!(
+                        c.to_ascii_lowercase().as_str(),
+                        "success" | "neutral" | "skipped" | "cancelled" | "canceled"
+                    )
+            })
             .map(|(n, _, _)| n.as_str())
             .collect();
         if !failed.is_empty() {
             msg.push_str(&format!("\nFailed jobs: {}", failed.join(", ")));
-        } else {
+        } else if snap.succeeded() {
             msg.push_str(&format!("\nAll {} jobs finished cleanly.", snap.jobs.len()));
         }
     }
@@ -377,13 +383,23 @@ fn format_workflow_wakeup(name: &str, snap: &WorkflowRunSnapshot, on_done: Optio
     msg
 }
 
-fn format_command_wakeup(name: &str, exit_code: Option<i32>, tail: &str, on_done: Option<&str>) -> String {
-    let status = match exit_code {
-        Some(0) => "succeeded (exit 0)".to_owned(),
-        Some(code) => format!("failed (exit {code})"),
-        None => "ended".to_owned(),
+fn format_command_wakeup(
+    name: &str,
+    exit_code: Option<i32>,
+    timed_out_secs: Option<u64>,
+    tail: &str,
+    on_done: Option<&str>,
+) -> String {
+    let mut msg = if let Some(secs) = timed_out_secs {
+        format!("Background command timed out after {secs}s: {name}.")
+    } else {
+        let status = match exit_code {
+            Some(0) => "succeeded (exit 0)".to_owned(),
+            Some(code) => format!("failed (exit {code})"),
+            None => "ended".to_owned(),
+        };
+        format!("Background command finished: {name} {status}.")
     };
-    let mut msg = format!("Background command finished: {name} {status}.");
     let tail = tail.trim();
     if !tail.is_empty() {
         msg.push_str("\n\nRecent output:\n```\n");
@@ -824,7 +840,13 @@ impl Sessions {
                 let _ = sessions.sync_tasks(&sid);
                 if wake_on_done {
                     let tail = read_tail_lines(&log_path, WAKE_TAIL_LINES);
-                    let prompt = format_command_wakeup(&watch_name, code, &tail, on_done.as_deref());
+                    let prompt = format_command_wakeup(
+                        &watch_name,
+                        code,
+                        timed_out.then_some(timeout_secs),
+                        &tail,
+                        on_done.as_deref(),
+                    );
                     let _ = sessions.send_automated(&Saying {
                         text: prompt,
                         session: Some(sid.clone()),
@@ -1106,6 +1128,31 @@ mod tests {
         assert!(wake.contains("Background watch finished: Release v2026.12.1 (success)."));
         assert!(wake.contains("All 2 jobs finished cleanly."));
         assert!(wake.contains("Next step you noted: Upload iOS build to App Store"));
+
+        let cancelled = WorkflowRunSnapshot {
+            status: "completed".into(),
+            conclusion: "cancelled".into(),
+            jobs: vec![
+                ("build-macos".into(), "completed".into(), "cancelled".into()),
+                ("build-windows".into(), "completed".into(), "cancelled".into()),
+            ],
+            ..done
+        };
+        let cancelled_wake = format_workflow_wakeup("Release v2026.12.1", &cancelled, None);
+        assert!(cancelled_wake.contains("Background watch finished: Release v2026.12.1 (cancelled)."));
+        assert!(!cancelled_wake.contains("Failed jobs:"));
+        assert!(!cancelled_wake.contains("finished cleanly"));
+    }
+
+    #[test]
+    fn command_wakeup_distinguishes_timeout_from_normal_exit() {
+        let timed_out = format_command_wakeup("cargo test", None, Some(1800), "running 1 test", Some("Check hang"));
+        assert!(timed_out.starts_with("Background command timed out after 1800s: cargo test."));
+        assert!(timed_out.contains("Recent output:\n```\nrunning 1 test\n```"));
+        assert!(timed_out.contains("Next step you noted: Check hang"));
+
+        let failed = format_command_wakeup("cargo test", Some(101), None, "boom", None);
+        assert!(failed.starts_with("Background command finished: cargo test failed (exit 101)."));
     }
 
     #[tokio::test]
