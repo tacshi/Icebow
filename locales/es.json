@@ -2695,6 +2695,7 @@
     "inspecting_preview_dom": "Inspeccionando el DOM de la vista previa…",
     "interacted_with_preview": "Interactuó con la vista previa",
     "interacting_with_preview": "Interactuando con la vista previa…",
+    "interrupted_foreground_sleep_duration": "Se interrumpió una espera en primer plano (%{duration})",
     "it_asks_to_be_allowed_this": "Pide permiso para esto.",
     "it_could_not_be_packed": "no se pudo empaquetar",
     "it_could_not_be_sent": "no se pudo enviar",

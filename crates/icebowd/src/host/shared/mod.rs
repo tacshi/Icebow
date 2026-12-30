@@ -90,6 +90,24 @@ pub(crate) enum Change {
         connection: u64,
         command: PluginAudioCommand,
     },
+    /// Internal signal emitted when the person sends a mid-turn steer to a running session, so
+    /// blocking wait tools (`run_on_computer`, `wait_for_session`, `consult`, `claim`) yield back
+    /// to the agent immediately without cancelling the underlying background work.
+    UserSteered {
+        session: SessionId,
+    },
+}
+
+/// Waits until the person sends a mid-turn steer to `session`. Never resolves if the channel
+/// closes (leaving callers to finish via their normal completion or timeout branch).
+pub(crate) async fn wait_user_steer(changes: &mut broadcast::Receiver<Change>, session: &SessionId) {
+    loop {
+        match changes.recv().await {
+            Ok(Change::UserSteered { session: of }) if of == *session => return,
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => std::future::pending::<()>().await,
+        }
+    }
 }
 
 pub(super) struct Shared {

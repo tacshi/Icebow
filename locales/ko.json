@@ -2695,6 +2695,7 @@
     "inspecting_preview_dom": "미리보기 DOM 검사 중…",
     "interacted_with_preview": "미리보기와 상호작용했습니다",
     "interacting_with_preview": "미리보기와 상호작용 중…",
+    "interrupted_foreground_sleep_duration": "포그라운드 대기를 중단했습니다(%{duration})",
     "it_asks_to_be_allowed_this": "이 작업의 허용을 요청합니다.",
     "it_could_not_be_packed": "묶을 수 없었습니다",
     "it_could_not_be_sent": "보낼 수 없었습니다",

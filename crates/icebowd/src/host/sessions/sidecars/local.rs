@@ -257,34 +257,10 @@ fn build_diff_pack_with_bases(
                 block.push_str(&format!("\nUnified diff ({hint}):\n```diff\n{preview}\n```"));
             }
         }
-        block.push_str(&untracked_pack(folder, room));
+        block.push_str(&context::untracked_pack(folder, room));
         sections.push(block);
     }
     sections.join("\n\n")
-}
-
-/// New files git does not track yet: `git diff HEAD` leaves them out, and they are often what most
-/// needs inspection. Each text file that fits in `room` bytes is shown whole; the rest are named.
-fn untracked_pack(folder: &Path, mut room: usize) -> String {
-    let Some(listed) = files::git_output(folder, &["ls-files", "--others", "--exclude-standard"]) else {
-        return String::new();
-    };
-    let mut shown = String::new();
-    let mut named = Vec::new();
-    for path in listed.lines() {
-        let text = std::fs::read(folder.join(path)).ok().filter(|bytes| !bytes.contains(&0));
-        match text.and_then(|bytes| String::from_utf8(bytes).ok()) {
-            Some(text) if text.len() <= room => {
-                room -= text.len();
-                shown.push_str(&format!("\nNew file (untracked) {path}:\n```\n{}\n```", text.trim_end()));
-            }
-            _ => named.push(path),
-        }
-    }
-    if !named.is_empty() {
-        shown.push_str(&format!("\nMore new files (untracked; inspect directly):\n{}", named.join("\n")));
-    }
-    shown
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1369,6 +1345,7 @@ impl Sessions {
             }))
         });
 
+        let mut heard = self.shared.listen();
         let sessions_bg = Arc::clone(self);
         let req_owned = req.clone();
         let slot_bg = wait_slot.clone();
@@ -1397,7 +1374,7 @@ impl Sessions {
 
         let wait = wait_secs.clamp(0, MAX_CONSULT_WAIT_SECS);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
-        let mut heard = self.shared.listen();
+        let mut interrupted_by_user = false;
         let mut final_summary = self.store().summary(&child_id)?;
         loop {
             if let Some(ref summary) = final_summary {
@@ -1414,6 +1391,10 @@ impl Sessions {
             if wait == 0 {
                 break;
             }
+            if parent_id.as_ref().is_some_and(|p| self.store().has_pending_user_steer(p).unwrap_or(false)) {
+                interrupted_by_user = true;
+                break;
+            }
             let now = tokio::time::Instant::now();
             if now >= deadline {
                 break;
@@ -1422,8 +1403,14 @@ impl Sessions {
             tokio::select! {
                 () = tokio::time::sleep_until(fallback) => {}
                 res = heard.recv() => {
-                    if matches!(res, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
-                        break;
+                    match res {
+                        Ok(Change::UserSteered { session: of }) if parent_id.as_ref() == Some(&of) => {
+                            interrupted_by_user = true;
+                            final_summary = self.store().summary(&child_id)?;
+                            break;
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        _ => {}
                     }
                 }
             }
@@ -1454,7 +1441,21 @@ impl Sessions {
             }
         } else if waiting_local {
             invoked["auto_return"] = json!(true);
-            invoked["note"] = json!(Self::auto_return_note(&handle, summary.state));
+            if interrupted_by_user {
+                invoked["interrupted_by_user"] = json!(true);
+                invoked["note"] = json!(format!(
+                    "Paused waiting because the person sent a new message; respond to them first. \
+                     @{handle} is still running and will bring its reply back automatically."
+                ));
+            } else {
+                invoked["note"] = json!(Self::auto_return_note(&handle, summary.state));
+            }
+        } else if interrupted_by_user {
+            invoked["interrupted_by_user"] = json!(true);
+            invoked["note"] = json!(format!(
+                "Paused waiting because the person sent a new message; respond to them first. \
+                 @{handle} is still running (call read_sidecar to check it later)."
+            ));
         }
         drop(wait_drop);
 

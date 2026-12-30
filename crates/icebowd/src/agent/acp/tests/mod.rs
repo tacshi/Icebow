@@ -374,6 +374,7 @@ fn finish_stop_commits_uncommitted_streamed_words_before_stopping() {
         last_model_error: None,
         needs_folder_reconnect: false,
         untold: Untold::default(),
+        sleep_guard: SleepGuard::default(),
     };
     runner.finish_stop(false);
 
@@ -472,6 +473,7 @@ async fn antigravity_transcript_completes_subagents_mid_turn_and_turn_end_settle
         last_model_error: None,
         needs_folder_reconnect: false,
         untold: Untold::default(),
+        sleep_guard: SleepGuard::default(),
     };
 
     // Launch two Antigravity subagents whose ACP completion omits rawOutput (no conversationId).
@@ -698,6 +700,7 @@ async fn ask_folders_updates_start_folders_immediately_and_queues_delta_mid_turn
         last_model_error: None,
         needs_folder_reconnect: false,
         untold: Untold::default(),
+        sleep_guard: SleepGuard::default(),
     };
 
     runner
@@ -860,6 +863,7 @@ async fn deferred_mode_promotes_when_tier_loads_and_lost_restores_last_chosen() 
         last_model_error: None,
         needs_folder_reconnect: false,
         untold: Untold::default(),
+        sleep_guard: SleepGuard::default(),
     };
 
     // Cold-start omitted tier-gated `auto`: defer it rather than dropping it.
@@ -990,6 +994,7 @@ async fn config_updates_while_stopping_do_not_clobber_choices_and_empty_model_re
         last_model_error: None,
         needs_folder_reconnect: false,
         untold: Untold::default(),
+        sleep_guard: SleepGuard::default(),
     };
 
     // While `session/cancel` is unwinding, a stale `config_option_update` updates `options`
@@ -1121,6 +1126,7 @@ async fn set_read_only_false_restores_workspace_mode_from_last_chosen_or_codex_r
         last_model_error: None,
         needs_folder_reconnect: false,
         untold: Untold::default(),
+        sleep_guard: SleepGuard::default(),
     };
 
     // Case 1: Claude-style options with preferred mode in `last_chosen`.
@@ -1212,6 +1218,7 @@ async fn trailing_executor_error_preserves_prose_and_fails_cleanly() {
         last_model_error: None,
         needs_folder_reconnect: false,
         untold: Untold::default(),
+        sleep_guard: SleepGuard::default(),
     };
 
     runner
@@ -1329,6 +1336,7 @@ async fn idle_runner_auto_wakes_on_unsolicited_autonomous_updates_and_settles_cl
         last_model_error: None,
         needs_folder_reconnect: false,
         untold: Untold::default(),
+        sleep_guard: SleepGuard::default(),
     };
 
     // Stale completed tool_call_update or empty chunk must not falsely wake an idle session.
@@ -1516,6 +1524,7 @@ async fn shared_workspace_conflict_escalates_mutations_to_ask_while_allowing_rea
         last_model_error: None,
         needs_folder_reconnect: false,
         untold: Untold::default(),
+        sleep_guard: SleepGuard::default(),
     };
 
     let edit_req = json!({

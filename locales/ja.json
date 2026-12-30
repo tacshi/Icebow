@@ -2695,6 +2695,7 @@
     "inspecting_preview_dom": "プレビューの DOM を確認中…",
     "interacted_with_preview": "プレビューを操作しました",
     "interacting_with_preview": "プレビューを操作中…",
+    "interrupted_foreground_sleep_duration": "フォアグラウンドの待機を中断しました（%{duration}）",
     "it_asks_to_be_allowed_this": "この操作の許可を求めています。",
     "it_could_not_be_packed": "まとめられませんでした",
     "it_could_not_be_sent": "送信できませんでした",

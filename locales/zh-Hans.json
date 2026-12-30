@@ -2695,6 +2695,7 @@
     "inspecting_preview_dom": "正在检查预览 DOM…",
     "interacted_with_preview": "已与预览交互",
     "interacting_with_preview": "正在与预览交互…",
+    "interrupted_foreground_sleep_duration": "已中断前台等待（%{duration}）",
     "it_asks_to_be_allowed_this": "请求允许此操作。",
     "it_could_not_be_packed": "无法打包",
     "it_could_not_be_sent": "无法发送",

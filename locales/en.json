@@ -2695,6 +2695,7 @@
     "inspecting_preview_dom": "Inspecting preview DOM…",
     "interacted_with_preview": "Interacted with preview",
     "interacting_with_preview": "Interacting with preview…",
+    "interrupted_foreground_sleep_duration": "Interrupted foreground sleep (%{duration})",
     "it_asks_to_be_allowed_this": "It asks to be allowed this.",
     "it_could_not_be_packed": "it could not be packed",
     "it_could_not_be_sent": "it could not be sent",

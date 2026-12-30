@@ -1300,6 +1300,9 @@ impl Store {
             write_held(&tx, id, &held)?;
         }
         let timed = put(&tx, id, place, &said)?;
+        // Any steers carried over from a previous stopped turn are already included in the new
+        // turn's opening prompt, so they must not look like a brand-new mid-turn steer to wait tools.
+        tx.execute("UPDATE session_steers SET saw_step_done = 1 WHERE session_id = ?1", [id])?;
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some((timed, event)))

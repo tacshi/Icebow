@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
     Changes, Chosen, Event, HandedFile, HostId, Item, MAX_DRAFT_BYTES, Point, Request, Seq, SessionDraft, SessionId,
-    SessionState, SessionSummary, StepDetail, Task,
+    SessionState, SessionSummary, StepDetail, StepKind, StepStatus, Task,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -415,6 +415,7 @@ impl Store {
         let id = self.row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("UPDATE sessions SET attached = ?2, recovery = NULL WHERE id = ?1", params![id, attached_json])?;
+        tx.execute("DELETE FROM session_steers WHERE session_id = ?1 AND seq >= ?2", params![id, to as i64])?;
         let added = add(&tx, id, &Item::Rewound { to })?;
         tx.commit()?;
         Ok(added)
@@ -480,6 +481,7 @@ impl Store {
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some(place) = bump_running_item(&tx, id, says)? else { return Ok(None) };
         let timed = put(&tx, id, place, item)?;
+        advance_session_steers(&tx, id, place, item)?;
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some((timed, event)))
@@ -490,6 +492,7 @@ impl Store {
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some(place) = bump_any_item(&tx, id)? else { return Ok(None) };
         let timed = put(&tx, id, place, item)?;
+        advance_session_steers(&tx, id, place, item)?;
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some((timed, event)))
@@ -514,6 +517,31 @@ impl Store {
         queued: &str,
     ) -> Result<Option<(Vec<Timed>, Event)>> {
         self.steer_with_queue(session, before, said, hops, Some(queued))
+    }
+
+    /// Mid-turn human steers that have not yet received a post-step reply or completed turn.
+    pub(crate) fn unanswered_steers(&self, session: &SessionId) -> Result<Vec<Timed>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        let mut stmt = self.db.prepare(
+            "SELECT i.seq, i.at_ms, i.body
+             FROM session_steers s
+             JOIN items i ON i.session_id = s.session_id AND i.seq = s.seq
+             WHERE s.session_id = ?1
+             ORDER BY s.seq",
+        )?;
+        let rows = stmt.query_map([id], parse_timed_item_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether a mid-turn human steer arrived in the current turn before any tool step finished.
+    pub(crate) fn has_pending_user_steer(&self, session: &SessionId) -> Result<bool> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(false) };
+        let found: i64 = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_steers WHERE session_id = ?1 AND saw_step_done = 0)",
+            [id],
+            |r| r.get(0),
+        )?;
+        Ok(found != 0)
     }
 
     fn steer_with_queue(
@@ -1677,7 +1705,42 @@ fn record_steered_items(
         recorded.push(put(tx, id, Seq(place.0 - 1), before)?);
     }
     recorded.push(put(tx, id, place, &said)?);
+    if matches!(&said, Item::Said { from: None, .. }) {
+        tx.execute(
+            "INSERT OR IGNORE INTO session_steers (session_id, seq, saw_step_done) VALUES (?1, ?2, 0)",
+            params![id, place.0 as i64],
+        )?;
+    }
     Ok(Some(recorded))
+}
+
+/// Advances mid-turn steer tracking as the agent finishes steps and emits post-step responses.
+fn advance_session_steers(tx: &Transaction<'_>, id: i64, place: Seq, item: &Item) -> Result<()> {
+    match item {
+        Item::Step { moment: false, detail: Some(detail), .. }
+            if matches!(detail.status, StepStatus::Done | StepStatus::Failed)
+                && detail.kind != Some(StepKind::Subagent) =>
+        {
+            tx.execute(
+                "UPDATE session_steers SET saw_step_done = 1 WHERE session_id = ?1 AND seq < ?2 AND saw_step_done = 0",
+                params![id, place.0 as i64],
+            )?;
+        }
+        Item::Note { text } if !text.trim().is_empty() => {
+            tx.execute(
+                "DELETE FROM session_steers WHERE session_id = ?1 AND seq < ?2 AND saw_step_done != 0",
+                params![id, place.0 as i64],
+            )?;
+        }
+        Item::Proposal { .. } => {
+            tx.execute(
+                "DELETE FROM session_steers WHERE session_id = ?1 AND seq < ?2 AND saw_step_done != 0",
+                params![id, place.0 as i64],
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn enter_waiting_state(tx: &Transaction<'_>, id: i64, request: &Request, says: &str) -> Result<Option<Option<String>>> {
@@ -1853,6 +1916,9 @@ fn finish_running_turn(tx: &Transaction<'_>, id: i64, state: SessionState, says:
          WHERE id = ?1 AND state IN ('running', 'waiting')",
         params![id, state_name(state), says, now_ms()],
     )?;
+    if ended > 0 && state == SessionState::Done {
+        tx.execute("DELETE FROM session_steers WHERE session_id = ?1", [id])?;
+    }
     Ok(ended > 0)
 }
 

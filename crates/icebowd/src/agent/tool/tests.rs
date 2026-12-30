@@ -181,6 +181,9 @@ fn an_errand_not_over_says_how_to_go_on_waiting_and_one_that_is_says_what_came_o
         "It is done, on The studio PC. Its agent said:\n\nBuilt it, in full.\n\nThe files it handed over are now \
          on this computer:\n- /home/received/w1/setup.exe"
     );
+    let steered = super::format::told_with_steer(&working, true);
+    assert!(steered.contains("Paused waiting because the person sent a new message"), "{steered}");
+    assert!(steered.contains(again), "{steered}");
 }
 
 #[test]

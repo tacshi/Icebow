@@ -38,7 +38,7 @@ use self::{
     session::{apply_mode_update, open, reconnect},
     speaking::{Speaking, did_of},
     subagents::Subagents,
-    untold::Untold,
+    untold::{SleepGuard, Untold},
     wire::{HELLO, Heard, Refused, Wire, refusal, unable},
 };
 pub(crate) use self::{
@@ -434,6 +434,8 @@ struct Runner<F> {
     needs_folder_reconnect: bool,
     /// What goes ahead of the next words sent to the agent.
     untold: Untold,
+    /// Detects and interrupts long foreground `sleep` calls on the main turn.
+    sleep_guard: SleepGuard,
 }
 
 impl<F: Fn(u64, Did)> Runner<F> {
@@ -634,27 +636,37 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.plan_answered = false;
         self.active_said = None;
         self.tool_calls.clear();
+        let continued =
+            self.sleep_guard.queue_followup_on_stop(&mut self.steering, &mut self.follow, &mut self.waiting);
         match std::mem::replace(&mut self.doing, Doing::Idle) {
             Doing::Prompted { turn, mut speaking, .. } | Doing::OnItsOwn { turn, mut speaking, .. } => {
-                speaking.finish_running_subagents(turn, &self.did);
-                for shown in self.running_subagents.finish_all() {
-                    (self.did)(turn, did_of(shown));
+                if continued {
+                    self.running_subagents = speaking.take_running_subagents();
+                } else {
+                    speaking.finish_running_subagents(turn, &self.did);
+                    for shown in self.running_subagents.finish_all() {
+                        (self.did)(turn, did_of(shown));
+                    }
                 }
                 let (message, plan) = speaking.end();
-                if !message.is_empty() {
+                if !continued && !message.is_empty() {
                     (self.did)(turn, Did::Said(message));
                 }
                 if let Some(plan) = plan {
                     (self.did)(turn, Did::Proposal(plan));
                 }
                 self.start.words.clear();
-                (self.did)(turn, Did::Stopped);
+                if !continued {
+                    (self.did)(turn, Did::Stopped);
+                }
                 self.follow.clear();
                 self.steering.clear();
             }
             Doing::Compacting { turn, compaction_id, trigger, .. } => {
-                for shown in self.running_subagents.finish_all() {
-                    (self.did)(turn, did_of(shown));
+                if !continued {
+                    for shown in self.running_subagents.finish_all() {
+                        (self.did)(turn, did_of(shown));
+                    }
                 }
                 self.start.words.clear();
                 (self.did)(
@@ -667,11 +679,15 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         error: None,
                     }),
                 );
-                (self.did)(turn, Did::Stopped);
+                if !continued {
+                    (self.did)(turn, Did::Stopped);
+                }
             }
             Doing::Idle => {
-                for shown in self.running_subagents.finish_all() {
-                    (self.did)(self.last, did_of(shown));
+                if !continued {
+                    for shown in self.running_subagents.finish_all() {
+                        (self.did)(self.last, did_of(shown));
+                    }
                 }
             }
         }
@@ -873,6 +889,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     async fn begin(&mut self, mut said: Said) -> Result<()> {
         self.last = said.turn;
+        self.sleep_guard.on_turn(said.turn);
         self.opened().await?;
         self.choose().await;
         if self.choosing.is_some() {
@@ -1050,7 +1067,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
             let state = update["state"].as_str().unwrap_or_default();
             if state == "idle" {
                 match &self.doing {
-                    Doing::Prompted { wait, .. } if wait.should_finish_on_idle(update) => {
+                    Doing::Prompted { wait, .. }
+                        if (self.is_stopping() && update["stopReason"] == "cancelled")
+                            || wait.should_finish_on_idle(update) =>
+                    {
                         return self.finish_prompt_result(state_update_result(update)).await;
                     }
                     Doing::Compacting { wait, .. } if wait.should_finish_on_idle(update) => {
@@ -1114,13 +1134,26 @@ impl<F: Fn(u64, Did)> Runner<F> {
         {
             (self.did)(self.last, Did::Point { of, point });
         }
+        let stopping_for_sleep = self.is_stopping() && self.sleep_guard.has_pending_followup();
+        let skip_cancel_prose = stopping_for_sleep && matches!(kind, "agent_message_chunk" | "agent_message");
+        let is_stopping = self.is_stopping();
         match &mut self.doing {
             Doing::Prompted { turn, wait, speaking } => {
                 wait.mark_active();
-                speaking.heard(*turn, update, &self.did);
+                if !skip_cancel_prose {
+                    let progress = speaking.heard(*turn, update, &self.did);
+                    if !is_stopping {
+                        self.sleep_guard.observe_turn_progress(progress.step_completed, progress.replied);
+                    }
+                }
             }
             Doing::OnItsOwn { turn, speaking, .. } => {
-                speaking.heard(*turn, update, &self.did);
+                if !skip_cancel_prose {
+                    let progress = speaking.heard(*turn, update, &self.did);
+                    if !is_stopping {
+                        self.sleep_guard.observe_turn_progress(progress.step_completed, progress.replied);
+                    }
+                }
                 self.refresh_implicit_settle();
             }
             Doing::Compacting { kind: CompactKind::FreshHandoff, wait, speaking, .. } => {
@@ -1160,6 +1193,58 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     }
                 }
             }
+        }
+        self.maybe_interrupt_foreground_sleep(update).await?;
+        Ok(())
+    }
+
+    /// Always interrupts long foreground `sleep` commands in the main turn (`subagent` is `None`),
+    /// cancelling the blocking command and immediately continuing the turn with instructions to use
+    /// `watch_background` / `watch_pull_request` instead.
+    async fn maybe_interrupt_foreground_sleep(&mut self, update: &Value) -> Result<()> {
+        let turn = match &self.doing {
+            Doing::Prompted { turn, .. } | Doing::OnItsOwn { turn, .. } if !self.is_stopping() => *turn,
+            _ => return Ok(()),
+        };
+        if !matches!(update["sessionUpdate"].as_str(), Some("tool_call" | "tool_call_update")) {
+            return Ok(());
+        }
+        if matches!(update["status"].as_str(), Some("completed" | "failed"))
+            || update["_meta"]["terminal_exit"].is_object()
+        {
+            return Ok(());
+        }
+        let Some(tool_call_id) = update["toolCallId"].as_str().filter(|id| !id.is_empty()) else {
+            return Ok(());
+        };
+        self.sleep_guard.on_turn(turn);
+        if !self.sleep_guard.can_interrupt(tool_call_id) {
+            return Ok(());
+        }
+        let shell = self.session.as_ref().map_or(always::Shell::Posix, |s| s.wire.dialect().shell());
+        let call = self.tool_calls.get(None, tool_call_id).unwrap_or(update);
+        let Some(detected) = always::sleep::detect_long_foreground_sleep(call, shell) else {
+            return Ok(());
+        };
+        (self.did)(
+            turn,
+            Did::Moment(format!("Interrupted foreground sleep ({})", always::sleep::format_duration(detected.secs))),
+        );
+        let followup =
+            Said { turn, of: None, text: always::sleep::interrupt_prompt(&detected), files: Vec::new(), wakes: false };
+        self.sleep_guard.record_interrupt(turn, tool_call_id.to_owned(), followup);
+        if let Some(session) = self.session.as_mut() {
+            for pending in std::mem::take(&mut self.pending) {
+                let called_off = pending.called_off();
+                session.wire.send(json!({ "jsonrpc": "2.0", "id": pending.asked, "result": called_off })).await?;
+            }
+            session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await?;
+        } else {
+            self.pending.clear();
+        }
+        match &self.doing {
+            Doing::OnItsOwn { .. } | Doing::Prompted { wait: PromptWait::Draining, .. } => self.finish_stop(false),
+            _ => self.stopping = Some(tokio::time::Instant::now() + CANCEL_GRACE),
         }
         Ok(())
     }
@@ -1534,6 +1619,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     async fn asked(&mut self, ask: Ask) -> Result<()> {
         match ask {
             Ask::Turn { turn, of, text, files, chosen, .. } => {
+                self.sleep_guard.cancel_followup();
                 self.abandon_implicit_on_its_own();
                 self.desired_model = chosen.iter().find(|(id, _)| shape::is_model_option(&self.options, id)).cloned();
                 self.last_chosen = chosen.clone();
@@ -1571,6 +1657,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
             }
             Ask::Steer { turn, text, files } => {
+                if self.is_stopping() && self.sleep_guard.absorb_steer(turn, &text, &files) {
+                    return Ok(());
+                }
                 let mut said = Said { turn, of: None, text, files, wakes: true };
                 let steering = self.session.as_ref().map(|session| session.wire.dialect().steering);
                 let stopping = self.is_stopping();
@@ -1578,6 +1667,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     (Doing::Prompted { .. } | Doing::OnItsOwn { .. }, Some(Steering::Request))
                         if !stopping && self.pending.is_empty() =>
                     {
+                        self.sleep_guard.note_steer(turn, &said.text, &said.files);
                         self.untold.go_before(&mut said, &self.did);
                         let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         let steering = json!({ "idleBehavior": "promptRequired" });
@@ -1590,10 +1680,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         self.steering.insert(id, said);
                         Ok(())
                     }
-                    (Doing::Prompted { turn, wait, speaking }, Some(Steering::Prompt))
+                    (Doing::Prompted { turn: active_turn, wait, speaking }, Some(Steering::Prompt))
                         if wait.is_active() && !stopping && self.pending.is_empty() =>
                     {
-                        speaking.interrupted(*turn, &self.did);
+                        self.sleep_guard.note_steer(turn, &said.text, &said.files);
+                        speaking.interrupted(*active_turn, &self.did);
                         self.untold.go_before(&mut said, &self.did);
                         let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         let is_v2 = session.wire.dialect().is_v2();
@@ -1608,6 +1699,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         Ok(())
                     }
                     (Doing::OnItsOwn { .. }, Some(Steering::Prompt)) if !stopping && self.pending.is_empty() => {
+                        self.sleep_guard.note_steer(turn, &said.text, &said.files);
                         self.steer_on_its_own(said).await
                     }
                     (Doing::Idle, _) if !stopping && self.waiting.front().is_some_and(|front| front.turn == turn) => {
@@ -1627,10 +1719,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         Ok(())
                     }
                     (Doing::Prompted { wait, .. }, _) if wait.is_active() && !stopping && !self.pending.is_empty() => {
+                        self.sleep_guard.note_steer(turn, &said.text, &said.files);
                         self.follow.push_back(said);
                         Ok(())
                     }
                     (Doing::Prompted { wait: PromptWait::Draining, .. }, _) if !stopping => {
+                        self.sleep_guard.note_steer(turn, &said.text, &said.files);
                         self.follow.push_back(said);
                         self.go_on().await
                     }
@@ -1737,6 +1831,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     async fn stop(&mut self) -> Result<()> {
+        self.sleep_guard.cancel_followup();
         for said in std::mem::take(&mut self.waiting) {
             (self.did)(said.turn, Did::Stopped);
         }
@@ -1814,6 +1909,7 @@ pub(super) async fn run(
         last_model_error: None,
         needs_folder_reconnect: false,
         untold: Untold::default(),
+        sleep_guard: SleepGuard::default(),
     };
     if let Err(why) = runner.go(&mut asks).await {
         if matches!(runner.doing, Doing::Prompted { .. } | Doing::OnItsOwn { .. })

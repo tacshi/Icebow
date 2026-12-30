@@ -133,13 +133,56 @@ pub(super) struct QuietControl {
 }
 
 /// What the agent of a retried turn is told.
-fn retry_prompt(why: &str) -> String {
-    format!(
-        "This is Icebow: your previous turn stopped before it finished ({}). Continue from where you \
-         stopped and carry out the person's last request. If a command hung, run it differently \
-         rather than the same way again.",
-        why.trim_end_matches('.')
-    )
+fn retry_prompt(why: &str, unanswered_steers: Option<&str>) -> String {
+    let why = why.trim_end_matches('.');
+    match unanswered_steers {
+        Some(steers) => format!(
+            "This is Icebow: your previous turn stopped before it finished ({why}). While it was \
+             running, the person sent the following message(s) that may not have been answered yet \
+             (oldest first):\n\n{steers}\n\n\
+             Address these message(s) first if you have not already, then continue from where you \
+             stopped and carry out the person's request. If a command hung, run it differently \
+             rather than the same way again."
+        ),
+        None => format!(
+            "This is Icebow: your previous turn stopped before it finished ({why}). Continue from \
+             where you stopped and carry out the person's last request. If a command hung, run it \
+             differently rather than the same way again."
+        ),
+    }
+}
+
+fn resume_prompt(stopped_by_user: bool, unanswered_steers: Option<&str>) -> String {
+    match (stopped_by_user, unanswered_steers) {
+        (true, Some(steers)) => format!(
+            "This is Icebow: your previous turn was stopped before finishing, and the person sent \
+             the following message(s) while it was running that may not have been answered yet \
+             (oldest first):\n\n{steers}\n\n\
+             Address these message(s) directly first if you have not already. Do not automatically \
+             restart the stopped work unless they ask you to."
+        ),
+        (false, Some(steers)) => format!(
+            "This is Icebow: your previous turn was interrupted before finishing, and the person \
+             sent the following message(s) while it was running that may not have been answered yet \
+             (oldest first):\n\n{steers}\n\n\
+             Address these message(s) first if you have not already, then continue from where you \
+             stopped and carry out the person's last request."
+        ),
+        (true, None) => "This is Icebow: your previous turn was stopped before finishing. Continue from where \
+             you stopped and carry out the person's last request."
+            .to_owned(),
+        (false, None) => "This is Icebow: your previous turn was interrupted before finishing. Continue from \
+             where you stopped and carry out the person's last request."
+            .to_owned(),
+    }
+}
+
+const MOST_STEER_ENTRY_CHARS: usize = 8_000;
+const MOST_STEER_TOTAL_CHARS: usize = 24_000;
+
+fn cut_steer(text: &str, limit: usize) -> String {
+    let kept: String = text.chars().take(limit).collect();
+    if kept.len() < text.len() { format!("{}\n[\u{2026} the rest is left out]", kept.trim_end()) } else { kept }
 }
 
 #[derive(Debug, Clone)]
@@ -233,6 +276,10 @@ impl Watch {
 
     pub(super) fn has_foreground_tool(&self) -> bool {
         self.running.values().any(|step| step.kind != Some(StepKind::Subagent))
+    }
+
+    pub(super) fn has_pending_steer(&self) -> bool {
+        self.steered.is_some()
     }
 
     pub(super) fn heard(&mut self, did: &Did) {
@@ -423,17 +470,34 @@ impl Sessions {
     /// Whether `agent` in `session` is legitimately waiting rather than stuck: it waits on the
     /// person, compacts context, runs one of Icebow's own tools, waits on background jobs (when no
     /// foreground tool call is currently hung), or has an active child or role sidecar session.
-    pub(super) fn turn_waits_or_works(&self, session: &SessionId, agent: u64, has_foreground_tool: bool) -> bool {
-        let busy_live = self
+    /// When `has_pending_steer` is true, only waiting on the person or active compaction suppresses
+    /// the unresponsive-steer warning; busy tools, background jobs, and child sessions must not
+    /// silently clear the person's unanswered message timer.
+    pub(super) fn turn_waits_or_works(
+        &self,
+        session: &SessionId,
+        agent: u64,
+        has_foreground_tool: bool,
+        has_pending_steer: bool,
+    ) -> bool {
+        let (compacting, has_tool) = self
             .live()
             .get(session)
-            .is_some_and(|live| live.id == agent && (live.busy.has_tool() || live.compaction.is_some()));
-        if busy_live {
+            .filter(|live| live.id == agent)
+            .map(|live| (live.compaction.is_some(), live.busy.has_tool()))
+            .unwrap_or((false, false));
+        if compacting || (!has_pending_steer && has_tool) {
             return true;
         }
         let store = self.store();
         let Some(summary) = store.summary(session).ok().flatten() else { return false };
-        if summary.state == SessionState::Waiting || (!has_foreground_tool && notice::has_background_jobs(&summary)) {
+        if summary.state == SessionState::Waiting {
+            return true;
+        }
+        if has_pending_steer {
+            return false;
+        }
+        if !has_foreground_tool && notice::has_background_jobs(&summary) {
             return true;
         }
         self.has_active_child_session(&store, session)
@@ -621,7 +685,9 @@ impl Sessions {
             return Err(why);
         }
         self.keep_recovery(session, Some(&recovery));
-        self.ask(session, &retry_prompt(&recovery.why), Vec::new(), None, None, None)
+        let (steers, files) = self.unanswered_user_steers(session).unwrap_or(None).unzip();
+        let prompt = retry_prompt(&recovery.why, steers.as_deref());
+        self.ask(session, &prompt, files.unwrap_or_default(), None, None, None)
             .or_else(|why| self.end_by_itself(session, &why.to_string(), false).map(drop))
     }
 
@@ -657,7 +723,7 @@ impl Sessions {
         why: String,
         has_foreground_tool: bool,
     ) {
-        if self.turn_waits_or_works(session, agent, has_foreground_tool) {
+        if self.turn_waits_or_works(session, agent, has_foreground_tool, false) {
             return;
         }
         let current = self.live().get(session).is_some_and(|live| live.id == agent && live.turn == turn);
@@ -713,8 +779,10 @@ impl Sessions {
             bail!("That session is not running.");
         }
         let said = Item::Step { text: "Restarted stuck turn".to_owned(), moment: true, detail: None };
+        let (steers, files) = self.unanswered_user_steers(session)?.unzip();
+        let prompt = retry_prompt(&why, steers.as_deref());
         self.again(session, said, hops, None, false)?;
-        self.ask(session, &retry_prompt(&why), Vec::new(), None, None, None).inspect_err(|err| {
+        self.ask(session, &prompt, files.unwrap_or_default(), None, None, None).inspect_err(|err| {
             let _ = self.asking.end(session, SessionState::Stopped, &err.to_string());
         })
     }
@@ -1086,12 +1154,71 @@ impl Sessions {
         Ok(())
     }
 
-    pub(in crate::host) fn resume(self: &Arc<Self>, session: &SessionId) -> Result<()> {
-        const RESUME_INTERRUPTED: &str = "This is Icebow: your previous turn was interrupted before finishing. \
-            Continue from where you stopped and carry out the person's last request.";
-        const RESUME_STOPPED: &str = "This is Icebow: your previous turn was stopped before finishing. \
-            Continue from where you stopped and carry out the person's last request.";
+    /// Formats unanswered mid-turn user messages (`from: None`) steered into an unfinished turn,
+    /// oldest first, together with any attached or quoted files.
+    pub(super) fn unanswered_user_steers(&self, session: &SessionId) -> Result<Option<(String, Vec<PathBuf>)>> {
+        let steers = self.store().unanswered_steers(session)?;
+        if steers.is_empty() {
+            return Ok(None);
+        }
+        let home = self.shared.home();
+        let mut entries: Vec<(String, Vec<PathBuf>)> = Vec::new();
+        for timed in steers {
+            let Item::Said { text, about, from: None, files, .. } = timed.item else { continue };
+            let (told_about, quoted) = self.quoted_pictures(Some(session), &about);
+            let mut paths: Vec<PathBuf> = files
+                .iter()
+                .filter_map(|file| {
+                    if !file.place.is_empty() {
+                        let p = PathBuf::from(&file.place);
+                        return p.exists().then_some(p);
+                    }
+                    crate::attached::kept_file(home, &file.at, &file.name)
+                })
+                .collect();
+            for path in quoted {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+            let asked = crate::attached::asked_about(&told_about, text.trim());
+            let body = cut_steer(asked.trim(), MOST_STEER_ENTRY_CHARS);
+            if body.is_empty() && paths.is_empty() {
+                continue;
+            }
+            let mut entry = if body.is_empty() { String::from("The person attached:") } else { body };
+            for path in &paths {
+                entry.push_str("\nAttached: ");
+                entry.push_str(&path.to_string_lossy());
+            }
+            entries.push((entry, paths));
+        }
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        let mut size = 0;
+        let mut kept: Vec<(String, Vec<PathBuf>)> = Vec::new();
+        for one in entries.into_iter().rev() {
+            size += one.0.len() + 2;
+            if size > MOST_STEER_TOTAL_CHARS && !kept.is_empty() {
+                break;
+            }
+            kept.push(one);
+        }
+        let mut texts = Vec::with_capacity(kept.len());
+        let mut all_files = Vec::new();
+        for (text, paths) in kept.into_iter().rev() {
+            texts.push(text);
+            for path in paths {
+                if !all_files.contains(&path) {
+                    all_files.push(path);
+                }
+            }
+        }
+        Ok(Some((texts.join("\n\n---\n\n"), all_files)))
+    }
 
+    pub(in crate::host) fn resume(self: &Arc<Self>, session: &SessionId) -> Result<()> {
         let Some(summary) = self.store().summary(session)? else {
             bail!("That session does not exist.");
         };
@@ -1106,11 +1233,12 @@ impl Sessions {
             return self.retry_prepare(session);
         }
         let hops = self.store().hops(session)?;
-        let prompt = if summary.says == "Stopped by you." { RESUME_STOPPED } else { RESUME_INTERRUPTED };
+        let (steers, files) = self.unanswered_user_steers(session)?.unzip();
+        let prompt = resume_prompt(summary.says == "Stopped by you.", steers.as_deref());
         self.forget_recovery(session);
         let said = Item::Step { text: "Resumed where it stopped".to_owned(), moment: true, detail: None };
         self.again(session, said, hops, None, false)?;
-        self.ask(session, prompt, Vec::new(), None, None, None).inspect_err(|why| {
+        self.ask(session, &prompt, files.unwrap_or_default(), None, None, None).inspect_err(|why| {
             let _ = self.asking.end(session, SessionState::Stopped, &why.to_string());
         })
     }
@@ -1363,5 +1491,28 @@ mod tests {
         busy.set_tool(None, Some("icebow-anon-1-2".into()));
         assert!(!busy.has_tool());
         assert_eq!(busy.shown(), None);
+    }
+
+    #[test]
+    fn retry_and_resume_prompts_distinguish_user_stop_from_automatic_retry() {
+        let auto_retry = retry_prompt("Overloaded.", Some("also fix the typo"));
+        assert!(auto_retry.contains("may not have been answered yet"), "{auto_retry}");
+        assert!(auto_retry.contains("continue from where you stopped"), "{auto_retry}");
+        assert!(
+            !auto_retry.contains("Do not automatically restart"),
+            "automatic retry must not drop unattended work: {auto_retry}"
+        );
+
+        let interrupted_resume = resume_prompt(false, Some("also fix the typo"));
+        assert!(interrupted_resume.contains("may not have been answered yet"), "{interrupted_resume}");
+        assert!(interrupted_resume.contains("continue from where you stopped"), "{interrupted_resume}");
+        assert!(!interrupted_resume.contains("Do not automatically restart"), "{interrupted_resume}");
+
+        let user_stopped_resume = resume_prompt(true, Some("why do you sleep so long?"));
+        assert!(user_stopped_resume.contains("may not have been answered yet"), "{user_stopped_resume}");
+        assert!(
+            user_stopped_resume.contains("Do not automatically restart the stopped work unless they ask you to."),
+            "{user_stopped_resume}"
+        );
     }
 }
