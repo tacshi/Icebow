@@ -89,7 +89,7 @@ define_class!(
             self.send(EventKind::Message, EventPayload::Map(vec![("data", PayloadValue::Str(data))]));
         }
 
-        /// Top-level and subframe navigations stay within the app's `webview` capability.
+        /// Top-level navigations stay within the app's `webview` capability.
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn decide_policy(&self, _web: &AnyObject, action: &AnyObject, decide: &block2::Block<dyn Fn(isize)>) {
             // SAFETY: WebKit's documented API (WKNavigationAction).
@@ -106,14 +106,8 @@ define_class!(
                 (main, url.unwrap_or_default())
             };
             // WKNavigationActionPolicyCancel = 0, Allow = 1.
-            let inline_subframe = !main
-                && (url == "about:blank"
-                    || url == "about:srcdoc"
-                    || url.starts_with("about:blank#")
-                    || url.starts_with("about:srcdoc#")
-                    || url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")));
-            let allowed = url.is_empty()
-                || (inline_subframe && self.ivars().access.allows_webviews())
+            let allowed = !main
+                || url.is_empty()
                 || self
                     .ivars()
                     .access
