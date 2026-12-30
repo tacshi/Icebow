@@ -389,7 +389,7 @@ fn warm_pane_pool_preserves_stable_order_and_evicts_least_recently_used() {
     assert_eq!(lru, vec!["c", "a", "d"]);
 }
 
-fn mk_step(by: By, text: &str, seq: u64) -> Step {
+pub(super) fn mk_step(by: By, text: &str, seq: u64) -> Step {
     Step {
         text: text.to_owned(),
         by,

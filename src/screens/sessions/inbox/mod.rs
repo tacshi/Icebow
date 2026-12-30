@@ -20,37 +20,35 @@ use nsh_core::prelude::*;
 
 #[cfg(test)]
 use self::sync::visible_sessions_to_sync;
-#[cfg(test)]
-use self::threads::{SettlePlan, settle_plan};
 use self::{
     sync::{INBOX_PAGE_CAP, visible_sessions_to_sync_with},
-    threads::{
-        NestedChild, RowThread, SessionThread, archive_session, build_inbox_threads, session_can_archive,
-        single_row_standing, thread_standing,
-    },
+    threads::{NestedChild, RowThread, SessionThread, build_inbox_threads},
 };
 use super::{
     super::panels::rex,
     chrome::{any_rex_shown, effective_sidebar_tab, plugin_origin},
 };
 #[cfg(test)]
-use crate::desk::order::group_session_threads;
+use crate::desk::{
+    order::group_session_threads,
+    settling::{SettlePlan, settle_plan},
+};
 use crate::{
     desk::{
         Desk, Listed,
         order::{InboxBucket, SidecarActivity, ended, pick_from_ordered, resting},
+        settling::{archive_session, session_can_archive, settle_session, single_row_standing, thread_standing},
     },
     host::Host,
     i18n::{Tr, tr, tr_args},
     keybindings::{ActionId, Keybindings, NavHandlers, NavMode, NavPriority, NavZone},
     timeline::brief,
     ui::{
-        Act, Face, Icon, NestedSessionRow, Origin, RowSwipes, STRONG, SessionFold, SessionRow, Size, SwipeAct,
-        SwipeTone, Tone, Type, Variant, button, fold, group, icon, label, mono, nested_tree, offering,
+        Act, Face, Icon, NestedSessionRow, Origin, RowExtras, RowSwipes, STRONG, SessionFold, SessionRow, SettlesWith,
+        Size, SwipeAct, SwipeTone, Tone, Type, Variant, button, fold, group, icon, label, mono, nested_tree, offering,
     },
 };
 
-pub(super) use self::threads::settle_session;
 pub(super) use crate::desk::order::{at_work, needs_you};
 
 /// Maximum number of visible sessions proactively synced per host. Kept well below `icebow-client`'s
@@ -83,7 +81,7 @@ impl ListedRexServer {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum NavKey {
     NewSession,
     NewInRepo,
@@ -108,7 +106,7 @@ impl RemoteSidebarNav {
     }
 
     fn active(self) -> bool {
-        self.in_sidebar_zone() && !self.kb.nav().has_focused_item()
+        self.kb.nav().on_list()
     }
 
     fn is_focused(self, key: &NavKey) -> bool {
@@ -1076,20 +1074,6 @@ fn build_inbox(
                     let Some(session) = untracked(|| host.session(&id)) else {
                         return false;
                     };
-                    let key = (home, id.clone());
-                    if let Some(thread) = all_threads.get_untracked().into_iter().find(|t| t.key() == key) {
-                        if thread.can_settle() {
-                            thread.settle();
-                            return true;
-                        }
-                    } else if ended(&session)
-                        && !untracked(|| desk.has_active_sidecars(host, &id))
-                        && !session.settled
-                        && !session.archived
-                    {
-                        host.command(Call::Settle { session: id });
-                        return true;
-                    }
                     if !session.archived {
                         host.command(Call::Pin { session: id, pinned: !session.pinned });
                     }
@@ -1098,6 +1082,43 @@ fn build_inbox(
                 NavKey::Rex(..) => false,
             }
         };
+
+        // The highlighted session, while it can be settled.
+        let to_settle = computed(move || {
+            if !nav.active() {
+                return None;
+            }
+            // What the highlight was on may have left the list since, as when searching or on Rex's tab.
+            let at = nav.cursor.get().filter(|at| nav_items.with(|items| items.contains(at)))?;
+            let NavKey::Session(home, id) = at else { return None };
+            let host = desk.hosts().into_iter().find(|host| *host.place().home() == home)?;
+            let key = (home, id);
+            let as_thread = all_threads.with(|all| all.iter().find(|t| t.key() == key).map(SessionThread::can_settle));
+            let can = as_thread.unwrap_or_else(|| {
+                host.session(&key.1).is_some_and(|s| single_row_standing(desk, host, &s).can_settle)
+            });
+            can.then_some((host, key.1))
+        });
+        kb.register_action_when(
+            ActionId::SessionSettle,
+            move || to_settle.with(Option::is_some),
+            move || {
+                let Some((host, id)) = to_settle.get_untracked() else { return false };
+                let key = (host.place().home().clone(), id.clone());
+                // Its own sessions settle with it, and what has settled is not next in line.
+                let passed = all_threads.with_untracked(|all| {
+                    let with_it = all.iter().filter(|t| t.key() == key || t.bucket == InboxBucket::Settled);
+                    with_it
+                        .flat_map(|t| std::iter::once(t.key()).chain(t.children.iter().map(NestedChild::key)))
+                        .map(|(home, id)| NavKey::Session(home, id))
+                        .collect::<HashSet<_>>()
+                });
+                let next = next_to_settle(&nav_items.get_untracked(), &NavKey::Session(key.0, key.1), &passed);
+                settle_session(desk, host, &id);
+                nav.focus(next);
+                true
+            },
+        );
 
         let open_repos_for_right = Rc::clone(&open_repos);
         kb.nav().register_nav(
@@ -1170,6 +1191,14 @@ fn build_inbox(
     (groups, folds)
 }
 
+/// Where the highlight goes as the session at `at` settles: to the next row down that has not
+/// `passed` too, or else to the one above.
+fn next_to_settle(items: &[NavKey], at: &NavKey, passed: &HashSet<NavKey>) -> Option<NavKey> {
+    let place = items.iter().position(|item| item == at)?;
+    let (above, below) = items.split_at(place);
+    below.iter().find(|item| *item != at && !passed.contains(item)).or_else(|| above.last()).cloned()
+}
+
 fn is_row_selected(desk: Desk, rex_open: rex::Open, host: Host, id: &SessionId) -> bool {
     !rex_open.is_active() && desk.is_open(&host, id)
 }
@@ -1182,10 +1211,12 @@ fn listed_with_fold(
     id: SessionId,
     open_row: Signal<Option<String>>,
     in_pinned: bool,
+    nav: RemoteSidebarNav,
     fold: Option<SessionFold>,
     thread: Option<RowThread>,
 ) -> impl IntoElement {
     let key = untracked(|| row_key(host, &id));
+    let nav_key = NavKey::Session(host.place().home().clone(), id.clone());
     let id = stored(id);
     let id = move || id.get();
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
@@ -1281,6 +1312,7 @@ fn listed_with_fold(
         }),
     };
     let selected = computed(move || is_row_selected(desk, rex_open, host, &id()));
+    let settles_with = settles_with(desk, nav, nav_key, selected, move || standing().can_settle);
     let row = SessionRow(move || {
         let mut f = face(desk, host, of)();
         let s = standing();
@@ -1290,8 +1322,29 @@ fn listed_with_fold(
         }
         f
     })
-    .listed_with_swipes_and_fold(&key, move || selected.get(), open, do_settle, Some(swipes), in_pinned, fold);
+    .listed_with(
+        &key,
+        move || selected.get(),
+        open,
+        do_settle,
+        RowExtras { swipes: Some(swipes), hide_pin: in_pinned, fold, settles_with: Some(settles_with) },
+    );
     acted_on_with(desk, host, id, row, thread_for_menu)
+}
+
+/// The button of a remote that settles the session of the row at `key` now: the one highlighted while
+/// the remote is on the list, or else the one open.
+fn settles_with(
+    desk: Desk,
+    nav: RemoteSidebarNav,
+    key: NavKey,
+    open: Memo<bool>,
+    can_settle: impl Fn() -> bool + 'static,
+) -> SettlesWith {
+    Rc::new(move || {
+        let about_it = if nav.active() { nav.is_focused(&key) } else { open.get() };
+        (about_it && can_settle()).then(|| desk.plugins().remote_settles_with()).flatten()
+    })
 }
 
 fn nested_child_row(
@@ -1300,8 +1353,10 @@ fn nested_child_row(
     host: Host,
     id: SessionId,
     via_parent: Option<SharedString>,
+    nav: RemoteSidebarNav,
 ) -> impl IntoElement {
     let key = untracked(|| row_key(host, &id));
+    let nav_key = NavKey::Session(host.place().home().clone(), id.clone());
     let id = stored(id);
     let id = move || id.get();
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
@@ -1315,7 +1370,15 @@ fn nested_child_row(
         });
     };
     let selected = computed(move || is_row_selected(desk, rex_open, host, &id()));
-    let row = NestedSessionRow(face(desk, host, of)).listed(&key, via_parent, move || selected.get(), open);
+    let can_settle = move || single_row_standing(desk, host, &of()).can_settle;
+    let settles_with = settles_with(desk, nav, nav_key, selected, can_settle);
+    let row = NestedSessionRow(face(desk, host, of)).listed(
+        &key,
+        via_parent,
+        move || selected.get(),
+        open,
+        Some(settles_with),
+    );
     acted_on_with(desk, host, id, row, None)
 }
 
@@ -1358,7 +1421,7 @@ fn threaded_row(
             on_archive: Rc::new(move || thread_sig.with_untracked(SessionThread::archive)),
         };
         let parent_el =
-            listed_with_fold(desk, rex_open, host, id.clone(), open_row, in_pinned, Some(fold), Some(row_thread));
+            listed_with_fold(desk, rex_open, host, id.clone(), open_row, in_pinned, nav, Some(fold), Some(row_thread));
         let parent_wrapped = nav.wrap(NavKey::Session(home, id), parent_el);
         let children = move || thread_sig.with(|t| t.children.clone());
         let child_tree = when(is_expanded, move || {
@@ -1367,7 +1430,7 @@ fn threaded_row(
                     let (chome, cid) = c.key();
                     (chome, cid, c.host, c.via_parent.clone())
                 });
-                let el = nested_child_row(desk, rex_open, chost, cid.clone(), via);
+                let el = nested_child_row(desk, rex_open, chost, cid.clone(), via, nav);
                 nav.wrap(NavKey::Session(chome, cid), el)
             }))
         });
@@ -1560,7 +1623,8 @@ fn listed_row(
                     Rc::new(move || archive_session(desk, host, &id))
                 },
             };
-            let el = listed_with_fold(desk, rex_open, host, id.clone(), open_row, in_pinned, None, Some(row_thread));
+            let el =
+                listed_with_fold(desk, rex_open, host, id.clone(), open_row, in_pinned, nav, None, Some(row_thread));
             nav.wrap(NavKey::Session(home, id), el)
         })
     }
@@ -1744,5 +1808,7 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
     }
 }
 
+#[cfg(test)]
+mod remote_tests;
 #[cfg(test)]
 mod tests;

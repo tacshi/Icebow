@@ -40,7 +40,10 @@ use super::{
     simulator, stage, terminal, tray,
 };
 use crate::{
-    desk::{Desk, DeskRequest},
+    desk::{
+        Desk, DeskRequest,
+        settling::{can_settle, settle_session},
+    },
     host::Host,
     keybindings::{ActionId, KeysOf, LastInput, NavHandlers, NavMode, NavPriority, NavZone, focus_scope},
     stage::SurfaceId,
@@ -1086,17 +1089,27 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         });
         kb.register_action(ActionId::SessionNext, move || step_visible_session(1));
         kb.register_action(ActionId::SessionPrev, move || step_visible_session(-1));
-        kb.register_action(ActionId::SessionSettle, move || {
+        // On the list it is the highlighted session that settles, which the list sees to.
+        let off_list = move || !kb.nav().on_list();
+        kb.register_action_when(ActionId::SessionSettle, off_list, move || {
             if ways.rex.acknowledge_active() {
                 return true;
             }
-            let host = untracked(|| desk.current());
-            if let Some(session) = untracked(|| host.open_session()) {
-                inbox::settle_session(desk, host, &session.id);
-                true
-            } else {
-                false
+            // The session last open lies out of sight behind what Rex shows.
+            if untracked(|| ways.rex.is_active()) {
+                return false;
             }
+            let host = untracked(|| desk.current());
+            let Some(session) = untracked(|| host.open_session()) else {
+                return false;
+            };
+            // A button is easily held by mistake, so one that can't settle it says nothing.
+            let by_button = matches!(untracked(|| kb.last_input()), LastInput::Plugin(_));
+            if by_button && !untracked(|| can_settle(desk, host, &session.id)) {
+                return false;
+            }
+            settle_session(desk, host, &session.id);
+            true
         });
         kb.register_action(ActionId::SessionPin, move || {
             let host = untracked(|| desk.current());

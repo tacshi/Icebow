@@ -10,18 +10,22 @@ use nsh_base::{MenuButtonItem, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 use crate::ui::{
-    button::{focus_ring, mobile_hit_slop, small_icon_button},
-    icons::{Emblem, Icon, icon, icon_of},
+    button::{focus_ring, small_icon_button},
+    icons::{Emblem, Icon, icon},
     motion,
     status::spoken,
     text::{STRONG, Type, label, mono},
     tokens::{self, Ink},
 };
 
+mod fold;
 mod meta;
 
-use meta::row_meta;
-pub(super) use meta::{place, top_line};
+pub use fold::{FoldSummary, SessionFold, SessionFoldTone};
+
+use fold::fold_toggle_button;
+pub(super) use meta::{TopLineExtras, place, top_line};
+use meta::{row_meta, settle_hint};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
@@ -192,166 +196,11 @@ pub use crate::ui::widgets::{RowSwipes, SwipeAct, SwipeTone};
 const SWIPE_ACT_W: f32 = 60.0;
 const LEADING_MAX: f32 = 84.0;
 
-/// Urgency tone of hidden sub-sessions surfaced on a parent session's disclosure pill or status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionFoldTone {
-    Neutral,
-    Live,
-    Attention,
-}
-
-/// Reactive promoted status summary surfaced on a resting parent's top line when a child is active.
-pub type FoldSummary = Rc<dyn Fn() -> Option<(SharedString, SessionFoldTone)>>;
-
-/// Interactive fold controls for a parent session row that owns spawned sub-sessions.
-#[derive(Clone)]
-pub struct SessionFold {
-    pub count: Rc<dyn Fn() -> usize>,
-    pub expanded: Rc<dyn Fn() -> bool>,
-    pub tone: Rc<dyn Fn() -> SessionFoldTone>,
-    pub summary: FoldSummary,
-    pub on_toggle: Rc<dyn Fn()>,
-}
+/// The button of a remote that settles the row's session now, by name, which the row then shows.
+pub type SettlesWith = Rc<dyn Fn() -> Option<SharedString>>;
 
 fn sidebar_row_wash() -> AdaptiveColor {
     if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted }
-}
-
-fn fold_toggle_button(key: &str, fold: SessionFold, fingers: bool) -> impl IntoElement {
-    let toggle_key = stored(format!("{key}-toggle"));
-    let count = fold.count;
-    let expanded = fold.expanded;
-    let tone = fold.tone;
-    let on_toggle = fold.on_toggle;
-    let has_children = {
-        let count = Rc::clone(&count);
-        move || count() > 0
-    };
-    when(has_children, move || {
-        let toggle_h = if fingers { 24.0 } else { 20.0 };
-        let top_y = if fingers { 31.0 } else { 29.0 };
-        let count_for_label = Rc::clone(&count);
-        let expanded_for_label = Rc::clone(&expanded);
-        let tone_for_label = Rc::clone(&tone);
-        let count_for_text = Rc::clone(&count);
-        let expanded_for_icon = Rc::clone(&expanded);
-        let expanded_for_dot = Rc::clone(&expanded);
-        let tone_for_dot = Rc::clone(&tone);
-        let tone_for_dot_bg = Rc::clone(&tone);
-        let expanded_for_bg = Rc::clone(&expanded);
-        let tone_for_bg = Rc::clone(&tone);
-        let expanded_for_border = Rc::clone(&expanded);
-        let tone_for_border = Rc::clone(&tone);
-        let expanded_for_fg = Rc::clone(&expanded);
-        let tone_for_fg = Rc::clone(&tone);
-        let expanded_for_hover = Rc::clone(&expanded);
-        let tone_for_hover = Rc::clone(&tone);
-        let on_toggle = Rc::clone(&on_toggle);
-
-        let show_dot = move || !expanded_for_dot() && tone_for_dot() != SessionFoldTone::Neutral;
-        let dot = when(show_dot, move || {
-            let tone_for_dot_bg = Rc::clone(&tone_for_dot_bg);
-            view().size(px(5.0)).flex_shrink_0().rounded_full().bg(move || match tone_for_dot_bg() {
-                SessionFoldTone::Attention => tokens::ink(Ink::Attention),
-                SessionFoldTone::Live => tokens::ink(Ink::Live),
-                SessionFoldTone::Neutral => theme().muted_foreground,
-            })
-        });
-
-        let mut btn = nsh_base::button()
-            .absolute()
-            .right(px(8.0))
-            .top(px(top_y))
-            .h(px(toggle_h))
-            .px_1p5()
-            .flex_row()
-            .items_center()
-            .gap_0p5()
-            .rounded(px(5.0))
-            .border_1()
-            .bg(move || {
-                if expanded_for_bg() {
-                    theme().foreground.opacity(0.07)
-                } else {
-                    match tone_for_bg() {
-                        SessionFoldTone::Attention => tokens::ink(Ink::AttentionWash),
-                        SessionFoldTone::Live => tokens::ink(Ink::LiveWash),
-                        SessionFoldTone::Neutral => theme().foreground.opacity(0.07),
-                    }
-                }
-            })
-            .border_color(move || {
-                if expanded_for_border() {
-                    theme().foreground.opacity(0.0)
-                } else {
-                    match tone_for_border() {
-                        SessionFoldTone::Attention => tokens::ink(Ink::Attention).opacity(0.45),
-                        SessionFoldTone::Live => tokens::ink(Ink::Live).opacity(0.28),
-                        SessionFoldTone::Neutral => theme().foreground.opacity(0.0),
-                    }
-                }
-            })
-            .text_color(move || {
-                if expanded_for_fg() {
-                    theme().muted_foreground
-                } else {
-                    match tone_for_fg() {
-                        SessionFoldTone::Attention => tokens::ink(Ink::AttentionText),
-                        SessionFoldTone::Live => tokens::ink(Ink::Live),
-                        SessionFoldTone::Neutral => theme().muted_foreground,
-                    }
-                }
-            })
-            .transition_colors()
-            .duration(motion::INSTANT)
-            .ease_out()
-            .hover(move |s| {
-                let expanded_for_hover = Rc::clone(&expanded_for_hover);
-                let tone_for_hover = Rc::clone(&tone_for_hover);
-                s.bg(move || {
-                    if !expanded_for_hover() && tone_for_hover() != SessionFoldTone::Neutral {
-                        match tone_for_hover() {
-                            SessionFoldTone::Attention => tokens::ink(Ink::Attention).opacity(0.22),
-                            SessionFoldTone::Live => tokens::ink(Ink::Live).opacity(0.18),
-                            SessionFoldTone::Neutral => sidebar_row_wash(),
-                        }
-                    } else {
-                        sidebar_row_wash()
-                    }
-                })
-                .text_color(crate::ui::paint::FOREGROUND)
-            })
-            .active(|s| s.bg(crate::ui::paint::BORDER))
-            .focus_visible(focus_ring)
-            .test_id(&toggle_key.get())
-            .accessibility_label(move || {
-                let n = count_for_label();
-                let verb = if expanded_for_label() { tr("common.hide") } else { tr("common.show") };
-                let noun = tr(if n == 1 { "app.row.sub_session" } else { "app.row.sub_sessions" });
-                let note = if expanded_for_label() {
-                    SharedString::default()
-                } else {
-                    match tone_for_label() {
-                        SessionFoldTone::Attention => tr("app.session_row.needs_attention"),
-                        SessionFoldTone::Live => tr("app.row.live_note"),
-                        SessionFoldTone::Neutral => SharedString::default(),
-                    }
-                };
-                Some(SharedString::from(format!("{verb} {n} {noun}{note}")))
-            })
-            .on_press(move || on_toggle())
-            .child(dot)
-            .child(
-                label(move || SharedString::from(count_for_text().to_string()), Type::Micro)
-                    .tabular_nums()
-                    .font_weight(STRONG),
-            )
-            .child(icon_of(move || if expanded_for_icon() { Icon::ChevronDown } else { Icon::ChevronRight }, 11.0));
-        if !is_desktop() {
-            btn = btn.hit_slop(mobile_hit_slop(toggle_h, room::touch_target()));
-        }
-        btn
-    })
 }
 
 fn session_row_hero_key(key: &str) -> impl Fn() -> Option<std::sync::Arc<str>> + 'static {
@@ -373,35 +222,17 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         on_press: impl Fn() + 'static,
         on_settle: impl Fn() + Copy + 'static,
     ) -> View {
-        self.listed_with_swipes_and_fold(key, open, on_press, on_settle, None, false, None)
+        self.listed_with(key, open, on_press, on_settle, RowExtras::default())
     }
 
-    /// Like [`Self::listed`], attaching touch swipe actions on non-desktop devices when `swipes` is given.
-    #[allow(dead_code)]
-    pub fn listed_with_swipes(
+    /// Like [`Self::listed`], with what else the row has.
+    pub fn listed_with(
         self,
         key: &str,
         open: impl Fn() -> bool + Copy + 'static,
         on_press: impl Fn() + 'static,
         on_settle: impl Fn() + Copy + 'static,
-        swipes: Option<RowSwipes>,
-        hide_pin: bool,
-    ) -> View {
-        self.listed_with_swipes_and_fold(key, open, on_press, on_settle, swipes, hide_pin, None)
-    }
-
-    /// Like [`Self::listed_with_swipes`], attaching an optional sibling disclosure pill for
-    /// foldable spawned sub-sessions.
-    #[allow(clippy::too_many_arguments)]
-    pub fn listed_with_swipes_and_fold(
-        self,
-        key: &str,
-        open: impl Fn() -> bool + Copy + 'static,
-        on_press: impl Fn() + 'static,
-        on_settle: impl Fn() + Copy + 'static,
-        swipes: Option<RowSwipes>,
-        hide_pin: bool,
-        fold: Option<SessionFold>,
+        extras: RowExtras,
     ) -> View {
         session_row_listed_inner(SessionRowInner {
             face: computed(self.0),
@@ -409,11 +240,20 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             open: stored(Rc::new(open)),
             on_press: Box::new(on_press),
             on_settle: stored(Rc::new(on_settle)),
-            swipes,
-            hide_pin,
-            fold,
+            extras,
         })
     }
+}
+
+/// What a session's row in the list may have besides the session itself.
+#[derive(Default)]
+pub struct RowExtras {
+    /// What swiping it does, where there is no pointer.
+    pub swipes: Option<RowSwipes>,
+    pub hide_pin: bool,
+    /// The sibling pill that folds the sessions it started away.
+    pub fold: Option<SessionFold>,
+    pub settles_with: Option<SettlesWith>,
 }
 
 struct SessionRowInner<'a> {
@@ -422,13 +262,12 @@ struct SessionRowInner<'a> {
     open: Stored<Rc<dyn Fn() -> bool>>,
     on_press: Box<dyn Fn()>,
     on_settle: Stored<Rc<dyn Fn()>>,
-    swipes: Option<RowSwipes>,
-    hide_pin: bool,
-    fold: Option<SessionFold>,
+    extras: RowExtras,
 }
 
 fn session_row_listed_inner(row: SessionRowInner<'_>) -> View {
-    let SessionRowInner { face, key, open, on_press, on_settle, swipes, hide_pin, fold } = row;
+    let SessionRowInner { face, key, open, on_press, on_settle, extras } = row;
+    let RowExtras { swipes, hide_pin, fold, settles_with } = extras;
     let open = move || open.get()();
     let on_settle = move || on_settle.get()();
     let settles = move || face.with(|face| face.settles);
@@ -448,7 +287,8 @@ fn session_row_listed_inner(row: SessionRowInner<'_>) -> View {
     };
     let promoted_summary = fold.as_ref().map(|f| Rc::clone(&f.summary));
     let copy_key = is_desktop().then_some(key);
-    let top = top_line(face, small, head, badge_surface, hide_pin, promoted_summary, copy_key);
+    let extras = TopLineExtras { hide_pin, promoted: promoted_summary, copy_key, settles_with };
+    let top = top_line(face, small, head, badge_surface, extras);
     let name = label(move || face.with(|face| face.title.clone()), step)
         .flex_1()
         .min_w(px(0.0))
@@ -786,8 +626,10 @@ impl<Of: Fn() -> Face + Copy + 'static> NestedSessionRow<Of> {
         via_parent: Option<SharedString>,
         open: impl Fn() -> bool + Copy + 'static,
         on_press: impl Fn() + 'static,
+        settles_with: Option<SettlesWith>,
     ) -> View {
-        nested_session_row_listed_inner(computed(self.0), key, via_parent, stored(Rc::new(open)), Box::new(on_press))
+        let open = stored(Rc::new(open) as Rc<dyn Fn() -> bool>);
+        nested_session_row_listed_inner(computed(self.0), key, via_parent, open, Box::new(on_press), settles_with)
     }
 }
 
@@ -797,6 +639,7 @@ fn nested_session_row_listed_inner(
     via_parent: Option<SharedString>,
     open: Stored<Rc<dyn Fn() -> bool>>,
     on_press: Box<dyn Fn()>,
+    settles_with: Option<SettlesWith>,
 ) -> View {
     let open = move || open.get()();
     let state = move || face.with(|f| f.state);
@@ -873,7 +716,9 @@ fn nested_session_row_listed_inner(
         view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::SideBySide, 11.0))
     });
 
+    let (hinted, hint) = settle_hint(settles_with, Type::Micro);
     let id_label = mono(move || face.with(|f| f.id.clone()), Type::Micro)
+        .style_when(hinted, |s| s.hidden())
         .flex_shrink_0()
         .tabular_nums()
         .number_of_lines(1_u32)
@@ -931,7 +776,8 @@ fn nested_session_row_listed_inner(
         .child(host_chip)
         .child(beside_mark)
         .child(id_label)
-        .child(state_label);
+        .child(state_label)
+        .child(hint);
 
     if !is_desktop() {
         btn = btn.min_h(px(room::touch_target()));
@@ -1369,7 +1215,7 @@ mod tests {
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 let swipes =
                     RowSwipes { open_row: signal(None), leading: Rc::new(|| None), trailing: Rc::new(Vec::new) };
-                let row = SessionRow(w159).listed_with_swipes(
+                let row = SessionRow(w159).listed_with(
                     "session-w159",
                     || true,
                     || {
@@ -1378,8 +1224,7 @@ mod tests {
                     || {
                         HOVER_SETTLED.fetch_add(1, Ordering::SeqCst);
                     },
-                    Some(swipes),
-                    false,
+                    RowExtras { swipes: Some(swipes), ..RowExtras::default() },
                 );
                 let wrapped = offering(
                     row,
@@ -1673,14 +1518,12 @@ mod tests {
                     .flex_1()
                     .w(px(304.0))
                     .p_2()
-                    .child(SessionRow(parent_face).listed_with_swipes_and_fold(
+                    .child(SessionRow(parent_face).listed_with(
                         "session-w1369",
                         || false,
                         || {},
                         || {},
-                        None,
-                        false,
-                        Some(fold.clone()),
+                        RowExtras { fold: Some(fold.clone()), ..RowExtras::default() },
                     ))
                     .child(when(
                         move || expanded.get(),
@@ -1690,6 +1533,7 @@ mod tests {
                                 Some("w1352".into()),
                                 || true,
                                 || {},
+                                None,
                             ))
                         },
                     ))

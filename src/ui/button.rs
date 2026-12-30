@@ -499,16 +499,8 @@ fn action_badge_inner(action: ActionId, on_primary: bool, active: Stored<Rc<dyn 
                         .child(icon(ic, 10.0))
                 })
             });
-            let chip = view()
-                .flex_row()
-                .flex_shrink_0()
-                .gap_0p5()
-                .min_w(px(18.0))
-                .h(px(18.0))
+            let chip = cap()
                 .ml_0p5()
-                .items_center()
-                .justify_center()
-                .border_1()
                 .style_when(is_hw, |s| s.px_1p5().rounded_full())
                 .style_when(move || !is_hw(), |s| s.px_1().rounded(crate::ui::paint::CORNER_SM));
             if on_primary {
@@ -525,6 +517,22 @@ fn action_badge_inner(action: ActionId, on_primary: bool, active: Stored<Rc<dyn 
         },
     )
     .into_element()
+}
+
+fn cap() -> View {
+    view().flex_row().flex_shrink_0().gap_0p5().min_w(px(18.0)).h(px(18.0)).items_center().justify_center().border_1()
+}
+
+/// Names a button of a remote outside of what it presses, as [`action_badge`] does inside.
+pub fn remote_cap(name: impl Fn() -> SharedString + 'static) -> View {
+    cap()
+        .px_1p5()
+        .rounded_full()
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::MUTED)
+        .text_color(crate::ui::paint::MUTED_FG)
+        .child(view().flex_shrink_0().child(icon(Icon::Remote, 10.0)))
+        .child(mono(name, Type::Micro))
 }
 
 /// Wraps any desktop button with a right-click context menu ("Bind key…", "Clear binding",

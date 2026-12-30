@@ -1,12 +1,14 @@
 //! What was asked of the host and is shown before it answers: a new session, a follow-up, a message
 //! to another agent. Each goes once the host shows the same itself, or is put back if it was not sent.
 
-use crate::host::STARTING_ID;
-use crate::timeline::{self};
+use crate::drafts::{DraftAttachment, Unsent};
+use crate::host::{Host, STARTING_ID};
+use crate::timeline;
 use icebow_client::Step;
+use icebow_ground::files as device_files;
 use icebow_proto::{HostId, Quote, SessionId, SessionState, SessionSummary};
 use nsh_core::prelude::*;
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 /// Optimistic `@provider` sidecar card shown in the timeline immediately after sending, while
 /// `Call::Consult` is still on the wire or packing context before the host acknowledges it.
@@ -272,6 +274,234 @@ pub(super) fn promote_pending_attachments(
     entry.uploading = false;
     pending.insert(session.clone(), entry);
     true
+}
+
+impl Host {
+    pub(super) fn remove_pending_role(&self, parent: &SessionId, seq: u64) {
+        let mut changed = false;
+        self.pending_roles.update(|all| {
+            if let Some(entries) = all.get_mut(parent) {
+                let before = entries.len();
+                entries.retain(|entry| entry.seq != seq);
+                if entries.len() != before {
+                    changed = true;
+                }
+                if entries.is_empty() {
+                    all.remove(parent);
+                }
+            }
+        });
+        if changed {
+            self.bump_timeline_rev(parent);
+        }
+    }
+
+    pub(super) fn mark_pending_role_taken(&self, parent: SessionId, seq: u64) {
+        let exists = self
+            .pending_roles
+            .with_untracked(|all| all.get(&parent).is_some_and(|entries| entries.iter().any(|entry| entry.seq == seq)));
+        if !exists {
+            return;
+        }
+        // New sidecar thread: keep the optimistic card briefly so `hear_steps` can morph it into
+        // the real `By::Role` block in place without a 1-frame gap, then clean up as a safety net.
+        let host = *self;
+        self.task(async move {
+            timer(Duration::from_millis(600)).await;
+            host.remove_pending_role(&parent, seq);
+        });
+    }
+
+    pub(super) fn add_pending_sidecar_message(&self, session: &SessionId, text: String, busy: SharedString) -> u64 {
+        let seq = self.pending_role_seq.with(|s| {
+            *s += 1;
+            *s
+        });
+        let person_steps_before = self.steps_signal(session).with_untracked(|steps| {
+            steps.as_ref().map(|all| all.iter().filter(|s| s.by == icebow_client::By::Person).count())
+        });
+        let entry = PendingSidecarMessage {
+            seq,
+            text: SharedString::from(text),
+            at_ms: self.clock().now_ms() as u64,
+            busy,
+            person_steps_before,
+        };
+        batch(|| {
+            self.pending_sidecar_messages.update(|all| {
+                all.entry(session.clone()).or_default().push(entry);
+            });
+            self.bump_timeline_rev(session);
+        });
+        seq
+    }
+
+    pub(super) fn remove_pending_sidecar_message(&self, session: &SessionId, seq: u64) {
+        let mut changed = false;
+        self.pending_sidecar_messages.update(|all| {
+            if let Some(entries) = all.get_mut(session) {
+                let before = entries.len();
+                entries.retain(|entry| entry.seq != seq);
+                if entries.len() != before {
+                    changed = true;
+                }
+                if entries.is_empty() {
+                    all.remove(session);
+                }
+            }
+        });
+        if changed {
+            self.bump_timeline_rev(session);
+        }
+    }
+
+    pub(super) fn mark_pending_sidecar_message_taken(&self, session: SessionId, seq: u64) {
+        let exists = self.pending_sidecar_messages.with_untracked(|all| {
+            all.get(&session).is_some_and(|entries| entries.iter().any(|entry| entry.seq == seq))
+        });
+        if !exists {
+            return;
+        }
+        // Keep the optimistic message until `hear_steps` delivers the real `By::Person` step,
+        // with a generous safety net in case the remote sidecar was stale and replaced.
+        let host = *self;
+        self.task(async move {
+            timer(Duration::from_millis(2_500)).await;
+            host.remove_pending_sidecar_message(&session, seq);
+        });
+    }
+
+    pub(super) fn local_attachments(files: &[DraftAttachment]) -> Vec<timeline::LocalAttachment> {
+        files
+            .iter()
+            .map(|item| match item {
+                DraftAttachment::Local(path) => {
+                    let name = item.name();
+                    let about = device_files::about(path);
+                    let is_dir = about.as_ref().is_some_and(|about| about.folder);
+                    let bytes = about.as_ref().filter(|about| !about.folder).map(|about| about.bytes);
+                    let is_picture = !is_dir && timeline::is_picture(&name);
+                    timeline::LocalAttachment {
+                        name,
+                        local_path: about.map(|about| about.shown).unwrap_or_default().into(),
+                        bytes,
+                        is_dir,
+                        is_picture,
+                    }
+                }
+                DraftAttachment::Remote(remote) => {
+                    let is_picture = !remote.is_dir && timeline::is_picture(&remote.name);
+                    timeline::LocalAttachment {
+                        name: remote.name.clone(),
+                        local_path: SharedString::default(),
+                        bytes: remote.bytes,
+                        is_dir: remote.is_dir,
+                        is_picture,
+                    }
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn add_pending_follow_up_message(
+        &self,
+        session: &SessionId,
+        taken: &Unsent,
+        uploading: bool,
+    ) -> Option<u64> {
+        if taken.editing.is_some()
+            || (taken.draft.trim().is_empty() && taken.quotes.is_empty() && taken.attached.is_empty())
+        {
+            return None;
+        }
+        let seq = self.pending_role_seq.with(|s| {
+            *s += 1;
+            *s
+        });
+        let (person_steps_before, compacted_steps_before) =
+            self.steps_signal(session).with_untracked(|steps| match steps.as_ref() {
+                Some(all) => (
+                    Some(all.iter().filter(|s| s.by == icebow_client::By::Person).count()),
+                    Some(all.iter().filter(|s| s.by == icebow_client::By::Compacted).count()),
+                ),
+                None => (None, None),
+            });
+        let held_ids_before = self.sessions.with_untracked(|all| {
+            all.iter()
+                .find(|s| s.id == *session)
+                .map(|s| s.held.iter().map(|h| h.id.clone()).collect())
+                .unwrap_or_default()
+        });
+        let items = Self::local_attachments(&taken.attached);
+        let entry = PendingFollowUpMessage {
+            seq,
+            text: SharedString::from(taken.draft.clone()),
+            about: taken.quotes.clone(),
+            items,
+            uploading,
+            at_ms: self.clock().now_ms() as u64,
+            person_steps_before,
+            compacted_steps_before,
+            held_ids_before,
+        };
+        batch(|| {
+            self.pending_follow_up_messages.update(|all| {
+                all.entry(session.clone()).or_default().push(entry);
+            });
+            self.bump_timeline_rev(session);
+        });
+        Some(seq)
+    }
+
+    pub(super) fn finish_pending_follow_up_upload(&self, session: &SessionId, seq: u64) {
+        let mut changed = false;
+        self.pending_follow_up_messages.update(|all| {
+            if let Some(entries) = all.get_mut(session)
+                && let Some(entry) = entries.iter_mut().find(|entry| entry.seq == seq && entry.uploading)
+            {
+                entry.uploading = false;
+                changed = true;
+            }
+        });
+        if changed {
+            self.bump_timeline_rev(session);
+        }
+    }
+
+    pub(super) fn remove_pending_follow_up_message(&self, session: &SessionId, seq: u64) {
+        let mut changed = false;
+        self.pending_follow_up_messages.update(|all| {
+            if let Some(entries) = all.get_mut(session) {
+                let before = entries.len();
+                entries.retain(|entry| entry.seq != seq);
+                if entries.len() != before {
+                    changed = true;
+                }
+                if entries.is_empty() {
+                    all.remove(session);
+                }
+            }
+        });
+        if changed {
+            self.bump_timeline_rev(session);
+        }
+    }
+
+    pub(super) fn mark_pending_follow_up_message_taken(&self, session: SessionId, seq: u64) {
+        let exists = self.pending_follow_up_messages.with_untracked(|all| {
+            all.get(&session).is_some_and(|entries| entries.iter().any(|entry| entry.seq == seq))
+        });
+        if !exists {
+            return;
+        }
+        // Keep the optimistic message until `hear_steps` or `hear_sessions` reconciles it, with a
+        // safety-net timeout so an unrecognized slash command never leaves a stale bubble behind.
+        let host = *self;
+        self.task(async move {
+            timer(Duration::from_millis(8_000)).await;
+            host.remove_pending_follow_up_message(&session, seq);
+        });
+    }
 }
 
 #[cfg(test)]

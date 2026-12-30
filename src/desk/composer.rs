@@ -822,7 +822,7 @@ impl Desk {
     }
 
     /// Whether the Line holds anything to send but the name of who it is for.
-    fn line_says_something(&self) -> bool {
+    pub(crate) fn line_says_something(&self) -> bool {
         self.drafts.has_attached()
             || self.drafts.quotes().with(|quotes| !quotes.is_empty())
             || self.drafts.draft().with(|draft| {

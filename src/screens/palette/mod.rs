@@ -6,7 +6,10 @@ use nsh_base::{input, theme};
 use nsh_core::{keymap::When, prelude::*};
 
 use crate::{
-    desk::Desk,
+    desk::{
+        Desk,
+        settling::{can_settle, settle_session},
+    },
     host::Host,
     keybindings::{ActionId, NavHandlers, NavMode, NavPriority, NavZone},
     screens::{github, looking, panels::rex, settings},
@@ -104,6 +107,7 @@ enum CommandId {
     OpenTeam,
     OpenBackground,
     SendTo,
+    Settle,
     TogglePin,
     ToggleMute,
     ThemeSystem,
@@ -497,6 +501,9 @@ struct SessionResults {
     sidecars: Vec<SidecarPaletteRow>,
     /// Whether another agent can be asked for anything.
     send_to: bool,
+    /// Whether the session that settling is about can be settled: the one highlighted in the list, or
+    /// the open one.
+    settles: bool,
 }
 
 impl SessionResults {
@@ -530,7 +537,7 @@ impl SessionResults {
                 tr_args_string("app.screens_palette.count_background_tasks", &[("count", &count)])
             }
         });
-        Self { changes, pull_request, files, background, team: None, sidecars: Vec::new(), send_to: false }
+        Self { changes, pull_request, files, background, ..Self::default() }
     }
 }
 
@@ -1207,6 +1214,15 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 };
                 results.sidecars = collect_open_sidecars(actions.desk, current, open_session.as_ref(), &mut host_index);
                 results.send_to = actions.desk.for_another().is_some();
+                // On the list of sessions, the one highlighted there. The one last open lies out of sight
+                // behind what Rex shows.
+                let kb = actions.desk.keybindings();
+                results.settles = if kb.nav().on_list() {
+                    kb.has_active_handler(ActionId::SessionSettle)
+                } else {
+                    !actions.rex.is_active()
+                        && open_session.as_ref().is_some_and(|session| can_settle(actions.desk, current, &session.id))
+                };
                 if !github_enabled {
                     results.pull_request = None;
                 }

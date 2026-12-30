@@ -16,6 +16,7 @@ use nsh_core::prelude::*;
 use web_time::Instant;
 
 use super::layer::KeysOf;
+use crate::i18n::tr;
 
 static NEXT_SPATIAL_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -36,11 +37,11 @@ pub(crate) enum NavMode {
 }
 
 impl NavMode {
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> SharedString {
         match self {
-            Self::Session => "Session",
-            Self::Navigate => "Navigate",
-            Self::Stage => "Stage",
+            Self::Session => tr("app.tv_remote.mode_session"),
+            Self::Navigate => tr("app.tv_remote.mode_navigate"),
+            Self::Stage => tr("app.tv_remote.mode_stage"),
         }
     }
 
@@ -516,6 +517,11 @@ impl SpatialNav {
 
     pub(crate) fn has_focused_item(self) -> bool {
         self.focused_id.get().is_some()
+    }
+
+    /// Whether the arrows move along the list of sessions, rather than among the buttons around it.
+    pub(crate) fn on_list(self) -> bool {
+        self.mode() == NavMode::Navigate && self.zone() == NavZone::Sidebar && !self.has_focused_item()
     }
 
     pub(crate) fn has_active_trap_scope(self) -> bool {

@@ -4,6 +4,7 @@
 mod folds;
 pub(crate) mod order;
 mod search;
+pub(crate) mod settling;
 
 pub(super) use search::Searching;
 #[cfg(test)]

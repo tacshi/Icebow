@@ -1,10 +1,13 @@
 //! Which of a sidecar's replies a remote's OK quotes in Main: the one being read in the Stage.
+//! While the remote is on Main it is the one whose button shows, as long as OK has nothing better to do.
 
 use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use crate::keybindings::{CardHandlers, CardPriority, Keybindings, NavMode, current_keybindings};
+use crate::keybindings::{
+    CardHandlers, CardPriority, Keybindings, LastInput, NavMode, PaneActive, current_keybindings,
+};
 
 /// Where a reply's `Quote in main chat` is, at the end of its words, down the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -14,15 +17,22 @@ struct Spot {
     bottom: f32,
 }
 
+/// The reply being read, and whether its button shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Read {
+    id: u64,
+    shows: bool,
+}
+
 /// The reply being read in a page from `top` to `bottom`: the last whose button shows, or else the
 /// one whose words fill the page, its button further down, or else the last of all.
-fn being_read(spots: &[Spot], top: f32, bottom: f32) -> Option<u64> {
+fn being_read(spots: &[Spot], top: f32, bottom: f32) -> Option<Read> {
     let last = |spots: &mut dyn Iterator<Item = &Spot>| spots.max_by(|a, b| a.top.total_cmp(&b.top)).map(|s| s.id);
-    last(&mut spots.iter().filter(|spot| spot.bottom > top && spot.top < bottom))
-        .or_else(|| {
-            spots.iter().filter(|spot| spot.top >= bottom).min_by(|a, b| a.top.total_cmp(&b.top)).map(|spot| spot.id)
-        })
-        .or_else(|| last(&mut spots.iter()))
+    if let Some(id) = last(&mut spots.iter().filter(|spot| spot.bottom > top && spot.top < bottom)) {
+        return Some(Read { id, shows: true });
+    }
+    let further_down = spots.iter().filter(|spot| spot.top >= bottom).min_by(|a, b| a.top.total_cmp(&b.top));
+    further_down.map(|spot| spot.id).or_else(|| last(&mut spots.iter())).map(|id| Read { id, shows: false })
 }
 
 /// The replies of a sidecar's conversation in the Stage that can be quoted in Main.
@@ -32,7 +42,9 @@ pub struct HandBack {
     page: ElementRef,
     replies: Stored<Vec<(u64, ElementRef)>>,
     changed: Signal<u64>,
-    read: Signal<Option<u64>>,
+    read: Signal<Option<Read>>,
+    /// The reply quoted last, which OK in Main leaves alone from then on.
+    quoted: Signal<Option<u64>>,
     looks: Stored<u64>,
 }
 
@@ -40,10 +52,17 @@ impl HandBack {
     /// Has the replies shown in `page` found by [`Self::current`].
     pub fn provide(page: ElementRef) -> Option<Self> {
         let kb = current_keybindings()?;
-        let all =
-            Self { kb, page, replies: stored(Vec::new()), changed: signal(0), read: signal(None), looks: stored(0) };
+        let all = Self {
+            kb,
+            page,
+            replies: stored(Vec::new()),
+            changed: signal(0),
+            read: signal(None),
+            quoted: signal(None),
+            looks: stored(0),
+        };
         effect(move || {
-            let _ = (kb.nav().mode(), all.changed.get());
+            let _ = (kb.nav().mode(), kb.last_input(), all.changed.get());
             untracked(|| all.look());
         });
         provide_context(all);
@@ -54,9 +73,14 @@ impl HandBack {
         use_context::<Self>()
     }
 
+    /// Whether the remote is in use on Main, with the sidecar beside it.
+    fn beside_main(self) -> bool {
+        self.kb.nav().mode() == NavMode::Session && matches!(self.kb.last_input(), LastInput::Plugin(_))
+    }
+
     /// Finds the reply being read again, as after the page scrolled.
     pub fn look(self) {
-        if self.kb.nav().mode_untracked() != NavMode::Stage {
+        if !untracked(|| self.kb.nav().mode() == NavMode::Stage || self.beside_main()) {
             return;
         }
         let look = self.looks.with(|looks| {
@@ -96,8 +120,17 @@ impl HandBack {
                 let _ = self.changed.try_set(changed + 1);
             }
         });
-        let read = computed(move || nav.mode() == NavMode::Stage && self.read.get() == Some(id));
+        let pane = PaneActive::current();
+        let read = computed(move || {
+            let Some(read) = self.read.get().filter(|read| read.id == id) else { return false };
+            // What the Line holds is what OK is about, until it is sent.
+            let in_main =
+                || self.beside_main() && read.shows && self.quoted.get() != Some(id) && !self.kb.line_in_use();
+            pane.is_none_or(|gate| gate.get()) && (nav.mode() == NavMode::Stage || in_main())
+        });
         let primary = Rc::new(move || {
+            // Opening Main can take the sidecar away.
+            let _ = self.quoted.try_set(Some(id));
             quote();
             nav.set_mode(NavMode::Session);
             true
@@ -117,7 +150,7 @@ impl HandBack {
 
 #[cfg(test)]
 mod tests {
-    use super::{Spot, being_read};
+    use super::{Read, Spot, being_read};
 
     fn spot(id: u64, top: f32) -> Spot {
         Spot { id, top, bottom: top + 20.0 }
@@ -126,10 +159,11 @@ mod tests {
     #[test]
     fn the_reply_being_read_is_the_last_with_its_button_in_view_or_the_one_filling_the_page() {
         let read = |spots: &[Spot]| being_read(spots, 100.0, 600.0);
+        let two = |shows| Some(Read { id: 2, shows });
         assert_eq!(read(&[]), None);
-        assert_eq!(read(&[spot(1, 150.0), spot(2, 500.0), spot(3, 900.0)]), Some(2), "the last in view");
-        assert_eq!(read(&[spot(1, 20.0), spot(3, 1400.0), spot(2, 900.0)]), Some(2), "in the midst of a long one");
-        assert_eq!(read(&[spot(1, -300.0), spot(2, 40.0)]), Some(2), "below them all, as while it works on");
+        assert_eq!(read(&[spot(1, 150.0), spot(2, 500.0), spot(3, 900.0)]), two(true), "the last in view");
+        assert_eq!(read(&[spot(1, 20.0), spot(3, 1400.0), spot(2, 900.0)]), two(false), "in the midst of a long one");
+        assert_eq!(read(&[spot(1, -300.0), spot(2, 40.0)]), two(false), "below them all, as while it works on");
     }
 
     #[test]

@@ -139,14 +139,6 @@ impl RemoteTrigger {
             RemoteGesture::Hold => format!("remote:hold+{}", self.button.canonical()),
         }
     }
-
-    pub fn label(self) -> String {
-        match self.gesture {
-            RemoteGesture::Tap => self.button.label().to_owned(),
-            RemoteGesture::DoubleTap => format!("2\u{00d7} {}", self.button.label()),
-            RemoteGesture::Hold => format!("Hold {}", self.button.label()),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -154,19 +146,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_and_displays_remote_taps_double_taps_and_holds() {
+    fn parses_remote_taps_double_taps_and_holds() {
         let ok = RemoteTrigger::parse("remote:ok").unwrap();
         assert_eq!(ok.canonical(), "remote:ok");
-        assert_eq!(ok.label(), "OK");
 
         let hold_ok = RemoteTrigger::parse("remote:hold+ok").unwrap();
         assert_eq!(hold_ok.canonical(), "remote:hold+ok");
-        assert_eq!(hold_ok.label(), "Hold OK");
         assert_ne!(ok, hold_ok);
 
         let double_menu = RemoteTrigger::parse("remote:2x+menu").unwrap();
         assert_eq!(double_menu.canonical(), "remote:2x+menu");
-        assert_eq!(double_menu.label(), "2\u{00d7} \u{2261}");
         assert_eq!(RemoteTrigger::parse("remote:double+menu"), Some(double_menu));
 
         for btn in RemoteButton::ALL {

@@ -88,6 +88,11 @@ impl DesktopPlugins {
         self.tv_remote.buttons()
     }
 
+    /// The button of the remote in use that settles a session now, as its hints name it.
+    pub(crate) fn remote_settles_with(self) -> Option<SharedString> {
+        self.tv_remote.settles_with()
+    }
+
     /// Top-bar widgets contributed by active desktop plugins.
     pub(crate) fn top_bar_widgets(
         self,

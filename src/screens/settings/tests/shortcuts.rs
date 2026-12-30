@@ -170,6 +170,10 @@ fn tv_remote_preset_enables_couch_mode_and_expected_bindings() {
             kb.bindings_for(ActionId::NavCycleMode),
             vec![Binding::plugin(RemoteTrigger::hold(RemoteButton::Home).canonical())]
         );
+        let hold_back = Binding::plugin(RemoteTrigger::hold(RemoteButton::Back).canonical());
+        assert_eq!(kb.bindings_for(ActionId::SessionSettle), vec![hold_back.clone()]);
+        assert_eq!(kb.bindings_for(ActionId::CardRejectAlways), vec![hold_back.clone()]);
+        assert!(kb.conflicts(ActionId::SessionSettle, &hold_back).is_empty(), "a card has it first");
         assert_eq!(
             kb.bindings_for(ActionId::NavStageMode),
             vec![Binding::plugin(RemoteTrigger::hold(RemoteButton::Tv).canonical())]

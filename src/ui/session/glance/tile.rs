@@ -16,7 +16,7 @@ use super::{
     glanced_tall, pressed_by,
     sidecar::{Drawn, GlancedSidecar, sidecar_box},
 };
-use crate::ui::session::row::{Face, custom_worktree_branch, lead_line, place, top_line};
+use crate::ui::session::row::{Face, TopLineExtras, custom_worktree_branch, lead_line, place, top_line};
 use crate::{
     timeline::Glimpse,
     ui::{
@@ -144,7 +144,7 @@ pub fn glanced(
                 on_key();
             }
         })
-        .child(top_line(face, Type::Meta, 20.0, ground, false, None, None))
+        .child(top_line(face, Type::Meta, 20.0, ground, TopLineExtras::default()))
         .child(title)
         .child(own_work(seen, accompanied))
         .child(when(move || !accompanied.get(), move || along(seen)))
