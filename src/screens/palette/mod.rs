@@ -103,6 +103,7 @@ enum CommandId {
     OpenFiles,
     OpenTeam,
     OpenBackground,
+    SendTo,
     TogglePin,
     ToggleMute,
     ThemeSystem,
@@ -494,6 +495,8 @@ struct SessionResults {
     /// session that can start a team.
     team: Option<bool>,
     sidecars: Vec<SidecarPaletteRow>,
+    /// Whether another agent can be asked for anything.
+    send_to: bool,
 }
 
 impl SessionResults {
@@ -527,7 +530,7 @@ impl SessionResults {
                 tr_args_string("app.screens_palette.count_background_tasks", &[("count", &count)])
             }
         });
-        Self { changes, pull_request, files, background, team: None, sidecars: Vec::new() }
+        Self { changes, pull_request, files, background, team: None, sidecars: Vec::new(), send_to: false }
     }
 }
 
@@ -557,7 +560,7 @@ mod commands;
 mod dock;
 mod screens;
 use cloud::{CloudRepoPaletteRow, cloud_repo_entry, cloud_repo_matches, collect_cloud_repos};
-use commands::{PalettePlatform, build_commands, command_action};
+use commands::{PalettePlatform, build_commands, command_action, run_command};
 use dock::{DockPaletteRow, collect_dock, matching_dock};
 use screens::{ScreenPaletteRow, collect_screens, matching_screens};
 
@@ -821,7 +824,7 @@ fn fresh_line(
 }
 
 fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
-    let Actions { desk, field, settings: settings_open, gh, rex: rex_open, composing, terminal_host } = actions;
+    let Actions { desk, field, rex: rex_open, composing, .. } = actions;
     match &entry.kind {
         EntryKind::Project { host_idx, id, .. } => {
             if let Some(host) = hosts.get(*host_idx).copied() {
@@ -885,122 +888,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
             });
             desk.send(prompt.clone());
         }
-        EntryKind::Command(cmd) => match cmd {
-            CommandId::NewSession => fresh_line(desk, composing, rex_open, field, None),
-            CommandId::BrowseCloudRepos => settings_open.set(Some(settings::CONNECTORS)),
-            CommandId::ToggleTerminal => {
-                if !desk.stage().toggle(SurfaceId::terminal()) && is_desktop() {
-                    field.focus();
-                }
-            }
-            CommandId::OpenDevPreview => {
-                let host = desk.current();
-                let session = host.open_session().map(|s| s.id);
-                let url = session
-                    .as_ref()
-                    .and_then(|id| {
-                        host.shells()
-                            .dev_servers_for(id)
-                            .into_iter()
-                            .find(|s| s.ended.is_none())
-                            .and_then(|s| s.dev_server.and_then(|d| d.preview_url()))
-                    })
-                    .or_else(|| desk.stage().opened_preview().map(|p| p.logical_url))
-                    .unwrap_or_else(|| "http://localhost:3000".to_owned());
-                if let Err(why) = desk.stage().open_preview_in_stage(host, session, &url, true, None) {
-                    host.say(why);
-                }
-            }
-            CommandId::NewTerminalTab | CommandId::SplitTerminalRight | CommandId::SplitTerminalDown => {
-                let mode = match cmd {
-                    CommandId::NewTerminalTab => icebow_proto::RexAddMode::Window,
-                    CommandId::SplitTerminalDown => icebow_proto::RexAddMode::SplitDown,
-                    _ => icebow_proto::RexAddMode::SplitRight,
-                };
-                if rex_open.owns_terminal_shortcuts(desk) {
-                    rex_open.add_pane(mode);
-                } else {
-                    let host = terminal_host.get_untracked().unwrap_or_else(|| desk.current());
-                    desk.stage().reveal(SurfaceId::terminal());
-                    let start = if host == desk.current() { host.shell_start() } else { Start::default() };
-                    match mode {
-                        icebow_proto::RexAddMode::Window => host.shells().new_tab(start),
-                        icebow_proto::RexAddMode::SplitRight => host.shells().split(Across::Right, start),
-                        icebow_proto::RexAddMode::SplitDown => host.shells().split(Across::Down, start),
-                    }
-                }
-            }
-            CommandId::ZoomTerminalPane => {
-                if rex_open.owns_terminal_shortcuts(desk) {
-                    rex_open.toggle_zoom();
-                } else {
-                    let host = terminal_host.get_untracked().unwrap_or_else(|| desk.current());
-                    desk.stage().reveal(SurfaceId::terminal());
-                    host.shells().toggle_zoom_focused();
-                }
-            }
-            CommandId::ToggleGlance => desk.set_glancing(!untracked(|| desk.glancing())),
-            CommandId::OpenGitHub => gh.open_default(),
-            CommandId::OpenRex => {
-                let host = untracked(|| {
-                    desk.hosts()
-                        .into_iter()
-                        .find(|h| h.rex_blocked_count() > 0)
-                        .or_else(|| desk.hosts().into_iter().find(|h| h.rex_shown()))
-                        .unwrap_or_else(|| desk.current())
-                });
-                let has_blocked = untracked(|| host.rex_blocked_count() > 0);
-                rex::open_default(desk, host, rex_open, has_blocked);
-            }
-            CommandId::OpenSettings => settings_open.set(Some(settings::first(desk))),
-            CommandId::OpenShortcuts => settings_open.set(Some(settings::SHORTCUTS)),
-            CommandId::OpenDiagnostics => settings_open.set(Some(settings::ABOUT)),
-            CommandId::OpenChanges => {
-                let host = desk.current();
-                if let Some(session) = host.open_session() {
-                    host.open_changes(&session.id);
-                }
-            }
-            CommandId::OpenPullRequest => {
-                let host = desk.current();
-                if let Some(session) = host.open_session()
-                    && let Some(link) = super::github::primary_pull_request(&session)
-                {
-                    github::open_link(host, gh, &link, &session);
-                }
-            }
-            CommandId::OpenFiles => {
-                let host = desk.current();
-                if let Some(session) = host.open_session() {
-                    host.open_files(&session.id, false);
-                }
-            }
-            CommandId::OpenTeam => desk.open_team_panel(),
-            CommandId::OpenBackground => {
-                let host = desk.current();
-                if let Some(session) = host.open_session() {
-                    host.open_background(&session.id);
-                }
-            }
-            CommandId::TogglePin => {
-                let host = desk.current();
-                if let Some(session) = host.open_session()
-                    && !session.archived
-                    && session.role.is_none()
-                {
-                    host.command(Call::Pin { session: session.id, pinned: !session.pinned });
-                }
-            }
-            CommandId::ToggleMute => {
-                let host = desk.current();
-                if let Some(session) = host.open_session() {
-                    desk.toggle_mute(&host, &session.id);
-                }
-            }
-            CommandId::ThemeSystem => desk.prefs().set_look(Appearance::System),
-            CommandId::ThemeLight => desk.prefs().set_look(Appearance::Light),
-            CommandId::ThemeDark => desk.prefs().set_look(Appearance::Dark),
-        },
+        EntryKind::Command(cmd) => run_command(*cmd, actions),
     }
 }
 
@@ -1318,6 +1206,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     None
                 };
                 results.sidecars = collect_open_sidecars(actions.desk, current, open_session.as_ref(), &mut host_index);
+                results.send_to = actions.desk.for_another().is_some();
                 if !github_enabled {
                     results.pull_request = None;
                 }
@@ -1571,7 +1460,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
 
         if is_desktop() {
             let kb = actions.desk.keybindings();
-            let (mic_press, mic_release) = held_mic(kb, move || {
+            let (mic_press, mic_release, _) = held_mic(kb, move || {
                 Some(Box::new(move |spoken: &str| {
                     query.set(spoken.to_owned());
                     selected.set(0);

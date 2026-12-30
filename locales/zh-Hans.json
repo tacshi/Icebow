@@ -511,6 +511,7 @@
       "card_choice_4": "卡片选项 4",
       "card_choice_5": "卡片选项 5",
       "choose_never_allow_when_offered_on_a_per": "当权限卡片提供“永不允许”时选择它。",
+      "choose_who_a_draft_goes_to_or_who_review": "选择草稿发给谁；没有草稿时，选择由谁审查更改。",
       "close_escape": "关闭 / 退出",
       "close_focused_pane_or_tab": "关闭当前窗格或标签页",
       "close_overlays_exit_full_screen_stage_or": "关闭浮层、退出全屏侧边面板或离开输入框。",
@@ -597,6 +598,7 @@
       "secondary_card_action": "卡片次要操作",
       "send_message": "发送消息",
       "send_the_current_draft_in_the_line": "发送输入栏中的当前草稿。",
+      "send_to_another_agent": "发送给其他智能体",
       "sessions_navigation": "会话与导航",
       "settle_session": "完结会话",
       "settle_the_currently_open_session": "完结当前打开的会话。",
@@ -845,6 +847,18 @@
       "update_icebow_on_device_cloud": "请更新 %{device} 上的 Icebow 以浏览云端仓库。",
       "update_icebow_to_use_this": "请更新 Icebow 以使用此功能",
       "where_to_work": "工作位置"
+    },
+    "line_send_to": {
+      "add_a_focus": "添加重点",
+      "add_words": "补充内容",
+      "back": "返回",
+      "focus_on": "重点：%{focus}",
+      "listening": "正在聆听…",
+      "models": "模型",
+      "models_of": "%{agent} 的模型",
+      "review_with": "选择审查者",
+      "send": "发送",
+      "send_to": "发送给"
     },
     "line_session_picker": {
       "add_n_to_session": "将 %{n} 添加到会话",
@@ -1524,6 +1538,7 @@
       "fresh_sidecar": "全新副会话",
       "handed": "交付文件",
       "keep_what_you_said": "保留原话",
+      "key_to_choose_who": "%{key} 选择发给谁",
       "listening_src_release_mic_to_finish": "正在聆听（%{src}）· 松开麦克风结束",
       "listening_src_tap_mic_to_finish": "正在聆听（%{src}）· 点按麦克风结束",
       "mac_mic": "Mac 麦克风",
@@ -2859,6 +2874,10 @@
       "rex": {
         "sub": "查看 Rex 窗格并回复等待中的提示",
         "title": "打开 Rex"
+      },
+      "send_to": {
+        "sub": "让其他智能体审查更改，或把草稿发给它",
+        "title": "询问其他智能体…"
       },
       "settings": {
         "sub": "配置主机、智能体与外观",

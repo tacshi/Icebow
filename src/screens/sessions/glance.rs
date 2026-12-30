@@ -223,7 +223,8 @@ pub(super) fn over(desk: Desk, field: LineField, rex_open: rex::Open, pane: impl
         untracked(|| desk.set_glancing(false));
     });
     // On desktop, the tiles take the keyboard from the Line, which has it back as Glance closes,
-    // unless Glance closed for the terminal, whose shell has it then.
+    // unless Glance closed for the terminal, whose shell has it then, or for a list that opened over
+    // the Line.
     // On touch devices, leave the software keyboard dismissed when Glance closes.
     let stage = desk.stage();
     let lent = Cell::new(None::<u64>);
@@ -234,7 +235,8 @@ pub(super) fn over(desk: Desk, field: LineField, rex_open: rex::Open, pane: impl
         } else if let Some(tick) = lent.take() {
             drop(spawn(async move {
                 next_frame().await;
-                if !untracked(|| desk.glancing() || stage.has_shown_terminal_since(tick)) {
+                let listed = untracked(|| desk.keybindings().nav().has_active_trap_scope());
+                if !listed && !untracked(|| desk.glancing() || stage.has_shown_terminal_since(tick)) {
                     field.focus();
                 }
             }));

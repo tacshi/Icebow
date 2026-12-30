@@ -14,9 +14,13 @@ pub(crate) type Heard = Box<dyn Fn(&str)>;
 /// A mic button's press or release; `false` leaves it to whoever is next.
 pub(crate) type MicEdge = Rc<dyn Fn() -> bool>;
 
-/// The press and release of a held mic. `into` is asked at each press where the words are to go,
-/// and `None` leaves the mic alone. The microphone is let go of when the caller's view goes.
-pub(crate) fn held_mic(kb: Keybindings, into: impl Fn() -> Option<Heard> + 'static) -> (MicEdge, MicEdge) {
+/// The press and release of a held mic, and whether it is listening. `into` is asked at each press
+/// where the words are to go, and `None` leaves the mic alone. The microphone is let go of when the
+/// caller's view goes.
+pub(crate) fn held_mic(
+    kb: Keybindings,
+    into: impl Fn() -> Option<Heard> + 'static,
+) -> (MicEdge, MicEdge, ReadSignal<bool>) {
     let holding = signal(false);
     let holds = stored(0_u64);
     // Whether the last press was taken here, so that its release is too.
@@ -84,5 +88,5 @@ pub(crate) fn held_mic(kb: Keybindings, into: impl Fn() -> Option<Heard> + 'stat
             voice::stop();
         }
     });
-    (press, release)
+    (press, release, holding.read_only())
 }

@@ -79,6 +79,7 @@ fn default_tv_remote(action: ActionId) -> Vec<Binding> {
         ActionId::ComposerAcceptPrediction => vec![tap(RemoteButton::Right), k("right")],
         ActionId::ComposerSendPrediction => vec![double(RemoteButton::Right)],
         ActionId::ComposerSend => vec![tap(RemoteButton::Ok), k("enter")],
+        ActionId::ComposerSendTo => vec![hold(RemoteButton::Ok)],
         ActionId::ComposerStop => vec![tap(RemoteButton::Power)],
         ActionId::ComposerTalk => vec![tap(RemoteButton::Mic)],
         ActionId::StageToggleFull => vec![double(RemoteButton::Tv)],

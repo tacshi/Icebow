@@ -1354,13 +1354,22 @@ impl Keybindings {
         });
         let composer_confirm = self.composer_confirm_active.get_untracked();
         matched.sort_by_key(|action| {
-            if composer_confirm && matches!(action, ActionId::ComposerSend | ActionId::NavDismiss) {
+            if composer_confirm
+                && matches!(action, ActionId::ComposerSend | ActionId::ComposerSendTo | ActionId::NavDismiss)
+            {
                 0
             } else {
                 scope_rank(action.scope()) + 1
             }
         });
+        // A card only just come does not take its keys yet. One pressed for it is not a wish to ask
+        // someone else.
+        let on_card: Vec<ActionId> = matched.iter().copied().filter(|a| a.scope() == ActionScope::Card).collect();
+        let is_cards = !composer_confirm && untracked(|| self.active_card_handles(&on_card));
         for action in matched {
+            if is_cards && action == ActionId::ComposerSendTo {
+                continue;
+            }
             if self.dispatch_action(action) {
                 return true;
             }

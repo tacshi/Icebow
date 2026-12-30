@@ -1355,6 +1355,20 @@ fn switching_hosts_and_background_updates_never_leave_two_sessions_open() -> Res
                     return Err("chat_on(mac) must close pc w213".into());
                 }
 
+                // A new session sent on another computer than the one shown takes the model picked for
+                // the agent it names along, once.
+                let model = || untracked(|| desk.sidecar_draft_for("codex").model);
+                desk.update_sidecar_draft("codex", |draft| draft.model = Some("deep".into()));
+                desk.chat_on(&pc);
+                desk.carry_sidecar_draft(mac, pc);
+                if model().as_deref() != Some("deep") {
+                    return Err("the model picked on mac must go to pc".into());
+                }
+                desk.chat_on(&mac);
+                if model().is_some() {
+                    return Err("the model picked must not stay on mac".into());
+                }
+
                 desk.open_on(&pc, &w213);
                 desk.show(&mac);
                 if untracked(|| pc.is_open(&w213) || desk.is_open(&pc, &w213)) {

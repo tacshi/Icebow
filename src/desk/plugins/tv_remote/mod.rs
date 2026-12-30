@@ -30,6 +30,16 @@ pub(crate) const TV_REMOTE_PLUGIN_ID: &str = "tv-remote";
 pub(crate) const TV_REMOTE_NAMESPACE: &str = "remote";
 pub(crate) const TV_REMOTE_PRESET_KEY: &str = "tv_remote";
 
+/// What the buttons that work a list are called on a remote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RemoteButtons {
+    pub(crate) ok: String,
+    pub(crate) left: String,
+    pub(crate) right: String,
+    pub(crate) back: String,
+    pub(crate) talk: String,
+}
+
 /// What happens when the user releases the TV remote's voice/microphone button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum RemoteVoiceRelease {
@@ -159,6 +169,21 @@ impl TvRemotePlugin {
     /// Whether the connected remote's Back and Volume buttons never get here.
     pub(crate) fn loses_back_and_volume(self) -> bool {
         self.connected.with(|remote| remote.as_ref().is_some_and(RemoteInfo::loses_back_and_volume))
+    }
+
+    pub(crate) fn buttons(self) -> RemoteButtons {
+        let back = if self.loses_back_and_volume() {
+            RemoteTrigger::hold(RemoteButton::Left)
+        } else {
+            RemoteTrigger::tap(RemoteButton::Back)
+        };
+        RemoteButtons {
+            ok: RemoteTrigger::tap(RemoteButton::Ok).label(),
+            left: RemoteTrigger::tap(RemoteButton::Left).label(),
+            right: RemoteTrigger::tap(RemoteButton::Right).label(),
+            back: back.label(),
+            talk: RemoteTrigger::hold(RemoteButton::Mic).label(),
+        }
     }
 
     pub(crate) fn prompt(self) -> Option<RemoteInfo> {

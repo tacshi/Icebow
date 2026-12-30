@@ -12,7 +12,7 @@ use crate::{
     keybindings::{ActionId, Keybindings},
 };
 
-use self::tv_remote::{TV_REMOTE_PLUGIN_ID, TvRemoteConfig, TvRemotePlugin};
+use self::tv_remote::{RemoteButtons, TV_REMOTE_PLUGIN_ID, TvRemoteConfig, TvRemotePlugin};
 
 /// Reactive, `Copy` handle managing desktop client plugins attached to a [`Desk`].
 #[derive(Clone, Copy)]
@@ -81,6 +81,11 @@ impl DesktopPlugins {
             return true;
         }
         false
+    }
+
+    /// The buttons of the remote in use, as its hints name them.
+    pub(crate) fn remote_buttons(self) -> RemoteButtons {
+        self.tv_remote.buttons()
     }
 
     /// Top-bar widgets contributed by active desktop plugins.

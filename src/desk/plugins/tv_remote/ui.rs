@@ -525,7 +525,7 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
         };
         let ok_desc = move || -> SharedString {
             match nav.mode() {
-                NavMode::Session => SharedString::from("Approve or send draft / Allow always"),
+                NavMode::Session => SharedString::from("Approve or send draft / Allow always, or pick who gets it"),
                 NavMode::Navigate => SharedString::from("Open session / Settle or pin"),
                 NavMode::Stage => SharedString::from("Quote, approve or merge / Toggle zoom"),
             }

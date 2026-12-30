@@ -511,6 +511,7 @@
       "card_choice_4": "カードの選択肢 4",
       "card_choice_5": "カードの選択肢 5",
       "choose_never_allow_when_offered_on_a_per": "権限カードに「今後も許可しない」がある場合に選びます。",
+      "choose_who_a_draft_goes_to_or_who_review": "下書きの送信先を選びます。下書きがないときは、変更をレビューする相手を選びます。",
       "close_escape": "閉じる / Escape",
       "close_focused_pane_or_tab": "選択中のペインまたはタブを閉じる",
       "close_overlays_exit_full_screen_stage_or": "オーバーレイを閉じる、全画面サイドパネルを終了する、入力欄から抜ける。",
@@ -597,6 +598,7 @@
       "secondary_card_action": "カードの副操作",
       "send_message": "メッセージを送信",
       "send_the_current_draft_in_the_line": "入力欄の下書きを送信します。",
+      "send_to_another_agent": "別のエージェントに送信",
       "sessions_navigation": "セッションと移動",
       "settle_session": "セッションを完了にする",
       "settle_the_currently_open_session": "開いているセッションを完了にします。",
@@ -845,6 +847,18 @@
       "update_icebow_on_device_cloud": "クラウドリポジトリを参照するには %{device} の Icebow を更新してください。",
       "update_icebow_to_use_this": "利用するには Icebow を更新",
       "where_to_work": "作業場所"
+    },
+    "line_send_to": {
+      "add_a_focus": "重点を追加",
+      "add_words": "言葉を追加",
+      "back": "戻る",
+      "focus_on": "重点: %{focus}",
+      "listening": "聞き取り中…",
+      "models": "モデル",
+      "models_of": "%{agent} のモデル",
+      "review_with": "レビューの依頼先",
+      "send": "送信",
+      "send_to": "送信先"
     },
     "line_session_picker": {
       "add_n_to_session": "%{n} をセッションに追加",
@@ -1524,6 +1538,7 @@
       "fresh_sidecar": "新規サイドチャット",
       "handed": "受け取ったファイル",
       "keep_what_you_said": "元の発言を残す",
+      "key_to_choose_who": "%{key} で送信先を選択",
       "listening_src_release_mic_to_finish": "聞き取り中（%{src}）· マイクを離して終了",
       "listening_src_tap_mic_to_finish": "聞き取り中（%{src}）· マイクをタップして終了",
       "mac_mic": "Mac のマイク",
@@ -2859,6 +2874,10 @@
       "rex": {
         "sub": "Rex ペインを確認し、待機中のプロンプトに返信",
         "title": "Rex を開く"
+      },
+      "send_to": {
+        "sub": "別のエージェントに変更のレビューを頼むか、下書きを送信します",
+        "title": "別のエージェントに頼む…"
       },
       "settings": {
         "sub": "ホスト、エージェント、外観を設定",

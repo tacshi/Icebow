@@ -369,6 +369,7 @@ fn open_session_commands_reflect_pin_mute_and_results() {
         background: Some("1 background task".into()),
         team: None,
         sidecars: Vec::new(),
+        send_to: true,
     };
     let toggled = build_commands(true, Some(true), true, true, true, &with_results, desktop);
     assert!(toggled.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenGitHub))));
@@ -379,6 +380,11 @@ fn open_session_commands_reflect_pin_mute_and_results() {
     assert!(toggled.iter().any(|e| e.title == "Open Pull Request"));
     assert!(toggled.iter().any(|e| e.title == "Open files for you"));
     assert!(toggled.iter().any(|e| e.title == "Open Background Tasks"));
+
+    let asks = |cmds: &[Entry]| cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::SendTo)));
+    assert!(asks(&toggled) && !asks(&cmds), "another agent is offered only when it can be asked");
+    let written = SessionResults { send_to: true, ..SessionResults::default() };
+    assert!(asks(&build_commands(false, None, false, false, false, &written, desktop)), "for a new session too");
 
     let solo_team = SessionResults { team: Some(false), ..SessionResults::default() };
     let solo_cmds = build_commands(true, None, false, false, false, &solo_team, desktop);

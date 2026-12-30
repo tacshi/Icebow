@@ -15,6 +15,7 @@ pub(super) fn command_action(cmd: CommandId) -> Option<ActionId> {
         CommandId::OpenChanges => Some(ActionId::SessionChanges),
         CommandId::OpenPullRequest => Some(ActionId::SessionPr),
         CommandId::OpenFiles => Some(ActionId::SessionFiles),
+        CommandId::SendTo => Some(ActionId::ComposerSendTo),
         CommandId::TogglePin => Some(ActionId::SessionPin),
         CommandId::ToggleMute => Some(ActionId::SessionMute),
         CommandId::BrowseCloudRepos
@@ -184,6 +185,16 @@ pub(super) fn build_commands(
             CommandId::OpenDiagnostics,
         ));
     }
+    if platform.desktop && results.send_to {
+        items.push(cmd(
+            "send-to",
+            t("palette.cmd.send_to.title"),
+            t("palette.cmd.send_to.sub"),
+            "",
+            Icon::Eye,
+            CommandId::SendTo,
+        ));
+    }
     if has_open {
         for sidecar in &results.sidecars {
             items.push(sidecar_entry(sidecar));
@@ -308,4 +319,142 @@ pub(super) fn build_commands(
         CommandId::ThemeDark,
     ));
     items
+}
+
+pub(super) fn run_command(cmd: CommandId, actions: Actions) {
+    let Actions { desk, field, settings: settings_open, gh, rex: rex_open, composing, terminal_host } = actions;
+    match cmd {
+        CommandId::NewSession => fresh_line(desk, composing, rex_open, field, None),
+        CommandId::BrowseCloudRepos => settings_open.set(Some(settings::CONNECTORS)),
+        CommandId::ToggleTerminal => {
+            if !desk.stage().toggle(SurfaceId::terminal()) && is_desktop() {
+                field.focus();
+            }
+        }
+        CommandId::OpenDevPreview => {
+            let host = desk.current();
+            let session = host.open_session().map(|s| s.id);
+            let url = session
+                .as_ref()
+                .and_then(|id| {
+                    host.shells()
+                        .dev_servers_for(id)
+                        .into_iter()
+                        .find(|s| s.ended.is_none())
+                        .and_then(|s| s.dev_server.and_then(|d| d.preview_url()))
+                })
+                .or_else(|| desk.stage().opened_preview().map(|p| p.logical_url))
+                .unwrap_or_else(|| "http://localhost:3000".to_owned());
+            if let Err(why) = desk.stage().open_preview_in_stage(host, session, &url, true, None) {
+                host.say(why);
+            }
+        }
+        CommandId::NewTerminalTab | CommandId::SplitTerminalRight | CommandId::SplitTerminalDown => {
+            let mode = match cmd {
+                CommandId::NewTerminalTab => icebow_proto::RexAddMode::Window,
+                CommandId::SplitTerminalDown => icebow_proto::RexAddMode::SplitDown,
+                _ => icebow_proto::RexAddMode::SplitRight,
+            };
+            if rex_open.owns_terminal_shortcuts(desk) {
+                rex_open.add_pane(mode);
+            } else {
+                let host = terminal_host.get_untracked().unwrap_or_else(|| desk.current());
+                desk.stage().reveal(SurfaceId::terminal());
+                let start = if host == desk.current() { host.shell_start() } else { Start::default() };
+                match mode {
+                    icebow_proto::RexAddMode::Window => host.shells().new_tab(start),
+                    icebow_proto::RexAddMode::SplitRight => host.shells().split(Across::Right, start),
+                    icebow_proto::RexAddMode::SplitDown => host.shells().split(Across::Down, start),
+                }
+            }
+        }
+        CommandId::ZoomTerminalPane => {
+            if rex_open.owns_terminal_shortcuts(desk) {
+                rex_open.toggle_zoom();
+            } else {
+                let host = terminal_host.get_untracked().unwrap_or_else(|| desk.current());
+                desk.stage().reveal(SurfaceId::terminal());
+                host.shells().toggle_zoom_focused();
+            }
+        }
+        CommandId::ToggleGlance => desk.set_glancing(!untracked(|| desk.glancing())),
+        CommandId::OpenGitHub => gh.open_default(),
+        CommandId::OpenRex => {
+            let host = untracked(|| {
+                desk.hosts()
+                    .into_iter()
+                    .find(|h| h.rex_blocked_count() > 0)
+                    .or_else(|| desk.hosts().into_iter().find(|h| h.rex_shown()))
+                    .unwrap_or_else(|| desk.current())
+            });
+            let has_blocked = untracked(|| host.rex_blocked_count() > 0);
+            rex::open_default(desk, host, rex_open, has_blocked);
+        }
+        CommandId::OpenSettings => settings_open.set(Some(settings::first(desk))),
+        CommandId::OpenShortcuts => settings_open.set(Some(settings::SHORTCUTS)),
+        CommandId::OpenDiagnostics => settings_open.set(Some(settings::ABOUT)),
+        CommandId::OpenChanges => {
+            let host = desk.current();
+            if let Some(session) = host.open_session() {
+                host.open_changes(&session.id);
+            }
+        }
+        CommandId::OpenPullRequest => {
+            let host = desk.current();
+            if let Some(session) = host.open_session()
+                && let Some(link) = super::github::primary_pull_request(&session)
+            {
+                github::open_link(host, gh, &link, &session);
+            }
+        }
+        CommandId::OpenFiles => {
+            let host = desk.current();
+            if let Some(session) = host.open_session() {
+                host.open_files(&session.id, false);
+            }
+        }
+        CommandId::OpenTeam => desk.open_team_panel(),
+        CommandId::OpenBackground => {
+            let host = desk.current();
+            if let Some(session) = host.open_session() {
+                host.open_background(&session.id);
+            }
+        }
+        CommandId::SendTo => {
+            let kb = desk.keybindings();
+            // The agents are listed over the Line, which nothing may lie over.
+            batch(|| {
+                kb.nav().set_mode(NavMode::Session);
+                desk.set_glancing(false);
+                settings_open.set(None);
+                rex_open.close();
+                if untracked(|| gh.is_open()) {
+                    gh.close();
+                }
+                let host = desk.current();
+                host.close_background();
+                host.close_tray();
+                desk.stage().reveal_main_composer();
+            });
+            kb.dispatch_action(ActionId::ComposerSendTo);
+        }
+        CommandId::TogglePin => {
+            let host = desk.current();
+            if let Some(session) = host.open_session()
+                && !session.archived
+                && session.role.is_none()
+            {
+                host.command(Call::Pin { session: session.id, pinned: !session.pinned });
+            }
+        }
+        CommandId::ToggleMute => {
+            let host = desk.current();
+            if let Some(session) = host.open_session() {
+                desk.toggle_mute(&host, &session.id);
+            }
+        }
+        CommandId::ThemeSystem => desk.prefs().set_look(Appearance::System),
+        CommandId::ThemeLight => desk.prefs().set_look(Appearance::Light),
+        CommandId::ThemeDark => desk.prefs().set_look(Appearance::Dark),
+    }
 }

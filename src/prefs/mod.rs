@@ -52,6 +52,7 @@ const SIDECAR_PANE: &str = "sidecar_pane";
 const UPDATES_AUTO: &str = "updates_auto";
 const UPDATES_SKIPPED: &str = "updates_skipped";
 const SEEN_VERSION: &str = "seen_version";
+const SENT_TO: &str = "sent_to";
 
 /// Persisted per-session Right Stage sidecar state (whether the sidecar pane is open for a
 /// parent session and which bound sidecar was last focused there).
@@ -624,6 +625,8 @@ struct Chosen {
     updates_skipped: String,
     /// The version of Icebow whose news the person has been shown.
     seen_version: String,
+    /// The agents picked to send to, the last one first, each with the model it was last asked for.
+    sent_to: Vec<(String, Option<String>)>,
 }
 
 impl Default for Chosen {
@@ -661,6 +664,7 @@ impl Default for Chosen {
             updates_auto: false,
             updates_skipped: String::new(),
             seen_version: String::new(),
+            sent_to: Vec::new(),
         }
     }
 }
@@ -759,6 +763,12 @@ impl Chosen {
                 (UPDATES_AUTO, on) => chosen.updates_auto = matches!(on, "on" | "true" | "1"),
                 (UPDATES_SKIPPED, version) => chosen.updates_skipped = version.to_owned(),
                 (SEEN_VERSION, version) => chosen.seen_version = version.to_owned(),
+                (SENT_TO, line) => {
+                    let (agent, model) = line.split_once('\t').unwrap_or((line, ""));
+                    if !agent.is_empty() && !chosen.sent_to.iter().any(|(known, _)| known == agent) {
+                        chosen.sent_to.push((agent.to_owned(), (!model.is_empty()).then(|| model.to_owned())));
+                    }
+                }
                 (SIDECAR_PANE, raw) => {
                     let mut parts = raw.split('\t');
                     if let (Some(parent_home), Some(parent_id), Some(open_raw)) =
@@ -886,6 +896,10 @@ impl Chosen {
             if !version.trim().is_empty() {
                 out.push_str(&format!("{key}={}\n", clean_line(version.trim())));
             }
+        }
+        for (agent, model) in &self.sent_to {
+            let model = model.as_deref().map(|model| format!("\t{}", clean_cell(model))).unwrap_or_default();
+            out.push_str(&format!("{SENT_TO}={}{model}\n", clean_cell(agent)));
         }
         let mut panes: Vec<(&(PathBuf, String), &SavedSidecarPane)> = self.sidecar_panes.iter().collect();
         panes.sort_by(|a, b| a.0.cmp(b.0));
@@ -1253,6 +1267,22 @@ impl Prefs {
         self.keep(|chosen| chosen.seen_version = version.to_owned());
     }
 
+    /// The agents picked to send to, the last one first, each with the model it was last asked for.
+    pub(crate) fn sent_to(&self) -> Vec<(String, Option<String>)> {
+        self.chosen.with(|chosen| chosen.sent_to.clone())
+    }
+
+    pub(crate) fn set_sent_to(&self, agent: &str, model: Option<&str>) {
+        if agent.is_empty() {
+            return;
+        }
+        let last = (agent.to_owned(), model.map(str::to_owned));
+        self.keep(|chosen| {
+            chosen.sent_to.retain(|(known, _)| *known != last.0);
+            chosen.sent_to.insert(0, last);
+        });
+    }
+
     /// Whether this step of setting Icebow up is done or was passed by.
     pub(crate) fn welcomed(&self, step: &str) -> bool {
         self.chosen.with(|chosen| chosen.welcomed.iter().any(|done| done == step))
@@ -1487,6 +1517,7 @@ mod tests {
                     updates_auto: true,
                     updates_skipped: "0.3.0".to_owned(),
                     seen_version: "0.2.0".to_owned(),
+                    sent_to: vec![("codex-acp".to_owned(), Some("gpt-5".to_owned())), ("agy".to_owned(), None)],
                 };
                 entry.write(&folder);
                 assert_eq!(Chosen::read(&folder), entry);
@@ -1541,6 +1572,7 @@ mod tests {
                 updates_auto: false,
                 updates_skipped: String::new(),
                 seen_version: String::new(),
+                sent_to: Vec::new(),
             }
         );
         std::fs::write(

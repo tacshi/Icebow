@@ -511,6 +511,7 @@
       "card_choice_4": "Choix 4 de la carte",
       "card_choice_5": "Choix 5 de la carte",
       "choose_never_allow_when_offered_on_a_per": "Choisir « Ne jamais autoriser » quand une carte d’autorisation le propose.",
+      "choose_who_a_draft_goes_to_or_who_review": "Choisir à qui envoyer un brouillon, ou qui relit les modifications en l’absence de brouillon.",
       "close_escape": "Fermer / Échap",
       "close_focused_pane_or_tab": "Fermer le volet ou l’onglet actif",
       "close_overlays_exit_full_screen_stage_or": "Fermer les superpositions, quitter le panneau latéral plein écran ou la saisie.",
@@ -597,6 +598,7 @@
       "secondary_card_action": "Action secondaire de la carte",
       "send_message": "Envoyer le message",
       "send_the_current_draft_in_the_line": "Envoyer le brouillon en cours.",
+      "send_to_another_agent": "Envoyer à un autre agent",
       "sessions_navigation": "Sessions et navigation",
       "settle_session": "Clore la session",
       "settle_the_currently_open_session": "Clore la session ouverte.",
@@ -845,6 +847,18 @@
       "update_icebow_on_device_cloud": "Mettez à jour Icebow sur %{device} pour parcourir les dépôts distants.",
       "update_icebow_to_use_this": "Mettre à jour Icebow pour utiliser ceci",
       "where_to_work": "Où travailler"
+    },
+    "line_send_to": {
+      "add_a_focus": "Ajouter un point d’attention",
+      "add_words": "Ajouter des mots",
+      "back": "Retour",
+      "focus_on": "Point d’attention : %{focus}",
+      "listening": "Écoute…",
+      "models": "Modèles",
+      "models_of": "Modèles de %{agent}",
+      "review_with": "Relire avec",
+      "send": "Envoyer",
+      "send_to": "Envoyer à"
     },
     "line_session_picker": {
       "add_n_to_session": "Ajouter %{n} à la session",
@@ -1524,6 +1538,7 @@
       "fresh_sidecar": "Nouvelle session annexe",
       "handed": "Fichiers pour vous",
       "keep_what_you_said": "Garder votre message",
+      "key_to_choose_who": "%{key} pour choisir à qui",
       "listening_src_release_mic_to_finish": "Écoute (%{src}) · Relâchez le micro pour terminer",
       "listening_src_tap_mic_to_finish": "Écoute (%{src}) · Touchez le micro pour terminer",
       "mac_mic": "Micro du Mac",
@@ -2859,6 +2874,10 @@
       "rex": {
         "sub": "Inspecter les volets Rex et répondre aux invites en attente",
         "title": "Ouvrir Rex"
+      },
+      "send_to": {
+        "sub": "Faire relire les modifications par un autre agent, ou lui envoyer votre brouillon",
+        "title": "Demander à un autre agent…"
       },
       "settings": {
         "sub": "Configurer les hôtes, les agents et l’apparence",

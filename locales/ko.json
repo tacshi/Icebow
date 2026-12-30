@@ -511,6 +511,7 @@
       "card_choice_4": "카드 선택지 4",
       "card_choice_5": "카드 선택지 5",
       "choose_never_allow_when_offered_on_a_per": "권한 카드에 ‘항상 거부’가 있을 때 선택합니다.",
+      "choose_who_a_draft_goes_to_or_who_review": "초안을 누구에게 보낼지, 초안이 없으면 누가 변경 사항을 검토할지 선택합니다.",
       "close_escape": "닫기 / Escape",
       "close_focused_pane_or_tab": "선택한 창 또는 탭 닫기",
       "close_overlays_exit_full_screen_stage_or": "오버레이 닫기, 전체 화면 측면 패널 종료, 입력창 벗어나기.",
@@ -597,6 +598,7 @@
       "secondary_card_action": "카드 보조 동작",
       "send_message": "메시지 보내기",
       "send_the_current_draft_in_the_line": "입력창의 현재 초안을 보냅니다.",
+      "send_to_another_agent": "다른 에이전트에게 보내기",
       "sessions_navigation": "세션 및 탐색",
       "settle_session": "세션 정리",
       "settle_the_currently_open_session": "현재 열린 세션을 정리합니다.",
@@ -845,6 +847,18 @@
       "update_icebow_on_device_cloud": "클라우드 저장소를 찾아보려면 %{device}의 Icebow를 업데이트하세요.",
       "update_icebow_to_use_this": "사용하려면 Icebow 업데이트",
       "where_to_work": "작업 위치"
+    },
+    "line_send_to": {
+      "add_a_focus": "중점 추가",
+      "add_words": "내용 추가",
+      "back": "뒤로",
+      "focus_on": "중점: %{focus}",
+      "listening": "듣는 중…",
+      "models": "모델",
+      "models_of": "%{agent}의 모델",
+      "review_with": "검토할 에이전트",
+      "send": "보내기",
+      "send_to": "받는 에이전트"
     },
     "line_session_picker": {
       "add_n_to_session": "세션에 %{n} 추가",
@@ -1524,6 +1538,7 @@
       "fresh_sidecar": "새 보조 채팅",
       "handed": "받은 파일",
       "keep_what_you_said": "말한 내용 유지",
+      "key_to_choose_who": "%{key}로 받는 에이전트 선택",
       "listening_src_release_mic_to_finish": "듣는 중(%{src}) · 마이크에서 손을 떼면 끝",
       "listening_src_tap_mic_to_finish": "듣는 중(%{src}) · 마이크를 눌러 끝내기",
       "mac_mic": "Mac 마이크",
@@ -2859,6 +2874,10 @@
       "rex": {
         "sub": "Rex 창을 확인하고 대기 중인 프롬프트에 응답",
         "title": "Rex 열기"
+      },
+      "send_to": {
+        "sub": "다른 에이전트에게 변경 사항 검토를 맡기거나 초안을 보냅니다",
+        "title": "다른 에이전트에게 요청…"
       },
       "settings": {
         "sub": "호스트, 에이전트, 외관 설정",

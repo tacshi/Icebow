@@ -511,6 +511,7 @@
       "card_choice_4": "Opción 4 de la tarjeta",
       "card_choice_5": "Opción 5 de la tarjeta",
       "choose_never_allow_when_offered_on_a_per": "Elegir «No permitir nunca» cuando una tarjeta de permiso lo ofrezca.",
+      "choose_who_a_draft_goes_to_or_who_review": "Elige a quién se envía un borrador, o quién revisa los cambios cuando no hay borrador.",
       "close_escape": "Cerrar / Escape",
       "close_focused_pane_or_tab": "Cerrar panel o pestaña activa",
       "close_overlays_exit_full_screen_stage_or": "Cerrar capas, salir del panel lateral a pantalla completa o de la redacción.",
@@ -597,6 +598,7 @@
       "secondary_card_action": "Acción secundaria de la tarjeta",
       "send_message": "Enviar mensaje",
       "send_the_current_draft_in_the_line": "Enviar el borrador actual.",
+      "send_to_another_agent": "Enviar a otro agente",
       "sessions_navigation": "Sesiones y navegación",
       "settle_session": "Dar por cerrada la sesión",
       "settle_the_currently_open_session": "Dar por cerrada la sesión abierta.",
@@ -845,6 +847,18 @@
       "update_icebow_on_device_cloud": "Actualiza Icebow en %{device} para explorar repositorios en la nube.",
       "update_icebow_to_use_this": "Actualiza Icebow para usar esto",
       "where_to_work": "Dónde trabajar"
+    },
+    "line_send_to": {
+      "add_a_focus": "Añadir un enfoque",
+      "add_words": "Añadir palabras",
+      "back": "Atrás",
+      "focus_on": "Enfoque: %{focus}",
+      "listening": "Escuchando…",
+      "models": "Modelos",
+      "models_of": "Modelos de %{agent}",
+      "review_with": "Revisar con",
+      "send": "Enviar",
+      "send_to": "Enviar a"
     },
     "line_session_picker": {
       "add_n_to_session": "Añadir %{n} a la sesión",
@@ -1524,6 +1538,7 @@
       "fresh_sidecar": "Sesión auxiliar nueva",
       "handed": "Archivos para ti",
       "keep_what_you_said": "Conservar lo que dijiste",
+      "key_to_choose_who": "%{key} para elegir a quién",
       "listening_src_release_mic_to_finish": "Escuchando (%{src}) · Suelta el micrófono para terminar",
       "listening_src_tap_mic_to_finish": "Escuchando (%{src}) · Toca el micrófono para terminar",
       "mac_mic": "Micrófono del Mac",
@@ -2859,6 +2874,10 @@
       "rex": {
         "sub": "Inspeccionar paneles de Rex y responder avisos bloqueados",
         "title": "Abrir Rex"
+      },
+      "send_to": {
+        "sub": "Haz que otro agente revise los cambios o envíale tu borrador",
+        "title": "Preguntar a otro agente…"
       },
       "settings": {
         "sub": "Configurar equipos, agentes y apariencia",

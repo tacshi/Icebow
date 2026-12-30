@@ -173,7 +173,7 @@ impl<S: Fn() -> PluginCardData + Copy + 'static> CardForm<S> {
             }
         });
         let fields = move || (self.shown)().blocks.iter().any(|block| block.field_id().is_some());
-        let (mic_press, mic_release) = held_mic(kb, move || self.dictated());
+        let (mic_press, mic_release, _) = held_mic(kb, move || self.dictated());
         kb.nav().register_nav(
             NavPriority::Surface,
             move || active() && fields() && kb.nav().mode() == NavMode::Session,

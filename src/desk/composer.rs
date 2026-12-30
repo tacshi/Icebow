@@ -576,6 +576,15 @@ impl SidecarDraft {
     }
 }
 
+/// What can go to an agent other than the one a session runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ForAnother {
+    /// What is written in the Line.
+    Draft,
+    /// A review of what the open session changed.
+    Review,
+}
+
 pub(crate) enum Offered {
     Provider(Box<ProviderOffer>),
     SourceTrigger(icebow_proto::PluginSourceSpec),
@@ -790,16 +799,53 @@ impl Desk {
             .find(|p| p.handle == t || p.agent.id.eq_ignore_ascii_case(&t) || p.aliases.iter().any(|a| a == &t))
     }
 
+    /// The providers that can be asked now.
+    pub(crate) fn askable_providers(&self) -> Vec<ProviderOffer> {
+        let mut providers = self.providers();
+        providers.retain(|provider| provider.agent.signed_in != Some(false));
+        providers
+    }
+
+    /// What would go to another agent now, when anything can: a side chat asks no one else, and an
+    /// archived session has nothing left to review.
+    pub(crate) fn for_another(&self) -> Option<ForAnother> {
+        let host = self.current();
+        let open = host.open_session();
+        let in_side_chat = open.as_ref().is_some_and(|session| session.role.is_some());
+        if in_side_chat || !host.can_send() || self.askable_providers().is_empty() {
+            return None;
+        }
+        if self.line_says_something() {
+            return Some(ForAnother::Draft);
+        }
+        open.is_some_and(|session| !session.archived).then_some(ForAnother::Review)
+    }
+
+    /// Whether the Line holds anything to send but the name of who it is for.
+    fn line_says_something(&self) -> bool {
+        self.drafts.has_attached()
+            || self.drafts.quotes().with(|quotes| !quotes.is_empty())
+            || self.drafts.draft().with(|draft| {
+                let said = self.said_to_provider(draft).map_or(draft.as_str(), |(_, said)| said);
+                !said.trim().is_empty()
+            })
+    }
+
     /// The provider `text` is for, which it begins by naming.
     pub(crate) fn provider_named_first(&self, text: &str) -> Option<ProviderOffer> {
+        self.said_to_provider(text).map(|(provider, _)| provider)
+    }
+
+    /// The provider `text` begins by naming, and what is said to it after.
+    pub(crate) fn said_to_provider<'a>(&self, text: &'a str) -> Option<(ProviderOffer, &'a str)> {
         // Gathering the providers copies every agent and its options: only words that start with `@`
         // can name one, so the rest of what is typed skips it.
         if !text.trim_start().starts_with('@') {
             return None;
         }
         let providers = self.providers();
-        let (named, _) = naming::leading_role(text, &Self::provider_tokens(&providers))?;
-        Self::match_provider(named, &providers).cloned()
+        let (named, said) = naming::leading_role(text, &Self::provider_tokens(&providers))?;
+        Some((Self::match_provider(named, &providers)?.clone(), said))
     }
 
     fn provider_tokens(providers: &[ProviderOffer]) -> Vec<&str> {
@@ -836,6 +882,7 @@ impl Desk {
                 for chosen in preferred {
                     self.drafts.prefer(&chosen.id, &chosen.value);
                 }
+                self.carry_sidecar_draft(host, target);
                 host = target;
             }
         }
@@ -1225,6 +1272,19 @@ impl Desk {
             return draft;
         }
         SidecarDraft::for_agent(agent_id)
+    }
+
+    /// Takes the inline sidecar overrides of the Line of `from` along to that of `to`, where what is
+    /// written there is sent instead.
+    pub(super) fn carry_sidecar_draft(&self, from: Host, to: Host) {
+        let (from, to) = untracked(|| (from.line_of(), to.line_of()));
+        if untracked(|| self.sidecar_drafts.with(|map| map.contains_key(&from))) {
+            self.sidecar_drafts.update(|map| {
+                if let Some(draft) = map.remove(&from) {
+                    map.insert(to, draft);
+                }
+            });
+        }
     }
 
     /// Updates inline sidecar overrides for `agent_id` scoped to the active composer target from
