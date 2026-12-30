@@ -32,13 +32,7 @@ pub enum Sight {
 /// about the frame's top left, and `clips` whether it clips its
 /// children. An ancestor that does not clip only moves what can be seen
 /// into its own space: what overflows it shows, as in CSS.
-pub fn inner(
-    outer: Sight,
-    frame: Span,
-    content: ((f32, f32), f32),
-    clips: bool,
-    transform: Option<Matrix>,
-) -> Sight {
+pub fn inner(outer: Sight, frame: Span, content: ((f32, f32), f32), clips: bool, transform: Option<Matrix>) -> Sight {
     let ((ox, oy), z) = content;
     let moved = match outer {
         Sight::Hidden => return Sight::Hidden,
@@ -55,20 +49,10 @@ pub fn inner(
     if !clips {
         return moved.map_or(Sight::All, Sight::Within);
     }
-    let own = (
-        ox,
-        oy,
-        ox + (frame.2 - frame.0) / z,
-        oy + (frame.3 - frame.1) / z,
-    );
+    let own = (ox, oy, ox + (frame.2 - frame.0) / z, oy + (frame.3 - frame.1) / z);
     match moved {
         None => within(own),
-        Some(r) => within((
-            r.0.max(own.0),
-            r.1.max(own.1),
-            r.2.min(own.2),
-            r.3.min(own.3),
-        )),
+        Some(r) => within((r.0.max(own.0), r.1.max(own.1), r.2.min(own.2), r.3.min(own.3))),
     }
 }
 
@@ -85,38 +69,21 @@ fn untransform(r: Span, m: &Matrix) -> Option<Span> {
     if det == 0.0 || !det.is_finite() {
         return None;
     }
-    let mut bounds = (
-        f32::INFINITY,
-        f32::INFINITY,
-        f32::NEG_INFINITY,
-        f32::NEG_INFINITY,
-    );
+    let mut bounds = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     for (x, y) in [(r.0, r.1), (r.2, r.1), (r.0, r.3), (r.2, r.3)] {
         let (x, y) = (x as f64 - m[12], y as f64 - m[13]);
-        let (x, y) = (
-            ((x * m[5] - y * m[4]) / det) as f32,
-            ((y * m[0] - x * m[1]) / det) as f32,
-        );
+        let (x, y) = (((x * m[5] - y * m[4]) / det) as f32, ((y * m[0] - x * m[1]) / det) as f32);
         if !x.is_finite() || !y.is_finite() {
             return None;
         }
-        bounds = (
-            bounds.0.min(x),
-            bounds.1.min(y),
-            bounds.2.max(x),
-            bounds.3.max(y),
-        );
+        bounds = (bounds.0.min(x), bounds.1.min(y), bounds.2.max(x), bounds.3.max(y));
     }
     Some(bounds)
 }
 
 /// `r` if it is not empty.
 fn within(r: Span) -> Sight {
-    if r.2 <= r.0 || r.3 <= r.1 {
-        Sight::Hidden
-    } else {
-        Sight::Within(r)
-    }
+    if r.2 <= r.0 || r.3 <= r.1 { Sight::Hidden } else { Sight::Within(r) }
 }
 
 /// The smallest rectangle holding `a` and `b`.
@@ -180,15 +147,12 @@ pub trait Tree {
 pub struct Sights<N> {
     known: FxHashMap<usize, Sight>,
     /// The chain being resolved (kept for its allocation).
-    chain: Vec<N>,
+    chain: Vec<(usize, N)>,
 }
 
 impl<N> Default for Sights<N> {
     fn default() -> Self {
-        Sights {
-            known: FxHashMap::default(),
-            chain: Vec::new(),
-        }
+        Sights { known: FxHashMap::default(), chain: Vec::new() }
     }
 }
 
@@ -250,37 +214,40 @@ impl<N> Sights<N> {
     /// one: nothing under it shows), then resolves the views it passed,
     /// outermost first.
     fn sight<T: Tree<Node = N>>(&mut self, tree: &T, node: N) -> Sight {
+        let first_key = tree.key(&node);
+        if let Some(&sight) = self.known.get(&first_key) {
+            return sight;
+        }
         let mut chain = std::mem::take(&mut self.chain);
         let mut at = node;
+        let mut at_key = first_key;
         let mut outer = loop {
-            if let Some(&sight) = self.known.get(&tree.key(&at)) {
-                break sight;
-            }
             let parent = tree.parent(&at);
             let shown = match parent {
                 Some(_) => !tree.hidden(&at),
                 None => tree.top_shown(&at),
             };
-            chain.push(at);
+            chain.push((at_key, at));
             match parent {
                 _ if !shown => break Sight::Hidden,
-                Some(p) => at = p,
+                Some(p) => {
+                    let key = tree.key(&p);
+                    if let Some(&sight) = self.known.get(&key) {
+                        break sight;
+                    }
+                    at = p;
+                    at_key = key;
+                }
                 // The top's own clip (the root's) is applied below.
                 None => break Sight::All,
             }
         };
-        while let Some(view) = chain.pop() {
+        while let Some((key, view)) = chain.pop() {
             if outer != Sight::Hidden {
                 let (origin, zoom, clips) = tree.content(&view);
-                outer = inner(
-                    outer,
-                    tree.frame(&view),
-                    (origin, zoom),
-                    clips,
-                    tree.transform(&view),
-                );
+                outer = inner(outer, tree.frame(&view), (origin, zoom), clips, tree.transform(&view));
             }
-            self.known.insert(tree.key(&view), outer);
+            self.known.insert(key, outer);
         }
         self.chain = chain;
         outer
@@ -295,10 +262,7 @@ mod tests {
 
     /// The reference: `rect` (in its parent's content space) moved up
     /// through `ancestors`, innermost first, clipped by each that clips.
-    fn clip_shows(
-        rect: Span,
-        ancestors: impl IntoIterator<Item = (Span, (f32, f32), bool)>,
-    ) -> bool {
+    fn clip_shows(rect: Span, ancestors: impl IntoIterator<Item = (Span, (f32, f32), bool)>) -> bool {
         let (mut x0, mut y0, mut x1, mut y1) = rect;
         for (frame, (ox, oy), clips) in ancestors {
             if clips {
@@ -325,15 +289,9 @@ mod tests {
         let sight = ancestors
             .iter()
             .rev()
-            .fold(Sight::All, |outer, &(frame, origin, clips)| {
-                inner(outer, frame, (origin, 1.0), clips, None)
-            });
+            .fold(Sight::All, |outer, &(frame, origin, clips)| inner(outer, frame, (origin, 1.0), clips, None));
         let shows = admits(sight, rect);
-        assert_eq!(
-            shows,
-            clip_shows(rect, ancestors.iter().copied()),
-            "{rect:?} in {ancestors:?}"
-        );
+        assert_eq!(shows, clip_shows(rect, ancestors.iter().copied()), "{rect:?} in {ancestors:?}");
         shows
     }
 
@@ -431,13 +389,7 @@ mod tests {
     }
 
     impl Fake {
-        fn add(
-            &mut self,
-            parent: Option<usize>,
-            frame: Span,
-            origin: (f32, f32),
-            clips: bool,
-        ) -> usize {
+        fn add(&mut self, parent: Option<usize>, frame: Span, origin: (f32, f32), clips: bool) -> usize {
             self.parent.push(parent);
             self.frame.push(frame);
             self.transform.push(None);
@@ -499,10 +451,7 @@ mod tests {
     /// holds content that shows.
     #[test]
     fn what_overflows_a_view_shows_with_it() {
-        let mut t = Fake {
-            top_shown: true,
-            ..Fake::default()
-        };
+        let mut t = Fake { top_shown: true, ..Fake::default() };
         let root = t.add(None, (0.0, 0.0, 400.0, 300.0), (0.0, 0.0), true);
         let clip = t.add(Some(root), (0.0, 0.0, 400.0, 300.0), (0.0, 0.0), true);
         // A label centered on a zero-width anchor overflows it both ways.
@@ -538,10 +487,7 @@ mod tests {
 
     #[test]
     fn transformed_views_and_their_children_keep_culling() {
-        let mut t = Fake {
-            top_shown: true,
-            ..Fake::default()
-        };
+        let mut t = Fake { top_shown: true, ..Fake::default() };
         let root = t.add(None, (0.0, 0.0, 400.0, 200.0), (0.0, 0.0), true);
         let scaled = t.add(Some(root), (0.0, 0.0, 500.0, 250.0), (0.0, 0.0), false);
         t.transform[scaled] = Some(Matrix::of(nsh_core::TransformKind::Scale, 0.8));
@@ -568,10 +514,7 @@ mod tests {
     /// origin: zoomed out, more of it shows; zoomed in, less.
     #[test]
     fn zoomed_content_shows_as_far_as_the_zoom_reaches() {
-        let mut t = Fake {
-            top_shown: true,
-            ..Fake::default()
-        };
+        let mut t = Fake { top_shown: true, ..Fake::default() };
         let root = t.add(None, (0.0, 0.0, 400.0, 400.0), (0.0, 0.0), true);
         let map = t.add(Some(root), (0.0, 0.0, 400.0, 400.0), (100.0, 0.0), true);
         let near = t.add(Some(map), (450.0, 10.0, 480.0, 40.0), (0.0, 0.0), false);
@@ -591,24 +534,12 @@ mod tests {
         let outer = Sight::Within((0.0, 0.0, 400.0, 200.0));
         let m = Matrix::of(nsh_core::TransformKind::Rotate, 90.0)
             .mul(&Matrix::of(nsh_core::TransformKind::TranslateX, 400.0));
-        let sight = inner(
-            outer,
-            (0.0, 0.0, 500.0, 500.0),
-            ((0.0, 0.0), 1.0),
-            false,
-            Some(m),
-        );
+        let sight = inner(outer, (0.0, 0.0, 500.0, 500.0), ((0.0, 0.0), 1.0), false, Some(m));
         assert!(!admits(sight, (40.0, 420.0, 64.0, 500.0)));
         assert!(admits(sight, (40.0, 320.0, 64.0, 400.0)));
         assert!(!admits(sight, (240.0, 40.0, 264.0, 80.0)));
         let m = Matrix::of(nsh_core::TransformKind::Rotate, 30.0);
-        let sight = inner(
-            outer,
-            (0.0, 0.0, 500.0, 500.0),
-            ((0.0, 0.0), 1.0),
-            false,
-            Some(m),
-        );
+        let sight = inner(outer, (0.0, 0.0, 500.0, 500.0), ((0.0, 0.0), 1.0), false, Some(m));
         // (450, -100) rotates to about (440, 138), outside the window.
         assert!(!admits(sight, (450.0, -100.0, 460.0, -90.0)));
         // (420, -120) rotates to about (424, 106). This is inside the
@@ -617,25 +548,13 @@ mod tests {
         assert!(admits(sight, (300.0, -80.0, 310.0, -70.0)));
         // Unsafe inverse projections remain conservative, not invisible.
         let perspective = Matrix::of(nsh_core::TransformKind::Perspective, 500.0);
-        assert_eq!(
-            inner(
-                outer,
-                (0.0, 0.0, 500.0, 500.0),
-                ((0.0, 0.0), 1.0),
-                false,
-                Some(perspective)
-            ),
-            Sight::All
-        );
+        assert_eq!(inner(outer, (0.0, 0.0, 500.0, 500.0), ((0.0, 0.0), 1.0), false, Some(perspective)), Sight::All);
     }
 
     /// A screen, a list scrolled `offset` points and `rows` rows of 40
     /// points, each with a text.
     fn list(rows: usize, offset: f32) -> (Fake, Vec<usize>) {
-        let mut t = Fake {
-            top_shown: true,
-            ..Fake::default()
-        };
+        let mut t = Fake { top_shown: true, ..Fake::default() };
         let root = t.add(None, (0.0, 0.0, 400.0, 800.0), (0.0, 0.0), true);
         let page = t.add(Some(root), (0.0, 0.0, 400.0, 800.0), (0.0, 0.0), false);
         let list = t.add(Some(page), (0.0, 100.0, 400.0, 700.0), (0.0, offset), true);
@@ -653,22 +572,15 @@ mod tests {
     fn a_pass_resolves_each_ancestor_once() {
         let (t, texts) = list(1000, 2000.0);
         let mut sights = Sights::default();
-        let shown: Vec<usize> = texts
-            .iter()
-            .enumerate()
-            .filter(|&(_, text)| sights.shows(&t, text))
-            .map(|(i, _)| i)
-            .collect();
+        let shown: Vec<usize> =
+            texts.iter().enumerate().filter(|&(_, text)| sights.shows(&t, text)).map(|(i, _)| i).collect();
         // Rows 50 to 64 are in the 600-point viewport from 2000.
         assert_eq!(shown, (50..65).collect::<Vec<_>>());
         // Each text and each distinct ancestor (1000 rows, the list, the
         // page, the root) read once.
         assert_eq!(t.reads.get(), 1000 + 1000 + 3);
         for &text in &texts {
-            assert_eq!(
-                Sights::default().shows(&t, &text),
-                clip_shows(t.frame[text], t.ancestors(text))
-            );
+            assert_eq!(Sights::default().shows(&t, &text), clip_shows(t.frame[text], t.ancestors(text)));
         }
     }
 
