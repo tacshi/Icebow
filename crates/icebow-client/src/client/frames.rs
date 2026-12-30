@@ -28,6 +28,23 @@ impl Parts {
         }
     }
 
+    /// Parses a UTF-8 JSON text frame directly into a [`Frame`] without building an intermediate
+    /// `serde_json::Value`, ignoring malformed non-JSON messages while still surfacing paged frame
+    /// errors.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn take_text(&mut self, text: &str) -> Result<Option<Frame>, String> {
+        match serde_json::from_str::<Frame>(text) {
+            Ok(frame) => self.take_result(Some(frame)),
+            Err(_) => {
+                if serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok() {
+                    self.take_result(None)
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+    }
+
     fn take_result(&mut self, frame: Option<Frame>) -> Result<Option<Frame>, String> {
         let Self { response, event } = self;
         match frame {
