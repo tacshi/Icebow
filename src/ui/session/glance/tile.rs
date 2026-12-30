@@ -366,6 +366,7 @@ mod tests {
             from: None,
             title: LONG.into(),
             computer: "RockyMac".into(),
+            moves_to: None,
             remote: true,
             agents: vec!["Claude Code".into(), "Codex".into()],
             when: "16m".into(),

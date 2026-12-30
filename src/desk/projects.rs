@@ -8,7 +8,7 @@
 use crate::i18n::tr_args;
 use std::collections::{HashMap, HashSet};
 
-use icebow_proto::{ForgeKind, ForgeRemote, Project, ProjectId};
+use icebow_proto::{ForgeKind, ForgeRemote, Project, ProjectId, SessionSummary};
 use nsh_core::prelude::SharedString;
 
 use crate::host::{Host, canonical_remote_key, remote_short_name};
@@ -60,6 +60,36 @@ fn repos_compatible(from: &Project, candidate: &Project) -> bool {
         (Some(a), Some(b)) => a == b,
         _ => true,
     }
+}
+
+fn normalize_checkout_path(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() && !path.is_empty() { "/" } else { trimmed }
+}
+
+pub(crate) fn same_checkout_path(a: &str, b: &str) -> bool {
+    let (a, b) = (normalize_checkout_path(a), normalize_checkout_path(b));
+    if a == b {
+        return true;
+    }
+    let windows = a.as_bytes().get(1) == Some(&b':') || b.as_bytes().get(1) == Some(&b':');
+    windows && a.eq_ignore_ascii_case(b)
+}
+
+/// The projects of `known`, those of its computer, that `session` works in, in its order.
+pub(crate) fn of_session(session: &SessionSummary, known: &[Project]) -> Vec<Project> {
+    let by_path = |path: &String| known.iter().find(|project| same_checkout_path(path, &project.path));
+    let by_name = |name: &String| known.iter().find(|project| project.name == *name);
+    let named = session.projects.iter().enumerate();
+    named
+        .filter_map(|(at, name)| session.project_paths.get(at).and_then(by_path).or_else(|| by_name(name)))
+        .cloned()
+        .collect()
+}
+
+/// Whether `target` has a copy of `project`.
+pub(crate) fn has_project(project: &Project, target: &[Project]) -> bool {
+    match_project(project, target).is_some()
 }
 
 fn match_canonical_project(from: &Project, target: &[Project]) -> Option<ProjectId> {
@@ -156,7 +186,7 @@ pub(crate) enum SwitchedTarget {
     CloudRepo(ForgeRemote),
 }
 
-fn remote_of_project(project: &Project) -> Option<ForgeRemote> {
+pub(crate) fn remote_of_project(project: &Project) -> Option<ForgeRemote> {
     let (host, repo) = project.canonical_repo()?;
     let kind = project.forge.unwrap_or_else(|| {
         if host == "github.com" {

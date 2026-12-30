@@ -19,13 +19,12 @@ mod ci;
 mod claims;
 mod github;
 mod intelligence;
+mod moving;
 pub(crate) mod plugins;
 mod schedules;
 mod schema;
 mod sessions;
 pub(crate) use sessions::ClearArchivedResult;
-#[cfg(test)]
-mod clear_archived_tests;
 mod team;
 #[cfg(test)]
 mod tests;
@@ -34,6 +33,7 @@ mod words;
 pub(crate) use brought::{Brought, Grown};
 pub(crate) use claims::{Claimed, Holding};
 pub(crate) use github::PrWatchRecord;
+pub(crate) use moving::{GoesOnWith, PackedSession, Placed};
 pub(crate) use schedules::NewScheduleRun;
 #[cfg(test)]
 use schema::CURRENT_SCHEMA_VERSION;
@@ -381,7 +381,8 @@ pub(super) const SUMMARY: &str = "SELECT COALESCE(public_id, 'w' || id), title, 
               FROM session_plugin_links WHERE session_id = sessions.id ORDER BY linked_ms)),
     context_usage, draft, recovery,
     (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
-    stall_warning, team_meta, prepare_failure, git_work, schedule_meta
+    stall_warning, team_meta, prepare_failure, git_work, schedule_meta,
+    (SELECT told FROM session_moves WHERE session_id = sessions.id)
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -473,6 +474,7 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         prepare_failure: row.get::<_, Option<String>>(39)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         git_work: row.get::<_, Option<String>>(40)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         schedule: row.get::<_, Option<String>>(41)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        moving: row.get::<_, Option<String>>(42)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -503,8 +505,8 @@ fn held_from(kept: Option<String>) -> Vec<Value> {
     kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default()
 }
 
-fn held_in(tx: &Transaction<'_>, id: i64) -> Result<Vec<Value>> {
-    Ok(held_from(tx.query_row("SELECT held FROM sessions WHERE id = ?1", [id], |row| row.get(0))?))
+fn held_in(db: &Connection, id: i64) -> Result<Vec<Value>> {
+    Ok(held_from(db.query_row("SELECT held FROM sessions WHERE id = ?1", [id], |row| row.get(0))?))
 }
 
 fn keep_held(tx: &Transaction<'_>, id: i64, held: &[Value]) -> Result<Event> {
@@ -1246,7 +1248,7 @@ impl Store {
                  agent = ?4, agents = coalesce(?6, agents), archived = 0,
                  hops = ?5, paused = NULL, stall_warning = NULL,
                  title_settled = CASE WHEN NOT ?7 AND turns > 0 THEN 1 ELSE title_settled END
-                 WHERE id = ?1 AND state NOT IN ('running', 'waiting') RETURNING items",
+                 WHERE id = ?1 AND state NOT IN ('running', 'waiting') AND id NOT IN moving RETURNING items",
                 params![id, says, now_ms(), taken.agent, taken.hops, kept_agents, continues],
                 seq,
             )
@@ -1309,7 +1311,7 @@ impl Store {
                  next = NULL, items = items + 1, turns = turns + 1,
                  says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, agents = coalesce(?6, agents), archived = 0,
                  hops = ?5, paused = NULL, recovery = NULL, stall_warning = NULL, title_settled = 1
-                 WHERE id = ?1 AND state NOT IN ('running', 'waiting') RETURNING items",
+                 WHERE id = ?1 AND state NOT IN ('running', 'waiting') AND id NOT IN moving RETURNING items",
                 params![id, says, now_ms(), taken.agent, taken.hops, kept_agents],
                 seq,
             )
@@ -1338,9 +1340,11 @@ impl Store {
         let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = immediate_tx(&mut self.db)?;
         let going: Option<String> = tx
-            .query_row("SELECT state FROM sessions WHERE id = ?1 AND state IN ('running', 'waiting')", [id], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT state FROM sessions WHERE id = ?1 AND (state IN ('running', 'waiting') OR id IN moving)",
+                [id],
+                |row| row.get(0),
+            )
             .optional()?;
         if going.is_none() {
             return Ok(None);

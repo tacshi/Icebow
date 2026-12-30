@@ -105,8 +105,17 @@ const SLOW_OPEN: &str = "--slow-open";
 const SLOW_CANCEL: &str = "--slow-cancel";
 const EFFORT: &str = "--effort";
 const SIGN_IN_AT: &str = "--sign-in-at";
+/// Keeps what it remembers where Claude Code does: by the folder it works in, in `CLAUDE_CONFIG_DIR`.
+const CLAUDE: &str = "--claude-acp";
 
 fn kept(session: &str) -> std::path::PathBuf {
+    if std::env::args().any(|arg| arg == CLAUDE)
+        && let (Some(claude), Ok(folder)) = (std::env::var_os("CLAUDE_CONFIG_DIR"), std::env::current_dir())
+    {
+        let named = |letter: char| if letter.is_ascii_alphanumeric() { letter } else { '-' };
+        let folder: String = folder.to_string_lossy().trim_start_matches(r"\\?\").chars().map(named).collect();
+        return std::path::Path::new(&claude).join("projects").join(folder).join(format!("{session}.jsonl"));
+    }
     std::env::temp_dir().join("icebow-scripted").join(format!("{session}.json"))
 }
 

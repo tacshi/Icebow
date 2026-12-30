@@ -2,7 +2,7 @@
 //! Keeping `session_by_id`, `steps`, `fleeting`, `timeline_rev`, and `unfolded` keyed per session
 //! isolates streaming updates and summary changes to only the affected session's subscribers.
 
-use icebow_proto::SessionMatch;
+use icebow_proto::{MoveStage, SessionMatch};
 
 use super::*;
 
@@ -43,6 +43,7 @@ pub(super) fn session_timeline_inputs_changed(prev: Option<&SessionSummary>, nex
                 || a.forks != b.forks
                 || a.schedule != b.schedule
                 || a.asked.as_deref().unwrap_or(&a.title) != b.asked.as_deref().unwrap_or(&b.title)
+                || a.moving.as_ref().map(|moved| moved.stage) != b.moving.as_ref().map(|moved| moved.stage)
         }
     }
 }
@@ -113,6 +114,7 @@ pub(super) fn is_streaming_only_summary_change(prev: &SessionSummary, next: &Ses
         prepare_failure,
         git_work,
         schedule,
+        moving,
     } = prev;
     if *updated_ms != next.updated_ms && (*state != SessionState::Running || *archived || *settled) {
         return false;
@@ -154,6 +156,8 @@ pub(super) fn is_streaming_only_summary_change(prev: &SessionSummary, next: &Ses
         && *prepare_failure == next.prepare_failure
         && *git_work == next.git_work
         && *schedule == next.schedule
+        // How much of it was sent changes as often.
+        && moving.as_ref().map(|moved| (moved.stage, &moved.host)) == next.moving.as_ref().map(|moved| (moved.stage, &moved.host))
 }
 
 /// Returns whether a [`SessionSummary`] diff can affect sidecar activity, badges, or pane cleanup.
@@ -456,6 +460,12 @@ impl Host {
         }
     }
 
+    /// Has every conversation shown again, as what it calls this computer changed.
+    pub(super) fn bump_timelines(&self) {
+        let all: Vec<_> = self.timeline_rev.with(|all| all.values().copied().collect());
+        all.into_iter().for_each(|rev| rev.update(|rev| *rev = rev.wrapping_add(1)));
+    }
+
     fn timeline_now(&self, session: &SessionSummary) -> Now {
         let fleeting = self.fleeting_signal(&session.id).get();
         let has_live_tasks = has_live_timeline_tasks(session);
@@ -473,6 +483,7 @@ impl Host {
             attached_count: session.attached.as_ref().map_or(0, |a| a.files),
             idle: matches!(session.state, SessionState::Done | SessionState::Stopped),
             forks: session.forks,
+            computer: self.computer_name(),
         }
     }
 
@@ -494,6 +505,20 @@ impl Host {
         is_syncing_session_steps(session, has_steps, started_here)
     }
 
+    /// Whether nothing was said or done in `session` since it came here from another computer.
+    pub(crate) fn just_came(&self, session: &SessionSummary) -> bool {
+        let came = session.moving.as_ref().is_some_and(|moved| moved.stage == MoveStage::Came);
+        let sends =
+            || self.pending_follow_up_messages.with(|all| all.get(&session.id).is_some_and(|sent| !sent.is_empty()));
+        let is_last = || {
+            self.steps_signal(&session.id).with(|steps| {
+                let last = steps.as_ref().and_then(|steps| steps.last());
+                last.is_some_and(|step| timeline::moved_from(step).is_some())
+            })
+        };
+        came && session.state != SessionState::Running && is_last() && !sends()
+    }
+
     pub(crate) fn timeline(&self, session: &SessionSummary) -> Vec<Block> {
         let now = self.timeline_now(session);
         let live = now.live;
@@ -501,6 +526,10 @@ impl Host {
         let mut blocks = self
             .steps_signal(&session.id)
             .with(|steps| timeline::build(steps.as_deref().map(Vec::as_slice).unwrap_or_default(), now, Some(first)));
+        // The line under the conversation says it then, with the way back.
+        if self.just_came(session) {
+            blocks.pop_if(|last| matches!(last, Block::Moved(_)));
+        }
         self.pending_follow_up_messages.with(|pending| {
             if let Some(entries) = pending.get(&session.id) {
                 for entry in entries {
@@ -739,6 +768,7 @@ mod read_only_block_tests {
             claims: Vec::new(),
             links: Vec::new(),
             plugin_links: Vec::new(),
+            moving: None,
             pr_watch: None,
             paused: None,
             from: None,

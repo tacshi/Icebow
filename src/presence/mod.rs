@@ -88,10 +88,7 @@ fn watch_widgets(desk: crate::desk::Desk) {
         };
         let agents = desk.fleet_quota_offers();
         let app_icon = desk.prefs().icon();
-        let mut sessions = Vec::new();
-        for host in &hosts {
-            sessions.extend(host.sessions());
-        }
+        let sessions: Vec<_> = desk.sessions().into_iter().map(|listed| listed.session).collect();
         let snapshot = widgets::snapshot_from_agents(
             &host_name,
             &agents,

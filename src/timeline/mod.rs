@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use icebow_client::{By, Step};
 use icebow_proto::{
     CiState, CompactMode, CompactionStatus, CompactionTrigger, HandedFile, ICEBOW, Mention, PluginCardAction,
-    PluginCardBlock, PluginCardTone, PrOffer, Quote, SessionId, SessionState, SessionSummary, StepDetail, StepKind,
-    Task, TaskState, Todo, notice,
+    PluginCardBlock, PluginCardTone, PrOffer, Quote, SessionId, SessionMove, SessionState, SessionSummary, StepDetail,
+    StepKind, Task, TaskState, Todo, notice,
 };
 use nsh_core::prelude::SharedString;
 
@@ -32,11 +32,17 @@ pub(crate) fn shown_state(session: &SessionSummary) -> SessionState {
     let put_away = session.settled || session.archived;
     match session.state {
         SessionState::Stopped if session.retrying() && !put_away => SessionState::Running,
+        SessionState::Stopped if on_its_way(session) => SessionState::Running,
         SessionState::Stopped if session.gave_up() => SessionState::Waiting,
         SessionState::Done | SessionState::Stopped if offers(session) && !put_away => SessionState::Waiting,
         SessionState::Done | SessionState::Stopped if notice::has_background_jobs(session) => SessionState::Running,
         state => state,
     }
+}
+
+/// Whether a session was stopped to move to another computer, where it goes on.
+pub(crate) fn on_its_way(session: &SessionSummary) -> bool {
+    session.moving.as_ref().is_some_and(SessionMove::under_way)
 }
 
 /// Whether a session offers what waits on the person's yes or no: to watch the CI of its push, to
@@ -632,6 +638,8 @@ pub(crate) enum Block {
     Role(RoleCard),
     Spawned(SpawnedCard),
     Compacted(CompactionCard),
+    /// It moved to the computer of this name.
+    Moved(SharedString),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -649,6 +657,8 @@ pub(crate) struct Now {
     pub attached_count: u32,
     pub idle: bool,
     pub forks: bool,
+    /// The name of the computer it is on.
+    pub computer: SharedString,
 }
 
 impl Work {
@@ -898,7 +908,9 @@ pub(crate) fn glimpse(steps: &[Step], live: bool, busy: Option<&str>) -> Glimpse
         let done = step.todos.iter().filter(|todo| todo.state == icebow_proto::TodoState::Done).count();
         (done, step.todos.len())
     });
-    let steps = turn.iter().filter(|step| matches!(step.by, By::Agent | By::Moment | By::Compacted)).count();
+    let is_work =
+        |step: &&Step| matches!(step.by, By::Agent | By::Moment | By::Compacted) && moved_from(step).is_none();
+    let steps = turn.iter().filter(is_work).count();
     Glimpse {
         doing,
         doing_kind,
@@ -934,6 +946,11 @@ pub(crate) fn pinned_todos(steps: &[Step], live: bool) -> Vec<Todo> {
     }
     let before = &steps[..ended];
     left(last(answered(before).map_or(before, |at| &before[at + 1..])).unwrap_or_default())
+}
+
+/// The computer `step` says its session came here from, when that is what it says.
+pub(crate) fn moved_from(step: &Step) -> Option<&str> {
+    (step.by == By::Moment).then(|| step.text.strip_prefix("Moved here from ")).flatten()
 }
 
 /// An agent's words as one plain line: without code fences, headings, bullets, bold and code marks.
@@ -1409,7 +1426,16 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
         }
         By::CompletionReview { .. } => {}
         By::Agent => built.step(&step.text, step.detail.as_ref()),
-        By::Moment => built.work.push(Entry::Moment { text: step.text.clone().into(), detail: step.detail.clone() }),
+        By::Moment => match moved_from(step) {
+            Some(from) => {
+                built.close(step.at, Stands::Done);
+                built.blocks.push(Block::Moved(from.to_owned().into()));
+                built.mark(step.at);
+            }
+            None => {
+                built.work.push(Entry::Moment { text: step.text.clone().into(), detail: step.detail.clone() });
+            }
+        },
         By::Compacted => {
             built.close(step.at, Stands::Done);
             let card = match &step.compacted {
@@ -1481,6 +1507,7 @@ fn finish_building(built: &mut Building, now: Now) {
     }
     aim_work(&mut built.blocks, live, waiting, stopped, has_live_tasks);
     aim_forks(&mut built.blocks, forks_latest);
+    aim_moves(&mut built.blocks, now.computer);
 }
 
 fn aim_work(blocks: &mut [Block], live: bool, waiting: bool, stopped: bool, has_live_tasks: bool) {
@@ -1501,7 +1528,19 @@ fn aim_work(blocks: &mut [Block], live: bool, waiting: bool, stopped: bool, has_
             | Block::PluginCard(_)
             | Block::Role(_)
             | Block::Spawned(_)
-            | Block::Compacted(_) => {}
+            | Block::Compacted(_)
+            | Block::Moved(_) => {}
+        }
+    }
+}
+
+/// Each move is told by where it came from: it went to where the next one came from, and the last
+/// to the `computer` it is on.
+fn aim_moves(blocks: &mut [Block], computer: SharedString) {
+    let mut to = computer;
+    for block in blocks.iter_mut().rev() {
+        if let Block::Moved(told) = block {
+            std::mem::swap(told, &mut to);
         }
     }
 }
@@ -1519,7 +1558,8 @@ fn aim_forks(blocks: &mut [Block], latest: bool) {
             | Block::PluginCard(_)
             | Block::Role(_)
             | Block::Spawned(_)
-            | Block::Compacted(_) => {}
+            | Block::Compacted(_)
+            | Block::Moved(_) => {}
         }
     }
 }

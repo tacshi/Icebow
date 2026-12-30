@@ -2,6 +2,7 @@
 //! finds.
 
 mod folds;
+pub(crate) mod moving;
 pub(crate) mod order;
 mod search;
 pub(crate) mod settling;

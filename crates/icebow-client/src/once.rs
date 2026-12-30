@@ -320,17 +320,27 @@ pub fn describe(host: &Host, session: &SessionId) -> Result<(String, String), St
 }
 
 pub fn attach(host: &Host, files: &[PathBuf]) -> Result<Vec<String>, String> {
-    attach_uploaded(host, files).map(|all| all.into_iter().map(|(_, _, path)| path).collect())
+    attach_uploaded(host, files, &|_, _| true).map(|all| all.into_iter().map(|(_, _, path)| path).collect())
 }
 
 /// Uploads `files` via `files.put` and returns `(attachment_id, file_name)` for each file.
 pub fn attach_ids(host: &Host, files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
-    attach_uploaded(host, files).map(|all| all.into_iter().map(|(id, name, _)| (id, name)).collect())
+    attach_uploaded(host, files, &|_, _| true).map(|all| all.into_iter().map(|(id, name, _)| (id, name)).collect())
 }
 
-fn attach_uploaded(host: &Host, files: &[PathBuf]) -> Result<Vec<(String, String, String)>, String> {
+/// Uploads one large `file` as [`attach_ids`] does, telling `heard` after each part what id the host
+/// has it by and how much of it. The upload ends there once `heard` says no.
+pub fn attach_heard(host: &Host, file: &Path, heard: &dyn Fn(&str, u64) -> bool) -> Result<(), String> {
+    attach_uploaded(host, &[file.to_path_buf()], heard).map(drop)
+}
+
+fn attach_uploaded(
+    host: &Host,
+    files: &[PathBuf],
+    heard: &dyn Fn(&str, u64) -> bool,
+) -> Result<Vec<(String, String, String)>, String> {
     let mut asking = Asking::open(host)?;
-    let mut sent = Vec::new();
+    let (mut sent, mut told) = (Vec::new(), 0);
     for file in files {
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let unread = |_| format!("{name} could not be read to attach it.");
@@ -354,7 +364,10 @@ fn attach_uploaded(host: &Host, files: &[PathBuf]) -> Result<Vec<(String, String
                 break;
             }
             let answer = asking.ask(upload.part(&part[..filled]))?;
-            upload.took(&answer)?;
+            told += filled as u64;
+            if !heard(upload.took(&answer)?, told) {
+                return Err(format!("{name} was not sent to the end."));
+            }
             last = filled;
             if filled < PART {
                 break;

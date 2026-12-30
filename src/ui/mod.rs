@@ -26,9 +26,9 @@ pub(crate) use button::{nav_focus_surface, section_icon_button};
 #[cfg(test)]
 pub(crate) use chip::place_subtitle;
 pub(crate) use chip::{
-    PullRequestChipStatus, Running, SidecarChipTone, branch_mark, check_option, place_mark,
-    place_subtitle_with_schedule, pull_request_chip, running_chip, session_place_chip, sidecar_chip, suggestion,
-    where_chip, where_chip_group, worktree_check,
+    PullRequestChipStatus, Running, SidecarChipTone, branch_mark, check_option, computer_chip, computer_mark,
+    place_mark, place_subtitle_with_schedule, pull_request_chip, running_chip, session_place_chip, sidecar_chip,
+    suggestion, where_chip, where_chip_group, worktree_check,
 };
 pub(crate) use devices::{
     Devices, Paired, RemoteKey, ScreenAction, ScreenInputMode, Secrets, device_picture, live_text_field, pairing,
@@ -53,8 +53,9 @@ pub(crate) use layout::{
 pub(crate) use line::{
     AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, CloudRepo,
     CloudReposPicker, CloudReposStatus, CloudReposView, Computer, ContextMeter, ContextNudgeBar, ContextSnapshot,
-    Given, Line, LineField, MachinePicker, Offer, OfferPin, PhoneComposerMenu, PhoneTeamState, PickedRemoteFile, Place,
-    QuickAction, QuickActionKind, QuickActionsBar, RemoteFilePicker, ReplyNames, SendToHint, SendToList, SendToRow,
+    Given, Line, LineField, MachinePicker, MoveAgent, MoveChoice, MoveComputer, MovePicker, MoveShown, MoveSwitch,
+    MoveTiming, Offer, OfferPin, PhoneComposerMenu, PhoneTeamState, PickedRemoteFile, Place, QuickAction,
+    QuickActionKind, QuickActionsBar, RemoteFilePicker, ReplyNames, SendToHint, SendToList, SendToRow,
     SessionContextPicker, SessionOffer, SessionPlace, Shown, SidecarAccessPicker, SidecarBlockedBar,
     SidecarOptionChoice, SidecarRouteBar, Stop, Taker, TeamDraftBar, TeamMemberPick, TeamProviderChoice,
     TeamProviderHost, TeamRow, WherePicker, add_menu, afloat, afloat_surface, agent_tag, along_row,
@@ -85,14 +86,15 @@ pub(crate) use session::turn::{
 };
 pub(crate) use session::{
     Act, Answers, ErrandSelection, Face, Finding, Glanced, GlancedSidecar, HandBack, InlineCanvasRenderer, Marks,
-    NestedSessionRow, Origin, PluginEmblems, PluginOrigin, RoleCardStatus, RoleCards, RowExtras, RowSwipes,
+    NestedSessionRow, OnItsWay, Origin, PluginEmblems, PluginOrigin, RoleCardStatus, RoleCards, RowExtras, RowSwipes,
     ScheduledTurnContext, ScheduledTurnInfo, SessionFold, SessionFoldTone, SessionRow, SettlesWith, SidecarRowBadge,
     SidecarRowState, Spot, StartedCards, SwipeAct, SwipeTone, TeamBoardCards, TreeStep, TreeStepStatus, TreeTone,
     Waiting, asking_card, auto_collapse_hold, branch_status_mark, concise_outcome, disclosure_chevron,
     errand_request_body, format_elapsed_ms, glance, glanced, grouped_rows, is_own_worktree_branch, live_clock_ms,
-    nested_tree, offer_card, offering, picture, plan_name, plan_tile_bound, questions_form, quiet_tree_card,
-    request_card, row_card, should_park_side_for_glance, stall_warning_strip, step_rail_list, steps_aside,
-    stopped_strip, tree_divider, tree_header_glyph, tree_meta_text, tree_row_divider, unfolded, waiting_list,
+    moved_line, moves_strip, nested_tree, offer_card, offering, on_its_way_card, picture, plan_name, plan_tile_bound,
+    questions_form, quiet_tree_card, request_card, row_card, should_park_side_for_glance, stall_warning_strip,
+    stayed_card, step_rail_list, steps_aside, stopped_strip, tree_divider, tree_header_glyph, tree_meta_text,
+    tree_row_divider, unfolded, waiting_list,
 };
 pub(crate) use settings::{
     HostStatus, Part,

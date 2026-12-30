@@ -131,6 +131,26 @@ fn a_compacted_step_builds_a_dedicated_compaction_divider_block() {
 }
 
 #[test]
+fn coming_from_another_computer_is_a_divider_and_no_work() {
+    let steps = [
+        step(By::Answer, "First answer.", 2_000),
+        step(By::Moment, "Moved here from RockyMac", 900_000),
+        step(By::Agent, "Read tides.csv", 901_000),
+        step(By::Moment, "Moved here from ROCKYPC", 990_000),
+    ];
+    let now = |computer: &str| Now { computer: computer.to_owned().into(), ..Now::default() };
+    let came = build(&steps[..2], now("ROCKYPC"), None);
+    assert!(matches!(&came[..], [Block::Answer(_), Block::Moved(to)] if to == "ROCKYPC"));
+    let back = build(&steps, now("This Mac"), None);
+    let [_, Block::Moved(there), Block::Work(_), Block::Moved(back)] = &back[..] else { panic!("{back:?}") };
+    assert_eq!((there.as_ref(), back.as_ref()), ("ROCKYPC", "This Mac"), "each says where it went");
+    let went_on = build(&steps[..3], now("ROCKYPC"), None);
+    let Some(Block::Work(work)) = went_on.last() else { panic!("the work after it") };
+    assert_eq!((work.steps(), work.from_ms), (1, 900_000), "the way here is no part of the work after it");
+    assert_eq!(glimpse(&steps, false, None).steps, 1);
+}
+
+#[test]
 fn a_compaction_under_way_is_said_once_by_its_divider() {
     const COMPACTING: &str = "Compacting context\u{2026}";
     let compaction = |status, label: &str| Step {
@@ -294,6 +314,7 @@ fn a_visual_drawn_in_a_turn_sits_between_the_work_before_and_after_it() {
             Block::Role(_) => "role",
             Block::Spawned(_) => "spawned",
             Block::Compacted(_) => "compacted",
+            Block::Moved(_) => "moved",
         })
         .collect();
     assert_eq!(shapes, ["said", "work", "visual", "work"]);
@@ -354,6 +375,7 @@ fn each_turn_is_what_was_said_its_work_folded_and_its_answer() {
             Block::Role(_) => "role",
             Block::Spawned(_) => "spawned",
             Block::Compacted(_) => "compacted",
+            Block::Moved(_) => "moved",
         })
         .collect();
     assert_eq!(kinds, ["said", "work", "answer", "said", "work", "answer"]);

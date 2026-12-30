@@ -1104,6 +1104,7 @@ impl Sessions {
         let Some(summary) = self.store().summary(session)? else {
             bail!("That session does not exist.");
         };
+        self.store().stays_here(session)?;
         if summary.state != SessionState::Stopped || summary.settled || summary.archived {
             bail!("That session cannot be resumed.");
         }
@@ -1124,6 +1125,8 @@ impl Sessions {
     }
 }
 
+#[cfg(test)]
+mod exit_tests;
 #[cfg(test)]
 mod tests {
     use icebow_proto::StepDetail;

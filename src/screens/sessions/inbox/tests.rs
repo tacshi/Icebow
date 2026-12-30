@@ -1306,6 +1306,7 @@ fn settle_session_refuses_active_teams_settles_cross_host_members_and_glance_men
                 )
                 .child(acted_on(
                     desk,
+                    rex::Open::new(),
                     mac,
                     || SessionId("w-lead".into()),
                     view().test_id("glance-lead-tile").w(px(200.0)).h(px(60.0)).child(text("Cross-host team")),

@@ -221,6 +221,7 @@ impl Host {
             Update::Transport(transport) => self.transport.set(transport),
             Update::Host(name) => {
                 self.host_name.set(Some(name.into()));
+                self.bump_timelines();
                 self.mark_cache_dirty();
             }
             Update::Home(home) => self.home.set(Some(home)),
@@ -230,6 +231,7 @@ impl Host {
             Update::SupportsBoard(yes) => self.supports_board.set(yes),
             Update::SupportsTeamTasks(yes) => self.supports_team_tasks.set(yes),
             Update::SupportsTeamStart(yes) => self.supports_team_start.set(yes),
+            Update::MovesSessions(yes) => self.moves_sessions.set(yes),
             Update::SupportsManagedRepos(yes) => self.supports_managed_repos.set(yes),
             Update::ClockAhead(ms) => {
                 self.clock_ahead_ms.set(ms as f64);

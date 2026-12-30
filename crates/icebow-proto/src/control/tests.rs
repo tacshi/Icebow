@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::Base;
+use crate::{Base, Event, Hello, HostSettings, PasswordAsk, RexPaneSnapshot};
 
 fn wire(frame: &Frame) -> Value {
     serde_json::to_value(frame).unwrap()
@@ -1083,6 +1083,29 @@ fn what_a_person_does_themselves_goes_as_the_protocol_document_shows_it() {
             Call::GitAct { session: session(), at: 0, act: GitAct::Stash },
             "git.act",
             json!({ "session": "w1", "at": 0, "act": "stash" }),
+        ),
+        (
+            Call::Move { session: session(), act: crate::MoveAct::Look },
+            "sessions.move",
+            json!({ "session": "w1", "act": "look" }),
+        ),
+        (
+            Call::Move {
+                session: session(),
+                act: crate::MoveAct::Begin {
+                    to: crate::HostId("h2".into()),
+                    agent: Some("codex-acp".into()),
+                    now: true,
+                    left_out: false,
+                },
+            },
+            "sessions.move",
+            json!({ "session": "w1", "act": "begin", "to": "h2", "agent": "codex-acp", "now": true }),
+        ),
+        (
+            Call::MoveIn { session: session(), act: crate::MoveInAct::GoOn { parcel: "0123456789abcdef".into() } },
+            "sessions.moveIn",
+            json!({ "session": "w1", "act": "go_on", "parcel": "0123456789abcdef" }),
         ),
         (
             Call::EditFile { session: session(), path: "a.txt".into() },

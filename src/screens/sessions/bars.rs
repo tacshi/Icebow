@@ -16,7 +16,7 @@ use super::chrome::{
     list_showing_connecting, nav_bar_tab_bar, new_session, new_session_label, plugin_origin, quota_entries, showing,
     start_new_rex,
 };
-use super::{dock, files, team};
+use super::{dock, files, moving, team};
 use crate::{
     desk::Desk,
     host::Host,
@@ -232,6 +232,7 @@ impl Bars {
             }
             items.extend(team::bar_action(desk));
             items.extend(files::bar_action(desk));
+            items.extend(moving::bar_action(desk));
             items.extend(self.computer_actions());
             items
         };

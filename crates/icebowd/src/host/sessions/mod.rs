@@ -9,9 +9,8 @@ pub(in crate::host) use canvases::Stage;
 mod compact;
 use compact::recap;
 mod dev_servers;
-#[cfg(test)]
-mod exit_tests;
 mod gates;
+mod moving;
 mod recover;
 mod rewind;
 mod settle;
@@ -284,6 +283,8 @@ pub(super) struct Sessions {
     managed_locks: files::ManagedRepoLocks,
     /// Per-session cancellation triggers for in-flight managed repository clones/fetches.
     preparing_cancels: Mutex<HashMap<SessionId, oneshot::Sender<()>>>,
+    /// Sessions on their way to another computer, or here from one.
+    moves: moving::Moves,
 }
 
 impl Sessions {
@@ -339,6 +340,7 @@ impl Sessions {
             watches: watches::SessionWatches::default(),
             managed_locks: files::ManagedRepoLocks::default(),
             preparing_cancels: Mutex::new(HashMap::new()),
+            moves: moving::Moves::default(),
         });
         sessions.sweep_empty_session_dirs();
         sessions.refresh_managed_configs();
@@ -346,6 +348,7 @@ impl Sessions {
         sessions.start_team_listener(&going);
         sessions.recover_interrupted(interrupted);
         sessions.reconcile_pending_sidecar_returns();
+        sessions.start_moves();
         sessions.start_health_monitor();
         Ok(sessions)
     }
@@ -603,6 +606,9 @@ impl Sessions {
         explicit_title: Option<&str>,
         schedule: Option<&icebow_proto::SessionSchedule>,
     ) -> Result<Sent> {
+        if let Some(session) = &said.session {
+            self.store().is_no_copy(session)?;
+        }
         let origin_plugin = origin.plugin().map(str::to_owned);
         let origin_meta = origin.meta().cloned();
         let is_user_turn = matches!(origin, TurnOrigin::User) && said.from.is_none();
@@ -1034,6 +1040,9 @@ impl Sessions {
     }
 
     pub(super) fn release(self: &Arc<Self>, session: &SessionId) -> Result<bool> {
+        if self.store().is_moving(session)? {
+            return Ok(false);
+        }
         let Some(entry) = self.store().next_held(session)? else { return Ok(false) };
         let queued = entry["id"].as_str().context("The queued message has no ID.")?;
         let mut claim = QueueClaim { id: queued, begun: None };
@@ -1194,6 +1203,7 @@ impl Sessions {
         queued: Option<&mut QueueClaim<'_>>,
         user_turn: bool,
     ) -> Result<u64> {
+        self.store().stays_here(session)?;
         {
             let _guard = self.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let worktrees = self.store().worktrees(session)?;
@@ -1245,6 +1255,7 @@ impl Sessions {
         project: &ProjectId,
         include: bool,
     ) -> Result<()> {
+        self.store().stays_here(session)?;
         let (name, path, event, detached_worktree) = if include {
             let Some((name, path, event)) = self.store().add_session_project(session, project)? else {
                 return Ok(());

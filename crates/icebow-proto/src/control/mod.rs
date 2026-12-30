@@ -1,6 +1,7 @@
 mod card;
 mod catalog;
 pub mod checks;
+mod frame;
 mod git_act;
 mod items;
 mod schedule_act;
@@ -15,6 +16,7 @@ pub use catalog::{
     AppAct, ICEBOW, SETTINGS, SETTINGS_REQUEST, Setting, SettingChange, SettingGuard, SettingKind, SettingNow,
     SettingPlace, setting,
 };
+pub use frame::Frame;
 pub use git_act::{Checkout, GitAct, LooseFile};
 pub use items::{
     Brought, ConsultSidecar, Delivery, Item, MAX_SUBAGENT_STEPS, Mention, MissedMirror, Point, Quote,
@@ -31,165 +33,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    device::{
-        Area, HostActivity, Key, KeyModifiers, MouseButton, PasswordAsk, PointerPhase, Simulator, SimulatorId, Touch,
-        WebDoor,
-    },
+    device::{Area, Key, KeyModifiers, MouseButton, PointerPhase, SimulatorId, Touch, WebDoor},
     errand::{JobId, JobShell, JobSync},
     git::{
         Branching, ForgeAuthor, ForgeKind, ForgeQuery, GitHubApproval, GitHubKind, GitHubLink, MergeMethod,
         ReviewVerdict,
     },
     id::{DeviceId, HostId, ProjectId, Seq, SessionId},
-    plugin::{PluginHapticCommand, PluginProposal},
-    rex::{RexAddMode, RexListSnapshot, RexPaneSnapshot, RexSplitDirection, RexSplitSide},
-    session::Event,
-    settings::{Chosen, HostSettings},
+    plugin::PluginProposal,
+    rex::{RexAddMode, RexSplitDirection, RexSplitSide},
+    session::moving::{MoveAct, MoveInAct},
+    settings::Chosen,
     stage::{
-        canvas::{Canvas, CanvasDisplay, CanvasFocus, CanvasPatch, CanvasScope},
+        canvas::{CanvasDisplay, CanvasFocus, CanvasPatch},
         preview::PreviewCommand,
     },
-    terminal::{Cells, Shell, TerminalId},
-    wire::{Bytes, Hello},
+    terminal::{Cells, TerminalId},
+    wire::Bytes,
 };
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "frame", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)]
-pub enum Frame {
-    Hello(Hello),
-    Req {
-        id: u64,
-        #[serde(flatten)]
-        call: Call,
-    },
-    Res {
-        id: u64,
-        #[serde(flatten)]
-        answer: Answer,
-    },
-    Event(Event),
-    /// Contiguous UTF-8 pieces of one serialized frame that is not an answer, published only when
-    /// complete. For a peer without `Feature::FrameParts` it is always an event.
-    EventPart {
-        text: String,
-        last: bool,
-    },
-    ResponsePart {
-        text: String,
-        last: bool,
-    },
-    Replay {
-        session: SessionId,
-        finished: bool,
-    },
-    Item {
-        session: SessionId,
-        seq: Seq,
-        #[serde(default, skip_serializing_if = "is_zero")]
-        at: u64,
-        #[serde(flatten)]
-        item: Item,
-    },
-    Saying {
-        session: SessionId,
-        text: String,
-    },
-    Busy {
-        session: SessionId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        text: Option<String>,
-    },
-    Settings(Box<HostSettings>),
-    Reach {
-        reach: Vec<String>,
-    },
-    Asking {
-        asking: bool,
-        #[serde(default, skip_serializing_if = "is_false")]
-        at_computer: bool,
-        /// The dialog that waits for the password, told as soon as it is seen: `asking` waits to
-        /// be sure that the dialog stays.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        password: Option<PasswordAsk>,
-    },
-    Activity(HostActivity),
-    Output {
-        terminal: TerminalId,
-        data: Bytes,
-        #[serde(default, skip_serializing_if = "is_false")]
-        fresh: bool,
-    },
-    /// Text a program in the terminal copied (OSC 52), for the clipboard of the device that typed
-    /// into the terminal last, or opened it.
-    Copied {
-        terminal: TerminalId,
-        text: String,
-    },
-    Terminals {
-        terminals: Vec<Shell>,
-    },
-    Simulators {
-        simulators: Vec<Simulator>,
-    },
-    Canvas {
-        canvas: Box<Canvas>,
-    },
-    CanvasRemoved {
-        scope: CanvasScope,
-        producer: String,
-        id: String,
-    },
-    PreviewCommand {
-        request_id: String,
-        session: SessionId,
-        command: PreviewCommand,
-    },
-    /// Asks this one app to do something with its own settings, and to say so in `Call::AppAnswer`.
-    App {
-        request: String,
-        act: AppAct,
-    },
-    /// Live Rex sessions/blocks snapshot pushed when any client creates, closes, or renames
-    /// a Rex session or pane.
-    RexList(Box<RexListSnapshot>),
-    /// Live terminal output & OSC 7501 metadata pushed for a watched Rex pane.
-    RexPane(Box<RexPaneSnapshot>),
-    /// Live binary stream chunk (`rex.data.terminal.v1` snapshot + raw PTY bytes, or VT fallback)
-    /// pushed for a watched Rex pane.
-    RexOutput {
-        host_id: String,
-        session_id: String,
-        block_id: String,
-        data: Bytes,
-        #[serde(default, skip_serializing_if = "is_false")]
-        fresh: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        nonce: Option<u64>,
-    },
-    /// Stream or snapshot error pushed when `Call::RexWatch` cannot connect to or read a watched
-    /// Rex pane.
-    RexError {
-        host_id: String,
-        session_id: String,
-        block_id: String,
-        error: String,
-    },
-    /// A team as it is now, pushed when its members, their states or its tasks change.
-    Team(Box<crate::TeamSnapshot>),
-    /// Incremental shared board message pushed immediately when any member or the user posts.
-    BoardPost {
-        root: SessionId,
-        post: crate::BoardPost,
-    },
-    /// Live haptic command emitted by an authorized plugin (`"inject": ["haptics"]`).
-    PluginHaptic(PluginHapticCommand),
-    /// Has this one app play a plugin's sound, or stop it (`"inject": ["audio"]`).
-    PluginAudio(crate::PluginAudioCommand),
-    Bye {
-        reason: String,
-    },
-}
 
 /// Which push notification service reaches a mobile device.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -691,6 +552,20 @@ pub enum Call {
         at: u32,
         #[serde(flatten)]
         act: GitAct,
+    },
+    /// Moves a session to another of the person's computers, or looks at what that would take.
+    #[serde(rename = "sessions.move")]
+    Move {
+        session: SessionId,
+        #[serde(flatten)]
+        act: MoveAct,
+    },
+    /// Asked by the computer a session moves here from.
+    #[serde(rename = "sessions.moveIn")]
+    MoveIn {
+        session: SessionId,
+        #[serde(flatten)]
+        act: MoveInAct,
     },
     #[serde(rename = "projects.add")]
     AddProject { path: String },

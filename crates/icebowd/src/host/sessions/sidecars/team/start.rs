@@ -79,6 +79,7 @@ impl Sessions {
         if summary.archived {
             bail!("Bring this session back before starting a team in it.");
         }
+        self.store().stays_here(session)?;
         if summary.role.is_some() {
             bail!("Sidecar sessions cannot lead a team.");
         }

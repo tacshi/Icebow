@@ -27,8 +27,9 @@ pub(crate) use mention::ChipSurface;
 pub use mention::{Fill, Mentions, Named, Naming, board_mention_chip, file_chip, session_chip, source_chip};
 pub use phone_menu::{PhoneComposerMenu, PhoneTeamState};
 pub use picker::{
-    AUTO_MACHINE_KEY, CloudRepo, CloudReposPicker, CloudReposStatus, CloudReposView, Computer, MachinePicker, Place,
-    WherePicker, just_chat_row,
+    AUTO_MACHINE_KEY, CloudRepo, CloudReposPicker, CloudReposStatus, CloudReposView, Computer, MachinePicker,
+    MoveAgent, MoveChoice, MoveComputer, MovePicker, MoveShown, MoveSwitch, MoveTiming, Place, WherePicker,
+    just_chat_row,
 };
 pub use session_picker::{SessionContextPicker, SessionPlace};
 pub use sidecar::{SidecarAccessPicker, SidecarBlockedBar, SidecarOptionChoice, SidecarRouteBar};

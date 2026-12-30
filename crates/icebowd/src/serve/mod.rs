@@ -928,7 +928,8 @@ impl Connection {
             .with(Feature::TeamStart, true)
             .with(Feature::SwitchMidTurn, true)
             .with(Feature::AppSettings, true)
-            .with(Feature::SimulatorTools, true);
+            .with(Feature::SimulatorTools, true)
+            .with(Feature::MoveSessions, true);
         let hello_wait =
             tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
                 .await
@@ -1215,6 +1216,8 @@ impl Connection {
                 | Call::Rewind { .. }
                 | Call::GitStatus { .. }
                 | Call::GitAct { .. }
+                | Call::Move { .. }
+                | Call::MoveIn { .. }
                 | Call::Compact { .. }
                 | Call::Invite {}
                 | Call::Reach {}

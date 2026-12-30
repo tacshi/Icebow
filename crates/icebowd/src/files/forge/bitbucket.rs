@@ -25,8 +25,7 @@ use super::{
 use crate::{
     files::{
         self, BranchPr, PrLinkMeta,
-        checks::rollup_checks,
-        github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, opened_by},
+        github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, checks::rollup_checks, opened_by},
     },
     http,
 };

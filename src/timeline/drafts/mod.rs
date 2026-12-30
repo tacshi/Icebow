@@ -426,6 +426,38 @@ impl Drafts {
         message_shown
     }
 
+    /// Has what is being written to `session` wait for it at the host at `to`, where it goes on, in
+    /// place of what came along of it, unless that is the later: it may be from another device.
+    pub(crate) fn goes_to(&self, session: &SessionId, from: &Path, to: &Path) {
+        let slot = |home: &Path| Slot::Session(home.to_path_buf(), session.clone());
+        let (was, now) = (slot(from), slot(to));
+        let shown = self.shown.get().as_ref().map(Slot::of);
+        let mut written = if shown.as_ref() == Some(&was) {
+            let written = self.written_message();
+            self.write_message(Unsent::default());
+            written
+        } else {
+            self.aside.with(|all| all.remove(&was)).unwrap_or_default()
+        };
+        let known = self.sync.with(|all| all.remove(&(from.to_path_buf(), session.clone()))).unwrap_or_default();
+        let came = self.sync.with(|all| all.get(&(to.to_path_buf(), session.clone())).cloned()).unwrap_or_default();
+        if written.editing.is_none() && !known.dirty && came.seen_rev >= known.seen_rev.max(1) {
+            written.draft = came.synced_text;
+        }
+        let text = written.draft.clone();
+        if shown.as_ref() == Some(&now) {
+            self.write_message(written);
+        } else if written == Unsent::default() {
+            self.aside.with(|all| all.remove(&now));
+        } else {
+            self.aside.with(|all| all.insert(now, written));
+        }
+        self.sync.with(|all| {
+            let kept = all.entry((to.to_path_buf(), session.clone())).or_default();
+            kept.dirty = text != kept.synced_text && text.len() <= MAX_DRAFT_BYTES;
+        });
+    }
+
     pub(crate) fn draft(&self) -> Signal<String> {
         self.draft
     }
@@ -1079,6 +1111,7 @@ mod tests {
             claims: Vec::new(),
             links: Vec::new(),
             plugin_links: Vec::new(),
+            moving: None,
             pr_watch: None,
             paused: None,
             from: None,
@@ -1093,6 +1126,46 @@ mod tests {
             git_work: None,
             schedule: None,
             project_paths: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_draft_follows_its_session_to_another_computer_unless_a_later_one_came_along() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (mac, pc) = (PathBuf::from("/mac"), PathBuf::from("/pc"));
+        let id = SessionId("w1".into());
+        let told = |text: &str, rev| {
+            let draft = icebow_proto::SessionDraft { text: text.into(), rev, updated_ms: 10, origin: "ios-2".into() };
+            [summary_with_draft("w1", Some(draft))]
+        };
+        // What was known here, what was then written here, what came along, and what is to be there.
+        for (known, written, came, wanted) in [
+            (Some("ebb"), Some("ebb and flow"), Some(("ebb", 1)), "ebb and flow"),
+            (Some("ebb"), Some(""), Some(("ebb", 1)), ""),
+            (Some("ebb"), None, Some(("ebb, from the phone", 2)), "ebb, from the phone"),
+            (None, None, Some(("ebb, from the phone", 1)), "ebb, from the phone"),
+            (None, Some("flow"), None, "flow"),
+        ] {
+            let drafts = Drafts::new();
+            drafts.speak_to((mac.clone(), Some(id.clone())));
+            if let Some(known) = known {
+                drafts.apply_remote(&mac, &told(known, 1));
+            }
+            if let Some(written) = written {
+                drafts.draft().set(written.into());
+                drafts.note_local_edit();
+            }
+            if let Some((came, rev)) = came {
+                drafts.apply_remote(&pc, &told(came, rev));
+            }
+            drafts.goes_to(&id, &mac, &pc);
+            assert_eq!(drafts.draft().get_untracked(), "", "nothing is left where it was");
+            drafts.speak_to((pc.clone(), Some(id.clone())));
+            assert_eq!(drafts.draft().get_untracked(), wanted);
+            // The computer it went to is told of it when it has something else.
+            let pushed = drafts.take_pending_push(&pc, &id).map(|(text, _)| text);
+            assert_eq!(pushed.as_deref(), (came.map(|(came, _)| came) != Some(wanted)).then_some(wanted));
         }
     }
 

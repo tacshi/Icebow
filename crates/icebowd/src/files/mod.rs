@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 
 mod branch;
 pub(crate) mod bundle;
-mod checks;
+pub(crate) mod carry;
 pub(crate) mod ci;
 mod find;
 pub(crate) mod forge;
@@ -26,6 +26,7 @@ pub(crate) use branch::{
     git_work, has_commits, is_managed_origin, is_trunk, left_of, on_branch, on_trunk, schedule_head_commit, sync_trunk,
     trunk,
 };
+pub(crate) use carry::repath::Repath;
 pub(crate) use find::{changed_within, find};
 pub(crate) use forge::pr_detect::is_pr_create_command;
 pub(crate) use github::{BranchPr, PrLinkMeta, repo_slug};
@@ -414,9 +415,16 @@ pub(crate) fn record(scratch: &Path, folder: &Path, name: &str) -> Result<String
 
 /// Keeps the files `tree` names at `name`, and says which commit holds them.
 fn keep(folder: &Path, tree: &str, name: &str) -> Result<String> {
+    keep_after(folder, tree, name, None)
+}
+
+/// Keeps the files `tree` names at `name`, in a commit that follows `parent`, and says which it is.
+fn keep_after(folder: &Path, tree: &str, name: &str, parent: Option<&str>) -> Result<String> {
+    let follows = parent.map(|parent| ["-p", parent]);
     let commit = word(
         git(folder)
             .args(["commit-tree", tree, "-m", name])
+            .args(follows.iter().flatten())
             .env("GIT_AUTHOR_NAME", "Icebow")
             .env("GIT_AUTHOR_EMAIL", "icebow@localhost")
             .env("GIT_COMMITTER_NAME", "Icebow")

@@ -13,6 +13,7 @@ mod feed;
 mod files;
 mod glance;
 mod inbox;
+mod moving;
 mod pages;
 pub(crate) mod team;
 mod update_strip;

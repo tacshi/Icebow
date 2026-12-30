@@ -617,7 +617,8 @@ fn strip_inline_urls(text: &str) -> String {
     out
 }
 
-fn ensure_sentence(text: &str) -> String {
+/// `text` as a sentence, from its capital to its full stop.
+pub fn ensure_sentence(text: &str) -> String {
     let text = text.trim();
     if text.is_empty() {
         return String::new();

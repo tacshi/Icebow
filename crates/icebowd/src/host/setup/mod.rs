@@ -453,7 +453,7 @@ impl Setup {
 
     /// The id of the agent `choice` starts, or of the one its profile extends; none when a written
     /// command line starts it.
-    fn started_by(&self, choice: &str) -> Option<String> {
+    pub(super) fn started_by(&self, choice: &str) -> Option<String> {
         match choice {
             AGENT_CUSTOM => None,
             AGENT_AUTO if self.given.is_some() => None,

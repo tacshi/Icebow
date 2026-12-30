@@ -12,7 +12,10 @@ use std::{
 
 use icebow_proto::{Asker, SessionId, SessionSidecar, SessionState, SessionSummary, SessionTeam};
 
-use crate::{host::Host, timeline::shown_state};
+use crate::{
+    host::Host,
+    timeline::{on_its_way, shown_state},
+};
 
 pub(crate) type SessionKey = (PathBuf, SessionId);
 
@@ -36,7 +39,7 @@ pub(crate) fn at_work(session: &SessionSummary) -> bool {
 }
 
 pub(crate) fn ended(session: &SessionSummary) -> bool {
-    matches!(session.state, SessionState::Done | SessionState::Stopped) && !session.retrying()
+    matches!(session.state, SessionState::Done | SessionState::Stopped) && !session.retrying() && !on_its_way(session)
 }
 
 /// Whether a session rests in the list: its turn ended, nothing its agent started runs on, and it
@@ -795,6 +798,7 @@ mod tests {
             claims: Vec::new(),
             links: Vec::new(),
             plugin_links: Vec::new(),
+            moving: None,
             pr_watch: None,
             paused: None,
             from: None,
