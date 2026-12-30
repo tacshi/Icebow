@@ -18,7 +18,7 @@ use windows::{
 
 use super::Heard;
 
-pub(crate) struct Clip {
+pub(super) struct Clip {
     stream: InMemoryRandomAccessStream,
     media_type: &'static str,
 }
@@ -42,20 +42,20 @@ fn held(bytes: &[u8]) -> Done<InMemoryRandomAccessStream> {
 }
 
 /// Plays one clip, until it is dropped.
-pub(crate) struct Speaker {
+pub(super) struct Speaker {
     player: MediaPlayer,
     heard: UnboundedReceiver<Heard>,
 }
 
 impl Speaker {
-    pub(crate) async fn play(clip: Clip, pace: AudioPace) -> Result<Self, String> {
+    pub(super) async fn play(clip: Clip, pace: AudioPace) -> Result<Self, String> {
         let started = off_thread(move || start(&clip, pace)).await;
         started
             .ok_or("Starting the sound was cut short.")?
             .map_err(|why| format!("Windows could not play the sound: {}", why.message()))
     }
 
-    pub(crate) async fn next(&mut self) -> Heard {
+    pub(super) async fn next(&mut self) -> Heard {
         self.heard.recv().await.unwrap_or_else(|| Heard::Failed("Windows stopped playing the sound.".to_owned()))
     }
 }

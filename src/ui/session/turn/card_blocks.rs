@@ -19,9 +19,8 @@ use crate::{
         },
         text::{STRONG, Type, label},
         tokens::{self, Ink},
-        widgets::dictation::{Heard, held_mic},
+        widgets::dictation::{Heard, held_mic, merge_dictation},
     },
-    voice,
 };
 
 pub(super) fn tone_dot_color(tone: PluginCardTone) -> AdaptiveColor {
@@ -156,7 +155,7 @@ impl<S: Fn() -> PluginCardData + Copy + 'static> CardForm<S> {
         };
         let id = block.field_id()?.to_owned();
         let before = untracked(|| self.value(&block)).as_str().unwrap_or_default().to_owned();
-        Some(Box::new(move |spoken: &str| self.fill(&id, Value::from(voice::merge_dictation(&before, spoken)))))
+        Some(Box::new(move |spoken: &str| self.fill(&id, Value::from(merge_dictation(&before, spoken)))))
     }
 
     /// Lets a remote fill the card in while it is the active one: up and down pick a field, left,

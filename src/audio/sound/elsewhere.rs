@@ -9,7 +9,7 @@ use nsh_core::{
 use super::Heard;
 
 /// Where the sound is. A file goes when this is dropped.
-pub(crate) struct Clip(String);
+pub(super) struct Clip(String);
 
 #[cfg(target_arch = "wasm32")]
 impl Clip {
@@ -48,14 +48,14 @@ impl Drop for Clip {
 }
 
 /// Plays one clip, until it is dropped.
-pub(crate) struct Speaker {
+pub(super) struct Speaker {
     player: AudioPlayer,
     /// Kept for as long as it is played from.
     _clip: Clip,
 }
 
 impl Speaker {
-    pub(crate) async fn play(clip: Clip, pace: AudioPace) -> Result<Self, String> {
+    pub(super) async fn play(clip: Clip, pace: AudioPace) -> Result<Self, String> {
         let mut settings = PlayerSettings::default();
         settings.volume = pace.volume;
         settings.rate = pace.rate;
@@ -66,7 +66,7 @@ impl Speaker {
         Ok(Self { player, _clip: clip })
     }
 
-    pub(crate) async fn next(&mut self) -> Heard {
+    pub(super) async fn next(&mut self) -> Heard {
         loop {
             match self.player.next().await {
                 Some(AudioEvent::Playing) => return Heard::Playing,

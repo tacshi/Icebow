@@ -7,18 +7,20 @@ mod windows;
 
 use std::path::PathBuf;
 
-use tokio::sync::{Notify, futures::Notified};
+use icebow_proto::{AudioPace, AudioState};
 
 #[cfg(not(target_os = "windows"))]
 use self::elsewhere as system;
 #[cfg(target_os = "windows")]
 use self::windows as system;
+use super::air;
+pub(crate) use super::air::hush;
 
-pub(crate) use system::{Clip, Speaker};
+use system::{Clip, Speaker};
 
 /// How far a [`Speaker`] has come.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Heard {
+enum Heard {
     Playing,
     Ended,
     /// The device stopped it by itself, as phones do when the headphones are unplugged or a call
@@ -28,21 +30,60 @@ pub(crate) enum Heard {
     Failed(String),
 }
 
-static HUSH: Notify = Notify::const_new();
-
-/// Has all that plays or waits to play here stop.
-pub(crate) fn hush() {
-    HUSH.notify_waiters();
+/// Plays the sound served at `from`, and gives how it ended. It is fetched at once, and starts when
+/// `floor` is there and nobody dictates here. `meanwhile` goes on from its start to its end at most.
+/// It stops at the next [`hush`] counted from this call, and when dropped. What it is played from may
+/// be kept in `folder` until then.
+pub(crate) fn play(
+    from: String,
+    folder: PathBuf,
+    pace: AudioPace,
+    floor: impl Future<Output = ()>,
+    meanwhile: impl Future<Output = ()>,
+) -> impl Future<Output = Result<AudioState, String>> {
+    let hushed = air::hushed();
+    let played = async move {
+        let clip = fetch(from, folder).await?;
+        floor.await;
+        air::free().await;
+        follow(Speaker::play(clip, pace).await?, meanwhile).await
+    };
+    async move {
+        tokio::select! {
+            biased;
+            () = hushed => Ok(AudioState::Stopped),
+            played = played => played,
+        }
+    }
 }
 
-/// Waits for the next [`hush`], counted from this call.
-pub(crate) fn hushed() -> Notified<'static> {
-    HUSH.notified()
+async fn follow(mut speaker: Speaker, meanwhile: impl Future<Output = ()>) -> Result<AudioState, String> {
+    let mut meanwhile = std::pin::pin!(meanwhile);
+    let (mut started, mut done) = (false, false);
+    loop {
+        let heard = tokio::select! {
+            biased;
+            () = &mut meanwhile, if started && !done => {
+                done = true;
+                continue;
+            }
+            heard = speaker.next() => heard,
+        };
+        match heard {
+            Heard::Playing => started = true,
+            Heard::Ended => return Ok(AudioState::Ended),
+            Heard::Silenced => {
+                hush();
+                return Ok(AudioState::Stopped);
+            }
+            Heard::Failed(why) => return Err(why),
+        }
+    }
 }
 
 /// Gets the sound served at `from`. What is played from a file is kept in `folder` until its
 /// [`Clip`] is dropped.
-pub(crate) async fn fetch(from: String, folder: PathBuf) -> Result<Clip, String> {
+async fn fetch(from: String, folder: PathBuf) -> Result<Clip, String> {
     if from.is_empty() {
         return Err("The device cannot reach the computer the plugin runs on for its sound.".to_owned());
     }

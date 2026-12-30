@@ -124,7 +124,7 @@ pub(crate) use tokens::{
     take_the_systems_colours,
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split, introduced, product_name};
-pub(crate) use widgets::dictation::{Heard, held_mic};
+pub(crate) use widgets::dictation::{Heard, held_mic, merge_dictation};
 pub(crate) use widgets::github::{
     GH_READING, GhCheckLogState, GhDetailTab, GhFact, GhRow, GitHubTone, LiveText, MoreItem, ReviewThreadEntry,
     gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer, gh_detail_foot, gh_detail_head,

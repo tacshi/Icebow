@@ -9,9 +9,8 @@ use tokio::sync::oneshot;
 use crate::{
     host::Host,
     i18n::l,
-    sound::{self, Heard, Speaker},
+    sound,
     ui::{BAR, Icon, NavFocusable, floating_pill, small_icon_button},
-    voice,
 };
 
 /// A shorter sound is over before the person could read what it is.
@@ -94,64 +93,32 @@ impl Sounds {
         });
         let (stays, gone) = oneshot::channel();
         let (floor, my_turn) = oneshot::channel();
-        let hushed = sound::hushed();
+        let name = play.clone();
+        let meanwhile = async move {
+            host.report_sound(name, AudioState::Playing, String::new());
+            timer(LONG).await;
+            self.shown.set(self.turns.with(|turns| turns.first().map(|first| first.shown.clone())));
+        };
+        let folder = self.folder.with(|folder| folder.clone());
+        let played = sound::play(from, folder, pace, async { drop(my_turn.await) }, meanwhile);
         let turn = Turn { id, host, play: play.clone(), shown, floor: Some(floor), _stays: stays };
         self.turns.with(|turns| turns.push(turn));
         self.give_floor();
         self.owner.run(|| {
             drop(spawn(async move {
-                let (state, why) = tokio::select! {
+                let played = tokio::select! {
                     biased;
                     _ = gone => return,
-                    () = hushed => (AudioState::Stopped, String::new()),
-                    played = self.play(host, &play, from, pace, my_turn) => match played {
-                        Ok(state) => (state, String::new()),
-                        Err(why) => (AudioState::Failed, why),
-                    },
+                    played = played => played,
+                };
+                let (state, why) = match played {
+                    Ok(state) => (state, String::new()),
+                    Err(why) => (AudioState::Failed, why),
                 };
                 host.report_sound(play, state, why);
                 self.keep(|turn| turn.id != id);
             }));
         });
-    }
-
-    /// Plays what is served at `from`, which is fetched before its turn comes, and says how it ended.
-    async fn play(
-        self,
-        host: Host,
-        play: &str,
-        from: String,
-        pace: AudioPace,
-        my_turn: oneshot::Receiver<()>,
-    ) -> Result<AudioState, String> {
-        let clip = sound::fetch(from, self.folder.with(|folder| folder.clone())).await?;
-        let _ = my_turn.await;
-        // The microphone would take it for the person's words.
-        voice::quiet().await;
-        let mut speaker = Speaker::play(clip, pace).await?;
-        let mut long = false;
-        loop {
-            let heard = tokio::select! {
-                heard = speaker.next() => heard,
-                () = timer(LONG), if long => {
-                    long = false;
-                    self.shown.set(self.turns.with(|turns| turns.first().map(|first| first.shown.clone())));
-                    continue;
-                }
-            };
-            match heard {
-                Heard::Playing => {
-                    host.report_sound(play.to_owned(), AudioState::Playing, String::new());
-                    long = true;
-                }
-                Heard::Ended => return Ok(AudioState::Ended),
-                Heard::Silenced => {
-                    sound::hush();
-                    return Ok(AudioState::Stopped);
-                }
-                Heard::Failed(why) => return Err(why),
-            }
-        }
     }
 
     /// Stops all of them, which each host hears of.

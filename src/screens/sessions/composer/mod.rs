@@ -29,9 +29,9 @@ use crate::{
         Emblem, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker, NavFocusable, Offer,
         OfferPin, PhoneComposerMenu, Place, ReplyNames, SessionContextPicker, SessionOffer, SessionPlace,
         SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Type, Variant, WherePicker, add_menu, afloat,
-        afloat_surface, branch_mark, button, compact, context_nudge_reason, file_size, icon_of, ink, label, offer_list,
-        offer_list_pinnable, place_mark, quota_subtitle_for, quoted, session_place_chip, short_touch,
-        small_icon_button, todos_card, where_chip, where_chip_group, worktree_check,
+        afloat_surface, branch_mark, button, compact, context_nudge_reason, file_size, icon_of, ink, label,
+        merge_dictation, offer_list, offer_list_pinnable, place_mark, quota_subtitle_for, quoted, session_place_chip,
+        short_touch, small_icon_button, todos_card, where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
@@ -910,14 +910,14 @@ pub(super) fn bar(
                         }
                         voice::Event::Partial(spoken) => {
                             if listening.get_untracked() && !spoken.trim().is_empty() {
-                                draft.set(voice::merge_dictation(&prefix, &spoken));
+                                draft.set(merge_dictation(&prefix, &spoken));
                             }
                         }
                         voice::Event::Final(spoken) => {
                             let merged = if spoken.trim().is_empty() {
                                 draft.get_untracked()
                             } else {
-                                let merged = voice::merge_dictation(&prefix, &spoken);
+                                let merged = merge_dictation(&prefix, &spoken);
                                 draft.set(merged.clone());
                                 merged
                             };

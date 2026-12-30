@@ -2,9 +2,9 @@
 //! on iOS and macOS (including external BLE TV remote PCM streams on macOS), Android's
 //! `SpeechRecognizer` on Android, and X-ASR and SAPI on Windows, for a TV remote's mic button only.
 
-use std::sync::LazyLock;
+use tokio::sync::mpsc::UnboundedReceiver;
 
-use tokio::sync::{mpsc::UnboundedReceiver, watch};
+use super::air;
 
 #[cfg(target_os = "android")]
 mod android;
@@ -44,31 +44,15 @@ pub(crate) enum Event {
 }
 
 /// What is heard of one dictation, which counts as going on until this is dropped.
-pub(crate) struct Dictation(UnboundedReceiver<Event>);
-
-/// How many of them go on.
-static GOING_ON: LazyLock<watch::Sender<usize>> = LazyLock::new(|| watch::Sender::new(0));
+pub(crate) struct Dictation {
+    events: UnboundedReceiver<Event>,
+    _air: air::Taken,
+}
 
 impl Dictation {
-    fn of(events: UnboundedReceiver<Event>) -> Self {
-        GOING_ON.send_modify(|going_on| *going_on += 1);
-        Self(events)
-    }
-
     pub(crate) async fn recv(&mut self) -> Option<Event> {
-        self.0.recv().await
+        self.events.recv().await
     }
-}
-
-impl Drop for Dictation {
-    fn drop(&mut self) {
-        GOING_ON.send_modify(|going_on| *going_on -= 1);
-    }
-}
-
-/// Waits until nobody dictates here.
-pub(crate) async fn quiet() {
-    let _ = GOING_ON.subscribe().wait_for(|going_on| *going_on == 0).await;
 }
 
 /// Whether this device supports built-in voice input (iOS, Android, and macOS).
@@ -83,10 +67,10 @@ pub(crate) fn available_to_remotes() -> bool {
 }
 
 /// Starts a new dictation session from the device microphone, returning live transcript events. What
-/// plugins play stops: it would be heard as the person's words.
+/// plugins play stops for it.
 pub(crate) fn start() -> Result<Dictation, String> {
-    crate::sound::hush();
-    system::start().map(Dictation::of)
+    let air = air::take();
+    Ok(Dictation { events: system::start()?, _air: air })
 }
 
 /// Starts a new dictation session fed by an external mono `f32` PCM stream (e.g. a 16 kHz BLE
@@ -95,8 +79,8 @@ pub(crate) fn start() -> Result<Dictation, String> {
 pub(crate) fn start_pcm_stream(sample_rate: f64, pcm_rx: UnboundedReceiver<Vec<f32>>) -> Result<Dictation, String> {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        crate::sound::hush();
-        system::start_pcm_stream(sample_rate, pcm_rx).map(Dictation::of)
+        let air = air::take();
+        Ok(Dictation { events: system::start_pcm_stream(sample_rate, pcm_rx)?, _air: air })
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -122,18 +106,6 @@ pub(crate) fn stop() {
     system::stop();
 }
 
-/// Combines existing draft text `prefix` with the live dictated transcript `spoken`.
-pub(crate) fn merge_dictation(prefix: &str, spoken: &str) -> String {
-    let spoken = spoken.trim();
-    if spoken.is_empty() {
-        return prefix.to_owned();
-    }
-    if prefix.trim().is_empty() {
-        return spoken.to_owned();
-    }
-    if prefix.ends_with(char::is_whitespace) { format!("{prefix}{spoken}") } else { format!("{prefix} {spoken}") }
-}
-
 #[cfg(not(any(target_os = "ios", target_os = "android", target_os = "macos", target_os = "windows")))]
 mod system {
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -145,19 +117,4 @@ mod system {
     }
 
     pub(super) fn stop() {}
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn merge_dictation_preserves_existing_draft_spacing() {
-        assert_eq!(merge_dictation("", "fix the build"), "fix the build");
-        assert_eq!(merge_dictation("   ", "fix the build"), "fix the build");
-        assert_eq!(merge_dictation("check tests", "and clippy"), "check tests and clippy");
-        assert_eq!(merge_dictation("check tests ", "and clippy"), "check tests and clippy");
-        assert_eq!(merge_dictation("line one\n", "line two"), "line one\nline two");
-        assert_eq!(merge_dictation("existing", "   "), "existing");
-    }
 }
