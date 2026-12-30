@@ -619,6 +619,7 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
         worktree_branch: None,
         claims: vec![icebow_proto::Claim {
             what: "the screen".into(),
+            label: None,
             why: "Taking screenshot".into(),
             since_ms: now - 30_000,
         }],

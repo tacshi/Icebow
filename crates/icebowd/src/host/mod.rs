@@ -260,7 +260,7 @@ impl Host {
                 "paired_computers": paired_computers,
             })
         }));
-        let claims = Claims::new(shared.clone(), sessions.clone());
+        let claims = Claims::new(shared.clone(), sessions.clone(), simulators.clone());
         let browsers = Browsers::new(shared.clone(), pairing.clone());
         let pushes = Pushes::new(shared.clone(), devices::push_service());
         rex.attach_pushes(&pushes);
@@ -378,6 +378,7 @@ impl Host {
         );
         branches::watch(&self.shared, self.forge.clone());
         self.simulators.watch();
+        self.claims.watch();
         self.activity.watch();
     }
 

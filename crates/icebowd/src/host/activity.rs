@@ -197,7 +197,7 @@ mod tests {
         Holding {
             session: SessionId(session.to_owned()),
             title: "Work".to_owned(),
-            claim: Claim { what: what.to_owned(), why: String::new(), since_ms: 0 },
+            claim: Claim { what: what.to_owned(), label: None, why: String::new(), since_ms: 0 },
         }
     }
 

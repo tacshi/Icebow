@@ -30,11 +30,18 @@ const AVD_NAMES: &str = "getprop ro.boot.qemu.avd_name; getprop ro.kernel.qemu.a
 struct Emulator {
     serial: String,
     model: Option<String>,
+    transport_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CachedName {
+    transport_id: Option<String>,
+    name: String,
 }
 
 pub(super) struct Android {
     adb: Adb,
-    names: Mutex<HashMap<String, String>>,
+    names: Mutex<HashMap<String, CachedName>>,
     screens: Mutex<HashMap<String, (u32, u32)>>,
 }
 
@@ -50,7 +57,7 @@ impl Android {
         Self { adb: Adb { port }, names: Mutex::new(HashMap::new()), screens: Mutex::new(HashMap::new()) }
     }
 
-    fn names(&self) -> MutexGuard<'_, HashMap<String, String>> {
+    fn names(&self) -> MutexGuard<'_, HashMap<String, CachedName>> {
         held(&self.names)
     }
 
@@ -63,12 +70,19 @@ impl Android {
         self.names().retain(|serial, _| emulators.iter().any(|emulator| emulator.serial == *serial));
         let mut running = Vec::with_capacity(emulators.len());
         for emulator in emulators {
-            let known = self.names().get(&emulator.serial).cloned();
+            let known = self
+                .names()
+                .get(&emulator.serial)
+                .filter(|cached| cached.transport_id == emulator.transport_id)
+                .map(|cached| cached.name.clone());
             let name = match known {
                 Some(name) => name,
                 None => {
                     let name = self.adb.name(&emulator).await;
-                    self.names().insert(emulator.serial.clone(), name.clone());
+                    self.names().insert(
+                        emulator.serial.clone(),
+                        CachedName { transport_id: emulator.transport_id.clone(), name: name.clone() },
+                    );
                     name
                 }
             };
@@ -76,6 +90,26 @@ impl Android {
             running.push(Simulator { id, name, system: System::Android });
         }
         running
+    }
+
+    pub(super) fn cached_name_of(&self, serial: &str) -> Option<String> {
+        self.names().iter().find(|(known, _)| known.eq_ignore_ascii_case(serial)).map(|(_, cached)| cached.name.clone())
+    }
+
+    pub(super) async fn name_of(&self, serial: &str) -> Option<String> {
+        let emulators = self.adb.emulators().await.ok()?;
+        let emulator = emulators.into_iter().find(|emulator| emulator.serial.eq_ignore_ascii_case(serial))?;
+        let cached = self
+            .names()
+            .get(&emulator.serial)
+            .filter(|cached| cached.transport_id == emulator.transport_id)
+            .map(|cached| cached.name.clone());
+        if cached.is_some() {
+            return cached;
+        }
+        let name = self.adb.name(&emulator).await;
+        self.names().insert(emulator.serial, CachedName { transport_id: emulator.transport_id, name: name.clone() });
+        Some(name)
     }
 
     pub(super) async fn look(&self, serial: &str) -> Result<Rgb> {
@@ -213,8 +247,16 @@ fn emulators(listed: &str) -> Vec<Emulator> {
             if words.next() != Some("device") {
                 return None;
             }
-            let model = words.find_map(|word| word.strip_prefix("model:")).map(str::to_owned);
-            Some(Emulator { serial: serial.to_owned(), model })
+            let mut model = None;
+            let mut transport_id = None;
+            for word in words {
+                if let Some(value) = word.strip_prefix("model:") {
+                    model = Some(value.to_owned());
+                } else if let Some(value) = word.strip_prefix("transport_id:") {
+                    transport_id = Some(value.to_owned());
+                }
+            }
+            Some(Emulator { serial: serial.to_owned(), model, transport_id })
         })
         .collect()
 }
@@ -333,7 +375,10 @@ pub(super) mod tests {
                       emulator-5556          offline transport_id:2\n\
                       R58M123ABC             device usb:1-1 product:beyond model:SM_G973F transport_id:3\n";
         let model = Some("sdk_gphone64_arm64".to_owned());
-        assert_eq!(emulators(listed), vec![Emulator { serial: "emulator-5554".into(), model }]);
+        assert_eq!(
+            emulators(listed),
+            vec![Emulator { serial: "emulator-5554".into(), model, transport_id: Some("1".into()) }]
+        );
     }
 
     #[test]
@@ -352,7 +397,8 @@ pub(super) mod tests {
     #[tokio::test]
     async fn an_emulator_is_named_by_its_virtual_device_and_else_by_its_model() {
         let adb = fake_adb("", "\nPixel_8_API_35\n", Vec::new()).await;
-        let emulator = Emulator { serial: "emulator-5554".into(), model: Some("sdk_gphone64".into()) };
+        let emulator =
+            Emulator { serial: "emulator-5554".into(), model: Some("sdk_gphone64".into()), transport_id: None };
         assert_eq!(Adb { port: adb.port }.name(&emulator).await, "Pixel 8 API 35");
         let unnamed = fake_adb("", "", Vec::new()).await;
         assert_eq!(Adb { port: unnamed.port }.name(&emulator).await, "sdk gphone64");
@@ -380,6 +426,56 @@ pub(super) mod tests {
         assert_eq!(android.running().await, vec![pixel]);
         let named = adb.asked.lock().unwrap().iter().filter(|asked| asked.contains("avd_name")).count();
         assert_eq!(named, 1);
+    }
+
+    #[tokio::test]
+    async fn name_of_resolves_an_emulator_serial_and_caches_the_friendly_name() {
+        let adb = fake_adb(LISTED, "Pixel_8_API_35\n", Vec::new()).await;
+        let android = Android::at(adb.port);
+        assert_eq!(android.name_of("emulator-5554").await.as_deref(), Some("Pixel 8 API 35"));
+        assert_eq!(android.name_of("EMULATOR-5554").await.as_deref(), Some("Pixel 8 API 35"));
+        assert_eq!(android.name_of("emulator-5556").await, None);
+        let named = adb.asked.lock().unwrap().iter().filter(|asked| asked.contains("avd_name")).count();
+        assert_eq!(named, 1);
+    }
+
+    #[tokio::test]
+    async fn restarting_an_emulator_on_the_same_port_refreshes_its_cached_name() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = Arc::new(Mutex::new((LISTED.to_owned(), "Pixel_8_API_35\n".to_owned())));
+        let shared = state.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let shared = shared.clone();
+                tokio::spawn(async move {
+                    while let Some(service) = heard(&mut stream).await {
+                        stream.write_all(b"OKAY").await.unwrap();
+                        let (devices, avd) = shared.lock().unwrap().clone();
+                        let answer = if service == "host:devices-l" {
+                            format!("{:04x}{devices}", devices.len()).into_bytes()
+                        } else if service == format!("shell:{AVD_NAMES}") {
+                            avd.into_bytes()
+                        } else {
+                            continue;
+                        };
+                        stream.write_all(&answer).await.unwrap();
+                        return;
+                    }
+                });
+            }
+        });
+
+        let android = Android::at(port);
+        assert_eq!(android.running().await[0].name, "Pixel 8 API 35");
+        assert_eq!(android.cached_name_of("emulator-5554").as_deref(), Some("Pixel 8 API 35"));
+
+        *state.lock().unwrap() = (
+            "emulator-5554 device product:sdk model:sdk_gphone64 transport_id:2\n".to_owned(),
+            "Pixel_9_API_36\n".to_owned(),
+        );
+        assert_eq!(android.running().await[0].name, "Pixel 9 API 36");
+        assert_eq!(android.name_of("emulator-5554").await.as_deref(), Some("Pixel 9 API 36"));
     }
 
     #[tokio::test]

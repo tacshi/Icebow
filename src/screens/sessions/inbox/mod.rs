@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use icebow_proto::{Call, SessionId, SessionState, SessionSummary};
+use icebow_proto::{Call, Claim, SessionId, SessionState, SessionSummary, Simulator, claimed_devices};
 use nsh_core::prelude::*;
 
 #[cfg(test)]
@@ -1674,6 +1674,23 @@ fn session_origin(asker: &icebow_proto::Asker, host_name: &str) -> Origin {
     Origin { id, spoken: spoken.into() }
 }
 
+fn holds_text(claims: &[Claim], simulators: &[Simulator]) -> SharedString {
+    if claims.is_empty() {
+        return SharedString::default();
+    }
+    claims.iter().map(|claim| claim.display_with_simulators(simulators)).collect::<Vec<_>>().join(", ").into()
+}
+
+fn holds_label(host: Host, claims: &[Claim]) -> SharedString {
+    if claims.is_empty() {
+        return SharedString::default();
+    }
+    let needs_lookup =
+        claims.iter().any(|claim| claim.resolved_label().is_none() && !claimed_devices(&claim.what).is_empty());
+    let running = if needs_lookup { host.simulators().running() } else { Vec::new() };
+    holds_text(claims, &running)
+}
+
 pub(super) fn face(
     desk: Desk,
     host: Host,
@@ -1723,7 +1740,7 @@ pub(super) fn face(
             when,
             settles: acts(&session, muted, false, active_sidecars, false).iter().any(|act| act.key == SETTLE),
             recedes: !session.pinned && !active_sidecars && resting(&session) && (session.settled || session.archived),
-            holds: session.claims.iter().map(|claim| claim.what.as_str()).collect::<Vec<_>>().join(", ").into(),
+            holds: holds_label(host, &session.claims),
             muted,
             pinned: session.pinned,
             beside: desk.stage().is_beside(&host, &session.id),

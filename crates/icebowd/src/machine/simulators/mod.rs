@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use icebow_proto::{Bytes, Simulator, SimulatorId, SimulatorPicture, Spot, Touch};
+use icebow_proto::{Bytes, ClaimedDevice, Simulator, SimulatorId, SimulatorPicture, Spot, Touch};
 
 use self::{android::Android, ios::Ios, picture::Rgb};
 
@@ -61,6 +61,20 @@ impl Simulators {
         running
     }
 
+    pub(crate) fn cached_name_of(&self, device: ClaimedDevice<'_>) -> Option<String> {
+        match device {
+            ClaimedDevice::SimulatorUdid(udid) => self.ios.cached_name_of(udid),
+            ClaimedDevice::AndroidEmulator(serial) => self.android.cached_name_of(serial),
+        }
+    }
+
+    pub(crate) async fn name_of(&self, device: ClaimedDevice<'_>) -> Option<String> {
+        match device {
+            ClaimedDevice::SimulatorUdid(udid) => self.ios.name_of(udid).await,
+            ClaimedDevice::AndroidEmulator(serial) => self.android.name_of(serial).await,
+        }
+    }
+
     pub(crate) async fn look(&self, simulator: &SimulatorId, width: u32) -> Result<SimulatorPicture> {
         let whole = match reached(simulator)? {
             Reached::Android(serial) => self.android.look(serial).await?,
@@ -102,6 +116,14 @@ mod ios {
 
         pub(super) async fn running(&self) -> Vec<Simulator> {
             Vec::new()
+        }
+
+        pub(super) fn cached_name_of(&self, _: &str) -> Option<String> {
+            None
+        }
+
+        pub(super) async fn name_of(&self, _: &str) -> Option<String> {
+            None
         }
 
         pub(super) async fn look(&self, _: &str) -> Result<Rgb> {

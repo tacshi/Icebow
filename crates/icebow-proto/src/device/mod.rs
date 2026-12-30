@@ -1,8 +1,10 @@
+mod claim;
 mod permission;
 mod screen;
 mod simulator;
 mod web;
 
+pub use claim::{ClaimedDevice, claimed_devices, format_claim_with_simulators, format_device_claim};
 pub use permission::{Permission, PermissionStep, Permissions};
 pub use screen::{
     Area, ClipboardContent, Display, Edge, HostActivity, Key, KeyModifiers, MouseButton, PasswordAsk, Picture,

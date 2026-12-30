@@ -18,6 +18,7 @@ use tokio::process::Command;
 use super::{held, hold_duration, picture::Rgb, point};
 
 pub(super) const PREFIX: &str = "ios:";
+const RUNTIME_PREFIX: &str = "com.apple.CoreSimulator.SimRuntime.";
 const IOS: &str = "com.apple.CoreSimulator.SimRuntime.iOS-";
 const DEVICES: &str = "/CoreSimulator/Devices/";
 const LAUNCHD: &[u8] = b"launchd_sim";
@@ -63,16 +64,40 @@ struct Screen {
 }
 
 #[derive(Default)]
+struct KnownNames {
+    all_loaded: bool,
+    devices: HashMap<String, KnownDevice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KnownDevice {
+    name: String,
+    runtime: Option<String>,
+}
+
+impl KnownNames {
+    fn display_name(&self, udid: &str) -> Option<String> {
+        let key = udid.to_ascii_uppercase();
+        let device = self.devices.get(&key)?;
+        let duplicates = self.devices.values().filter(|other| other.name.eq_ignore_ascii_case(&device.name)).count();
+        Some(disambiguated_name(&device.name, device.runtime.as_deref(), duplicates > 1))
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Ios {
     listed: Mutex<Listed>,
+    known_names: Mutex<KnownNames>,
     screens: Mutex<HashMap<String, Screen>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Booted {
+struct SimDevice {
     udid: String,
     name: String,
+    runtime: Option<String>,
     ios: bool,
+    booted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,18 +145,53 @@ impl Ios {
         }
         let asked = simctl(&["list", "devices", "booted", "-j"], QUICK).await;
         let Ok(booted) = asked.and_then(|listed| booted(&listed)) else { return Vec::new() };
-        let simulators: Vec<Simulator> = booted
+        {
+            let mut known = held(&self.known_names);
+            for device in &booted {
+                known.devices.insert(
+                    device.udid.to_ascii_uppercase(),
+                    KnownDevice { name: device.name.clone(), runtime: device.runtime.clone() },
+                );
+            }
+        }
+        let ios_booted: Vec<&SimDevice> = booted.iter().filter(|device| device.ios).collect();
+        let simulators: Vec<Simulator> = ios_booted
             .iter()
-            .filter(|booted| booted.ios)
-            .map(|booted| Simulator {
-                id: SimulatorId(format!("{PREFIX}{}", booted.udid)),
-                name: booted.name.clone(),
-                system: System::Ios,
+            .map(|device| {
+                let duplicates =
+                    ios_booted.iter().filter(|other| other.name.eq_ignore_ascii_case(&device.name)).count();
+                Simulator {
+                    id: SimulatorId(format!("{PREFIX}{}", device.udid)),
+                    name: disambiguated_name(&device.name, device.runtime.as_deref(), duplicates > 1),
+                    system: System::Ios,
+                }
             })
             .collect();
-        let booted = booted.into_iter().map(|booted| booted.udid).collect();
+        let booted = booted.into_iter().map(|device| device.udid).collect();
         *self.listed() = Listed { booted, simulators: simulators.clone() };
         simulators
+    }
+
+    pub(super) fn cached_name_of(&self, udid: &str) -> Option<String> {
+        let known = held(&self.known_names);
+        known.all_loaded.then(|| known.display_name(udid)).flatten()
+    }
+
+    pub(super) async fn name_of(&self, udid: &str) -> Option<String> {
+        if let Some(name) = self.cached_name_of(udid) {
+            return Some(name);
+        }
+        let listed = simctl(&["list", "devices", "-j"], QUICK).await.ok()?;
+        let parsed = simctl_devices(&listed).ok()?;
+        let mut known = held(&self.known_names);
+        known.devices = parsed
+            .into_iter()
+            .map(|device| {
+                (device.udid.to_ascii_uppercase(), KnownDevice { name: device.name, runtime: device.runtime })
+            })
+            .collect();
+        known.all_loaded = true;
+        known.display_name(udid)
     }
 
     pub(super) async fn look(&self, udid: &str) -> Result<Rgb> {
@@ -293,20 +353,68 @@ async fn screenshot(udid: &str, primary: bool) -> Result<Rgb> {
     tokio::task::spawn_blocking(move || bitmap(&raw)).await?
 }
 
-fn booted(listed: &str) -> Result<Vec<Booted>> {
+fn runtime_label(runtime: &str) -> Option<String> {
+    let rest = runtime.strip_prefix(RUNTIME_PREFIX)?;
+    let (os, version) = rest.split_once('-')?;
+    if os.is_empty() || version.is_empty() {
+        return None;
+    }
+    let os = if os.eq_ignore_ascii_case("xrOS") { "visionOS" } else { os };
+    Some(format!("{os} {}", version.replace('-', ".")))
+}
+
+fn disambiguated_name(name: &str, runtime: Option<&str>, duplicate: bool) -> String {
+    match (duplicate, runtime) {
+        (true, Some(runtime)) => format!("{name} ({runtime})"),
+        _ => name.to_owned(),
+    }
+}
+
+fn simctl_devices(listed: &str) -> Result<Vec<SimDevice>> {
     let listed: Value = serde_json::from_str(listed)?;
     let runtimes = listed.get("devices").and_then(Value::as_object).context("simctl listed no devices")?;
-    let mut booted = Vec::new();
-    for (runtime, devices) in runtimes {
-        for device in devices.as_array().into_iter().flatten() {
+    let mut devices = Vec::new();
+    for (runtime, entries) in runtimes {
+        let label = runtime_label(runtime);
+        let ios = runtime.starts_with(IOS);
+        for device in entries.as_array().into_iter().flatten() {
             let said = |key: &str| device.get(key).and_then(Value::as_str);
-            let (Some(udid), Some(name), Some("Booted")) = (said("udid"), said("name"), said("state")) else {
+            let (Some(udid), Some(name), Some(state)) = (said("udid"), said("name"), said("state")) else {
                 continue;
             };
-            booted.push(Booted { udid: udid.to_owned(), name: name.to_owned(), ios: runtime.starts_with(IOS) });
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            devices.push(SimDevice {
+                udid: udid.to_owned(),
+                name: trimmed.to_owned(),
+                runtime: label.clone(),
+                ios,
+                booted: state == "Booted",
+            });
         }
     }
-    Ok(booted)
+    Ok(devices)
+}
+
+fn booted(listed: &str) -> Result<Vec<SimDevice>> {
+    Ok(simctl_devices(listed)?.into_iter().filter(|device| device.booted).collect())
+}
+
+#[cfg(test)]
+fn device_names(listed: &str) -> Result<HashMap<String, String>> {
+    let parsed = simctl_devices(listed)?;
+    let known = KnownNames {
+        all_loaded: true,
+        devices: parsed
+            .into_iter()
+            .map(|device| {
+                (device.udid.to_ascii_uppercase(), KnownDevice { name: device.name, runtime: device.runtime })
+            })
+            .collect(),
+    };
+    Ok(known.devices.keys().filter_map(|udid| Some((udid.clone(), known.display_name(udid)?))).collect())
 }
 
 fn simulators_running() -> BTreeSet<String> {
@@ -448,18 +556,61 @@ mod tests {
 
     #[test]
     fn simctl_s_booted_devices_are_read_and_those_of_ios_told_apart() {
-        let ipad = Booted {
+        let ipad = SimDevice {
             udid: "73933C58-B955-4A60-8B13-33B846943398".into(),
             name: "iPad Pro 11-inch (M5)".into(),
+            runtime: Some("iOS 26.5".into()),
             ios: true,
+            booted: true,
         };
-        let watch = Booted {
+        let watch = SimDevice {
             udid: "0B1D7A52-77E4-4B47-9D3B-6C4B1C1E2F30".into(),
             name: "Apple Watch Ultra 3".into(),
+            runtime: Some("watchOS 26.0".into()),
             ios: false,
+            booted: true,
         };
         assert_eq!(booted(LISTED).unwrap(), vec![ipad, watch]);
         assert!(booted("{}").is_err());
+
+        let all = device_names(LISTED).unwrap();
+        assert_eq!(all.get("73933C58-B955-4A60-8B13-33B846943398").map(String::as_str), Some("iPad Pro 11-inch (M5)"));
+        assert_eq!(all.get("66ECF9AE-BBEB-4672-9F9C-5D3B187C2504").map(String::as_str), Some("iPhone 17 Pro"));
+        assert_eq!(all.get("0B1D7A52-77E4-4B47-9D3B-6C4B1C1E2F30").map(String::as_str), Some("Apple Watch Ultra 3"));
+    }
+
+    #[test]
+    fn same_named_simulators_on_different_os_versions_include_the_os_version() {
+        let clashing = r#"{
+          "devices" : {
+            "com.apple.CoreSimulator.SimRuntime.iOS-26-5" : [
+              { "udid" : "73933C58-B955-4A60-8B13-33B846943398", "state" : "Booted", "name" : "iPad Pro 11-inch (M5)" },
+              { "udid" : "66ECF9AE-BBEB-4672-9F9C-5D3B187C2504", "state" : "Booted", "name" : "iPhone 17 Pro" }
+            ],
+            "com.apple.CoreSimulator.SimRuntime.iOS-18-4" : [
+              { "udid" : "11111111-2222-3333-4444-555555555555", "state" : "Shutdown", "name" : "iPhone 17 Pro" }
+            ],
+            "com.apple.CoreSimulator.SimRuntime.xrOS-2-0" : [
+              { "udid" : "22222222-3333-4444-5555-666666666666", "state" : "Shutdown", "name" : "Apple Vision Pro" }
+            ]
+          }
+        }"#;
+        let names = device_names(clashing).unwrap();
+        assert_eq!(
+            names.get("73933C58-B955-4A60-8B13-33B846943398").map(String::as_str),
+            Some("iPad Pro 11-inch (M5)"),
+            "unique names stay unadorned"
+        );
+        assert_eq!(
+            names.get("66ECF9AE-BBEB-4672-9F9C-5D3B187C2504").map(String::as_str),
+            Some("iPhone 17 Pro (iOS 26.5)")
+        );
+        assert_eq!(
+            names.get("11111111-2222-3333-4444-555555555555").map(String::as_str),
+            Some("iPhone 17 Pro (iOS 18.4)")
+        );
+        assert_eq!(names.get("22222222-3333-4444-5555-666666666666").map(String::as_str), Some("Apple Vision Pro"));
+        assert_eq!(runtime_label("com.apple.CoreSimulator.SimRuntime.xrOS-2-0").as_deref(), Some("visionOS 2.0"));
     }
 
     #[test]

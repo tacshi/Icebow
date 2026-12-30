@@ -1,3 +1,13 @@
+use std::collections::BTreeMap;
+
+use anyhow::Result;
+use icebow_proto::{SyncedText, options_by_present_names};
+use rusqlite::{OptionalExtension, Transaction, params};
+
+use super::team;
+
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 9;
+
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
@@ -137,6 +147,7 @@ CREATE TABLE IF NOT EXISTS claims (
     name TEXT PRIMARY KEY,
     session_id INTEGER NOT NULL,
     what TEXT NOT NULL,
+    label TEXT,
     why TEXT NOT NULL,
     since_ms INTEGER NOT NULL
 );
@@ -360,7 +371,7 @@ CREATE INDEX IF NOT EXISTS schedule_runs_by_session ON schedule_runs (session_id
 /// Calls agy by the name it goes by now wherever its earlier one, Antigravity, was kept to be matched
 /// or shown: sessions and their sidecars, team members, and what it offers. What was said in a session
 /// stays as it was said, and `migrate_agy_options` moves what a person chose for it.
-pub(super) const CALL_AGY_BY_ITS_NAME: &str = r#"
+const CALL_AGY_BY_ITS_NAME: &str = r#"
 UPDATE sessions SET agent = 'agy' WHERE agent = 'Antigravity';
 UPDATE sessions SET agents = replace(agents, '"Antigravity"', '"agy"') WHERE agents IS NOT NULL;
 UPDATE sessions SET paused = replace(paused, '"name":"Antigravity"', '"name":"agy"') WHERE paused IS NOT NULL;
@@ -373,3 +384,283 @@ UPDATE OR IGNORE settings SET key = replace(key, ':Antigravity', ':agy')
     WHERE key IN ('offers:Antigravity', 'commands:Antigravity', 'logins:Antigravity');
 DELETE FROM settings WHERE key IN ('offers:Antigravity', 'commands:Antigravity', 'logins:Antigravity');
 "#;
+
+/// Runs all legacy column guards followed by versioned schema migrations inside `tx`.
+pub(super) fn migrate_all(tx: &Transaction<'_>) -> Result<()> {
+    migrate_sessions_public_id(tx)?;
+    migrate_canvases_inline_and_mcp_app(tx)?;
+    migrate_session_roles_remote(tx)?;
+    migrate_sessions_team(tx)?;
+    migrate_push_tokens_kind(tx)?;
+    migrate(tx)
+}
+
+fn migrate_sessions_public_id(tx: &Transaction<'_>) -> Result<()> {
+    let has_column: bool =
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'public_id')", [], |r| {
+            r.get(0)
+        })?;
+    if !has_column {
+        tx.execute("ALTER TABLE sessions ADD COLUMN public_id TEXT", [])?;
+    }
+    tx.execute("UPDATE sessions SET public_id = 'w' || id WHERE public_id IS NULL", [])?;
+    tx.execute("CREATE UNIQUE INDEX IF NOT EXISTS sessions_by_public_id ON sessions (public_id)", [])?;
+    Ok(())
+}
+
+fn migrate_canvases_inline_and_mcp_app(tx: &Transaction<'_>) -> Result<()> {
+    for (name, alter) in [
+        ("display", "ALTER TABLE canvases ADD COLUMN display TEXT NOT NULL DEFAULT 'stage'"),
+        ("height", "ALTER TABLE canvases ADD COLUMN height INTEGER"),
+        ("mcp_app", "ALTER TABLE canvases ADD COLUMN mcp_app TEXT"),
+    ] {
+        let exists: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('canvases') WHERE name = ?1)", [name], |r| {
+                r.get(0)
+            })?;
+        if !exists {
+            tx.execute(alter, [])?;
+        }
+    }
+    Ok(())
+}
+
+fn migrate_session_roles_remote(tx: &Transaction<'_>) -> Result<()> {
+    for (name, alter) in [
+        ("remote_host", "ALTER TABLE session_roles ADD COLUMN remote_host TEXT NOT NULL DEFAULT ''"),
+        ("remote_child_id", "ALTER TABLE session_roles ADD COLUMN remote_child_id TEXT NOT NULL DEFAULT ''"),
+        ("remote_computer", "ALTER TABLE session_roles ADD COLUMN remote_computer TEXT NOT NULL DEFAULT ''"),
+        ("report_turn", "ALTER TABLE session_roles ADD COLUMN report_turn INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_roles') WHERE name = ?1)",
+            [name],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            tx.execute(alter, [])?;
+        }
+    }
+    Ok(())
+}
+
+fn migrate_sessions_team(tx: &Transaction<'_>) -> Result<()> {
+    let exists: bool =
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'team_meta')", [], |r| {
+            r.get(0)
+        })?;
+    if !exists {
+        tx.execute("ALTER TABLE sessions ADD COLUMN team_meta TEXT", [])?;
+    }
+    let has_planned: bool =
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('teams') WHERE name = 'planned')", [], |r| {
+            r.get(0)
+        })?;
+    if !has_planned {
+        tx.execute("ALTER TABLE teams ADD COLUMN planned INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    Ok(())
+}
+
+fn migrate_push_tokens_kind(tx: &Transaction<'_>) -> Result<()> {
+    let exists: bool =
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('push_tokens') WHERE name = 'kind')", [], |r| {
+            r.get(0)
+        })?;
+    if !exists {
+        tx.execute("ALTER TABLE push_tokens ADD COLUMN kind TEXT NOT NULL DEFAULT 'apns'", [])?;
+    }
+    Ok(())
+}
+
+/// Moves the options kept for agy under its earlier name to the one it goes by now. A paired computer
+/// that had the new name first may have synced some under that already, so each is settled as sync
+/// settles it: the later choice, or clearing, stands.
+fn migrate_agy_options(tx: &Transaction<'_>) -> Result<()> {
+    const OF_AGY: &str = "key GLOB 'option:Antigravity:*' OR key GLOB 'option-at:Antigravity:*'
+        OR key GLOB 'option:agy:*' OR key GLOB 'option-at:agy:*'";
+    let mut kept: BTreeMap<String, SyncedText> = BTreeMap::new();
+    let mut rows = tx.prepare(&format!("SELECT key, value FROM settings WHERE {OF_AGY}"))?;
+    for row in rows.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
+        let (key, value) = row?;
+        // One never stamped is older than any that was, as sync reads it.
+        let unstamped = SyncedText { updated_ms: 1, text: String::new() };
+        if let Some(option) = key.strip_prefix("option:") {
+            kept.entry(option.to_owned()).or_insert(unstamped).text = value;
+        } else if let Some(option) = key.strip_prefix("option-at:")
+            && let Ok(updated_ms) = value.parse()
+        {
+            kept.entry(option.to_owned()).or_insert(unstamped).updated_ms = updated_ms;
+        }
+    }
+    tx.execute(&format!("DELETE FROM settings WHERE {OF_AGY}"), [])?;
+    let mut keep = tx.prepare("INSERT INTO settings (key, value) VALUES (?1, ?2)")?;
+    for (option, choice) in options_by_present_names(&kept) {
+        if !choice.text.is_empty() {
+            keep.execute(params![format!("option:{option}"), choice.text])?;
+        }
+        keep.execute(params![format!("option-at:{option}"), choice.updated_ms.to_string()])?;
+    }
+    Ok(())
+}
+
+fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let pragma = match table {
+        "session_github_links" => "PRAGMA table_info(session_github_links)",
+        "pr_reviews" => "PRAGMA table_info(pr_reviews)",
+        "projects" => "PRAGMA table_info(projects)",
+        "sessions" => "PRAGMA table_info(sessions)",
+        "turns" => "PRAGMA table_info(turns)",
+        "session_plugin_origins" => "PRAGMA table_info(session_plugin_origins)",
+        "claims" => "PRAGMA table_info(claims)",
+        _ => return Ok(false),
+    };
+    let mut stmt = tx.prepare(pragma)?;
+    let names = stmt.query_map([], |row| row.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(names.iter().any(|name| name.eq_ignore_ascii_case(column)))
+}
+
+/// Runs versioned, idempotent schema migrations inside `Store::open`'s immediate transaction.
+fn migrate(tx: &Transaction<'_>) -> Result<()> {
+    let version: i64 = tx
+        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |row| row.get(0))
+        .optional()?
+        .unwrap_or(0);
+
+    if version < 1 {
+        if !table_has_column(tx, "session_github_links", "forge")? {
+            tx.execute_batch(
+                "CREATE TABLE session_github_links_v1 (
+                    session_id INTEGER NOT NULL,
+                    forge TEXT NOT NULL DEFAULT 'github',
+                    forge_host TEXT NOT NULL DEFAULT '',
+                    kind TEXT NOT NULL,
+                    repo TEXT NOT NULL,
+                    number INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    head_sha TEXT,
+                    draft INTEGER NOT NULL DEFAULT 0,
+                    linked_ms INTEGER NOT NULL,
+                    linked_turn INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (session_id, forge, forge_host, kind, repo, number)
+                );
+                INSERT INTO session_github_links_v1
+                    (session_id, forge, forge_host, kind, repo, number, title, url, state, head_sha, draft, linked_ms, linked_turn)
+                SELECT session_id, 'github', '', kind, repo, number, title, url, state, head_sha, draft, linked_ms, linked_turn
+                FROM session_github_links;
+                DROP TABLE session_github_links;
+                ALTER TABLE session_github_links_v1 RENAME TO session_github_links;",
+            )?;
+        }
+        tx.execute_batch(
+            "DROP INDEX IF EXISTS session_github_links_by_item;
+             CREATE INDEX IF NOT EXISTS session_github_links_by_item
+                 ON session_github_links (forge, forge_host, repo, kind, number);",
+        )?;
+
+        if !table_has_column(tx, "pr_reviews", "forge")? {
+            tx.execute_batch(
+                "CREATE TABLE pr_reviews_v1 (
+                    forge TEXT NOT NULL DEFAULT 'github',
+                    forge_host TEXT NOT NULL DEFAULT '',
+                    repo TEXT NOT NULL,
+                    number INTEGER NOT NULL,
+                    head_sha TEXT NOT NULL,
+                    session_id INTEGER NOT NULL,
+                    reviewed_ms INTEGER NOT NULL,
+                    PRIMARY KEY (forge, forge_host, repo, number)
+                );
+                INSERT INTO pr_reviews_v1 (forge, forge_host, repo, number, head_sha, session_id, reviewed_ms)
+                SELECT 'github', '', repo, number, head_sha, session_id, reviewed_ms
+                FROM pr_reviews;
+                DROP TABLE pr_reviews;
+                ALTER TABLE pr_reviews_v1 RENAME TO pr_reviews;",
+            )?;
+        }
+
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [1_i64],
+        )?;
+    }
+
+    if version < 2 {
+        for (column, alter) in [
+            ("managed", "ALTER TABLE projects ADD COLUMN managed INTEGER NOT NULL DEFAULT 0"),
+            ("forge", "ALTER TABLE projects ADD COLUMN forge TEXT NOT NULL DEFAULT ''"),
+            ("forge_host", "ALTER TABLE projects ADD COLUMN forge_host TEXT NOT NULL DEFAULT ''"),
+            ("forge_repo", "ALTER TABLE projects ADD COLUMN forge_repo TEXT NOT NULL DEFAULT ''"),
+        ] {
+            if !table_has_column(tx, "projects", column)? {
+                tx.execute(alter, [])?;
+            }
+        }
+        if !table_has_column(tx, "sessions", "prepare_failure")? {
+            tx.execute("ALTER TABLE sessions ADD COLUMN prepare_failure TEXT", [])?;
+        }
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_pending_prepare (
+                session_id INTEGER PRIMARY KEY,
+                repos_json TEXT NOT NULL DEFAULT '[]',
+                branching_json TEXT NOT NULL,
+                preferred_base TEXT,
+                prompt_json TEXT NOT NULL
+            );",
+        )?;
+    }
+
+    if version < 3 && !table_has_column(tx, "sessions", "git_work")? {
+        tx.execute("ALTER TABLE sessions ADD COLUMN git_work TEXT", [])?;
+    }
+
+    if version < 4 {
+        for (column, kind) in [("said", "INTEGER"), ("shown", "TEXT")] {
+            if !table_has_column(tx, "turns", column)? {
+                tx.execute(&format!("ALTER TABLE turns ADD COLUMN {column} {kind}"), [])?;
+            }
+        }
+    }
+
+    if version < 5 {
+        team::note_planned_tasks(tx)?;
+    }
+
+    if version < 6 {
+        if !table_has_column(tx, "sessions", "title_settled")? {
+            tx.execute("ALTER TABLE sessions ADD COLUMN title_settled INTEGER NOT NULL DEFAULT 0", [])?;
+        }
+        tx.execute(
+            "UPDATE sessions SET title_settled = 1
+             WHERE role_meta IS NOT NULL
+                OR turns > 1
+                OR EXISTS (SELECT 1 FROM brought WHERE brought.session_id = sessions.id)",
+            [],
+        )?;
+    }
+
+    if version < 7 && !table_has_column(tx, "session_plugin_origins", "meta")? {
+        tx.execute("ALTER TABLE session_plugin_origins ADD COLUMN meta TEXT", [])?;
+    }
+
+    if version < 8 {
+        tx.execute_batch(CALL_AGY_BY_ITS_NAME)?;
+        migrate_agy_options(tx)?;
+    }
+
+    if version < 9 && !table_has_column(tx, "claims", "label")? {
+        tx.execute("ALTER TABLE claims ADD COLUMN label TEXT", [])?;
+    }
+
+    if version < CURRENT_SCHEMA_VERSION {
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [CURRENT_SCHEMA_VERSION],
+        )?;
+    }
+
+    Ok(())
+}
