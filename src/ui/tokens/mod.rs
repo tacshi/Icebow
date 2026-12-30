@@ -16,7 +16,7 @@ pub(crate) use palettes::palette_picture;
 /// what failed or destroys, and blue for links and what is live, all deep enough to read as text; and iOS's own font. The Mac keeps Icebow's theme,
 /// and a project's mark wears the same hue on every device. Values as iOS
 /// draws them, light then dark.
-const IOS: [(&str, u32, u32); 40] = [
+const IOS: [(&str, u32, u32); 41] = [
     ("background", 0xF9F9FB, 0x000000),
     ("foreground", 0x000000, 0xFFFFFF),
     ("card", 0xFFFFFF, 0x1C1C1E),
@@ -49,6 +49,7 @@ const IOS: [(&str, u32, u32); 40] = [
     ("live-wash", 0xE5EEFB, 0x12243A),
     ("link", 0x0055D4, 0x409CFF),
     ("success", 0x1B7131, 0x30D158),
+    ("add-wash", 0xE3F6E8, 0x163820),
     ("sidebar", 0xF9F9FB, 0x000000),
     ("sidebar-accent", 0xEEEEF0, 0x2C2C2E),
     ("stage", 0xEFEFF4, 0x0B0B0A),
@@ -177,6 +178,7 @@ pub enum Ink {
     Live,
     LiveWash,
     Success,
+    SuccessWash,
     Link,
     Scrim,
     ScrimForeground,
@@ -212,6 +214,7 @@ pub fn ink(which: Ink) -> AdaptiveColor {
         Ink::Live => role("live", theme().ring),
         Ink::LiveWash => role("live-wash", theme().muted),
         Ink::Success => role("success", theme().ring),
+        Ink::SuccessWash => role("add-wash", ink(Ink::Success).opacity(0.14)),
         Ink::Link => role("link", theme().ring),
         Ink::Scrim => role("scrim", theme().foreground),
         Ink::ScrimForeground => role("scrim-foreground", theme().primary_foreground),

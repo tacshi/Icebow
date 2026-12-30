@@ -39,8 +39,12 @@ pub fn label(content: impl IntoReactive<SharedString>, step: Type) -> Text {
     if matches!(step, Type::Title | Type::Head) { content.font_weight(STRONG) } else { content }
 }
 
+pub(crate) fn mono_family() -> SharedString {
+    theme().font_mono.clone().unwrap_or(MONO.family.into())
+}
+
 pub fn mono(content: impl IntoReactive<SharedString>, step: Type) -> Text {
-    text(content).text_size(px(step.size())).font_family(|| theme().font_mono.clone().unwrap_or(MONO.family.into()))
+    text(content).text_size(px(step.size())).font_family(mono_family)
 }
 
 pub fn code_tile(content: impl IntoReactive<SharedString>) -> View {

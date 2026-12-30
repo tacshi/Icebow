@@ -50,6 +50,7 @@ use self::{
     drawing::{drawn, flowchart, flowcharts},
     notice::{
         AutomatedNotice, Tone, automated_card, automated_card_with,
+        background::{BackgroundKind, BackgroundNotice, background_card, parse_background_notice},
         board::{board_update_view, is_board_update},
         parse_automated, role_notice, spawned_notice,
     },
@@ -366,6 +367,7 @@ impl TurnActions {
 enum Shape {
     Said,
     Automated,
+    Background,
     BoardUpdate,
     Work,
     Answer,
@@ -393,13 +395,31 @@ fn fallback_agent_error(raw: &str) -> AgentError {
     }
 }
 
-fn is_automated(said: &Said) -> bool {
+fn is_plain_system_said(said: &Said) -> bool {
     said.from.is_none()
         && said.about.is_empty()
         && said.files.is_empty()
         && said.pictures.is_empty()
         && said.mentions.is_empty()
-        && parse_automated(&said.text).is_some()
+}
+
+fn is_background_notice(said: &Said) -> bool {
+    background_notice(said).is_some()
+}
+
+fn background_notice(said: &Said) -> Option<BackgroundNotice> {
+    is_plain_system_said(said).then(|| parse_background_notice(&said.text)).flatten()
+}
+
+/// Always-visible searchable title of a background wake card: `(title, is_plain_literal)`.
+pub(super) fn background_searchable(said: &Said) -> Option<(SharedString, bool)> {
+    let bg = background_notice(said)?;
+    Some((bg.title, bg.kind == BackgroundKind::Command))
+}
+
+fn is_automated(said: &Said) -> bool {
+    is_plain_system_said(said)
+        && (parse_automated(&said.text).is_some() || parse_background_notice(&said.text).is_some())
 }
 
 /// Whether the person wrote `said` here, rather than another agent or Icebow itself.
@@ -410,6 +430,7 @@ pub fn said_by_person(said: &Said) -> bool {
 fn shape(block: &Block) -> Shape {
     match block {
         Block::Said(said) if is_board_update(said) => Shape::BoardUpdate,
+        Block::Said(said) if is_background_notice(said) => Shape::Background,
         Block::Said(said) if is_automated(said) => Shape::Automated,
         Block::Said(_) => Shape::Said,
         Block::Work(_) => Shape::Work,
@@ -622,6 +643,16 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
                 let shown = signal(false);
                 let acts = said_acts(clean_words, move || of().at, move || of().back, now, shown, on_go);
                 said(of, is_opening, animate_enter, on_ask, on_look, acts, shown).into_element()
+            }
+            Shape::Background => {
+                let of = move || said_of().unwrap_or_default();
+                let notice = move || {
+                    let text = of().text;
+                    parse_background_notice(&text).unwrap_or_else(|| BackgroundNotice::fallback(text))
+                };
+                let shown = signal(false);
+                let acts = said_acts(move || of().text, move || of().at, move || of().back, now, shown, on_go);
+                background_card(notice, on_ask, acts, shown).into_element()
             }
             Shape::Automated => {
                 let of = move || said_of().unwrap_or_default();

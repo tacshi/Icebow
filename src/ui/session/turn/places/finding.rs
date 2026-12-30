@@ -12,7 +12,10 @@ use nsh_base::{
 };
 use nsh_core::prelude::*;
 
-use super::{super::is_automated, Place};
+use super::{
+    super::{background_searchable, is_automated},
+    Place,
+};
 use crate::timeline::{Block, Entry};
 
 /// What is looked for in the conversation of the [`history`](crate::ui::history) below it.
@@ -169,8 +172,18 @@ fn has(block: &Block, words: &[String], reads: &mut Reads) -> bool {
         let lower = text.to_lowercase();
         words.iter().all(|word| lower.contains(word.as_str())) && reads.has(text, words)
     };
+    let all_in_plain = |text: &str| {
+        let lower = text.to_lowercase();
+        words.iter().all(|word| lower.contains(word.as_str()))
+    };
     match block {
-        Block::Said(said) => !is_automated(said) && all_in(&said.text),
+        Block::Said(said) => {
+            if let Some((title, is_plain)) = background_searchable(said) {
+                if is_plain { all_in_plain(&title) } else { all_in(&title) }
+            } else {
+                !is_automated(said) && all_in(&said.text)
+            }
+        }
         Block::Answer(answer) => all_in(&answer.text),
         Block::Work(work) => {
             work.entries.iter().any(|entry| if let Entry::Note(note) = entry { all_in(note) } else { false })
