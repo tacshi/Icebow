@@ -179,7 +179,7 @@ pub fn provider_handle(agent_id: &str, agent_name: &str) -> String {
     match id_lower.as_str() {
         "claude-agent-acp" | "claude-acp" | "claude" => return "claude".to_owned(),
         "codex-acp" | "codex" => return "codex".to_owned(),
-        "agy" | "antigravity" => return "antigravity".to_owned(),
+        "agy" | "antigravity" => return "agy".to_owned(),
         _ => {}
     }
     let stripped = slugify(strip_adapter_suffix(&id_lower));
@@ -221,8 +221,9 @@ pub fn provider_handles<'a>(agents: impl IntoIterator<Item = (&'a str, &'a str)>
         push_alias(&id_stripped);
         let name_slug = slugify(agent_name);
         push_alias(&name_slug);
-        if handle == "antigravity" {
-            push_alias("agy");
+        // Its handle before Icebow called it by its command, which people and older hosts still say.
+        if handle == "agy" {
+            push_alias("antigravity");
         }
         out.push(ProviderHandle {
             agent_id: agent_id.trim().to_owned(),
@@ -255,7 +256,7 @@ mod tests {
     fn derives_clean_provider_handles_for_builtin_and_custom_agents() {
         assert_eq!(provider_handle("claude-agent-acp", "Claude Code"), "claude");
         assert_eq!(provider_handle("codex-acp", "Codex"), "codex");
-        assert_eq!(provider_handle("agy", "Antigravity"), "antigravity");
+        assert_eq!(provider_handle("agy", "agy"), "agy");
         assert_eq!(provider_handle("gemini-acp", "Gemini CLI"), "gemini");
         assert_eq!(provider_handle("opencode", "OpenCode"), "opencode");
         assert_eq!(provider_handle("w12", "Work Profile"), "work-profile");
@@ -271,13 +272,13 @@ mod tests {
         let handles = provider_handles([
             ("claude-agent-acp", "Claude Code"),
             ("codex-acp", "Codex"),
-            ("agy", "Antigravity"),
+            ("agy", "agy"),
             ("custom-codex", "Codex"),
             ("codex", "Codex Local"),
         ]);
         assert_eq!(handles[0].handle, "claude");
         assert_eq!(handles[1].handle, "codex");
-        assert_eq!(handles[2].handle, "antigravity");
+        assert_eq!(handles[2].handle, "agy");
         assert_eq!(handles[3].handle, "custom-codex");
         assert_eq!(handles[4].handle, "codex-2");
 

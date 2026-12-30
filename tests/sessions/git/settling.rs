@@ -199,7 +199,7 @@ fn a_done_team_settles_from_its_menu_and_hover_button_even_when_lead_settled_or_
         agent: None,
         agents: vec![icebowd::KnownAgent {
             id: "agy".into(),
-            name: "Antigravity".into(),
+            name: "agy".into(),
             command: vec![built("examples/scripted_agent").to_string_lossy().into_owned()],
             found: true,
             listed: None,

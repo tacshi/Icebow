@@ -82,7 +82,7 @@ pub struct TeamMember {
     /// Provider ID (e.g. `"claude-agent-acp"`, `"agy"`, `"codex"`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub agent_id: String,
-    /// Provider display name (e.g. `"Claude Code"`, `"Antigravity"`, `"Codex"`).
+    /// Provider display name (e.g. `"Claude Code"`, `"agy"`, `"Codex"`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub agent_name: String,
     /// Active model display name or ID, when known.

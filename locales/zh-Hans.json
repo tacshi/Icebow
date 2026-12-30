@@ -2804,7 +2804,7 @@
     "this_computer_did_not_say_which_copies_i": "这台电脑没有说明它有哪些副本",
     "this_installs_a_background_service_windo": "这会安装一个后台服务。Windows 会要求你确认一次。",
     "tidying_up_after_a_merge": "合并后清理",
-    "to_antigravity_sessions_in_a_git_reposit": "发给 git 仓库中的 Antigravity 会话",
+    "to_agy_sessions_in_a_git_repository": "发给 git 仓库中的 agy 会话",
     "to_sessions_in_a_git_repository": "发给 git 仓库中的会话",
     "to_sessions_with_icebows_tools": "发给带 Icebow 工具的会话",
     "turn_on_the_switch_next_to_called": "打开 **%{called}** 旁的开关",
@@ -3562,7 +3562,7 @@
         "300k_about": "有助于节省额度，压缩频率更高。",
         "500k": "500K token",
         "500k_about": "仅限制超长会话。",
-        "about": "较长的 Claude Code、Codex 和 Antigravity 会话会很快消耗额度。智能体自身或配置文件中的限制优先。将于下次启动智能体时生效。",
+        "about": "较长的 Claude Code、Codex 和 agy 会话会很快消耗额度。智能体自身或配置文件中的限制优先。将于下次启动智能体时生效。",
         "default": "使用智能体默认值",
         "default_about": "由各智能体自行决定，Icebow 不设限制。",
         "title": "会话压缩阈值"

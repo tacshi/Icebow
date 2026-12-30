@@ -353,7 +353,7 @@ impl Goes {
             Goes::Every => "",
             Goes::Tools => "To sessions with Icebow\u{2019}s tools",
             Goes::Git => "To sessions in a git repository",
-            Goes::AntigravityGit => "To Antigravity sessions in a git repository",
+            Goes::AntigravityGit => "To agy sessions in a git repository",
         }
     }
 }

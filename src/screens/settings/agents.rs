@@ -19,8 +19,9 @@ use crate::{
     timeline,
     ui::{
         AgentRow, Icon, NavFocusable, Pick, PickStyle, STRONG, Type, UseTicketAction, agent_split, dialog_frame,
-        file_size, glyph_tile, group_of, icon, kept_field, label, listed, note, pick, quota_details_with, refresh_spin,
-        row_button, rule, setting, settings_input, small_icon_button, small_refresh_button, tile_row, toggle,
+        file_size, glyph_tile, group_of, icon, introduced, kept_field, label, listed, note, pick, product_name,
+        quota_details_with, refresh_spin, row_button, rule, setting, settings_input, small_icon_button,
+        small_refresh_button, tile_row, toggle,
     },
 };
 
@@ -866,7 +867,10 @@ fn add_agent_modal(
         let q = query.get();
         let available: Vec<AvailableAgent> = available_to_add(desk, &hosts(), &pinned.get())
             .into_iter()
-            .filter(|a| matches_agent_query(&q, &a.name, &a.id))
+            .filter(|a| {
+                let product = product_name(&a.id).unwrap_or_default();
+                matches_agent_query(&q, &format!("{} {product}", a.name), &a.id)
+            })
             .collect();
         let custom_title = tr("settings.agents.another_agent");
         let custom_about = tr("settings.agents.another_agent_about");
@@ -881,18 +885,19 @@ fn add_agent_modal(
                     let id_pick = agent.id.clone();
                     let id_nav = agent.id.clone();
                     let name = SharedString::from(agent.name.clone());
-                    let subtitle = if agent.install_host.is_some() || agent.installable_anywhere {
+                    let comes = if agent.install_host.is_some() || agent.installable_anywhere {
                         tr("settings.agents.picker_installable")
                     } else {
                         tr("settings.agents.picker_local_only")
                     };
+                    let subtitle = introduced(&agent.id, comes);
                     let lead = glyph_tile(Icon::of_agent(&agent.name));
                     let tid = format!("agents-add-{}", agent.id);
                     if let Some(host) = agent.install_host {
                         let id_install = agent.id.clone();
                         let id_install_nav = agent.id.clone();
                         let install_spoken = SharedString::from(format!("{} {}", tr("common.install"), agent.name));
-                        let pick_row = tile_row(lead, name, note(subtitle).number_of_lines(1), view())
+                        let pick_row = tile_row(lead, name, note(subtitle).number_of_lines(2), view())
                             .test_id(&tid)
                             .on_press(move || on_pick(id_pick.clone()))
                             .nav_focus_in_trap(0, focus, false, move || {
@@ -926,7 +931,7 @@ fn add_agent_modal(
                             .flex_shrink_0()
                             .text_color(crate::ui::paint::MUTED_FG)
                             .child(icon(Icon::ChevronRight, 14.0));
-                        let pick_row = tile_row(lead, name, note(subtitle).number_of_lines(1), end)
+                        let pick_row = tile_row(lead, name, note(subtitle).number_of_lines(2), end)
                             .test_id(&tid)
                             .on_press(move || on_pick(id_pick.clone()))
                             .nav_focus_in_trap(0, focus, false, move || {

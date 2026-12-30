@@ -118,6 +118,87 @@ fn agent_naming_honors_title_settled_across_retries_followups_steers_and_sidecar
 }
 
 #[test]
+fn schema_v8_migration_calls_agy_by_its_name_and_keeps_what_was_chosen_for_it() {
+    let (folder, mut store) = fresh("migrate-v8-agy");
+    let Event::Session { session, .. } = store
+        .start("Fix the tide tables", "Starting", &[], Taken { agent: "Claude Code", choice: "", hops: 0 }, None)
+        .unwrap()
+    else {
+        panic!("expected session")
+    };
+    store.settle(&session.id, SessionState::Done, "Done").unwrap();
+    let said = "Ask Antigravity too";
+    let follow = Item::Said { delivery: None, text: said.into(), about: Vec::new(), from: None, files: Vec::new() };
+    store.again(&session.id, follow, "Starting", Taken { agent: "Antigravity", choice: "agy", hops: 0 }, None).unwrap();
+    let paused = icebow_proto::Paused {
+        agent: "agy".into(),
+        name: "Antigravity".into(),
+        why: "Out".into(),
+        ..Default::default()
+    };
+    store.set_paused(&session.id, Some(&paused)).unwrap();
+    let role = icebow_proto::SessionSidecar {
+        agent_id: "agy".into(),
+        handle: "antigravity".into(),
+        label: "Antigravity".into(),
+        parent: session.id.clone(),
+        parent_host: None,
+        access: icebow_proto::SidecarAccess::ReadOnly,
+        model: None,
+        effort: None,
+    };
+    let Event::Session { session: beside, .. } = store
+        .begin_role("Review it", "Starting", &[], Taken { agent: "Antigravity", choice: "agy", hops: 0 }, &role)
+        .unwrap()
+    else {
+        panic!("expected sidecar session")
+    };
+    store.name(&beside.id, "Antigravity (@antigravity)").unwrap();
+    store
+        .db
+        .execute_batch(
+            r#"INSERT INTO settings (key, value) VALUES
+                 ('offers:Antigravity', '[]'),
+                 ('option:Antigravity:model', 'gemini-pro'), ('option-at:Antigravity:model', '300'),
+                 ('option:Antigravity:mode', 'auto'), ('option-at:Antigravity:mode', '100'),
+                 ('option-at:agy:mode', '200'),
+                 ('option:Claude Code:model', 'opus');
+               UPDATE meta SET value = 7 WHERE key = 'schema_version';"#,
+        )
+        .unwrap();
+    drop(store);
+
+    let store = Store::open(&folder.join("state.sqlite")).unwrap();
+    let main = store.summary(&session.id).unwrap().unwrap();
+    assert_eq!((main.agent.as_str(), main.title.as_str()), ("agy", "Fix the tide tables"));
+    assert_eq!(main.agents, ["Claude Code", "agy"]);
+    assert_eq!(store.paused_sessions(Some("agy")).unwrap().len(), 1, "it still goes on when agy can work again");
+    let beside = store.summary(&beside.id).unwrap().unwrap();
+    let role = beside.role.unwrap();
+    assert_eq!((beside.agent.as_str(), beside.title.as_str()), ("agy", "agy (@agy)"));
+    assert_eq!((role.handle.as_str(), role.label.as_str()), ("agy", "agy"));
+
+    let mut kept = store.db.prepare("SELECT key, value FROM settings ORDER BY key").unwrap();
+    let kept: Vec<(String, String)> =
+        kept.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().map(Result::unwrap).collect();
+    let kept: Vec<_> = kept.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
+    assert_eq!(
+        kept,
+        [
+            ("offers:agy", "[]"),
+            ("option-at:agy:mode", "200"),
+            ("option-at:agy:model", "300"),
+            ("option:Claude Code:model", "opus"),
+            ("option:agy:model", "gemini-pro"),
+        ],
+        "a mode a paired computer cleared later stays cleared"
+    );
+    let words: String = store.db.query_row("SELECT group_concat(body) FROM items", [], |row| row.get(0)).unwrap();
+    assert!(words.contains(said), "what was said stays as it was said");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn schema_v6_migration_settles_existing_multiturn_and_sidecar_titles_only() {
     let (folder, mut store) = fresh("migrate-v6-title-settled");
     let single = begun(&mut store, "Single turn").id;

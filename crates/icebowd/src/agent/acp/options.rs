@@ -71,7 +71,7 @@ pub(super) fn describe_executor_model_error(
     backend_error: Option<&str>,
     model_refusal: Option<&str>,
 ) -> String {
-    let agent = if is_antigravity { "Antigravity" } else { "The agent" };
+    let agent = if is_antigravity { "agy" } else { "The agent" };
     if let Some(cause) = backend_error.map(str::trim).filter(|s| !s.is_empty()) {
         let lower = cause.to_ascii_lowercase();
         let summary = if lower.contains("location is not supported")
@@ -165,7 +165,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     pub(super) fn executor_runtime_error_message(&self, err: &icebow_proto::session_error::AgentError) -> String {
         let is_antigravity = self.session.as_ref().is_some_and(|session| session.wire.dialect().confirm_model_on_open);
-        err.summary_for(is_antigravity.then_some("Antigravity"))
+        err.summary_for(is_antigravity.then_some("agy"))
     }
 
     pub(super) fn executor_model_error_message(&self, kind: ExecutorModelError, raw_detail: &str) -> String {

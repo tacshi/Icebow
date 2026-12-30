@@ -250,6 +250,49 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
 }
 
 #[test]
+fn agy_says_which_product_it_is_where_agents_are_added_and_is_found_by_it() -> Result<(), String> {
+    let bench = Bench::new("agents-agy");
+    let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
+    let known = |id: &str, name: &str, found: bool| icebowd::KnownAgent {
+        id: id.into(),
+        name: name.into(),
+        command: vec![scripted.clone()],
+        found,
+        listed: None,
+    };
+    let _host = icebowd::start(Config {
+        home: bench.home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![
+            known("agy", "agy", false),
+            known("absent-acp", "Absent", false),
+            known("quill-acp", "Quill", true),
+        ],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(icebow_link::Relays::Off),
+    })
+    .unwrap();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("label:Settings")?;
+    app.press("text:/^Agents$/")?;
+    app.wait_for("label:/^Quill, .*Selected$/")?;
+    assert_eq!(app.screen().count("text:/Google Antigravity CLI/")?, 0, "only agy says it");
+    app.press("label:Add agent")?;
+    app.wait_for("id:agents-add-absent-acp")?;
+    app.wait_for("id:agents-add-agy >> text:/^Google Antigravity CLI \u{b7} /")?;
+    app.type_text("id:agents-add-search", "antigravity")?;
+    app.wait_for_gone("id:agents-add-absent-acp", GONE)?;
+    app.press("id:agents-add-agy")?;
+    app.wait_for("id:agents-detail-header >> text:/^agy$/")?;
+    app.wait_for("id:agents-detail-header >> text:/^Google Antigravity CLI \u{b7} /")?;
+    Ok(())
+}
+
+#[test]
 fn escape_closes_settings_rather_than_an_open_quote_and_returns_focus_to_the_quote() -> Result<(), String> {
     let bench = Bench::new("settings-over-quote");
     let _host = bench.host_with_agent();

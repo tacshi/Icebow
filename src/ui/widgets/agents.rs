@@ -67,6 +67,20 @@ impl AgentRow {
     }
 }
 
+/// The product behind an agent that goes by its command, for someone who does not know the command.
+pub fn product_name(agent: &str) -> Option<&'static str> {
+    (agent == "agy").then_some("Google Antigravity CLI")
+}
+
+/// What is said under the name of `agent`: the product it is, when its name does not say, then `says`.
+pub fn introduced(agent: &str, says: SharedString) -> SharedString {
+    match product_name(agent) {
+        Some(product) if says.is_empty() => product.into(),
+        Some(product) => format!("{product} \u{b7} {says}").into(),
+        None => says,
+    }
+}
+
 /// Its name, version, and marks: Default for the one new sessions start with, Off when turned off.
 fn named(agent: impl Fn() -> AgentRow + Copy + 'static, size: Type) -> View {
     let name = move || agent().name;
@@ -489,6 +503,10 @@ pub fn agent_split<B: IntoElement + 'static>(
             untracked(move || glyph_tile(glyph).style_when(move || row().disabled, |s| s.opacity(0.5)))
         })
     };
+    let under = move || {
+        let row = row();
+        introduced(&row.key, row.says)
+    };
     let header = move || {
         view()
             .flex_row()
@@ -503,8 +521,8 @@ pub fn agent_split<B: IntoElement + 'static>(
             .child(glyph())
             .child(view().flex_1().min_w(px(0.0)).overflow_hidden().gap_0p5().child(named(row, Type::Body)).child(
                 when(
-                    move || !row().says.is_empty(),
-                    move || label(move || row().says, Type::Step).text_pretty().text_color(crate::ui::paint::MUTED_FG),
+                    move || !under().is_empty(),
+                    move || label(under, Type::Step).text_pretty().text_color(crate::ui::paint::MUTED_FG),
                 ),
             ))
             .child(view().flex_row().flex_shrink_0().items_center().gap_2().child(act()).child(switch()))

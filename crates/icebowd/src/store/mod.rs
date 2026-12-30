@@ -40,7 +40,7 @@ pub(crate) use team::{
     posts_at_once,
 };
 
-use schema::SCHEMA;
+use schema::{CALL_AGY_BY_ITS_NAME, SCHEMA};
 pub(crate) use words::{
     PastChange, PastChanges, PastFailure, PastFound, PastRead, PastSaid, PastSession, Reach, past_changed, past_failed,
     past_found, past_read, said_in,
@@ -673,7 +673,7 @@ pub(super) fn changed(tx: &Transaction<'_>, id: i64) -> Result<Event> {
     Ok(Event::Session { seq: bump(tx)?, session: Box::new(session) })
 }
 
-const CURRENT_SCHEMA_VERSION: i64 = 7;
+const CURRENT_SCHEMA_VERSION: i64 = 8;
 
 fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
     let pragma = match table {
@@ -813,6 +813,10 @@ fn migrate(tx: &Transaction<'_>) -> Result<()> {
 
     if version < 7 && !table_has_column(tx, "session_plugin_origins", "meta")? {
         tx.execute("ALTER TABLE session_plugin_origins ADD COLUMN meta TEXT", [])?;
+    }
+
+    if version < 8 {
+        tx.execute_batch(CALL_AGY_BY_ITS_NAME)?;
     }
 
     if version < CURRENT_SCHEMA_VERSION {

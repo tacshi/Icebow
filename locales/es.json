@@ -2804,7 +2804,7 @@
     "this_computer_did_not_say_which_copies_i": "este equipo no indicó qué copias tiene",
     "this_installs_a_background_service_windo": "Esto instala un servicio en segundo plano. Windows pide que confirmes una vez.",
     "tidying_up_after_a_merge": "Limpieza tras una fusión",
-    "to_antigravity_sessions_in_a_git_reposit": "Para sesiones de Antigravity en un repositorio git",
+    "to_agy_sessions_in_a_git_repository": "Para sesiones de agy en un repositorio git",
     "to_sessions_in_a_git_repository": "Para sesiones en un repositorio git",
     "to_sessions_with_icebows_tools": "Para sesiones con las herramientas de Icebow",
     "turn_on_the_switch_next_to_called": "Activa el interruptor junto a **%{called}**",
@@ -3562,7 +3562,7 @@
         "300k_about": "Consume menos cuota y resume con mayor frecuencia.",
         "500k": "500K tokens",
         "500k_about": "Solo limita sesiones muy largas.",
-        "about": "Las sesiones largas de Claude Code, Codex y Antigravity consumen cuota rápido. Tiene prioridad el límite del propio agente o perfil. Se aplica al iniciar el agente de nuevo.",
+        "about": "Las sesiones largas de Claude Code, Codex y agy consumen cuota rápido. Tiene prioridad el límite del propio agente o perfil. Se aplica al iniciar el agente de nuevo.",
         "default": "Valor del agente",
         "default_about": "Cada agente decide. Icebow no fija ningún límite.",
         "title": "Compactar sesiones en"

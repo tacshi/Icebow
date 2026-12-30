@@ -840,6 +840,7 @@ mod tests {
         assert_eq!(Icon::of_agent("Codex"), Icon::OpenAi);
         assert_eq!(Icon::of_agent("codex-acp"), Icon::OpenAi);
         assert_eq!(Icon::of_agent("Antigravity"), Icon::Antigravity);
+        assert_eq!(Icon::of_agent("agy"), Icon::Antigravity);
         assert_eq!(Icon::of_agent("agy acp"), Icon::Antigravity);
         assert_eq!(Icon::of_agent("agy_acp_server.par"), Icon::Antigravity);
         assert_eq!(Icon::of_agent("OpenCode"), Icon::OpenCode);

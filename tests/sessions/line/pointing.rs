@@ -155,7 +155,7 @@ fn an_at_offers_the_current_provider_even_with_three_providers_files_and_session
         pace: Duration::ZERO,
         agent: None,
         agents: vec![
-            known("agy", "Antigravity", true),
+            known("agy", "agy", true),
             known("codex-acp", "Codex", false),
             known("opencode", "OpenCode", false),
         ],
@@ -186,16 +186,16 @@ fn an_at_offers_the_current_provider_even_with_three_providers_files_and_session
     app.wait_for(FOLDED)?;
 
     // With 3 enabled providers, files, and another session, typing `@` must still offer the
-    // current Main provider (`@antigravity`) so the user can consult it with another model/effort.
+    // current Main provider (`@agy`) so the user can consult it with another model/effort.
     app.type_text(LINE, "@")?;
     app.wait_for("label:Point at @codex")?;
     app.wait_for("label:Point at @opencode")?;
-    app.wait_for("label:Point at @antigravity")?;
+    app.wait_for("label:Point at @agy")?;
     app.wait_for(&format!("label:Point at {}", s1.0))?;
 
     // Selecting the current provider opens the inline sidecar route bar showing its default effort,
     // lets the user pick a different effort (`Low`), and applies that effort to the sidecar turn.
-    app.press("label:Point at @antigravity")?;
+    app.press("label:Point at @agy")?;
     app.wait_for("id:sidecar-route-pill")?;
     app.wait_for("id:sidecar-model-chip >> text:/High/")?;
     app.press("id:sidecar-model-chip")?;
@@ -210,7 +210,7 @@ fn an_at_offers_the_current_provider_even_with_three_providers_files_and_session
 
     // The bound sidecar is reachable from both the footer shortcut chip and the Results tray
     // without scrolling back to its inline card in the chat stream.
-    app.wait_for("id:sidecar-shortcut-chip >> text:/@antigravity/")?;
+    app.wait_for("id:sidecar-shortcut-chip >> text:/@agy/")?;
     app.press("id:sidecar-shortcut-chip")?;
     app.wait_for_gone("id:stage-session-body", GONE)?;
 
@@ -223,8 +223,8 @@ fn an_at_offers_the_current_provider_even_with_three_providers_files_and_session
     app.wait_for_gone("id:stage-session-body", GONE)?;
     app.wait_for("id:open-results")?;
     app.press("id:open-results")?;
-    app.wait_for("id:results >> text:/@antigravity/")?;
-    app.press("id:results >> text:/@antigravity/")?;
+    app.wait_for("id:results >> text:/@agy/")?;
+    app.press("id:results >> text:/@agy/")?;
     app.wait_for("id:stage-session-body")?;
     Ok(())
 }
@@ -244,7 +244,7 @@ fn a_provider_named_first_is_offered_its_own_commands_and_runs_the_one_chosen() 
         home: bench.home.clone(),
         pace: Duration::ZERO,
         agent: None,
-        agents: vec![known("agy", "Antigravity"), known("codex-acp", "Codex")],
+        agents: vec![known("agy", "agy"), known("codex-acp", "Codex")],
         editors: Vec::new(),
         tool: None,
         link: false,

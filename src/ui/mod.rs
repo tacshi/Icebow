@@ -122,7 +122,7 @@ pub(crate) use tokens::{
     Corner, Ink, TILE, blur_tint, corner, ground, grouped, grouped_here, ink, paint, palette_picture, pictured_panel,
     take_the_systems_colours,
 };
-pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
+pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split, introduced, product_name};
 pub(crate) use widgets::dictation::{Heard, held_mic};
 pub(crate) use widgets::github::{
     GH_READING, GhCheckLogState, GhDetailTab, GhFact, GhRow, GitHubTone, LiveText, MoreItem, ReviewThreadEntry,

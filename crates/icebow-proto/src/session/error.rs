@@ -47,7 +47,7 @@ impl AgentError {
         self.kind == AgentErrorKind::RateLimit && !self.retryable
     }
 
-    /// Formats a concise single-line summary naming `agent` (e.g. `"Antigravity"`) when known.
+    /// Formats a concise single-line summary naming `agent` (e.g. `"agy"`) when known.
     pub fn summary_for(&self, agent: Option<&str>) -> String {
         let Some(agent) = agent.map(str::trim).filter(|name| !name.is_empty()) else {
             return self.summary.clone();
@@ -181,7 +181,7 @@ pub fn parse_stopped_error(why: &str) -> Option<AgentError> {
     })
 }
 
-/// Splits a human-formatted failure like `"Couldn’t reach Antigravity (Service Unavailable). Check your VPN…"`
+/// Splits a human-formatted failure like `"Couldn’t reach agy (Service Unavailable). Check your VPN…"`
 /// into a non-redundant `(title, badge, guidance)` tuple when the first sentence already names the
 /// agent and cause, falling back to `default_title` and the full body otherwise.
 fn split_friendly_head(
@@ -824,10 +824,10 @@ mod tests {
         assert!(!err.summary.contains('\u{26a0}'), "summary must not include raw warning glyph: {}", err.summary);
         assert!(err.detail.as_deref().is_some_and(|d| d.starts_with("agent executor error:")));
 
-        let named = err.summary_for(Some("Antigravity"));
+        let named = err.summary_for(Some("agy"));
         assert_eq!(
             named,
-            "Couldn\u{2019}t reach Antigravity (Service Unavailable). Check your VPN or network connection, then try again."
+            "Couldn\u{2019}t reach agy (Service Unavailable). Check your VPN or network connection, then try again."
         );
     }
 
@@ -1020,7 +1020,7 @@ mod tests {
         assert!(parse_stopped_error("   ").is_none());
 
         let region = parse_stopped_error(
-            "Antigravity is unavailable in your current network region (User location is not supported). \
+            "agy is unavailable in your current network region (User location is not supported). \
              Check your VPN or proxy region and try again. (failed to construct executor: plan model not specified)",
         )
         .expect("region failure should parse");
@@ -1039,11 +1039,11 @@ mod tests {
         assert!(!transport.guidance.contains("https://"));
 
         let friendly = parse_stopped_error(
-            "Couldn\u{2019}t reach Antigravity (Service Unavailable). Check your VPN or network connection, then try again. Icebow retries in a moment (1 of 2).",
+            "Couldn\u{2019}t reach agy (Service Unavailable). Check your VPN or network connection, then try again. Icebow retries in a moment (1 of 2).",
         )
         .expect("friendly network error should parse");
         assert_eq!(friendly.kind, AgentErrorKind::Network);
-        assert_eq!(friendly.title, "Couldn\u{2019}t reach Antigravity");
+        assert_eq!(friendly.title, "Couldn\u{2019}t reach agy");
         assert_eq!(friendly.badge.as_deref(), Some("Service Unavailable"));
         assert_eq!(
             friendly.guidance,
