@@ -15,9 +15,9 @@ use crate::{
     screens::rex_host_presentation,
     ui::{
         Icon, Ink, NavFocusable, RexSettingsTone, STRONG, Size, Type, Variant, animate_popover, button, glides,
-        group_footnote, group_of_with_footnote, hint_on, icon, ink, label, pressable, rex_settings_header,
-        rex_settings_icon_button, rex_settings_server_row, row_button, rule, rule_inset, small_icon_button,
-        system_menu,
+        group_footnote, group_of_with_footnote, hint_on, icon, ink, label, pressable, refresh_spin,
+        rex_settings_header, rex_settings_icon_button, rex_settings_server_row, row_button, rule, rule_inset,
+        small_icon_button, small_refresh_button, system_menu,
     },
 };
 
@@ -744,41 +744,30 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 }
             }
         };
-        let add_btn = dynamic(move || {
+        let add_says = move || {
             if show_add.get() {
-                row_button(Tr("common.close"), false)
-                    .test_id("rex-add-server")
-                    .disabled(move || !any_connected_host())
-                    .accessibility_label(|| Some(tr("settings.network.rex.close_add_a11y")))
-                    .on_press(toggle_add)
-                    .nav_focus_in_trap_when(2, 51, false, any_connected_host, move || {
-                        toggle_add();
-                        true
-                    })
-                    .into_element()
+                tr("settings.network.rex.close_add_a11y")
             } else {
-                let plus = rex_settings_icon_button(|| Icon::Plus, || false, || tr("settings.network.rex.add_server"))
-                    .test_id("rex-add-server")
-                    .disabled(move || !any_connected_host())
-                    .on_press(toggle_add)
-                    .nav_focus_in_trap_when(2, 51, false, any_connected_host, move || {
-                        toggle_add();
-                        true
-                    });
-                if is_desktop() {
-                    plus.child(hint_on(|| tr("settings.network.rex.add_server"), Placement::Top)).into_element()
-                } else {
-                    plus.into_element()
-                }
+                tr("settings.network.rex.add_server")
             }
-        });
+        };
+        let add_btn =
+            rex_settings_icon_button(move || if show_add.get() { Icon::Close } else { Icon::Plus }, || false, add_says)
+                .when(is_desktop(), |btn| btn.child(hint_on(add_says, Placement::Top)))
+                .test_id("rex-add-server")
+                .disabled(move || !any_connected_host())
+                .on_press(toggle_add)
+                .nav_focus_in_trap_when(2, 51, false, any_connected_host, move || {
+                    toggle_add();
+                    true
+                });
         let open_rex_btn = when(
             move || !merged_rows.with(Vec::is_empty),
             move || {
-                row_button(Tr("common.open"), false)
+                rex_settings_icon_button(|| Icon::External, || false, || tr("settings.network.rex.open_a11y"))
+                    .when(is_desktop(), |btn| btn.child(hint_on(|| tr("common.open"), Placement::Top)))
                     .test_id("rex-settings-open")
                     .disabled(move || !any_connected_host())
-                    .accessibility_label(|| Some(tr("settings.network.rex.open_a11y")))
                     .on_press(move || {
                         let preferred = merged_rows.with_untracked(|rows| {
                             rows.iter().find(|m| m.primary.host.connected()).map(|m| m.primary.host)
@@ -986,6 +975,7 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 });
 
                 let peers_loading = move || action_host().is_some_and(|h| h.rex_peers_loading());
+                let spin = refresh_spin(peers_loading);
                 view()
                     .gap_1p5()
                     .child(
@@ -995,7 +985,7 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                             .justify_between()
                             .child(label(Tr("settings.network.rex.on_tailnet"), Type::Micro).font_weight(STRONG))
                             .child(
-                                row_button(
+                                small_refresh_button(
                                     move || {
                                         if peers_loading() {
                                             tr("settings.network.rex.refreshing")
@@ -1003,11 +993,12 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                                             tr("common.refresh")
                                         }
                                     },
-                                    false,
+                                    spin,
                                 )
                                 .disabled(peers_loading)
                                 .accessibility_label(|| Some(tr("settings.network.rex.refresh_peers_a11y")))
                                 .on_press(move || {
+                                    spin.trigger();
                                     if let Some(target) = untracked(action_host) {
                                         target.refresh_rex_tailnet_peers();
                                     }
@@ -1018,6 +1009,7 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                                     false,
                                     move || !peers_loading(),
                                     move || {
+                                        spin.trigger();
                                         if let Some(target) = untracked(action_host) {
                                             target.refresh_rex_tailnet_peers();
                                         }

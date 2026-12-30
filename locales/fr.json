@@ -2355,7 +2355,6 @@
     "disconnect": "Déconnecter",
     "done": "Terminé",
     "edit": "Modifier",
-    "edit_ellipsis": "Modifier…",
     "error": "Erreur",
     "hide": "Masquer",
     "host_did_not_hear": "L’hôte n’a pas reçu la demande.",
@@ -2371,7 +2370,6 @@
     "reconnect": "Reconnecter",
     "refresh": "Actualiser",
     "remove": "Supprimer",
-    "remove_ellipsis": "Supprimer…",
     "required": "Requis",
     "reset": "Réinitialiser",
     "resume": "Reprendre",
@@ -4681,6 +4679,7 @@
       "open_last": "Dernière session",
       "open_managed": "Ouvrir %{title}, gérée par %{name}",
       "open_plugin": "Ouvrir %{name}",
+      "open_run": "Ouvrir la session",
       "outcome": {
         "attention": "Terminée",
         "failed": "Échec",

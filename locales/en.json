@@ -2355,7 +2355,6 @@
     "disconnect": "Disconnect",
     "done": "Done",
     "edit": "Edit",
-    "edit_ellipsis": "Edit…",
     "error": "Error",
     "hide": "Hide",
     "host_did_not_hear": "The host did not hear that.",
@@ -2371,7 +2370,6 @@
     "reconnect": "Reconnect",
     "refresh": "Refresh",
     "remove": "Remove",
-    "remove_ellipsis": "Remove…",
     "required": "Required",
     "reset": "Reset",
     "resume": "Resume",
@@ -4681,6 +4679,7 @@
       "open_last": "Last session",
       "open_managed": "Open %{title}, managed by %{name}",
       "open_plugin": "Open %{name}",
+      "open_run": "Open session",
       "outcome": {
         "attention": "Finished",
         "failed": "Failed",

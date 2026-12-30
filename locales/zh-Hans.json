@@ -2355,7 +2355,6 @@
     "disconnect": "断开连接",
     "done": "完成",
     "edit": "编辑",
-    "edit_ellipsis": "编辑…",
     "error": "错误",
     "hide": "隐藏",
     "host_did_not_hear": "主机未收到该请求。",
@@ -2371,7 +2370,6 @@
     "reconnect": "重新连接",
     "refresh": "刷新",
     "remove": "移除",
-    "remove_ellipsis": "移除…",
     "required": "必填",
     "reset": "重置",
     "resume": "继续",
@@ -4681,6 +4679,7 @@
       "open_last": "上次的会话",
       "open_managed": "打开 %{title}，由 %{name} 管理",
       "open_plugin": "打开 %{name}",
+      "open_run": "打开会话",
       "outcome": {
         "attention": "已完成",
         "failed": "失败",

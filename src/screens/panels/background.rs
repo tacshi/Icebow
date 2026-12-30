@@ -1,4 +1,4 @@
-use crate::i18n::{Tr, tr, tr_args};
+use crate::i18n::{tr, tr_args};
 use std::{rc::Rc, time::Duration};
 
 use icebow_proto::{Call, Task, TaskState};
@@ -9,7 +9,8 @@ use crate::{
     keybindings::{NavZone, focus_scope},
     timeline,
     ui::{
-        Icon, NavFocusable, Type, command_hint, dialog_frame, glyph_tile, label, note, printout, row_button, tile_row,
+        Icon, NavFocusable, RowIconTone, Type, command_hint, dialog_frame, glyph_tile, label, note, printout,
+        row_ghost_icon_button, tile_row,
     },
 };
 
@@ -112,18 +113,24 @@ pub(in crate::screens) fn background(host: Host) -> impl IntoElement {
                             let key = key.clone();
                             let key_remote = key.clone();
                             view().pr_2().child(
-                                row_button(Tr("app.sessions_feed.stop"), false)
-                                    .on_press(move || {
-                                        if let Some(session) = id() {
-                                            host.command(Call::StopTask { session, task: key.clone() });
-                                        }
-                                    })
-                                    .nav_focus_in_trap(row_num, 10, false, move || {
-                                        if let Some(session) = untracked(id) {
-                                            host.command(Call::StopTask { session, task: key_remote.clone() });
-                                        }
-                                        true
-                                    }),
+                                row_ghost_icon_button(
+                                    || Icon::Stop,
+                                    RowIconTone::Neutral,
+                                    || false,
+                                    || tr("app.sessions_feed.stop"),
+                                    move || SharedString::from(format!("{}: {}", tr("app.sessions_feed.stop"), name())),
+                                )
+                                .on_press(move || {
+                                    if let Some(session) = id() {
+                                        host.command(Call::StopTask { session, task: key.clone() });
+                                    }
+                                })
+                                .nav_focus_in_trap(row_num, 10, false, move || {
+                                    if let Some(session) = untracked(id) {
+                                        host.command(Call::StopTask { session, task: key_remote.clone() });
+                                    }
+                                    true
+                                }),
                             )
                         },
                     )

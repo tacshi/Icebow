@@ -13,7 +13,10 @@ use crate::{
     desk::Desk,
     host::Host,
     i18n::{Tr, tr, tr_args},
-    ui::{NavFocusable, Type, group_of, mono, row_button, rule, setting, spaced},
+    ui::{
+        Icon, NavFocusable, RowIconTone, Type, group_of, mono, row_copy_button, row_ghost_icon_button, rule, setting,
+        spaced,
+    },
 };
 
 const REPOSITORY: &str = "https://github.com/tacshi/Icebow";
@@ -83,29 +86,33 @@ pub(in crate::screens::settings) fn about(desk: Desk) -> impl IntoElement {
     let copied_info = signal(false);
     let app_for_copy_nav = app.clone();
     let app_for_report = app.clone();
-    let licences = row_button(Tr("common.open"), false).on_press(open_licences).nav_focus_in_trap(2, 11, false, || {
+    let licences = row_ghost_icon_button(
+        || Icon::External,
+        RowIconTone::Neutral,
+        || false,
+        || tr("common.open"),
+        || SharedString::from(format!("{}: {}", tr("common.open"), tr("settings.about.licences"))),
+    )
+    .on_press(open_licences)
+    .nav_focus_in_trap(2, 11, false, || {
         open_licences();
         true
     });
-    let copy_info = row_button(
-        move || -> SharedString {
-            if copied_info.get() { tr("common.copied") } else { tr("settings.about.copy_debug_info") }
-        },
-        false,
-    )
-    .on_press(move || {
-        let info = untracked(|| format_debug_info(&app_for_copy, host, &desk.hosts()));
-        drop(set_clipboard_text(info));
-        copied_info.set(true);
-        set_timeout(COPIED_FOR, move || copied_info.set(false));
-    })
-    .nav_focus_in_trap(2, 10, false, move || {
-        let info = untracked(|| format_debug_info(&app_for_copy_nav, host, &desk.hosts()));
-        drop(set_clipboard_text(info));
-        copied_info.set(true);
-        set_timeout(COPIED_FOR, move || copied_info.set(false));
-        true
-    });
+    let copy_info =
+        row_copy_button(copied_info, || tr("settings.about.copy_debug_info"), || tr("settings.about.copy_debug_info"))
+            .on_press(move || {
+                let info = untracked(|| format_debug_info(&app_for_copy, host, &desk.hosts()));
+                drop(set_clipboard_text(info));
+                copied_info.set(true);
+                set_timeout(COPIED_FOR, move || copied_info.set(false));
+            })
+            .nav_focus_in_trap(2, 10, false, move || {
+                let info = untracked(|| format_debug_info(&app_for_copy_nav, host, &desk.hosts()));
+                drop(set_clipboard_text(info));
+                copied_info.set(true);
+                set_timeout(COPIED_FOR, move || copied_info.set(false));
+                true
+            });
     let host_says = move || match host.settings() {
         Some(settings) => tr_args(
             "settings.about.host_running",
@@ -126,12 +133,18 @@ pub(in crate::screens::settings) fn about(desk: Desk) -> impl IntoElement {
     let kept = when(
         move || !host.elsewhere() && !folder().is_empty(),
         move || {
-            let show = row_button(Tr("common.show_folder"), false)
-                .on_press(move || drop(open_path(folder())))
-                .nav_focus_in_trap(2, 20, false, move || {
-                    drop(open_path(folder()));
-                    true
-                });
+            let show = row_ghost_icon_button(
+                || Icon::Folder,
+                RowIconTone::Neutral,
+                || false,
+                || tr("common.show_folder"),
+                || tr("common.show_folder"),
+            )
+            .on_press(move || drop(open_path(folder())))
+            .nav_focus_in_trap(2, 20, false, move || {
+                drop(open_path(folder()));
+                true
+            });
             view().child(rule()).child(setting(
                 Tr("settings.about.files"),
                 move || SharedString::from(folder()),
@@ -174,9 +187,12 @@ pub(in crate::screens::settings) fn about(desk: Desk) -> impl IntoElement {
                 .items_center()
                 .gap_1p5()
                 .child(
-                    row_button(
-                        move || -> SharedString { if paused.get() { tr("common.resume") } else { tr("common.pause") } },
-                        false,
+                    row_ghost_icon_button(
+                        move || if paused.get() { Icon::Run } else { Icon::Pause },
+                        RowIconTone::Neutral,
+                        || false,
+                        move || if paused.get() { tr("common.resume") } else { tr("common.pause") },
+                        move || if paused.get() { tr("common.resume") } else { tr("common.pause") },
                     )
                     .on_press(move || {
                         let next = !paused.get_untracked();
@@ -195,39 +211,40 @@ pub(in crate::screens::settings) fn about(desk: Desk) -> impl IntoElement {
                     }),
                 )
                 .child(
-                    row_button(
-                        move || -> SharedString {
-                            if copied_log.get() { tr("common.copied") } else { tr("settings.about.copy_logs") }
-                        },
-                        false,
-                    )
-                    .on_press(move || {
-                        if let Some(text) = log_text.get_untracked() {
-                            drop(set_clipboard_text(text));
-                            copied_log.set(true);
-                            set_timeout(COPIED_FOR, move || copied_log.set(false));
-                        }
-                    })
-                    .nav_focus_in_trap(2, 31, false, move || {
-                        if let Some(text) = log_text.get_untracked() {
-                            drop(set_clipboard_text(text));
-                            copied_log.set(true);
-                            set_timeout(COPIED_FOR, move || copied_log.set(false));
-                        }
-                        true
-                    }),
-                )
-                .child(
-                    row_button(Tr("settings.about.open_file"), false)
+                    row_copy_button(copied_log, || tr("settings.about.copy_logs"), || tr("settings.about.copy_logs"))
                         .on_press(move || {
-                            let path = untracked(log_path);
-                            drop(open_path(path.to_string_lossy().into_owned()));
+                            if let Some(text) = log_text.get_untracked() {
+                                drop(set_clipboard_text(text));
+                                copied_log.set(true);
+                                set_timeout(COPIED_FOR, move || copied_log.set(false));
+                            }
                         })
-                        .nav_focus_in_trap(2, 32, false, move || {
-                            let path = untracked(log_path);
-                            drop(open_path(path.to_string_lossy().into_owned()));
+                        .nav_focus_in_trap(2, 31, false, move || {
+                            if let Some(text) = log_text.get_untracked() {
+                                drop(set_clipboard_text(text));
+                                copied_log.set(true);
+                                set_timeout(COPIED_FOR, move || copied_log.set(false));
+                            }
                             true
                         }),
+                )
+                .child(
+                    row_ghost_icon_button(
+                        || Icon::External,
+                        RowIconTone::Neutral,
+                        || false,
+                        || tr("settings.about.open_file"),
+                        || tr("settings.about.open_file"),
+                    )
+                    .on_press(move || {
+                        let path = untracked(log_path);
+                        drop(open_path(path.to_string_lossy().into_owned()));
+                    })
+                    .nav_focus_in_trap(2, 32, false, move || {
+                        let path = untracked(log_path);
+                        drop(open_path(path.to_string_lossy().into_owned()));
+                        true
+                    }),
                 );
             let log_view = scroll()
                 .w_full()

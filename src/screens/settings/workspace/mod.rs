@@ -17,8 +17,9 @@ use crate::{
     host::Host,
     i18n::{Tr, tr, tr_args, tr_args_string},
     ui::{
-        FolderBrowser, Icon, Kept, Listing, NavFocusable, Pick, Projects, Size, Type, Variant, button, file_size,
-        forge_tile, group_of, label, note, off_card, row_button, scope_pick, setting, spaced, toggle,
+        FolderBrowser, Icon, Kept, Listing, NavFocusable, Pick, Projects, RowIconTone, Size, Type, Variant, button,
+        file_size, forge_tile, group_of, label, note, off_card, row_ghost_icon_button, scope_pick, setting, spaced,
+        toggle,
     },
 };
 
@@ -201,23 +202,26 @@ fn managed_repo_row(host: Host, project: ReadSignal<Project>) -> impl IntoElemen
     let trail = dynamic(move || {
         if !confirming.get() {
             let start_nav = start_confirm.clone();
-            return row_button(Tr("common.remove_ellipsis"), true)
-                .disabled(move || !host.connected())
-                .accessibility_label(move || {
-                    Some(tr_args("app.settings_workspace.remove_managed_copy_of_name", &[("name", &name())]))
-                })
-                .on_press(start_confirm.clone())
-                .nav_focus_in_scope_when(
-                    2,
-                    100,
-                    false,
-                    move || host.connected(),
-                    move || {
-                        start_nav();
-                        true
-                    },
-                )
-                .into_element();
+            return row_ghost_icon_button(
+                || Icon::Trash,
+                RowIconTone::Danger,
+                || false,
+                || tr("common.remove"),
+                move || tr_args("app.settings_workspace.remove_managed_copy_of_name", &[("name", &name())]),
+            )
+            .disabled(move || !host.connected())
+            .on_press(start_confirm.clone())
+            .nav_focus_in_scope_when(
+                2,
+                100,
+                false,
+                move || host.connected(),
+                move || {
+                    start_nav();
+                    true
+                },
+            )
+            .into_element();
         }
         let id_act = id_for_remove.clone();
         let id_nav = id_for_remove.clone();

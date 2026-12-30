@@ -8,10 +8,10 @@ use super::SLOW;
 use crate::{
     desk::Desk,
     host::Host,
-    i18n::{Tr, tr, tr_string},
+    i18n::{Tr, tr},
     screens::settings::workspace::Open,
     timeline,
-    ui::{Ink, Type, format_elapsed_ms, ink, label, note, row_button, rule},
+    ui::{Icon, Ink, RowIconTone, Type, format_elapsed_ms, ink, label, note, row_ghost_icon_button, rule},
 };
 
 #[derive(Clone, PartialEq, Eq)]
@@ -124,13 +124,18 @@ pub(super) fn panel(desk: Desk, host: Host, open: Open, state: Signal<HistorySta
                 };
                 let session = run.session.clone();
                 let open_btn = session.map(|sid| {
-                    let sid_click = sid.clone();
-                    row_button(SharedString::from(tr_string("settings.schedules.open_last")), false).on_press(
-                        move || {
-                            open.set(None);
-                            desk.open_on(&host, &sid_click);
-                        },
+                    let which = format!("{}, {meta}", outcome_label(outcome));
+                    row_ghost_icon_button(
+                        || Icon::External,
+                        RowIconTone::Neutral,
+                        || false,
+                        || tr("settings.schedules.open_run"),
+                        move || SharedString::from(format!("{}: {which}", tr("settings.schedules.open_run"))),
                     )
+                    .on_press(move || {
+                        open.set(None);
+                        desk.open_on(&host, &sid);
+                    })
                 });
                 let head = view()
                     .flex_row()
@@ -157,4 +162,48 @@ pub(super) fn panel(desk: Desk, host: Host, open: Open, state: Signal<HistorySta
             list.into_element()
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use icebow_proto::SessionId;
+    use nsh_core::geometry::Points;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::*;
+
+    #[component]
+    fn RunsBench() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-schedule-runs-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.current();
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&home);
+        });
+        let run = |outcome, session: Option<&str>| RunRecord {
+            id: 1,
+            session: session.map(|id| SessionId(id.into())),
+            begun_ms: 1_000,
+            ended_ms: None,
+            outcome,
+            detail: String::new(),
+            summary: String::new(),
+        };
+        let runs = vec![run(RunOutcome::Quiet, Some("w-quiet")), run(RunOutcome::Missed, None)];
+        view().w(px(640.0)).p_4().child(panel(desk, host, signal(None), signal(HistoryState::Loaded(runs))))
+    }
+
+    #[test]
+    fn each_run_that_had_a_session_opens_it_with_an_icon_named_for_that_run() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<RunsBench>());
+        config.viewport = nsh_core::Size::new(Points(680.0), Points(320.0));
+        let mut app = Headless::start(config).map_err(|why| why.to_string())?;
+        app.wait_for("label:/^Open session: All clear, /")?;
+        assert_eq!(app.screen().count("label:/^Open session: /")?, 1);
+        assert_eq!(app.screen().count("text:/^(Open|Last) session$/")?, 0);
+        Ok(())
+    }
 }

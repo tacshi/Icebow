@@ -25,9 +25,10 @@ use crate::{
     host::Host,
     i18n::{Tr, tr, tr_args_string, tr_string},
     ui::{
-        Icon, NavFocusable, STRONG, SegmentedStyle, Size, StatusPillTone, Type, Variant, Way, button,
+        Icon, NavFocusable, RowIconTone, STRONG, SegmentedStyle, Size, StatusPillTone, Type, Variant, Way, button,
         card_status_header, glides, group_footnote, group_of, group_of_with_footnote, hint_on, is_safe_http_url, label,
-        note, on_a_computer, row_button, row_icon_button, rule, segmented, setting, spaced, toggle, ways,
+        note, on_a_computer, row_button, row_copy_button, row_ghost_icon_button, row_icon_button, rule, segmented,
+        setting, spaced, toggle, ways,
     },
 };
 
@@ -613,12 +614,12 @@ fn embedded_tailscale_panel(
                 let open_url_copy = safe_url.clone();
                 let open_url_nav = safe_url.clone();
                 let copy_url_nav = safe_url.clone();
-                let copy_btn = row_button(
-                    move || if copied_link.get() { tr("common.copied") } else { tr("settings.network.ts.copy_link") },
-                    false,
+                let copy_btn = row_copy_button(
+                    copied_link,
+                    || tr("settings.network.ts.copy_link"),
+                    || tr("settings.network.ts.copy_link_a11y"),
                 )
                 .disabled(is_busy)
-                .accessibility_label(|| Some(tr("settings.network.ts.copy_link_a11y")))
                 .on_press(move || {
                     drop(set_clipboard_text(safe_url.clone()));
                     copied_link.set(true);
@@ -1050,25 +1051,35 @@ pub(super) fn proxy_mode_controls(
     if compact {
         let edit_row = when(can_edit, move || {
             view().self_start().child(
-                row_button(Tr("common.edit"), false)
-                    .accessibility_label(|| Some(tr("settings.network.proxy.edit_a11y")))
-                    .on_press(open_editor)
-                    .nav_focus_in_trap(2, 35, false, move || {
-                        open_editor();
-                        true
-                    }),
+                row_ghost_icon_button(
+                    || Icon::Edit,
+                    RowIconTone::Neutral,
+                    || false,
+                    || tr("common.edit"),
+                    || tr("settings.network.proxy.edit_a11y"),
+                )
+                .on_press(open_editor)
+                .nav_focus_in_trap(2, 35, false, move || {
+                    open_editor();
+                    true
+                }),
             )
         });
         view().w_full().gap_2().child(mode_control).child(edit_row)
     } else {
         let edit_btn = when(can_edit, move || {
-            row_button(Tr("common.edit"), false)
-                .accessibility_label(|| Some(tr("settings.network.proxy.edit_a11y")))
-                .on_press(open_editor)
-                .nav_focus_in_trap(2, 35, false, move || {
-                    open_editor();
-                    true
-                })
+            row_ghost_icon_button(
+                || Icon::Edit,
+                RowIconTone::Neutral,
+                || false,
+                || tr("common.edit"),
+                || tr("settings.network.proxy.edit_a11y"),
+            )
+            .on_press(open_editor)
+            .nav_focus_in_trap(2, 35, false, move || {
+                open_editor();
+                true
+            })
         });
         view().flex_row().items_center().gap_2().child(mode_control).child(edit_btn)
     }
@@ -1327,17 +1338,22 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
     };
 
     let edit_btn = when(can_edit, move || {
-        row_button(Tr("common.edit"), false)
-            .accessibility_label(|| Some(tr("settings.network.proxy.edit_a11y")))
-            .on_press(move || {
-                glides();
-                open_editor();
-            })
-            .nav_focus_in_trap(2, 35, false, move || {
-                glides();
-                open_editor();
-                true
-            })
+        row_ghost_icon_button(
+            || Icon::Edit,
+            RowIconTone::Neutral,
+            || false,
+            || tr("common.edit"),
+            || tr("settings.network.proxy.edit_a11y"),
+        )
+        .on_press(move || {
+            glides();
+            open_editor();
+        })
+        .nav_focus_in_trap(2, 35, false, move || {
+            glides();
+            open_editor();
+            true
+        })
     });
 
     let header_row = card_status_header(

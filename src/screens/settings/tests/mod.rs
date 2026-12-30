@@ -703,7 +703,7 @@ fn proxy_mode_controls_span_card_width_on_compact_ios_without_collapsing() -> Re
 
     let status = app.screen().layout("text:/^No system proxy/")?.ok_or("missing proxy status")?.bounds;
     let controls = app.screen().layout("id:proxy-controls")?.ok_or("missing proxy-controls")?.bounds;
-    let edit = app.screen().layout("text:/^Edit$/")?.ok_or("missing Edit button")?.bounds;
+    let edit = app.screen().layout("label:Edit proxy settings")?.ok_or("missing Edit button")?.bounds;
 
     assert!(
         controls.size.width.0 >= 300.0,
@@ -714,8 +714,8 @@ fn proxy_mode_controls_span_card_width_on_compact_ios_without_collapsing() -> Re
         "proxy controls must sit below the status line: status={status:?}, controls={controls:?}"
     );
     assert!(
-        edit.size.width.0 > 0.0 && edit.size.width.0 < 160.0,
-        "Edit button must stay visible at its natural width on compact iOS: {edit:?}"
+        (edit.size.width.0 - 44.0).abs() <= 2.0 && (edit.size.height.0 - 44.0).abs() <= 2.0,
+        "Edit must be a square icon button at the full touch target on compact iOS: {edit:?}"
     );
     Ok(())
 }

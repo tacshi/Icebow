@@ -2355,7 +2355,6 @@
     "disconnect": "연결 해제",
     "done": "완료",
     "edit": "편집",
-    "edit_ellipsis": "편집…",
     "error": "오류",
     "hide": "숨기기",
     "host_did_not_hear": "호스트가 요청을 받지 못했습니다.",
@@ -2371,7 +2370,6 @@
     "reconnect": "다시 연결",
     "refresh": "새로고침",
     "remove": "제거",
-    "remove_ellipsis": "제거…",
     "required": "필수",
     "reset": "재설정",
     "resume": "계속",
@@ -4681,6 +4679,7 @@
       "open_last": "지난 세션",
       "open_managed": "%{title} 열기, %{name}에서 관리",
       "open_plugin": "%{name} 열기",
+      "open_run": "세션 열기",
       "outcome": {
         "attention": "완료",
         "failed": "실패",

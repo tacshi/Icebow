@@ -24,9 +24,9 @@ use crate::{
     },
     stage::SurfaceId,
     ui::{
-        Ink, NavFocusable, Pick, PickStyle, STRONG, Size, Type, Variant, button, ink, label, note, pick,
-        plugin_secret_field, plugin_trouble, plugin_trouble_strip, plugin_update_box, quiet_kept_field, row_button,
-        setting, toggle,
+        Icon, Ink, NavFocusable, Pick, PickStyle, RowIconTone, STRONG, Size, Type, Variant, button, ink, label, note,
+        pick, plugin_secret_field, plugin_trouble, plugin_trouble_strip, plugin_update_box, quiet_kept_field,
+        row_button, row_ghost_icon_button, setting, toggle,
     },
 };
 
@@ -62,13 +62,20 @@ pub(super) fn remove_plugin_button(
         }
     };
     let confirm_remove_nav = confirm_remove.clone();
-    row_button(Tr("common.remove"), true)
-        .test_id(&format!("settings-plugin-remove-{plugin_id}"))
-        .on_press(confirm_remove)
-        .nav_focus_in_trap(2, 180, false, move || {
-            confirm_remove_nav();
-            true
-        })
+    let named = SharedString::from(plugin_id.to_owned());
+    row_ghost_icon_button(
+        || Icon::Trash,
+        RowIconTone::Danger,
+        || false,
+        || tr("common.remove"),
+        move || SharedString::from(format!("{}: {named}", tr("common.remove"))),
+    )
+    .test_id(&format!("settings-plugin-remove-{plugin_id}"))
+    .on_press(confirm_remove)
+    .nav_focus_in_trap(2, 180, false, move || {
+        confirm_remove_nav();
+        true
+    })
 }
 
 /// The expanded part of an installed plugin's row: where it runs, its update, Stage and dock
@@ -1031,59 +1038,64 @@ pub(super) fn plugin_details(
                     .is_some_and(|h| m.local_only_home.as_deref() == Some(h.place().home().as_path()))
         })
     };
-    let actions =
-        view()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .pt_1()
-            .child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_3()
-                    .child(when(
-                        move || item.with(|m| m.any_installed),
-                        move || {
-                            row_button(Tr("settings.plugins.reload_plugin"), false)
-                                .on_press(reload_all)
-                                .nav_focus_in_trap(2, 175, false, move || {
-                                    reload_all();
-                                    true
-                                })
-                        },
-                    ))
-                    .child(when(can_share, move || {
-                        view()
-                            .gap_0p5()
-                            .child(row_button(Tr("settings.plugins.share_computers"), false).on_press(move || {
-                                if let Some(own_host) = untracked(|| desk.own().filter(|h| h.connected())) {
-                                    own_host.command(Call::SharePlugin { plugin: pid_share.get() });
-                                }
-                            }))
-                            .child(note(Tr("settings.plugins.share_note")))
-                    })),
-            )
-            .child(remove_plugin_button(&pid, expanded, move |plugin| {
-                let m = item.get_untracked();
-                if let Some(host) = target_host_for_plugin(desk, &m)
-                    && m.any_installed
-                {
-                    host.command(Call::RemovePlugin { plugin });
-                } else if m.synced {
-                    desk.update_shared_config(|cfg| {
-                        let prev = cfg.plugins.get(&plugin).map_or(0, |p| p.updated_ms.max(p.purged_ms));
-                        let ts = now_unix_ms().max(prev.saturating_add(1));
-                        cfg.plugins.insert(
-                            plugin.clone(),
-                            SyncedPlugin { updated_ms: ts, purged_ms: ts, deleted: true, ..SyncedPlugin::default() },
-                        );
-                    });
-                }
-            }));
+    let actions = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .pt_1()
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .child(when(
+                    move || item.with(|m| m.any_installed),
+                    move || {
+                        row_ghost_icon_button(
+                            || Icon::Refresh,
+                            RowIconTone::Neutral,
+                            || false,
+                            || tr("settings.plugins.reload_plugin"),
+                            || tr("settings.plugins.reload_plugin"),
+                        )
+                        .on_press(reload_all)
+                        .nav_focus_in_trap(2, 175, false, move || {
+                            reload_all();
+                            true
+                        })
+                    },
+                ))
+                .child(when(can_share, move || {
+                    view()
+                        .gap_0p5()
+                        .child(row_button(Tr("settings.plugins.share_computers"), false).on_press(move || {
+                            if let Some(own_host) = untracked(|| desk.own().filter(|h| h.connected())) {
+                                own_host.command(Call::SharePlugin { plugin: pid_share.get() });
+                            }
+                        }))
+                        .child(note(Tr("settings.plugins.share_note")))
+                })),
+        )
+        .child(remove_plugin_button(&pid, expanded, move |plugin| {
+            let m = item.get_untracked();
+            if let Some(host) = target_host_for_plugin(desk, &m)
+                && m.any_installed
+            {
+                host.command(Call::RemovePlugin { plugin });
+            } else if m.synced {
+                desk.update_shared_config(|cfg| {
+                    let prev = cfg.plugins.get(&plugin).map_or(0, |p| p.updated_ms.max(p.purged_ms));
+                    let ts = now_unix_ms().max(prev.saturating_add(1));
+                    cfg.plugins.insert(
+                        plugin.clone(),
+                        SyncedPlugin { updated_ms: ts, purged_ms: ts, deleted: true, ..SyncedPlugin::default() },
+                    );
+                });
+            }
+        }));
 
     view()
         .gap_3()

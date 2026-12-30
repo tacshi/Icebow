@@ -8,7 +8,10 @@ use nsh_base::{DiffDecoration, DiffLayout, DiffViewEvent, MenuButtonItem, diff_v
 use nsh_core::{color::rgb, element::IntoChild, geometry::Axis, prelude::*};
 
 use crate::ui::{
-    button::{NavFocusable, Size, Variant, button, focus_ring, small_icon_button, small_icon_button_sized},
+    button::{
+        NavFocusable, Size, Variant, button, focus_ring, small_icon_button, small_icon_button_of,
+        small_icon_button_sized,
+    },
     icons::{Icon, icon},
     layout::{anchored_menu, system_menu},
     motion, status,
@@ -1035,7 +1038,7 @@ pub fn gh_check_log_row(
                             .text_color(crate::ui::paint::MUTED_FG),
                     )
                     .child(
-                        button(Variant::Default, Size::Sm, copy_label)
+                        small_icon_button_of(move || if copied.get() { Icon::Check } else { Icon::Copy }, copy_label)
                             .on_press(move || {
                                 drop(set_clipboard_text(copy_text.to_string()));
                                 copied.set(true);
