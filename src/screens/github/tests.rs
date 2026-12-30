@@ -470,6 +470,7 @@ fn pr_live_signal_and_auto_poll_track_running_checks_and_session_updates() {
         claims: Vec::new(),
         links: Vec::new(),
         plugin_links: Vec::new(),
+        moving: None,
         pr_watch: None,
         paused: None,
         from: None,

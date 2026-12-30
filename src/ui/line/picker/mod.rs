@@ -6,6 +6,7 @@ use nsh_base::{ButtonElement, PopoverEvent, dialog, popover, theme};
 use nsh_core::{ModalPresentation, SheetDetent, keymap::When, platform::Os, prelude::*};
 
 mod cloud;
+mod moving;
 
 use crate::{
     keybindings::{NavZone, focus_scope},
@@ -25,6 +26,7 @@ use cloud::{
     CLOUD_SECTIONS, cloud_entry_row, cloud_repos_view, should_schedule_cloud_remote_search, split_cloud_repos,
 };
 pub use cloud::{CloudRepo, CloudReposPicker, CloudReposStatus, CloudReposView};
+pub use moving::{MoveAgent, MoveChoice, MoveComputer, MovePicker, MoveShown, MoveSwitch, MoveTiming};
 
 const SECTIONS: f32 = CLOUD_SECTIONS;
 

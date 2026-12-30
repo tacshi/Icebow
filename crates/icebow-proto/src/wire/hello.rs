@@ -69,6 +69,8 @@ pub enum Feature {
     SimulatorTools,
     /// The app plays the sounds of plugins (`Frame::PluginAudio`, `app.audio`).
     PluginAudio,
+    /// Sessions can move to and from this host (`sessions.move`, `sessions.moveIn`).
+    MoveSessions,
 }
 
 impl Feature {
@@ -97,6 +99,7 @@ impl Feature {
             Feature::BoardReads => "board_reads",
             Feature::SimulatorTools => "simulator_tools",
             Feature::PluginAudio => "plugin_audio",
+            Feature::MoveSessions => "move_sessions",
         }
     }
 }

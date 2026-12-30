@@ -126,6 +126,19 @@ CREATE TABLE IF NOT EXISTS session_steers (
     saw_step_done INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (session_id, seq)
 );
+-- A session's move to or from another computer, the last one: how far it is, as it is told
+-- (`SessionMove`), what was asked, how the session was here as it left, and the parcel it last came in.
+CREATE TABLE IF NOT EXISTS session_moves (
+    session_id INTEGER PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    told TEXT NOT NULL,
+    asked TEXT,
+    left_as TEXT,
+    parcel TEXT
+);
+-- The sessions on their way to another computer, in which nothing new begins meanwhile.
+CREATE VIEW IF NOT EXISTS moving AS SELECT session_id FROM session_moves
+    WHERE stage IN ('fetching', 'packing', 'sending', 'setting_up', 'starting');
 -- The folders a session runs in, as they were when it started: a project renamed or removed since
 -- does not change where the session was.
 CREATE TABLE IF NOT EXISTS inherited_pictures (

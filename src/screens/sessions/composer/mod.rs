@@ -3,7 +3,7 @@
 //! pinned todos dock.
 
 use crate::i18n::{l, plugin_source_label, plugin_source_placeholder, said};
-use crate::i18n::{tr, tr_args, tr_string};
+use crate::i18n::{tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{
@@ -18,6 +18,7 @@ use super::{
     chrome::{WhereListed, link_note, other_computer},
     feed::Known,
     inbox::when_line,
+    moving,
 };
 use crate::{
     desk::{self, AttachKind, Desk, ForAnother, Listed, Offered, ProviderOffer},
@@ -474,7 +475,7 @@ fn phone_menu(desk: Desk, remote_files_open: Signal<bool>) -> impl IntoElement {
     }
     .build();
     let sheet = session_folders_picker(desk, folders_open, None);
-    view().flex_shrink_0().child(menu).child(sheet)
+    view().flex_shrink_0().child(menu).child(sheet).child(moving::sheet(desk))
 }
 
 /// What the line asks for: `planned` when the open session waits on its agent's plan, which what
@@ -1496,6 +1497,10 @@ pub(super) fn bar(
                     matches!(session.state, SessionState::Running | SessionState::Waiting)
                         || host.is_sending_to(&session.id)
                 });
+                if let Some(name) = open.as_ref().and_then(|session| moving::on_its_way_to(desk, session)) {
+                    let key = if compact() { "goes_out_once_on_name" } else { "say_more_it_goes_out_once_on_name" };
+                    return tr_args_string(&format!("app.moving.{key}"), &[("name", &name)]);
+                }
                 placeholder(
                     desk.drafts().quotes().with(|quotes| !quotes.is_empty()),
                     open.is_some(),
@@ -1614,6 +1619,7 @@ pub(super) fn bar(
         .gap(px(if phone { 6.0 } else { 8.0 }))
         .pointer_events(PointerEvents::BoxNone)
         .child(when(move || host().open_session().is_some() && !tight_keyboard(), move || dock(desk, composer_blocked)))
+        .child(when(move || !tight_keyboard(), move || moving::waits(desk)))
         .child(quick_actions)
         .child(line)
         .child(phone_dock)

@@ -1,6 +1,8 @@
 //! Isolates ACP capability detection and vendor-specific protocol/environment quirks away from
 //! the core JSON-RPC transport in [`super::acp`].
 
+pub(crate) mod memory;
+
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -86,7 +88,7 @@ pub(crate) struct Dialect {
     pub(super) confirm_model_on_open: bool,
 }
 
-fn is_claude_command(command: &[String]) -> bool {
+pub(super) fn is_claude_command(command: &[String]) -> bool {
     let Some(first) = command.first() else { return false };
     let joined = command.join(" ").to_ascii_lowercase();
     let bin = Path::new(first).file_stem().and_then(|s| s.to_str()).unwrap_or(first).to_ascii_lowercase();
@@ -183,11 +185,11 @@ impl Dialect {
     }
 
     /// Shell syntax flavor the agent executes commands under on this host.
-    pub(super) fn shell(&self) -> super::always::Shell {
+    pub(super) fn shell(&self) -> crate::agent::always::Shell {
         if cfg!(windows) && self.powershell_on_windows {
-            super::always::Shell::PowerShell
+            crate::agent::always::Shell::PowerShell
         } else {
-            super::always::Shell::Posix
+            crate::agent::always::Shell::Posix
         }
     }
 

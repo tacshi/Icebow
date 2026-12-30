@@ -697,6 +697,7 @@ mod tests {
                 claims: Vec::new(),
                 links: Vec::new(),
                 plugin_links: Vec::new(),
+                moving: None,
                 pr_watch: None,
                 paused: None,
                 from: None,

@@ -167,6 +167,7 @@ impl Sessions {
         mode: CompactMode,
         queued: Option<&mut QueueClaim<'_>>,
     ) -> Result<u64> {
+        self.store().stays_here(session)?;
         let summary = self.store().summary(session)?.context("That session is not on this host.")?;
         if matches!(summary.state, SessionState::Running | SessionState::Waiting) {
             bail!("It is working: compact once it is done, or stop it first.");

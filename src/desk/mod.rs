@@ -17,7 +17,7 @@ pub(crate) mod sidecars;
 pub(crate) mod sign_in;
 mod tsnet;
 
-pub(crate) use list::{order, settling};
+pub(crate) use list::{moving, order, settling};
 
 use crate::i18n::tr;
 use std::{
@@ -303,6 +303,7 @@ pub(crate) struct Desk {
     sidecar_drafts: Signal<HashMap<(PathBuf, Option<SessionId>), SidecarDraft>>,
     team_next_uid: Stored<u64>,
     team_setup_for: Signal<Option<(PathBuf, SessionId)>>,
+    moving: moving::Moving,
     sidecar_panes: Signal<HashMap<order::SessionKey, sidecars::SessionSidecarPane>>,
     sidecar_tracker: Stored<sidecars::SidecarActivityTracker>,
     sidecar_unread_version: Signal<u64>,
@@ -385,6 +386,7 @@ impl Desk {
             sidecar_drafts: signal(HashMap::new()),
             team_next_uid: stored(1),
             team_setup_for: signal(None),
+            moving: moving::Moving::new(),
             sidecar_panes: signal(initial_sidecar_panes),
             sidecar_tracker,
             sidecar_unread_version,
@@ -408,6 +410,7 @@ impl Desk {
         });
         desk.watch_role_invocations();
         desk.watch_sidecars();
+        desk.follow_moves();
         desk
     }
 
@@ -460,6 +463,7 @@ impl Desk {
             sidecar_drafts: signal(HashMap::new()),
             team_next_uid: stored(1),
             team_setup_for: signal(None),
+            moving: moving::Moving::new(),
             sidecar_panes: signal(initial_sidecar_panes),
             sidecar_tracker,
             sidecar_unread_version,
@@ -535,6 +539,7 @@ impl Desk {
             sidecar_drafts: signal(HashMap::new()),
             team_next_uid: stored(1),
             team_setup_for: signal(None),
+            moving: moving::Moving::new(),
             sidecar_panes: signal(initial_sidecar_panes),
             sidecar_tracker,
             sidecar_unread_version,
@@ -592,6 +597,7 @@ impl Desk {
         });
         desk.watch_role_invocations();
         desk.watch_sidecars();
+        desk.follow_moves();
         desk.watch_drafts();
         desk.watch_shared_config();
         desk.watch_hosts();
@@ -1467,6 +1473,7 @@ impl Desk {
     pub(crate) fn sessions(&self) -> Vec<Listed> {
         let of = |host: Host| host.sessions().into_iter().map(move |session| Listed { host, session });
         let mut all: Vec<Listed> = self.hosts.get().into_iter().flat_map(of).collect();
+        moving::list_where_they_go_on(&mut all, |listed| &listed.session);
         all.sort_by_key(|listed| std::cmp::Reverse(listed.session.updated_ms));
         all
     }

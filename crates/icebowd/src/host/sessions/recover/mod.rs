@@ -6,6 +6,8 @@
 //! and neither is a turn the person stopped. Whatever the person says or does to the session ends
 //! the retrying: their word goes on instead.
 
+mod unanswered;
+
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -19,6 +21,7 @@ use icebow_proto::{
     THIS_COMPUTER, notice,
 };
 
+pub(super) use self::unanswered::told_before;
 use super::Sessions;
 use crate::{
     agent::{Ask, Did},
@@ -175,14 +178,6 @@ fn resume_prompt(stopped_by_user: bool, unanswered_steers: Option<&str>) -> Stri
              where you stopped and carry out the person's last request."
             .to_owned(),
     }
-}
-
-const MOST_STEER_ENTRY_CHARS: usize = 8_000;
-const MOST_STEER_TOTAL_CHARS: usize = 24_000;
-
-fn cut_steer(text: &str, limit: usize) -> String {
-    let kept: String = text.chars().take(limit).collect();
-    if kept.len() < text.len() { format!("{}\n[\u{2026} the rest is left out]", kept.trim_end()) } else { kept }
 }
 
 #[derive(Debug, Clone)]
@@ -1154,74 +1149,11 @@ impl Sessions {
         Ok(())
     }
 
-    /// Formats unanswered mid-turn user messages (`from: None`) steered into an unfinished turn,
-    /// oldest first, together with any attached or quoted files.
-    pub(super) fn unanswered_user_steers(&self, session: &SessionId) -> Result<Option<(String, Vec<PathBuf>)>> {
-        let steers = self.store().unanswered_steers(session)?;
-        if steers.is_empty() {
-            return Ok(None);
-        }
-        let home = self.shared.home();
-        let mut entries: Vec<(String, Vec<PathBuf>)> = Vec::new();
-        for timed in steers {
-            let Item::Said { text, about, from: None, files, .. } = timed.item else { continue };
-            let (told_about, quoted) = self.quoted_pictures(Some(session), &about);
-            let mut paths: Vec<PathBuf> = files
-                .iter()
-                .filter_map(|file| {
-                    if !file.place.is_empty() {
-                        let p = PathBuf::from(&file.place);
-                        return p.exists().then_some(p);
-                    }
-                    crate::attached::kept_file(home, &file.at, &file.name)
-                })
-                .collect();
-            for path in quoted {
-                if !paths.contains(&path) {
-                    paths.push(path);
-                }
-            }
-            let asked = crate::attached::asked_about(&told_about, text.trim());
-            let body = cut_steer(asked.trim(), MOST_STEER_ENTRY_CHARS);
-            if body.is_empty() && paths.is_empty() {
-                continue;
-            }
-            let mut entry = if body.is_empty() { String::from("The person attached:") } else { body };
-            for path in &paths {
-                entry.push_str("\nAttached: ");
-                entry.push_str(&path.to_string_lossy());
-            }
-            entries.push((entry, paths));
-        }
-        if entries.is_empty() {
-            return Ok(None);
-        }
-        let mut size = 0;
-        let mut kept: Vec<(String, Vec<PathBuf>)> = Vec::new();
-        for one in entries.into_iter().rev() {
-            size += one.0.len() + 2;
-            if size > MOST_STEER_TOTAL_CHARS && !kept.is_empty() {
-                break;
-            }
-            kept.push(one);
-        }
-        let mut texts = Vec::with_capacity(kept.len());
-        let mut all_files = Vec::new();
-        for (text, paths) in kept.into_iter().rev() {
-            texts.push(text);
-            for path in paths {
-                if !all_files.contains(&path) {
-                    all_files.push(path);
-                }
-            }
-        }
-        Ok(Some((texts.join("\n\n---\n\n"), all_files)))
-    }
-
     pub(in crate::host) fn resume(self: &Arc<Self>, session: &SessionId) -> Result<()> {
         let Some(summary) = self.store().summary(session)? else {
             bail!("That session does not exist.");
         };
+        self.store().stays_here(session)?;
         if summary.state != SessionState::Stopped || summary.settled || summary.archived {
             bail!("That session cannot be resumed.");
         }
@@ -1243,6 +1175,8 @@ impl Sessions {
     }
 }
 
+#[cfg(test)]
+mod exit_tests;
 #[cfg(test)]
 mod tests {
     use icebow_proto::StepDetail;

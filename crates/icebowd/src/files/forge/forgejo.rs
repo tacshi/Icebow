@@ -28,8 +28,11 @@ use super::{
 use crate::{
     files::{
         self, BranchPr, PrLinkMeta,
-        checks::{add_unreported, rollup_checks},
-        github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, opened_by, with_reviews},
+        github::{
+            AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus,
+            checks::{add_unreported, rollup_checks},
+            opened_by, with_reviews,
+        },
     },
     http,
 };

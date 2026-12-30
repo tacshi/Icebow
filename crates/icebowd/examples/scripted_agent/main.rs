@@ -64,6 +64,9 @@ struct Agent {
     /// Given `--no-models`, `session/new` omits the `model` option and drops `auto` mode, matching
     /// Antigravity when its remote model catalog cannot be loaded (e.g. network/region failure).
     no_models: bool,
+    /// Given `--no-steering`, it takes nothing that is said while it works, so that waits for its turn
+    /// to end.
+    no_steering: bool,
     /// What it was told of each command it asked to run while it planned, in the order told.
     looked: Vec<String>,
     /// What Icebow told it as its session began, after its own system prompt.
@@ -99,14 +102,24 @@ const OPENCODE: &str = "--opencode";
 const QWEN: &str = "--qwen";
 const KIMI: &str = "--kimi";
 const NO_MODELS: &str = "--no-models";
+const NO_STEERING: &str = "--no-steering";
 const V2: &str = "--v2";
 const STRICT_V1: &str = "--strict-v1";
 const SLOW_OPEN: &str = "--slow-open";
 const SLOW_CANCEL: &str = "--slow-cancel";
 const EFFORT: &str = "--effort";
 const SIGN_IN_AT: &str = "--sign-in-at";
+/// Keeps what it remembers where Claude Code does: by the folder it works in, in `CLAUDE_CONFIG_DIR`.
+const CLAUDE: &str = "--claude-acp";
 
 fn kept(session: &str) -> std::path::PathBuf {
+    if std::env::args().any(|arg| arg == CLAUDE)
+        && let (Some(claude), Ok(folder)) = (std::env::var_os("CLAUDE_CONFIG_DIR"), std::env::current_dir())
+    {
+        let named = |letter: char| if letter.is_ascii_alphanumeric() { letter } else { '-' };
+        let folder: String = folder.to_string_lossy().trim_start_matches(r"\\?\").chars().map(named).collect();
+        return std::path::Path::new(&claude).join("projects").join(folder).join(format!("{session}.jsonl"));
+    }
     std::env::temp_dir().join("icebow-scripted").join(format!("{session}.json"))
 }
 
@@ -1226,7 +1239,7 @@ test tides ... ok
                 },
                 "agentInfo": { "name": name, "version": "0" },
                 "authMethods": self.logins(),
-                "_meta": if self.antigravity {
+                "_meta": if self.antigravity || self.no_steering {
                     json!({})
                 } else if self.grok {
                     json!({ "grokShell": true })
@@ -1422,11 +1435,14 @@ test tides ... ok
             self.says("**Wound down.**");
             answer(&prompt, json!({ "stopReason": "end_turn" }));
         }
+        let asked = params["prompt"][0]["text"].as_str().unwrap_or("");
+        if self.waiting.is_some() && asked.contains("answer later") {
+            return answer(id, json!({ "outcome": "injected" }));
+        }
         let Some(prompt) = self.waiting.take() else {
             return answer(id, json!({ "outcome": "promptRequired", "reason": "noRunningTurn" }));
         };
         answer(id, json!({ "outcome": "injected" }));
-        let asked = params["prompt"][0]["text"].as_str().unwrap_or("");
         let last = asked.rsplit("\n\n").next().unwrap_or_default();
         let said = if last.contains("echo prompt") { asked } else { last };
         if let Some((_, name)) = last.split_once("call it ") {
@@ -1808,6 +1824,7 @@ fn main() {
         qwen: false,
         kimi: false,
         no_models: false,
+        no_steering: false,
         v2: false,
         strict_v1: false,
         slow_open: false,
@@ -1826,6 +1843,7 @@ fn main() {
     agent.qwen = args.iter().any(|arg| arg == QWEN);
     agent.kimi = args.iter().any(|arg| arg == KIMI);
     agent.no_models = args.iter().any(|arg| arg == NO_MODELS);
+    agent.no_steering = args.iter().any(|arg| arg == NO_STEERING);
     agent.v2 = args.iter().any(|arg| arg == V2);
     agent.strict_v1 = args.iter().any(|arg| arg == STRICT_V1);
     agent.slow_open = args.iter().any(|arg| arg == SLOW_OPEN);

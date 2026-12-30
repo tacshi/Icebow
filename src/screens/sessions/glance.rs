@@ -512,7 +512,7 @@ fn tile(desk: Desk, rex_open: rex::Open, rex_sessions: Memo<RexSessionMap>, key:
                 });
             };
             let shown = glanced(seen, spot, move || desk.open_on(&host, &id()), open_beside);
-            acted_on(desk, host, id, shown).into_element()
+            acted_on(desk, rex_open, host, id, shown).into_element()
         }
         Key::Rex { home, host_id, session_id } => {
             let host = untracked(|| desk.hosts()).into_iter().find(|host| *host.place().home() == home);
@@ -588,6 +588,7 @@ fn rex_glanced_from_parts(
                 scheduled: false,
                 title: tr("app.sessions_glance.rex_session"),
                 computer: computer_name,
+                moves_to: None,
                 remote: several_hosts,
                 agents: Vec::new(),
                 when: SharedString::default(),
@@ -649,6 +650,7 @@ fn rex_glanced_from_parts(
             scheduled: false,
             title: SharedString::from(rex::sidebar_session_title(row)),
             computer: SharedString::from(row.host_display().to_owned()),
+            moves_to: None,
             remote: several_hosts,
             agents: Vec::new(),
             when: SharedString::default(),

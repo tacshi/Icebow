@@ -79,6 +79,9 @@ pub use rex::{
     rex_label_is_default_for_local_machine, suggest_rex_host_icon,
 };
 pub use session::error as session_error;
+pub use session::moving::{
+    COPY_KEPT_MS, MoveAct, MoveInAct, MoveLook, MoveMet, MoveStage, MoveStop, MovedRepo, SessionMove,
+};
 pub use session::notice;
 pub use session::plugin_message::{
     clean_message_text, clean_plugin_title, parse_plugin_message, plugin_short_name, session_plugin_origin,

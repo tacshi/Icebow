@@ -113,6 +113,42 @@ pub fn machine_chip(
         .style_when(open, |s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
 }
 
+/// The computer an open session is on, which opens the panel that moves it.
+pub fn computer_chip(
+    name: impl Fn() -> SharedString + Copy + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    let spoken = move || tr_args("app.moving.on_name_move_it", &[("name", &name())]);
+    menu_chip(Some(icon(Icon::Computer, 13.0).into_element()), one_line(name).max_w(px(BRANCH_MOST)), spoken)
+        .test_id("computer-chip")
+        .active(|s| s.bg(|| theme().border.opacity(0.65)))
+        .selected(open)
+        .style_when(open, |s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+}
+
+/// [`computer_chip`] for a session that cannot move, or is `moving`: what it says opens nothing.
+pub fn computer_mark(says: impl Fn() -> SharedString + Copy + 'static, moving: bool) -> View {
+    let phone = !is_desktop() && !room::panes();
+    let lead = match moving {
+        true => crisp_ring(Ink::Live, 13.0).into_element(),
+        false => icon(Icon::Computer, 13.0).into_element(),
+    };
+    view()
+        .test_id("computer-mark")
+        .h(px(if phone { tray_chip_height() } else { room::small() }))
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .text_color(crate::ui::paint::MUTED_FG)
+        .accessible(true)
+        .label(says)
+        .child(view().flex_shrink_0().child(lead))
+        .child(one_line(says).max_w(px(WHERE_MOST)))
+}
+
 pub fn where_chip(
     computer: impl Fn() -> Option<SharedString> + Copy + 'static,
     names: impl Fn() -> Vec<SharedString> + Copy + 'static,

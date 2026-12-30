@@ -36,13 +36,13 @@ impl Upload {
         Call::Attach { id, name: self.name.clone(), at, data: Bytes(part.to_vec()) }
     }
 
-    /// Takes what the host answered to a part. Without the id, the next one would start another file.
-    pub(crate) fn took(&mut self, answer: &Value) -> Result<(), String> {
+    /// Takes what the host answered to a part, and gives the id it has the file by. Without that, the
+    /// next one would start another file.
+    pub(crate) fn took(&mut self, answer: &Value) -> Result<&str, String> {
         let said = |what: &str| answer[what].as_str().map(str::to_owned);
         let id = said("id").ok_or("The host did not say the id of the uploaded file.")?;
         let path = said("path").ok_or("The host did not say where it put the file.")?;
-        self.put = Some(Put { id, path });
-        Ok(())
+        Ok(&self.put.insert(Put { id, path }).id)
     }
 
     pub(crate) fn done(self) -> Result<Put, String> {

@@ -7,6 +7,7 @@ use crate::{
 };
 
 pub mod error;
+pub mod moving;
 pub mod notice;
 pub mod plugin_message;
 pub mod routing;
@@ -340,12 +341,20 @@ pub struct SessionSummary {
     /// Structured provenance when this session was started by a schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<schedule_message::SessionSchedule>,
+    /// Its move to or from another computer: the last one, or the one it is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<moving::SessionMove>,
 }
 
 impl SessionSummary {
     /// Whether the session is stopped only until Icebow retries its turn.
     pub fn retrying(&self) -> bool {
         self.state == SessionState::Stopped && self.recovery.as_ref().is_some_and(Recovery::waits)
+    }
+
+    /// Whether its agent can still be writing: a turn is under way, asks something, or is retried.
+    pub fn in_a_turn(&self) -> bool {
+        matches!(self.state, SessionState::Running | SessionState::Waiting) || self.retrying()
     }
 
     /// Whether Icebow retried this session's turn as often as it does and left it stopped.

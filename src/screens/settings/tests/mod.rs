@@ -1083,6 +1083,7 @@ fn sessions_page_places_archived_below_import_and_shows_clear_action() -> Result
             claims: Vec::new(),
             links: Vec::new(),
             plugin_links: Vec::new(),
+            moving: None,
             pr_watch: None,
             paused: None,
             from: None,

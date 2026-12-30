@@ -187,6 +187,7 @@ fn make_session(id: &str, settled: bool, archived: bool, links: Vec<GitHubLink>)
         claims: Vec::new(),
         links,
         plugin_links: Vec::new(),
+        moving: None,
         pr_watch: None,
         paused: None,
         from: None,

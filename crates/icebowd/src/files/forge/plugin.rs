@@ -31,8 +31,7 @@ use super::{
 };
 use crate::files::{
     self, BranchPr, PLAIN_DIFF, PrLinkMeta,
-    checks::rollup_checks,
-    github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, opened_by},
+    github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, checks::rollup_checks, opened_by},
 };
 
 /// Forge plugin RPC deadline (longer than the general 15 s plugin call limit for merges/diffs).

@@ -56,7 +56,7 @@ use self::{
     plugin_card::plugin_card,
     prose::{Raised, quotable, runnable},
 };
-use super::error_card::executor_error_card;
+use super::{error_card::executor_error_card, moving::moved_line};
 use crate::{
     i18n::{Tr, tr, tr_args, tr_string},
     keybindings::ActionId,
@@ -376,6 +376,7 @@ enum Shape {
     Role,
     Spawned,
     Compacted,
+    Moved,
 }
 
 fn fallback_agent_error(raw: &str) -> AgentError {
@@ -420,6 +421,7 @@ fn shape(block: &Block) -> Shape {
         Block::Role(_) => Shape::Role,
         Block::Spawned(_) => Shape::Spawned,
         Block::Compacted(_) => Shape::Compacted,
+        Block::Moved(_) => Shape::Moved,
     }
 }
 
@@ -449,7 +451,12 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
             }
             Block::Answer(answer) => all.extend(words::pictures_in(&answer.text)),
             Block::Visual(visual) => all.push(drawing::shot(visual)),
-            Block::Canvas(_) | Block::PluginCard(_) | Block::Role(_) | Block::Spawned(_) | Block::Compacted(_) => {}
+            Block::Canvas(_)
+            | Block::PluginCard(_)
+            | Block::Role(_)
+            | Block::Spawned(_)
+            | Block::Compacted(_)
+            | Block::Moved(_) => {}
         }
     }
     all
@@ -891,6 +898,15 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
                     })
                 };
                 compaction_divider(shown, on_go).into_element()
+            }
+            Shape::Moved => {
+                let says = move || {
+                    block.with(|(_, block)| match block {
+                        Block::Moved(to) => tr_args("app.moving.moved_to_name", &[("name", to)]),
+                        _ => SharedString::default(),
+                    })
+                };
+                moved_line(says, SharedString::default, None::<fn()>).into_element()
             }
             Shape::Work => {
                 let shown = computed(move || {

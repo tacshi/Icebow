@@ -390,6 +390,8 @@ pub enum Update {
     SupportsTeamStart(bool),
     SupportsManagedRepos(bool),
     SupportsAutoMerge(bool),
+    /// Whether sessions can move between it and the person's other computers.
+    MovesSessions(bool),
     RewindsFiles(bool),
     SwitchesMidTurn(bool),
     ActsOnGit(bool),

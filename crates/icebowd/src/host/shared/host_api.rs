@@ -184,6 +184,7 @@ impl Host {
     pub(in crate::host) async fn git_act(&self, session: &SessionId, at: u32, act: GitAct) -> Result<Value> {
         self.reject_if_read_only_role(session, "git.act")?;
         let known = self.sessions.summary(session)?.context("That session is no longer on this host.")?;
+        self.shared.store().stays_here(session)?;
         if matches!(known.state, SessionState::Running | SessionState::Waiting) {
             bail!("It is still working. Stop it first, or wait for it to finish.")
         }
