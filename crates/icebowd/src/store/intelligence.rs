@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use anyhow::Result;
 use icebow_proto::{Item, SessionId, StepKind, StepStatus, checks};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Store, as_it_stands};
@@ -33,10 +33,31 @@ pub(crate) struct ObservedCheck {
     pub test_failed: Option<u64>,
 }
 
-fn load_effective_items(db: &Connection, session_id: i64) -> Result<Vec<super::Timed>> {
-    let mut stmt = db.prepare("SELECT seq, at_ms, body FROM items WHERE session_id = ?1 ORDER BY seq")?;
+/// A step of a turn, in the words it shows under and how it went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct TurnStep {
+    pub text: String,
+    pub status: StepStatus,
+}
+
+/// Where the last answer before `turn` is, and of which turn: all of `turn` comes after it. It
+/// counts even when it was taken back, as the turns after that number on from it.
+fn answer_before(db: &Connection, session_id: i64, turn: u64) -> Result<(i64, u64)> {
+    let mut stmt = db.prepare_cached(
+        "SELECT seq, json_extract(body, '$.turn') FROM items INDEXED BY said_items
+         WHERE substr(body, 1, 12) IN ('{\"item\":\"mes', '{\"item\":\"sai', '{\"item\":\"rew') AND session_id = ?1
+           AND substr(body, 1, 12) = '{\"item\":\"mes' AND json_extract(body, '$.turn') < ?2
+         ORDER BY seq DESC LIMIT 1",
+    )?;
+    let turn = i64::try_from(turn).unwrap_or(i64::MAX);
+    let found = stmt.query_row(params![session_id, turn], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?))).optional()?;
+    Ok(found.map_or((0, 0), |(seq, of)| (seq, u64::try_from(of).unwrap_or(0))))
+}
+
+fn load_effective_items(db: &Connection, session_id: i64, from: i64) -> Result<Vec<super::Timed>> {
+    let mut stmt = db.prepare("SELECT seq, at_ms, body FROM items WHERE session_id = ?1 AND seq >= ?2 ORDER BY seq")?;
     let rows = stmt
-        .query_map([session_id], |r| {
+        .query_map([session_id, from], |r| {
             let seq = icebow_proto::Seq(r.get::<_, i64>(0)? as u64);
             let at = r.get::<_, i64>(1)? as u64;
             let body: String = r.get(2)?;
@@ -53,7 +74,9 @@ fn load_effective_items(db: &Connection, session_id: i64) -> Result<Vec<super::T
     Ok(as_it_stands(timed))
 }
 
-fn turn_item_window(items: &[super::Timed], session_turns: u64, target_turn: u64) -> &[super::Timed] {
+/// The items of `target_turn` among `items`, which begin after the answer to turn `answered`, or
+/// with the session when that is 0.
+fn turn_item_window(items: &[super::Timed], answered: u64, session_turns: u64, target_turn: u64) -> &[super::Timed] {
     if target_turn == 0 {
         return &[];
     }
@@ -68,7 +91,7 @@ fn turn_item_window(items: &[super::Timed], session_turns: u64, target_turn: u64
     };
 
     let mut prev_boundary = 0usize;
-    let mut prev_turn = 0u64;
+    let mut prev_turn = answered;
     for (idx, timed) in items[..end_idx].iter().enumerate() {
         match &timed.item {
             Item::Message { turn: msg_turn, .. } if *msg_turn < target_turn => {
@@ -178,8 +201,8 @@ impl Store {
         }
         let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
         let session_turns = self.turn(session).unwrap_or(turn);
-        let items = load_effective_items(&self.db, id)?;
-        let window = turn_item_window(&items, session_turns, turn);
+        let items = load_effective_items(&self.db, id, 0)?;
+        let window = turn_item_window(&items, 0, session_turns, turn);
         let mut raw_checks: Vec<(Option<String>, Option<String>, ObservedCheck)> = Vec::new();
         for timed in window {
             let Item::Step { detail: Some(detail), .. } = &timed.item else { continue };
@@ -215,6 +238,29 @@ impl Store {
         }
         latest.reverse();
         Ok(latest)
+    }
+
+    /// The steps `turn` of `session` has taken, oldest first, each as its latest update left it.
+    pub(crate) fn turn_steps(&self, session: &SessionId, turn: u64) -> Result<Vec<TurnStep>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        let (from, answered) = answer_before(&self.db, id, turn)?;
+        let items = load_effective_items(&self.db, id, from)?;
+        let mut steps: Vec<(&str, TurnStep)> = Vec::new();
+        for timed in turn_item_window(&items, answered, self.turn(session)?, turn) {
+            let Item::Step { text, detail, .. } = &timed.item else { continue };
+            let call = detail.as_ref().map_or("", |detail| detail.id.as_str());
+            let status = detail.as_ref().map_or(StepStatus::Done, |detail| detail.status);
+            match steps.iter_mut().rfind(|(of, _)| !call.is_empty() && *of == call) {
+                Some((_, step)) => {
+                    step.status = status;
+                    if !text.is_empty() {
+                        step.text.clone_from(text);
+                    }
+                }
+                None => steps.push((call, TurnStep { text: text.clone(), status })),
+            }
+        }
+        Ok(steps.into_iter().map(|(_, step)| step).collect())
     }
 }
 
@@ -321,6 +367,58 @@ mod tests {
         assert_eq!(meta.len(), 1);
         assert_eq!(meta[0].path, "/code/acme/icebow");
         assert_eq!(meta[0].slug.as_deref(), Some("acme/icebow"));
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn turn_steps_are_those_of_one_turn_each_as_its_latest_update_left_it() {
+        let (db_path, mut store) = test_store("steps");
+        let taken = Taken { agent: "Codex", choice: "codex-acp", hops: 0 };
+        let session = start_session(&mut store, "Tidy up", &[]);
+        let step = |text: &str, call: &str, status: StepStatus| Item::Step {
+            text: text.into(),
+            moment: false,
+            detail: Some(StepDetail { id: call.into(), status, ..Default::default() }),
+        };
+        let said = |text: &str| Item::Said {
+            delivery: None,
+            text: text.into(),
+            about: Vec::new(),
+            from: None,
+            files: Vec::new(),
+        };
+        let took = |store: &Store, turn: u64| -> Vec<(String, StepStatus)> {
+            store.turn_steps(&session, turn).unwrap().into_iter().map(|step| (step.text, step.status)).collect()
+        };
+
+        store.append(&session, &step("List files", "a", StepStatus::Running), None).unwrap();
+        store.append(&session, &step("Run tests", "b", StepStatus::Running), None).unwrap();
+        store.append(&session, &step("", "a", StepStatus::Done), None).unwrap();
+        store.append(&session, &Item::Note { text: "Two to go.".into() }, None).unwrap();
+        let first = vec![("List files".to_owned(), StepStatus::Done), ("Run tests".to_owned(), StepStatus::Running)];
+        assert_eq!(took(&store, 1), first);
+
+        store.append(&session, &Item::Message { text: "Tidy.".into(), turn: 1 }, None).unwrap();
+        store.settle(&session, SessionState::Done, "Tidy.").unwrap();
+        store.again(&session, said("Go on"), "Starting", taken, None).unwrap();
+        assert_eq!(took(&store, 2), vec![], "a turn that has just begun has none of the turn before");
+        store.append(&session, &step("Read notes", "a", StepStatus::Failed), None).unwrap();
+        assert_eq!(took(&store, 2), vec![("Read notes".to_owned(), StepStatus::Failed)]);
+        assert_eq!(took(&store, 1), first, "a turn that is over keeps its own");
+
+        // The answer to the second turn is taken back with it, and the third is steered while it runs.
+        store.append(&session, &Item::Message { text: "Read.".into(), turn: 2 }, None).unwrap();
+        store.settle(&session, SessionState::Done, "Read.").unwrap();
+        let second = store.conversation(&session).unwrap();
+        let second = second.iter().find(|timed| matches!(timed.item, Item::Said { .. })).unwrap().seq.0;
+        store.rewind(&session, second).unwrap();
+        store.again(&session, said("Do it another way"), "Starting", taken, None).unwrap();
+        store.append(&session, &step("Look around", "c", StepStatus::Done), None).unwrap();
+        store.steer(&session, None, &said("And quickly"), 0).unwrap();
+        store.append(&session, &step("Write notes", "d", StepStatus::Running), None).unwrap();
+        let third = vec![("Look around".to_owned(), StepStatus::Done), ("Write notes".to_owned(), StepStatus::Running)];
+        assert_eq!(took(&store, 3), third, "all of a turn that comes after one taken back");
 
         let _ = std::fs::remove_file(&db_path);
     }

@@ -331,6 +331,11 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         Ok(None)
     }
 
+    /// What `turn` of a session has done so far, or its latest turn.
+    fn session_steps(&self, _session: &SessionId, _turn: Option<u64>) -> Result<Option<Value>> {
+        Ok(None)
+    }
+
     fn on_tools_changed(&self) {}
 
     fn workspace_roots(&self) -> Vec<PathBuf> {
@@ -801,9 +806,12 @@ fn required_capability(method: &str) -> Option<&'static str> {
         "auth.list_accounts" | "auth.get_token" => Some("auth"),
         "sessions.request_approval" => Some("approvals"),
         "tools.register" => Some("tools"),
-        "sessions.list" | "sessions.get" | "sessions.last_reply" | "projects.list" | "agents.list" => {
-            Some("sessions.read")
-        }
+        "sessions.list"
+        | "sessions.get"
+        | "sessions.last_reply"
+        | "sessions.steps"
+        | "projects.list"
+        | "agents.list" => Some("sessions.read"),
         "sessions.post_card"
         | "sessions.link_item"
         | "sessions.create"
@@ -1297,6 +1305,11 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             let id = params["session"].as_str().context("`sessions.last_reply` requires `session`")?;
             let turn = params["turn"].as_u64();
             Ok(json!({ "reply": ctx.bridge.session_last_reply(&SessionId(id.to_owned()), turn)? }))
+        }
+        "sessions.steps" => {
+            let id = params["session"].as_str().context("`sessions.steps` requires `session`")?;
+            let turn = params["turn"].as_u64();
+            Ok(json!({ "turn": ctx.bridge.session_steps(&SessionId(id.to_owned()), turn)? }))
         }
         "projects.list" => Ok(json!({ "projects": ctx.bridge.all_projects() })),
         "agents.list" => Ok(ctx.bridge.all_agents()),

@@ -3052,6 +3052,10 @@
         "reply_model": {
           "description": "Agent, modèle et effort facultatifs pour les nouvelles sessions lancées depuis Discord. Commencez un message par [agent/modèle] pour choisir pour cette session (ou changer de modèle dans un fil).",
           "label": "Agent et modèle"
+        },
+        "show_steps": {
+          "description": "Publie un message avec les étapes déjà effectuées et le tient à jour jusqu’à la réponse. Toutes les personnes du salon les voient, avec les commandes et les noms de fichiers mentionnés.",
+          "label": "Afficher les étapes pendant le travail"
         }
       },
       "description": "Liste les serveurs et salons Discord, lit et publie des messages, et répond instantanément aux @mentions et messages privés via Discord Gateway.",

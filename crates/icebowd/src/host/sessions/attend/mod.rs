@@ -284,7 +284,7 @@ impl Sessions {
                         // origin too so self-woken `session.asked` hooks never inherit a prior
                         // plugin channel's routing metadata.
                         if matches!(did, Did::Woke(_)) && active_origin.is_none() {
-                            self.plugins.set_session_turn_origin(session, None, None);
+                            self.plugins.set_session_turn_origin(session, None, None, None);
                         }
                         // A file handed over is offered as it lands, while the turn goes on, not
                         // only once it ends: looked for as the agent moves on, not as it writes.

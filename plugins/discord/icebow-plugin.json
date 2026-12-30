@@ -67,6 +67,13 @@
       "description": "Create a Discord thread for each new @mention in a server channel so follow-up replies stay linked to the same session.",
       "kind": "boolean",
       "default_value": true
+    },
+    {
+      "key": "show_steps",
+      "label": "Show steps while working",
+      "description": "Post a message with the steps taken so far and keep it up to date until the reply. Everyone in the channel can see them, with the commands and file names they mention.",
+      "kind": "boolean",
+      "default_value": true
     }
   ],
   "tools": [

@@ -633,6 +633,14 @@ impl Drop for StagedUpdate {
 
 type SessionOrigin = (String, Option<Value>);
 
+/// The plugin behind the latest turn of a session that is known to have begun, if one was.
+#[derive(Clone)]
+struct LatestOrigin {
+    /// That turn, when it began since the host started.
+    turn: Option<u64>,
+    by: Option<SessionOrigin>,
+}
+
 pub(crate) struct PluginManager {
     icebow_home: PathBuf,
     plugins_root: PathBuf,
@@ -651,7 +659,7 @@ pub(crate) struct PluginManager {
     state: Mutex<PluginsState>,
     slots: RwLock<BTreeMap<String, Arc<PluginSlot>>>,
     lifecycle_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    session_origins: Mutex<HashMap<SessionId, Option<SessionOrigin>>>,
+    session_origins: Mutex<HashMap<SessionId, LatestOrigin>>,
     staged_updates: Mutex<HashMap<String, StagedUpdate>>,
     update_stop: Arc<AtomicBool>,
     update_stop_notify: Arc<tokio::sync::Notify>,
@@ -1521,10 +1529,11 @@ impl PluginManager {
     }
 
     /// Persists the `origin_plugin` and optional per-turn `origin_meta` (or `None` for
-    /// human/non-plugin turns) when a session turn begins.
+    /// human/non-plugin turns) when `turn` of a session begins, or one the agent woke to itself.
     pub(crate) fn set_session_turn_origin(
         &self,
         session: &SessionId,
+        turn: Option<u64>,
         origin_plugin: Option<&str>,
         origin_meta: Option<&Value>,
     ) {
@@ -1534,7 +1543,14 @@ impl PluginManager {
         self.session_origins
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(session.clone(), normalized.map(|plugin| (plugin, meta)));
+            .insert(session.clone(), LatestOrigin { turn, by: normalized.map(|plugin| (plugin, meta)) });
+    }
+
+    /// The `(origin_plugin, origin_meta)` of `turn`, once it began. A turn counts as running a
+    /// moment before its origin is set: until then this gives none, not that of the turn before.
+    pub(crate) fn turn_origin(&self, session: &SessionId, turn: u64) -> Option<(String, Option<Value>)> {
+        let origins = self.session_origins.lock().unwrap_or_else(|p| p.into_inner());
+        origins.get(session).filter(|latest| latest.turn == Some(turn)).and_then(|latest| latest.by.clone())
     }
 
     /// Returns the `(origin_plugin, origin_meta)` of the most recent turn in `session`
@@ -1543,11 +1559,14 @@ impl PluginManager {
         {
             let guard = self.session_origins.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(cached) = guard.get(session) {
-                return cached.clone();
+                return cached.by.clone();
             }
         }
         let loaded = self.bridge.session_origin(session).ok().flatten();
-        self.session_origins.lock().unwrap_or_else(|p| p.into_inner()).insert(session.clone(), loaded.clone());
+        self.session_origins
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(session.clone(), LatestOrigin { turn: None, by: loaded.clone() });
         loaded
     }
 

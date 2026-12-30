@@ -3052,6 +3052,10 @@
         "reply_model": {
           "description": "由 Discord 觸發的新工作階段預設使用的代理、模型與推理強度（選填）。在訊息開頭加上 [agent/model] 可為該工作階段覆寫設定（或在討論串中切換模型）。",
           "label": "代理與模型"
+        },
+        "show_steps": {
+          "description": "傳送一則訊息列出目前的步驟，並持續更新直到回覆。頻道中的所有人都能看到這些步驟，以及其中提到的指令和檔案名稱。",
+          "label": "工作時顯示步驟"
         }
       },
       "description": "列出 Discord 伺服器與頻道、讀取與發送訊息，並透過 Discord Gateway 即時回覆 @提及與私訊。",
