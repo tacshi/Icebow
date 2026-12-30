@@ -611,10 +611,37 @@ fn is_zero(ms: &u64) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claim {
     pub what: String,
+    /// User-friendly display name resolved by the host when `what` identifies a device by ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     #[serde(default)]
     pub why: String,
     #[serde(default)]
     pub since_ms: u64,
+}
+
+impl Claim {
+    /// The host-resolved display label, trimmed, when non-empty.
+    pub fn resolved_label(&self) -> Option<&str> {
+        self.label.as_deref().map(str::trim).filter(|label| !label.is_empty())
+    }
+
+    /// How this claim is shown to a person: its resolved display label when present, else `what`.
+    pub fn display(&self) -> &str {
+        self.resolved_label().unwrap_or(&self.what)
+    }
+
+    /// How this claim is shown to a person, preferring its resolved `label`, then resolving
+    /// device IDs in `what` against live `simulators`, and finally falling back to `what`.
+    pub fn display_with_simulators(&self, simulators: &[crate::Simulator]) -> std::borrow::Cow<'_, str> {
+        if let Some(label) = self.resolved_label() {
+            return std::borrow::Cow::Borrowed(label);
+        }
+        if let Some(resolved) = crate::format_claim_with_simulators(&self.what, simulators) {
+            return std::borrow::Cow::Owned(resolved);
+        }
+        std::borrow::Cow::Borrowed(&self.what)
+    }
 }
 
 /// What follows a push a turn made: an offer waiting for the person, or its checks followed.
@@ -1064,5 +1091,62 @@ mod tests {
         assert!(!cleared_wire.contains("text"));
         assert!(!cleared_wire.contains("origin"));
         assert_eq!(serde_json::from_str::<SessionDraft>(&cleared_wire).unwrap(), cleared);
+    }
+
+    #[test]
+    fn claim_display_prefers_label_then_live_simulators_then_raw_what() {
+        let ipad_udid = "73933C58-B955-4A60-8B13-33B846943398";
+        let ipad_name = "iPad Pro 11-inch (M5)";
+        let sims = vec![
+            crate::Simulator {
+                id: crate::SimulatorId(format!("ios:{ipad_udid}")),
+                name: ipad_name.into(),
+                system: crate::System::Ios,
+            },
+            crate::Simulator {
+                id: crate::SimulatorId("android:emulator-5554".into()),
+                name: "Pixel 8 API 35".into(),
+                system: crate::System::Android,
+            },
+        ];
+
+        let labeled = Claim {
+            what: format!("simulator {ipad_udid}"),
+            label: Some("Custom iPad".into()),
+            why: String::new(),
+            since_ms: 0,
+        };
+        assert_eq!(labeled.display_with_simulators(&sims), "Custom iPad");
+
+        let from_sim = Claim { what: format!("simulator {ipad_udid}"), label: None, why: String::new(), since_ms: 0 };
+        assert_eq!(from_sim.display_with_simulators(&sims), ipad_name);
+
+        let from_android =
+            Claim { what: "simulator emulator-5554".into(), label: None, why: String::new(), since_ms: 0 };
+        assert_eq!(from_android.display_with_simulators(&sims), "Pixel 8 API 35");
+
+        let plain = Claim { what: "the screen".into(), label: None, why: "check UI".into(), since_ms: 42 };
+        assert_eq!(plain.display_with_simulators(&sims), "the screen");
+        let wire = serde_json::to_value(&plain).unwrap();
+        assert_eq!(wire, serde_json::json!({ "what": "the screen", "why": "check UI", "since_ms": 42 }));
+        assert_eq!(serde_json::from_value::<Claim>(wire).unwrap(), plain);
+
+        let with_label = Claim {
+            what: format!("simulator {ipad_udid}"),
+            label: Some(ipad_name.into()),
+            why: "UI".into(),
+            since_ms: 99,
+        };
+        let wire = serde_json::to_value(&with_label).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "what": format!("simulator {ipad_udid}"),
+                "label": ipad_name,
+                "why": "UI",
+                "since_ms": 99
+            })
+        );
+        assert_eq!(serde_json::from_value::<Claim>(wire).unwrap(), with_label);
     }
 }

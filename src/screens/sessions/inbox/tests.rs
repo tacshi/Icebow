@@ -1,6 +1,48 @@
-use icebow_proto::{CiState, PrOffer};
+use icebow_proto::{CiState, PrOffer, SimulatorId, System};
 
 use super::*;
+
+#[test]
+fn holds_text_shows_user_friendly_device_names_instead_of_ids() {
+    let sims = vec![
+        Simulator {
+            id: SimulatorId("ios:73933C58-B955-4A60-8B13-33B846943398".into()),
+            name: "iPad Pro 11-inch (M5)".into(),
+            system: System::Ios,
+        },
+        Simulator {
+            id: SimulatorId("android:emulator-5554".into()),
+            name: "Pixel 8 API 35".into(),
+            system: System::Android,
+        },
+    ];
+    let labeled = Claim {
+        what: "simulator 66ECF9AE-BBEB-4672-9F9C-5D3B187C2504".into(),
+        label: Some("iPhone 17 Pro".into()),
+        why: "UI check".into(),
+        since_ms: 1,
+    };
+    let live_ios = Claim {
+        what: "simulator 73933C58-B955-4A60-8B13-33B846943398".into(),
+        label: None,
+        why: "review".into(),
+        since_ms: 2,
+    };
+    let live_android = Claim { what: "simulator emulator-5554".into(), label: None, why: "test".into(), since_ms: 3 };
+    let varied = Claim {
+        what: "iPad Pro simulator (udid: 73933C58-B955-4A60-8B13-33B846943398) and emulator-5554".into(),
+        label: None,
+        why: "dual".into(),
+        since_ms: 4,
+    };
+    let plain = Claim { what: "the screen".into(), label: None, why: "capture".into(), since_ms: 5 };
+
+    assert_eq!(holds_text(&[labeled], &[]), "iPhone 17 Pro");
+    assert_eq!(holds_text(&[live_ios], &sims), "iPad Pro 11-inch (M5)");
+    assert_eq!(holds_text(&[varied], &sims), "iPad Pro 11-inch (M5), Pixel 8 API 35");
+    assert_eq!(holds_text(&[live_android, plain], &sims), "Pixel 8 API 35, the screen");
+    assert_eq!(holds_text(&[], &sims), "");
+}
 
 #[test]
 fn a_row_says_how_long_a_turn_has_run_and_how_long_ago_it_ended() {

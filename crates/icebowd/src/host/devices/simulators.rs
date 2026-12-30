@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use icebow_proto::{Simulator, SimulatorId, SimulatorPicture, Touch};
+use icebow_proto::{ClaimedDevice, Simulator, SimulatorId, SimulatorPicture, Touch};
 
 use super::super::shared::{Change, Shared};
 use crate::machine::simulators;
@@ -31,6 +31,14 @@ impl Simulators {
 
     pub(in crate::host) fn running(&self) -> Vec<Simulator> {
         self.kept().clone()
+    }
+
+    pub(in crate::host) fn cached_name_of(&self, device: ClaimedDevice<'_>) -> Option<String> {
+        self.machine.cached_name_of(device)
+    }
+
+    pub(in crate::host) async fn name_of(&self, device: ClaimedDevice<'_>) -> Option<String> {
+        self.machine.name_of(device).await
     }
 
     pub(in crate::host) fn watch(self: &Arc<Self>) {

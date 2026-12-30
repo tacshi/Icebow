@@ -4,11 +4,13 @@ use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
-use common::{connected, device, home, host, until};
+use common::{Person, connected, device, home, host, scripted_agent, sessions_when, until};
 use icebow_client::Update;
 use icebow_proto::{Call, SimulatorId, Spot, System, Touch};
+use icebowd::{Config, KnownAgent, Program};
 
 const DEVICES: &str = "emulator-5554 device product:sdk_gphone64 model:sdk_gphone64 transport_id:1\n";
 
@@ -108,4 +110,148 @@ fn a_running_emulator_is_listed_to_a_device_that_sees_it_and_taps_it() {
         _ => None,
     });
     assert_eq!(why, "That simulator is no longer running.");
+}
+
+#[test]
+fn claiming_a_simulator_by_device_id_attaches_its_user_friendly_name() {
+    let (port, _asked) = fake_adb();
+    let home = home("simulators-claim-label");
+    let mut overrides = icebowd::HostOverrides::new();
+    overrides.isolate_process_proxy = true;
+    overrides.no_node_download = true;
+    overrides.adb_server_port = Some(port);
+    icebowd::set_host_overrides(&home, overrides);
+    let _host = icebowd::start(Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![KnownAgent {
+            id: "quill-acp".into(),
+            name: "Quill".into(),
+            command: scripted_agent(),
+            found: true,
+            listed: None,
+        }],
+        editors: Vec::new(),
+        tool: Some(Program::At(env!("CARGO_BIN_EXE_icebowd").into())),
+        link: false,
+        relays: Some(icebow_link::Relays::Off),
+    })
+    .unwrap();
+    let (person, updates) = device(&home);
+    connected(&updates);
+
+    let raw = "simulator emulator-5554";
+    let ask = serde_json::json!({ "what": raw, "why": "UI check" });
+    assert!(person.send(&format!("use icebow.claim {ask}\nand hold on"), &[], None, None));
+    let all = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|session| !session.claims.is_empty() && session.says == "Claimed Pixel 8 API 35")
+    });
+    let claimed = all.into_iter().find(|session| !session.claims.is_empty()).unwrap();
+    assert_eq!(claimed.claims[0].what, raw);
+    assert_eq!(claimed.claims[0].label.as_deref(), Some("Pixel 8 API 35"));
+    assert_eq!(claimed.claims[0].display(), "Pixel 8 API 35");
+    assert_eq!(claimed.says, "Claimed Pixel 8 API 35");
+
+    assert!(person.stop(&claimed.id));
+    let stopped = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|session| session.id == claimed.id && session.claims.is_empty())
+    });
+    assert!(stopped.iter().find(|session| session.id == claimed.id).unwrap().claims.is_empty());
+}
+
+fn mutable_fake_adb(initial_devices: &str, initial_avd: &str) -> (u16, Arc<Mutex<(String, String)>>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let state = Arc::new(Mutex::new((initial_devices.to_owned(), initial_avd.to_owned())));
+    let shared = state.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                while let Some(service) = heard(&mut stream) {
+                    let (devices, avd) = shared.lock().unwrap().clone();
+                    let answer = match service.as_str() {
+                        "host:devices-l" => format!("{:04x}{devices}", devices.len()).into_bytes(),
+                        named if named.contains("avd_name") => avd.into_bytes(),
+                        shell if shell.starts_with("shell:") => Vec::new(),
+                        _ => {
+                            let _ = stream.write_all(b"OKAY");
+                            continue;
+                        }
+                    };
+                    let _ = stream.write_all(b"OKAY");
+                    let _ = stream.write_all(&answer);
+                    return;
+                }
+            });
+        }
+    });
+    (port, state)
+}
+
+#[test]
+fn simulator_claim_label_fills_in_when_booted_later_and_updates_when_restarted() {
+    let (port, state) = mutable_fake_adb("", "");
+    let home = home("simulators-claim-refresh");
+    let mut overrides = icebowd::HostOverrides::new();
+    overrides.isolate_process_proxy = true;
+    overrides.no_node_download = true;
+    overrides.adb_server_port = Some(port);
+    icebowd::set_host_overrides(&home, overrides);
+    let _host = icebowd::start(Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![KnownAgent {
+            id: "quill-acp".into(),
+            name: "Quill".into(),
+            command: scripted_agent(),
+            found: true,
+            listed: None,
+        }],
+        editors: Vec::new(),
+        tool: Some(Program::At(env!("CARGO_BIN_EXE_icebowd").into())),
+        link: false,
+        relays: Some(icebow_link::Relays::Off),
+    })
+    .unwrap();
+    let (person, updates) = device(&home);
+    connected(&updates);
+
+    let raw = "simulator emulator-5554";
+    let ask = serde_json::json!({ "what": raw, "why": "UI check" });
+    assert!(person.send(&format!("use icebow.claim {ask}\nand hold on"), &[], None, None));
+    let all = sessions_when(&updates, |sessions| sessions.iter().any(|session| !session.claims.is_empty()));
+    let claimed = all.into_iter().find(|session| !session.claims.is_empty()).unwrap();
+    assert_eq!(claimed.claims[0].what, raw);
+    assert_eq!(claimed.claims[0].label, None);
+
+    // Emulator boots after the claim was taken -> label fills in automatically.
+    *state.lock().unwrap() = (DEVICES.to_owned(), "Pixel_8_API_35\n".to_owned());
+    let booted = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|session| {
+            session.id == claimed.id
+                && session.claims.first().and_then(|c| c.resolved_label()) == Some("Pixel 8 API 35")
+        })
+    });
+    assert_eq!(booted.iter().find(|s| s.id == claimed.id).unwrap().claims[0].display(), "Pixel 8 API 35");
+
+    // Emulator restarts on the same port as a different AVD -> label updates automatically.
+    *state.lock().unwrap() = (
+        "emulator-5554 device product:sdk_gphone64 model:sdk_gphone64 transport_id:2\n".to_owned(),
+        "Pixel_9_API_36\n".to_owned(),
+    );
+    let restarted = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|session| {
+            session.id == claimed.id
+                && session.claims.first().and_then(|c| c.resolved_label()) == Some("Pixel 9 API 36")
+        })
+    });
+    assert_eq!(restarted.iter().find(|s| s.id == claimed.id).unwrap().claims[0].display(), "Pixel 9 API 36");
+
+    assert!(person.stop(&claimed.id));
+    let _ = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|session| session.id == claimed.id && session.claims.is_empty())
+    });
 }
