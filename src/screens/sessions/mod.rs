@@ -20,13 +20,13 @@ mod update_strip;
 use bars::Bars;
 use chrome::{
     WhereListed, agents_quota_sheet, any_rex_shown, away_badge_for, bar_title, beside, corner_foot,
-    effective_sidebar_tab, new_session, new_session_label, open_search, rex_filter_control, rex_total_blocked_count,
+    effective_sidebar_tab, list_search, new_session, new_session_label, open_search, rex_total_blocked_count,
     side_foot, sidebar_tab_bar, tablet_foot,
 };
 use feed::open_session_link;
 use files::looked_at;
 use inbox::{desktop_inbox, inbox, step_rex_session};
-use pages::{column, pane, quiet_head};
+use pages::{column, pane, touch_head};
 
 use super::{
     activity, canvas, github, looking, palette,
@@ -50,10 +50,10 @@ use crate::{
     ui::{
         BarRoom, BarTitle, COLUMN, HostGlowInput, Icon, Ink, LineField, NavFocusable, OpenLink, PaneSwipes, QuoteCover,
         STRONG, Top, Type, across, action_tooltip, activity_row, away_mark, bar, bar_room, bar_row, bindable, for_form,
-        frame, frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, panes, pressable,
-        provide_keyboard_accessory, provide_window_status, quick_bind_overlay, resolve_glow, side_list,
-        side_list_with_pull, side_search_with, sidebar_icon_button, small_icon_button, stack, stacked_over_picture,
-        steps_aside, toast, toast_over, way_button,
+        frame, frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, pane_over_picture, panes,
+        pressable, provide_keyboard_accessory, provide_window_status, quick_bind_overlay, resolve_glow, side_list,
+        side_list_with_pull, sidebar_icon_button, small_icon_button, stack, stacked_over_picture, steps_aside, toast,
+        toast_over, way_button,
     },
 };
 
@@ -589,37 +589,11 @@ fn new_button(
 /// Above the sessions beside the open one on a computer: the `Sessions | Rex` tabs (when any Rex
 /// server is configured) and the scoped search field.
 fn side_head(desk: Desk, finder: ElementRef, rex_open: rex::Open) -> impl IntoElement {
-    let typed = move || desk.searching().unwrap_or_default();
-    let placeholder = move || {
-        if effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex {
-            crate::i18n::tr("sessions.search.rex")
-        } else {
-            crate::i18n::tr("common.search")
-        }
-    };
-    let named = move || {
-        if effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex {
-            crate::i18n::tr("sessions.search.rex_sessions")
-        } else {
-            crate::i18n::tr("sessions.search.sessions")
-        }
-    };
-    let search = side_search_with(
-        finder,
-        placeholder,
-        named,
-        typed,
-        move |typed| desk.set_search(Some(typed)),
-        move || desk.set_search(None),
-    )
-    .flex_1()
-    .min_w(px(0.0));
-    let filter = rex_filter_control(desk, rex_open, || true);
     let plus = when(
         move || effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex && any_rex_shown(desk),
         move || rex::rex_plus_button(desk, rex_open, false),
     );
-    let search_row = view().flex_row().items_center().gap_1().child(search).child(filter).child(plus);
+    let search_row = list_search(desk, finder, rex_open, || true).child(plus);
     view().gap_1p5().mt_1().mb_1p5().child(sidebar_tab_bar(desk, rex_open)).child(search_row)
 }
 
@@ -1251,17 +1225,16 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     if panes() && !is_desktop() {
         let (groups, folds) = inbox(desk, ways.rex);
         let list = side_list_with_pull(
-            quiet_head(desk, open),
+            touch_head(desk, open, finder, ways.rex),
             groups,
             folds,
             tablet_foot(desk, bars.side_dock()),
             move || ways.palette.set(Some(palette::Mode::All)),
         );
         let side = stacked_over_picture("side", Some(bars.side()), || {}, list);
-        let pane = stacked_over_picture(
+        let pane = pane_over_picture(
             "pane",
             Some(bars.pane()),
-            || {},
             glance::over(desk, field, ways.rex, pane(desk, field, ways.gh, ways.rex, composing, open)),
         );
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));

@@ -304,67 +304,11 @@ impl Bars {
         })
     }
 
-    fn rex_filter(self) -> BarButton {
-        let Self { desk, rex, .. } = self;
-        let is_filtered = move || rex.filter() == rex::RexFilter::Active || rex.hide_empty();
-        let spoken = move || match (rex.filter() == rex::RexFilter::Active, rex.hide_empty()) {
-            (false, false) => tr("app.sessions_bars.filter_rex"),
-            (true, false) => tr("app.sessions_bars.filter_rex_active_only"),
-            (false, true) => tr("app.sessions_bars.filter_rex_hiding_empty_sessions"),
-            (true, true) => tr("app.sessions_bars.filter_rex_active_only_hiding_empty_sess"),
-        };
-        BarButton::menu("rex-filter", Icon::Filter, "line.3.horizontal.decrease", spoken, move || {
-            let servers = rex::collect_rex_servers(desk);
-            let (active_count, empty_count) = rex::rex_filter_counts(&servers, rex);
-            let active_only = rex.filter() == rex::RexFilter::Active;
-            let hide_empty = rex.hide_empty();
-            let active_name = match active_count {
-                0 => tr("sessions.rex.active"),
-                n => tr_args("sessions.rex.active_count", &[("count", &n)]),
-            };
-            let mut actions = vec![
-                BarAction {
-                    key: "rex-filter-all".into(),
-                    icon: Icon::Filter,
-                    symbol: "line.3.horizontal.decrease",
-                    logo: None,
-                    name: tr("app.sessions_bars.all"),
-                    checked: !active_only,
-                    press: Rc::new(move || rex.set_filter(rex::RexFilter::All)),
-                },
-                BarAction {
-                    key: "rex-filter-active".into(),
-                    icon: Icon::Arc,
-                    symbol: "bolt.fill",
-                    logo: None,
-                    name: active_name,
-                    checked: active_only,
-                    press: Rc::new(move || rex.set_filter(rex::RexFilter::Active)),
-                },
-            ];
-            if empty_count > 0 || hide_empty {
-                actions.push(BarAction {
-                    key: "rex-toggle-empty".into(),
-                    icon: Icon::Filter,
-                    symbol: "eye.slash",
-                    logo: None,
-                    name: tr("app.sessions_bars.hide_empty_sessions"),
-                    checked: hide_empty,
-                    press: Rc::new(move || rex.toggle_hide_empty()),
-                });
-            }
-            actions
-        })
-        .open_while(is_filtered, "line.3.horizontal.decrease.circle.fill")
-        .shown_when(move || {
-            effective_sidebar_tab(desk, rex) == rex::SidebarTab::Rex && !rex::collect_rex_servers(desk).is_empty()
-        })
-    }
-
     /// Shared bar for the phone list and tablet sidebar: puts the compact `Sessions | Rex`
     /// segmented control directly in the navigation bar title slot when Rex is configured and
     /// connected, falling back to the plain/status title otherwise (while keeping `NavPage::title`
-    /// intact for back buttons and VoiceOver).
+    /// intact for back buttons and VoiceOver). It has no buttons: one that came with a tab would
+    /// push the tabs aside, so what belongs to `Rex` alone is above its list (`touch_head`).
     fn list_bar(self) -> PageBar {
         let Self { desk, rex, .. } = self;
         let title = self.title();
@@ -378,7 +322,7 @@ impl Bars {
                 untracked(|| nav_bar_title(title).into_element())
             }
         }));
-        PageBar::new(move || title().full()).with_title_view(title_view).trail([self.rex_filter()])
+        PageBar::new(move || title().full()).with_title_view(title_view)
     }
 
     /// The list's bar on a phone: its title or `Sessions | Rex` switcher; its controls sit in

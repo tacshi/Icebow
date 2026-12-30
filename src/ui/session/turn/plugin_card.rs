@@ -3,7 +3,7 @@
 use crate::ui::room;
 use std::rc::Rc;
 
-use icebow_proto::PluginCardAction;
+use icebow_proto::{ICEBOW, PluginCardAction};
 use nsh_base::text_view;
 use nsh_core::prelude::*;
 
@@ -68,10 +68,7 @@ pub(super) fn plugin_card(
     let actions = move || shown().actions;
     let has_actions = move || !shown().actions.is_empty();
 
-    let emblem = move || {
-        let known = emblems.as_ref().and_then(|emblems| emblems.emblem(shown().plugin.as_ref()));
-        known.unwrap_or(Emblem::Glyph(Icon::Plugin))
-    };
+    let emblem = move || card_emblem(emblems.as_ref(), shown().plugin.as_ref());
 
     let header = view()
         .flex_row()
@@ -196,4 +193,31 @@ pub(super) fn plugin_card(
         .child(prose_body)
         .child(form.blocks())
         .child(action_row)
+}
+
+fn card_emblem(emblems: Option<&PluginEmblems>, plugin: &str) -> Emblem {
+    if plugin == ICEBOW {
+        return Emblem::Glyph(Icon::Settings);
+    }
+    emblems.and_then(|all| all.emblem(plugin)).unwrap_or(Emblem::Glyph(Icon::Plugin))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::icons::ProviderLogo;
+
+    #[test]
+    fn settings_cards_use_settings_icon_and_plugins_keep_theirs() {
+        let emblems = PluginEmblems::new(|id| match id {
+            "linear" => Some((Emblem::Logo(ProviderLogo::Linear), SharedString::from("Linear"))),
+            _ => None,
+        });
+
+        assert_eq!(card_emblem(None, ICEBOW), Emblem::Glyph(Icon::Settings));
+        assert_eq!(card_emblem(Some(&emblems), ICEBOW), Emblem::Glyph(Icon::Settings));
+        assert_eq!(card_emblem(Some(&emblems), "linear"), Emblem::Logo(ProviderLogo::Linear));
+        assert_eq!(card_emblem(Some(&emblems), "unknown-plugin"), Emblem::Glyph(Icon::Plugin));
+        assert_eq!(card_emblem(None, "unknown-plugin"), Emblem::Glyph(Icon::Plugin));
+    }
 }

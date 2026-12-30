@@ -236,7 +236,8 @@ impl Rows {
         }
         let agent = |id: &str| self.0.iter().any(|row| row.setting.key == "agent-words:" && row.id == id);
         let open = match setting.key {
-            "project:" => std::path::Path::new(id).is_absolute() || id.contains(":\\"),
+            // It may be a folder of another computer, whose paths are not written as they are here.
+            "project:" => id.starts_with('/') || std::path::Path::new(id).is_absolute() || id.contains(":\\"),
             "pinned-model:" => id.contains(':'),
             "agent-words:" => id.split_once(':').is_some_and(|(of, model)| agent(of) && !model.is_empty()),
             _ => false,
@@ -559,6 +560,7 @@ pub(super) mod tests {
         assert!(rows.find("agent-disabled:heron").unwrap_err().contains("quill-acp, wren-acp"));
         assert!(rows.find("volume").unwrap_err().contains("no setting called volume"));
         assert_eq!(rows.find("project:/code/web").unwrap().value, "false", "a folder is not one yet");
+        assert_eq!(rows.find(r"project:C:\code\web").unwrap().value, "false", "nor is one of a Windows computer");
         assert!(rows.find("project:web").is_err(), "a project is named by its full path");
     }
 

@@ -1677,7 +1677,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 Ok(())
             }
             Ask::Answer { request, choice } => {
-                self.allowed_while_planning |= choice == shape::ALLOW_WHILE_PLANNING;
+                if choice == shape::ALLOW_WHILE_PLANNING && !self.allowed_while_planning {
+                    self.allowed_while_planning = true;
+                    (self.did)(self.last, Did::AllowedWhilePlanning);
+                }
                 let pending = self.pending.iter().find(|pending| pending.request == request);
                 if pending.is_some_and(|pending| pending.is_plan) {
                     self.plan_answered = true;

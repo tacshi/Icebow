@@ -15,8 +15,8 @@ use super::super::{
 use super::{
     bars::Bars,
     chrome::{
-        Showing, WhereListed, agents_quota, any_rex_shown, offline_peers_banner, on_computer, rex_filter_control,
-        showing, sidebar_tab_bar,
+        Showing, WhereListed, agents_quota, any_rex_shown, effective_sidebar_tab, list_search, offline_peers_banner,
+        on_computer, showing, sidebar_tab_bar,
     },
     feed::{opened, page_session_id},
     inbox::inbox,
@@ -88,24 +88,39 @@ fn asking_mode(desk: Desk) -> bool {
     desk.prefs().local_host() == LocalHost::Ask && !desk.hosts().iter().any(Host::has_host)
 }
 
-/// Above the sessions in one column on a computer: the field, while they are searched.
-fn search_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
-    when(
-        move || desk.searching().is_some(),
-        move || {
+/// Above the list in one column on a computer: on `Rex` the field that searches it and its filter,
+/// on `Sessions` the field while they are searched.
+fn search_head(desk: Desk, finder: ElementRef, rex_open: rex::Open) -> impl IntoElement {
+    let on_rex = computed(move || effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex);
+    let searched = computed(move || desk.searching().is_some());
+    dynamic(move || {
+        let field = if on_rex.get() {
+            untracked(|| list_search(desk, finder, rex_open, || false))
+        } else if searched.get() {
             let typed = move || desk.searching().unwrap_or_default();
-            let field =
-                search_field(finder, typed, move |typed| desk.set_search(Some(typed)), move || desk.set_search(None));
-            view().mt_1().mb_1p5().child(field)
-        },
-    )
+            untracked(|| {
+                search_field(finder, typed, move |typed| desk.set_search(Some(typed)), move || desk.set_search(None))
+            })
+        } else {
+            return None;
+        };
+        Some(view().mt_1().mb_1p5().child(field))
+    })
 }
 
-/// Above the sessions on a phone or a tablet: only the quiet offline-computer strip when any
-/// paired peer is offline while another is connected (search and quick commands are opened by
-/// pulling down on the list).
-pub(super) fn quiet_head(desk: Desk, settings_open: Open) -> impl IntoElement {
-    offline_peers_banner(desk, settings_open)
+/// Above the list on a phone or a tablet: the quiet offline-computer strip when any paired peer is
+/// offline while another is connected and, on the `Rex` tab, the field that searches it with its
+/// filter, as on a computer. (Sessions and quick commands are searched by pulling down on the list.)
+pub(super) fn touch_head(desk: Desk, settings_open: Open, finder: ElementRef, rex_open: rex::Open) -> impl IntoElement {
+    let on_rex = computed(move || effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex);
+    // What is typed goes with the field: it would narrow `Sessions` too, with nothing there to clear it.
+    effect(move || {
+        if !on_rex.get() {
+            desk.set_search(None);
+        }
+    });
+    let search = when(move || on_rex.get(), move || list_search(desk, finder, rex_open, || false).mt_1().mb_1p5());
+    view().child(offline_peers_banner(desk, settings_open)).child(search)
 }
 
 pub(super) fn connecting_headline(names: &[&str]) -> SharedString {
@@ -330,27 +345,21 @@ pub(super) fn column(
             return untracked(|| {
                 let (groups, folds) = inbox(desk, rex_open);
                 if bars.is_some() {
-                    let head = quiet_head(desk, settings_open);
+                    let head = touch_head(desk, settings_open, finder, rex_open);
                     column_list_with_pull(head, groups, folds, move || palette_open.set(Some(palette::Mode::All)))
                         .into_element()
                 } else {
-                    let tabs = when(
-                        move || any_rex_shown(desk),
-                        move || {
-                            view()
-                                .mt_1()
-                                .flex_row()
-                                .items_center()
-                                .gap_1p5()
-                                .child(view().flex_1().min_w(px(0.0)).child(sidebar_tab_bar(desk, rex_open)))
-                                .child(rex_filter_control(desk, rex_open, || false))
-                        },
-                    );
-                    let search = search_head(desk, finder);
-                    let peers =
-                        when(move || desk.searching().is_none(), move || offline_peers_banner(desk, settings_open));
+                    let tabs =
+                        when(move || any_rex_shown(desk), move || view().mt_1().child(sidebar_tab_bar(desk, rex_open)));
+                    let search = search_head(desk, finder, rex_open);
+                    // The field of `Rex` is always there, so there only what is typed in it is a search.
+                    let searched = computed(move || {
+                        let on_rex = effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex;
+                        desk.searching().is_some_and(|typed| !on_rex || !typed.is_empty())
+                    });
+                    let peers = when(move || !searched.get(), move || offline_peers_banner(desk, settings_open));
                     let quota = when(
-                        move || desk.searching().is_none() && desk.prefs().quota_strip(),
+                        move || !searched.get() && desk.prefs().quota_strip(),
                         move || view().pt_2().pb_1().child(agents_quota(desk, false)),
                     );
                     let head = view().gap_1p5().child(tabs).child(search).child(peers).child(quota);

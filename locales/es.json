@@ -1266,6 +1266,8 @@
       "viewing_in_side_panel": "Viéndose en el panel lateral"
     },
     "screens_github": {
+      "all_authors": "Todos los autores",
+      "author": "Autor",
       "back_to_sessions": "Volver a las sesiones",
       "checks_failed": "Comprobaciones fallidas",
       "checks_passed": "Comprobaciones superadas",
@@ -1278,6 +1280,7 @@
       "hide_github_list": "Ocultar lista",
       "issue_number_title": "Incidencia n.º %{number}: %{title}",
       "loading_from_github": "Cargando…",
+      "me": "Yo",
       "needs_approval": "Requiere aprobación",
       "new_commits": "Commits nuevos",
       "no_github_repositories_in_this_hosts_pro": "No hay repositorios compatibles en tus equipos.",
@@ -1493,11 +1496,6 @@
       "computer_tools": "Herramientas del equipo",
       "computer_tools_a_computer_is_asking": "Herramientas del equipo: un equipo está pidiendo",
       "continue_in_icebow": "Continuar en Icebow",
-      "filter_rex": "Filtrar Rex",
-      "filter_rex_active_only": "Filtrar Rex, solo activas",
-      "filter_rex_active_only_hiding_empty_sess": "Filtrar Rex, solo activas, sesiones vacías ocultas",
-      "filter_rex_hiding_empty_sessions": "Filtrar Rex, sesiones vacías ocultas",
-      "hide_empty_sessions": "Ocultar sesiones vacías",
       "hide_the_list_of_sessions": "Ocultar la lista de sesiones",
       "more": "Más",
       "new_rex_session": "Nueva sesión de Rex",
@@ -2622,7 +2620,6 @@
     "fetching_what_from_where": "Obteniendo %{what} de %{where}…",
     "finished_task": "Terminó la tarea %{id}: %{title}",
     "full_access": "Acceso completo",
-    "git_outside_the_sandbox": "Git fuera del entorno aislado",
     "going_on": "Siguiendo",
     "guardian_reviewing": "El guardián está revisando…",
     "handing_over_files": "Entrega de archivos",
@@ -2810,7 +2807,6 @@
     "this_computer_did_not_say_which_copies_i": "este equipo no indicó qué copias tiene",
     "this_installs_a_background_service_windo": "Esto instala un servicio en segundo plano. Windows pide que confirmes una vez.",
     "tidying_up_after_a_merge": "Limpieza tras una fusión",
-    "to_agy_sessions_in_a_git_repository": "Para sesiones de agy en un repositorio git",
     "to_sessions_in_a_git_repository": "Para sesiones en un repositorio git",
     "to_sessions_with_icebows_tools": "Para sesiones con las herramientas de Icebow",
     "turn_on_the_switch_next_to_called": "Activa el interruptor junto a **%{called}**",
@@ -3058,6 +3054,10 @@
         "reply_model": {
           "description": "Agente, modelo y esfuerzo opcionales para nuevas sesiones desde Discord. Empieza un mensaje con [agente/modelo] para anularlo en esa sesión (o cambiar de modelo en un hilo).",
           "label": "Agente y modelo"
+        },
+        "show_steps": {
+          "description": "Publica un mensaje con los pasos realizados hasta el momento y lo mantiene actualizado hasta la respuesta. Todas las personas del canal pueden verlos, con los comandos y nombres de archivo que mencionan.",
+          "label": "Mostrar los pasos mientras trabaja"
         }
       },
       "description": "Lista servidores y canales de Discord, lee y publica mensajes, y responde al instante a menciones @ y mensajes directos mediante Discord Gateway.",
@@ -3356,10 +3356,6 @@
       "conversation": "Solo la conversación",
       "files": "Conversación y archivos",
       "title": "¿Volver a este mensaje?"
-    },
-    "rex": {
-      "active": "Activas",
-      "active_count": "Activas (%{count})"
     },
     "search": {
       "no_rex": "No coincide ninguna sesión de Rex",

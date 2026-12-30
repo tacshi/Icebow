@@ -19,7 +19,7 @@ use crate::{
     ui::{
         BarTitle, Icon, LineField, NavFocusable, QuotaEntry, SidebarTabBadge, Tone, TunnelRow, Updates, Updating,
         action_tooltip, bindable, foot_icon_button, nav_bar_tabs, offline_peers_strip, panes, quota_sheet, quota_strip,
-        rex_filter_button, sidebar_tabs, tunnels_card, update_button,
+        rex_filter_button, side_search_with, sidebar_tabs, tunnels_card, update_button,
     },
 };
 
@@ -336,9 +336,31 @@ pub(super) fn sidebar_tab_bar(desk: Desk, rex_open: rex::Open) -> impl IntoEleme
     )
 }
 
-/// Compact `ListFilter` button for the desktop Rex search bar / narrow header, shown only on the
-/// `Rex` tab when at least one Rex server is connected.
-pub(super) fn rex_filter_control(
+/// The field that searches the tab shown, `Sessions` or `Rex`, and at its end the filter of `Rex`:
+/// beside the tabs, it would push them aside as it comes and goes.
+pub(super) fn list_search(
+    desk: Desk,
+    finder: ElementRef,
+    rex_open: rex::Open,
+    on_sidebar: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    let on_rex = move || effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex;
+    let field = side_search_with(
+        finder,
+        move || if on_rex() { tr("sessions.search.rex") } else { tr("common.search") },
+        move || if on_rex() { tr("sessions.search.rex_sessions") } else { tr("sessions.search.sessions") },
+        move || desk.searching().unwrap_or_default(),
+        move |typed| desk.set_search(Some(typed)),
+        move || desk.set_search(None),
+    )
+    .flex_1()
+    .min_w(px(0.0));
+    view().flex_row().items_center().gap_1().child(field).child(rex_filter_control(desk, rex_open, on_sidebar))
+}
+
+/// Compact `ListFilter` button of the Rex search row, shown only on the `Rex` tab when at least one
+/// Rex server is connected.
+fn rex_filter_control(
     desk: Desk,
     rex_open: rex::Open,
     on_sidebar: impl Fn() -> bool + Copy + 'static,

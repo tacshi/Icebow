@@ -25,6 +25,12 @@ pub(super) struct Columns {
 
 impl Columns {
     const FLAT: Self = Self { side: INBOX, after_side: 0.0, lead: 0.0, pane: None, before_stage: 0.0 };
+
+    /// How much of the frame's width comes before what the pane holds, with the sidebar beside it
+    /// (`side`) or not.
+    pub fn before_pane(self, side: bool) -> f32 {
+        if side { self.side + self.after_side + self.lead } else { self.lead }
+    }
 }
 
 /// The columns in `posture`, with the sidebar (`side`) or the Stage (`stage`) beside the pane.
@@ -137,6 +143,18 @@ pub(super) fn shelf() -> impl Fn() -> Shelf + Copy {
 pub(super) fn foot_height() -> impl Fn() -> f32 + Copy {
     let under = use_context::<Underneath>();
     move || under.map_or(0.0, Underneath::height)
+}
+
+/// How high the row at the foot of the window is, below the pages of a computer.
+pub(super) fn status_height() -> impl Fn() -> f32 + Copy {
+    let under = use_context::<Underneath>();
+    move || under.map_or(0.0, |under| under.status.get())
+}
+
+/// How far into the window what the pane holds starts.
+pub(super) fn pane_from() -> impl Fn() -> f32 + Copy {
+    let under = use_context::<Underneath>();
+    move || under.and_then(|under| under.pane_from.get()).map_or(0.0, |from| from.get())
 }
 
 /// How much of the bottom of a page what stays there covers: nothing where the page ends above

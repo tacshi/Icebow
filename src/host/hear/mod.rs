@@ -200,6 +200,13 @@ impl Host {
         self.hear(update);
     }
 
+    /// Hears `list` as the answer to what was last asked to be listed.
+    #[cfg(test)]
+    pub(crate) fn hear_list_for_test(&self, list: GitHubList) {
+        let asked = self.github.with_untracked(|g| g.list_request.clone()).expect("a list was asked for");
+        self.hear(Update::GitHubList { asked: Box::new(asked), list: Ok(Box::new(list)) });
+    }
+
     #[cfg(test)]
     pub(crate) fn fail_latest_send_for_test(&self, why: &str) -> bool {
         let said = self.outgoing.with(|all| all.keys().next().copied());
@@ -288,7 +295,7 @@ impl Host {
             Update::BrowsedFiles(listing) => self.hear_browsed(listing),
             Update::Kept(kept) => self.kept.set(Some(kept)),
             Update::Branches(branches) => self.branches.set(Some(branches)),
-            Update::GitHubList(list) => self.hear_github_list(*list),
+            Update::GitHubList { asked, list } => self.hear_github_list(&asked, list),
             Update::GitHubDetail(detail) => self.hear_github_detail(*detail),
             Update::GitHubActed { on, done } => self.hear_forge_acted(on, done),
             Update::GitHubCheckLog { commit, check, url, log } => self.hear_github_check_log(commit, check, url, log),
@@ -955,8 +962,15 @@ impl Host {
         }
     }
 
-    fn hear_github_list(&self, list: GitHubList) {
-        self.github.update(|g| g.listed(list));
+    fn hear_github_list(&self, asked: &Call, list: Result<Box<GitHubList>, String>) {
+        match list {
+            Ok(list) => self.github.update(|g| g.listed(asked, *list)),
+            Err(why) if self.github.with_untracked(|g| g.list_request.as_ref() == Some(asked)) => {
+                self.hear_refused(why)
+            }
+            // Nothing shown waits for it any more.
+            Err(_) => {}
+        }
     }
 
     fn hear_github_detail(&self, detail: GitHubDetail) {

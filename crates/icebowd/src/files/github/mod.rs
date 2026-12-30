@@ -9,12 +9,16 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    BranchLeft, CheckItem, ForgeRepo, GitHubComment, GitHubKind, IssueDetail, IssueSummary, MergeMethod, Mergeability,
-    OpenPull, PullDetail, PullFile, PullRequest, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
+    BranchLeft, CheckItem, GitHubComment, GitHubKind, IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull,
+    PullDetail, PullFile, PullRequest, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
+
+mod list;
+
+pub(crate) use list::{ListQuery, list_issues, list_pulls, repos_page};
 
 use super::{
     checks::{graphql_checks, graphql_checks_to_come, graphql_checks_unread, parse_checks_array, rollup_checks},
@@ -27,7 +31,6 @@ const RATE_TTL_MS: u64 = 5 * 60 * 1000;
 const DEFAULT_MIN_QUOTA: u64 = 500;
 const DEFAULT_TAIL_LINES: u32 = 200;
 const MAX_TAIL_LINES: u32 = 2000;
-const REPOS_PAGE: usize = 100;
 
 fn gh() -> std::ffi::OsString {
     if let Some(explicit) = crate::current_host_overrides().and_then(|o| o.gh.clone()) {
@@ -467,83 +470,6 @@ pub(crate) fn gh_installed() -> bool {
     let on_path =
         || std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join(&gh).is_file()));
     gh.is_file() || on_path()
-}
-
-/// Page `page` of the repositories the person can reach, the most recently updated first, and
-/// whether another may follow.
-pub(crate) async fn repos_page(folder: &Path, page: u32) -> Result<(Vec<ForgeRepo>, bool)> {
-    let path = format!(
-        "/user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page={REPOS_PAGE}&page={page}"
-    );
-    let told = ask_json(folder, &["api", "--hostname", "github.com", &path]).await?;
-    let items = told.as_array().context("GitHub (`gh`) returned unexpected output.")?;
-    Ok((items.iter().filter_map(parse_repo).collect(), items.len() == REPOS_PAGE))
-}
-
-fn parse_repo(repo: &Value) -> Option<ForgeRepo> {
-    let text = |key: &str| repo[key].as_str().unwrap_or_default().to_owned();
-    Some(ForgeRepo {
-        kind: icebow_proto::ForgeKind::GitHub,
-        host: "github.com".to_owned(),
-        full_name: repo["full_name"].as_str()?.to_owned(),
-        description: text("description"),
-        private: repo["private"].as_bool().unwrap_or(false),
-        archived: repo["archived"].as_bool().unwrap_or(false),
-        default_branch: text("default_branch"),
-        html_url: text("html_url"),
-        updated_ms: parse_iso_ms(repo["updated_at"].as_str()),
-    })
-}
-
-/// Lists up to `limit` pull requests of `repo`, or of `folder`'s own repository when it is empty.
-pub(crate) async fn list_pulls(
-    folder: &Path,
-    repo: &str,
-    state: &str,
-    query: &str,
-    limit: usize,
-) -> Result<Vec<PullSummary>> {
-    let state = match state {
-        "closed" | "merged" | "all" => state,
-        _ => "open",
-    };
-    let fields = "number,title,url,state,author,isDraft,isCrossRepository,headRefName,baseRefName,headRefOid,\
-                  mergeable,reviewDecision,statusCheckRollup,comments,updatedAt,labels";
-    let limit = limit.to_string();
-    let mut args = in_repo(repo, &["pr", "list", "--state", state, "--limit", &limit, "--json", fields]);
-    let query = query.trim();
-    if !query.is_empty() {
-        args.extend(["--search", query]);
-    }
-    let told = ask_json(folder, &args).await?;
-    let repo = slug_of(folder, repo);
-    let items = told.as_array().map(Vec::as_slice).unwrap_or_default();
-    Ok(items.iter().filter_map(|v| parse_pull_summary(v, &repo)).collect())
-}
-
-/// Lists up to `limit` issues of `repo`, or of `folder`'s own repository when it is empty.
-pub(crate) async fn list_issues(
-    folder: &Path,
-    repo: &str,
-    state: &str,
-    query: &str,
-    limit: usize,
-) -> Result<Vec<IssueSummary>> {
-    let state = match state {
-        "closed" | "all" => state,
-        _ => "open",
-    };
-    let fields = "number,title,url,state,author,comments,updatedAt,labels";
-    let limit = limit.to_string();
-    let mut args = in_repo(repo, &["issue", "list", "--state", state, "--limit", &limit, "--json", fields]);
-    let query = query.trim();
-    if !query.is_empty() {
-        args.extend(["--search", query]);
-    }
-    let told = ask_json(folder, &args).await?;
-    let repo = slug_of(folder, repo);
-    let items = told.as_array().map(Vec::as_slice).unwrap_or_default();
-    Ok(items.iter().filter_map(|v| parse_issue_summary(v, &repo)).collect())
 }
 
 /// Pull request `number` as GitHub tells it: its full in-app details and, once it is merged, the
@@ -1709,12 +1635,6 @@ mod tests {
         assert_eq!(in_repo("ada/dots", &["pr", "list"]), ["pr", "list", "--repo", "ada/dots"]);
         assert_eq!(in_repo("", &["pr", "list"]), ["pr", "list"]);
         assert_eq!(slug_of(Path::new("/nowhere"), "ada/dots"), "ada/dots");
-        let told = json!({ "full_name": "ada/dots", "description": null, "private": true, "archived": false,
-                           "default_branch": "main", "html_url": "https://github.com/ada/dots",
-                           "updated_at": "2026-04-12T10:20:30Z" });
-        let repo = parse_repo(&told).unwrap();
-        assert!(repo.private && !repo.archived && repo.updated_ms > 0);
-        assert_eq!((repo.full_name.as_str(), repo.host.as_str()), ("ada/dots", "github.com"));
     }
 
     #[test]

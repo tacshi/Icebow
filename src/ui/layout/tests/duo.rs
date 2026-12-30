@@ -10,7 +10,7 @@ struct Duo {
 
 /// The displays and poses of iPhone Duo, as the system reports them.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Pose {
+pub(super) enum Pose {
     OuterPortrait,
     OuterLandscape,
     InnerPortrait,
@@ -21,7 +21,7 @@ enum Pose {
 }
 
 impl Pose {
-    fn set(self, env: &mut nsh_engine::Environment) {
+    pub(super) fn set(self, env: &mut nsh_engine::Environment) {
         use nsh_core::platform::{ReservedRegion, ReservedRegionKind, ReservedRegions, SizeClass::*};
 
         let edges = |top: f32, bottom: f32| nsh_core::Edges {

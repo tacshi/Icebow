@@ -8,15 +8,15 @@ use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    BranchLeft, CheckItem, CheckRollup, ForgeCapabilities, ForgeKind, ForgeRemote, ForgeRepo, GitHubComment,
-    GitHubKind, IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull, PullDetail, PullFile, PullRequest,
-    PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
+    BranchLeft, CheckItem, CheckRollup, ForgeAuthor, ForgeCapabilities, ForgeKind, ForgeRemote, ForgeRepo,
+    GitHubComment, GitHubKind, IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull, PullDetail, PullFile,
+    PullRequest, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 use super::{
-    ForgeCtx, ForgeFuture, ForgeProvider, NewPull, OpenedPull,
+    ForgeCtx, ForgeFuture, ForgeProvider, ListQuery, NewPull, OpenedPull,
     auth::ForgeConnectors,
     common::{
         BranchTip, MAX_PAGES, clean_repo_path, count_changes, encode_path_segment, ensure_head, merged_branch,
@@ -311,6 +311,23 @@ impl GitLabProvider {
     }
 }
 
+/// The rest of the query of a list: how many of it, searched for what, and opened by whom.
+fn narrowed(asked: &ListQuery<'_>) -> String {
+    let mut query = format!("&order_by=updated_at&sort=desc&per_page={}", asked.limit);
+    let mut add = |name: &str, value: &str| {
+        if !value.is_empty() {
+            query.push_str(&format!("&{name}={}", encode_path_segment(value)));
+        }
+    };
+    add("search", asked.query.trim());
+    match asked.author {
+        None => {}
+        Some(ForgeAuthor::Me) => add("scope", "created_by_me"),
+        Some(ForgeAuthor::Login(login)) => add("author_username", login),
+    }
+    query
+}
+
 impl ForgeProvider for GitLabProvider {
     fn parse_repo_slug(&self, url: &str) -> Option<String> {
         self.parse_remote(url).map(|r| r.repo)
@@ -418,29 +435,18 @@ impl ForgeProvider for GitLabProvider {
         })
     }
 
-    fn list_pulls<'a>(
-        &'a self,
-        ctx: ForgeCtx<'a>,
-        state: &'a str,
-        query: &'a str,
-        limit: usize,
-    ) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
+    fn list_pulls<'a>(&'a self, ctx: ForgeCtx<'a>, asked: ListQuery<'a>) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
         Box::pin(async move {
             let remote = self.remote_at(ctx)?;
             let pid = encode_path_segment(&remote.repo);
-            let gl_state = match state {
+            let gl_state = match asked.state {
                 "all" => "all",
                 "closed" => "closed",
                 "merged" => "merged",
                 _ => "opened",
             };
-            let mut path = format!(
-                "/projects/{pid}/merge_requests?state={gl_state}&order_by=updated_at&sort=desc&per_page={limit}"
-            );
-            if !query.trim().is_empty() {
-                path.push_str("&search=");
-                path.push_str(&encode_path_segment(query.trim()));
-            }
+            let narrowed = narrowed(&asked);
+            let path = format!("/projects/{pid}/merge_requests?state={gl_state}{narrowed}");
             let list = self.api_json(&remote.host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
             Ok(list
                 .as_array()
@@ -452,24 +458,17 @@ impl ForgeProvider for GitLabProvider {
     fn list_issues<'a>(
         &'a self,
         ctx: ForgeCtx<'a>,
-        state: &'a str,
-        query: &'a str,
-        limit: usize,
+        asked: ListQuery<'a>,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>> {
         Box::pin(async move {
             let remote = self.remote_at(ctx)?;
             let pid = encode_path_segment(&remote.repo);
-            let gl_state = match state {
+            let gl_state = match asked.state {
                 "all" => "all",
                 "closed" => "closed",
                 _ => "opened",
             };
-            let mut path =
-                format!("/projects/{pid}/issues?state={gl_state}&order_by=updated_at&sort=desc&per_page={limit}");
-            if !query.trim().is_empty() {
-                path.push_str("&search=");
-                path.push_str(&encode_path_segment(query.trim()));
-            }
+            let path = format!("/projects/{pid}/issues?state={gl_state}{}", narrowed(&asked));
             let list = self.api_json(&remote.host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
             Ok(list
                 .as_array()
@@ -1459,7 +1458,7 @@ mod tests {
         let gl = GitLabProvider::with_api_base(conns, base);
 
         // 1. List MRs with nested group percent-encoding.
-        let pulls = gl.list_pulls(ForgeCtx::of(&repo_dir), "open", "", 30).await.unwrap();
+        let pulls = gl.list_pulls(ForgeCtx::of(&repo_dir), ListQuery::open(30)).await.unwrap();
         assert_eq!(pulls.len(), 1);
         assert_eq!(pulls[0].forge, ForgeKind::GitLab);
         assert_eq!(pulls[0].forge_host, "gitlab.com");
@@ -1596,8 +1595,36 @@ mod tests {
         assert_eq!(repos.len(), 1);
         assert!(repos[0].private && repos[0].archived && repos[0].updated_ms > 0);
         assert_eq!((repos[0].full_name.as_str(), repos[0].default_branch.as_str()), ("org/sub/app", "trunk"));
-        let issues = gl.list_issues(ctx, "open", "", 5).await.unwrap();
+        let issues = gl.list_issues(ctx, ListQuery::open(5)).await.unwrap();
         assert_eq!((issues[0].number, issues[0].forge_host.as_str()), (3, "git.corp.internal"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn gitlab_lists_only_what_the_author_asked_for_opened() {
+        let home = std::env::temp_dir().join(format!("icebow-gl-author-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let conns = ForgeConnectors::open(&home).unwrap();
+        conns.set(ForgeKind::GitLab, "gitlab.com", Some("glpat-mock"), None).unwrap();
+        let list = |path: &str, number: u64| {
+            let path = format!("/api/v4/projects/org%2Fapp/{path}");
+            ("GET".to_owned(), path, 200, json!([{ "iid": number, "title": "t", "state": "opened" }]).to_string())
+        };
+        let newest = "state=opened&order_by=updated_at&sort=desc&per_page=30";
+        let routes = Arc::new(Mutex::new(vec![
+            list(&format!("merge_requests?{newest}&scope=created_by_me"), 1),
+            list(&format!("issues?{newest}&search=slow&author_username=bob"), 2),
+        ]));
+        let base = spawn_mock_gitlab(routes, Arc::new(Mutex::new(Vec::new()))).await;
+        let gl = GitLabProvider::with_api_base(conns, base);
+        let app = ForgeRemote { kind: ForgeKind::GitLab, host: "gitlab.com".into(), repo: "org/app".into() };
+        let ctx = ForgeCtx::at(&home, &app);
+        let mine =
+            gl.list_pulls(ctx, ListQuery { author: Some(&ForgeAuthor::Me), ..ListQuery::open(30) }).await.unwrap();
+        assert_eq!(mine[0].number, 1);
+        let bob = ForgeAuthor::Login("bob".into());
+        let asked = ListQuery { query: "slow", author: Some(&bob), ..ListQuery::open(30) };
+        assert_eq!(gl.list_issues(ctx, asked).await.unwrap()[0].number, 2);
         let _ = std::fs::remove_dir_all(&home);
     }
 }

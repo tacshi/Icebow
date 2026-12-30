@@ -750,13 +750,17 @@ export function formatApprovalNotice(payload, { bold = '**' }) {
 }
 
 export function createBridgeStore({ targetMapKey, maxBindings = 200, maxHandledSeqs = 256, label = 'bridge' }) {
-  let loaded = false;
+  let loading = null;
   let bindings = { mainSessionId: '', [targetMapKey]: {}, bySession: {} };
   const handledSeqs = new Set();
 
-  async function ensureLoaded() {
-    if (loaded) return bindings;
-    loaded = true;
+  /** Reads what is kept, once: whoever asks while it is read waits for it too. */
+  function ensureLoaded() {
+    loading ??= load();
+    return loading;
+  }
+
+  async function load() {
     try {
       const saved = await hostCall('storage.get', { key: 'bindings' });
       if (saved?.value && typeof saved.value === 'object') {
@@ -780,7 +784,6 @@ export function createBridgeStore({ targetMapKey, maxBindings = 200, maxHandledS
     } catch {
       // Ignore missing seq log.
     }
-    return bindings;
   }
 
   async function save() {

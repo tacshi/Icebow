@@ -152,6 +152,94 @@ async fn ending_a_turn_while_waiting_on_a_question_still_releases_claims() {
 }
 
 #[tokio::test]
+async fn what_was_on_its_way_as_all_was_allowed_while_planning_is_allowed_too() {
+    let home = std::env::temp_dir().join(format!("icebow-allow-late-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+    let session = sessions.begin("Look around", "", &[], AGENT_AUTO, 0, &Saying::default()).unwrap();
+    let (asks, mut heard) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        session.clone(),
+        Live {
+            id: 7,
+            name: "Antigravity".into(),
+            asks,
+            turn: 1,
+            steers: false,
+            outputs: HashMap::new(),
+            agent_tasks: Vec::new(),
+            user_stops: Default::default(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
+            quiet: recover::QuietControl::default(),
+        },
+    );
+    let offered = |id: &str, kind: ChoiceKind| icebow_proto::Choice { id: id.into(), name: id.into(), kind };
+    let asks_to = |id: &str, looks: bool| {
+        let mut choices = vec![offered("allow", ChoiceKind::AllowOnce), offered("deny", ChoiceKind::RejectOnce)];
+        if looks {
+            choices.insert(1, offered(agent::ALLOW_WHILE_PLANNING, ChoiceKind::AllowAlways));
+        }
+        let request = Request {
+            id: id.into(),
+            title: format!("Run {id}?"),
+            what: None,
+            details: Vec::new(),
+            plan: None,
+            choices,
+            questions: Vec::new(),
+            errand: None,
+            url: None,
+        };
+        sessions.did(&session, 7, 1, Did::Asked(request));
+    };
+    let mut told = || match heard.try_recv() {
+        Ok(Ask::Answer { request, choice }) => Some((request, choice)),
+        Ok(other) => panic!("expected an answer, got {other:?}"),
+        Err(_) => None,
+    };
+    let all = |id: &str| Some((id.to_owned(), agent::ALLOW_WHILE_PLANNING.to_owned()));
+    let state = || sessions.store().summary(&session).unwrap().unwrap().state;
+
+    asks_to("ls", true);
+    sessions.choose(&session, "ls", agent::ALLOW_WHILE_PLANNING, None, &[]).unwrap();
+    assert_eq!(told(), all("ls"));
+
+    // Asked before the agent heard that: one that only looks around, behind one that does more.
+    asks_to("rm", false);
+    asks_to("cat", true);
+    assert_eq!(told(), None);
+    sessions.did(&session, 7, 1, Did::AllowedWhilePlanning);
+    assert_eq!(told(), all("cat"));
+    assert_eq!(told(), None, "what does more than look around still waits for the person");
+    assert_eq!(state(), SessionState::Waiting);
+    sessions.choose(&session, "rm", "allow", None, &[]).unwrap();
+    assert_eq!(told(), Some(("rm".to_owned(), "allow".to_owned())));
+    assert_eq!(state(), SessionState::Running);
+
+    // And one that is all the session asks: its turn goes on.
+    asks_to("git", true);
+    assert_eq!(state(), SessionState::Waiting);
+    sessions.did(&session, 7, 1, Did::AllowedWhilePlanning);
+    assert_eq!(told(), all("git"));
+    assert_eq!(state(), SessionState::Running);
+
+    // What comes after the agent heard it is asked: it plans anew, or does more.
+    asks_to("find", true);
+    assert_eq!((told(), state()), (None, SessionState::Waiting));
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
 async fn steering_ignores_live_agents_whose_channel_is_closed() {
     let home = std::env::temp_dir().join(format!("icebow-steer-closed-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);

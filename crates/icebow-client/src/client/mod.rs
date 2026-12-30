@@ -170,6 +170,8 @@ enum Asking {
     },
     /// Something the person does to a pull request or issue.
     ForgeAct(ForgeItem),
+    /// A list of pull requests or issues, by the call that asked for it.
+    GitHubList(Box<Call>),
     Look,
     RexList,
     RexRead,
@@ -271,6 +273,7 @@ impl Shared {
             Call::RemoveManagedProject { project, .. } => Asking::RemoveManagedProject(project.clone()),
             Call::GitStatus { session } => Asking::GitStatus(session.clone()),
             Call::GitAct { session, .. } => Asking::GitAct(session.clone()),
+            Call::GitHubList { .. } => Asking::GitHubList(Box::new(call.clone())),
             Call::TeamRead { session, .. } => Asking::TeamRead(session.clone()),
             Call::Choose { session, request, .. } | Call::Reply { session, request, .. } => {
                 Asking::Answer { session: session.clone(), request: request.clone() }

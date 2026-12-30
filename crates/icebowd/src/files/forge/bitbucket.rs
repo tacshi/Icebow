@@ -15,10 +15,10 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 use super::{
-    ForgeCtx, ForgeFuture, ForgeProvider, NewPull, OpenedPull,
+    ForgeCtx, ForgeFuture, ForgeProvider, ListQuery, NewPull, OpenedPull,
     auth::ForgeConnectors,
     common::{
-        BranchTip, MAX_PAGES, encode_path_segment, ensure_head, first_matching, merged_branch, parse_iso_ms,
+        BranchTip, MAX_PAGES, encode_path_segment, ensure_head, first_matching, me_for, merged_branch, parse_iso_ms,
         split_git_remote, split_unified_diff,
     },
 };
@@ -199,7 +199,8 @@ impl BitbucketProvider {
     /// Page `page` of the list at `path`, which has a query already, and whether another follows.
     async fn page(&self, host: &str, path: &str, per_page: usize, page: u32) -> Result<(Vec<Value>, bool)> {
         let page_of = if page == 1 { String::new() } else { format!("&page={page}") };
-        let path = format!("{path}&pagelen={per_page}{page_of}");
+        let and = if path.contains('?') { '&' } else { '?' };
+        let path = format!("{path}{and}pagelen={per_page}{page_of}");
         let mut told = self.api_json(host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
         let Value::Array(items) = told["values"].take() else { bail!("Bitbucket returned unexpected JSON.") };
         Ok((items, told["next"].is_string()))
@@ -309,6 +310,11 @@ impl BitbucketProvider {
             if fork { BranchTip::Gone } else { self.branch_tip(remote, &name).await.unwrap_or(BranchTip::Unknown) };
         Some(merged_branch(name, head, fork, tip))
     }
+}
+
+/// How many a page of a list has: those of one author are picked out of as many as it may have.
+fn per_page(asked: &ListQuery<'_>) -> usize {
+    if asked.author.is_none() { asked.limit.min(LARGEST_PULLS_PAGE) } else { LARGEST_PULLS_PAGE }
 }
 
 impl ForgeProvider for BitbucketProvider {
@@ -430,33 +436,28 @@ impl ForgeProvider for BitbucketProvider {
         })
     }
 
-    fn list_pulls<'a>(
-        &'a self,
-        ctx: ForgeCtx<'a>,
-        state: &'a str,
-        query: &'a str,
-        limit: usize,
-    ) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
+    fn list_pulls<'a>(&'a self, ctx: ForgeCtx<'a>, asked: ListQuery<'a>) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
         Box::pin(async move {
             let remote = self.remote_at(ctx)?;
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
-            let state_qs = match state {
+            let state_qs = match asked.state {
                 "all" => "state=OPEN&state=MERGED&state=DECLINED",
                 "merged" => "state=MERGED",
                 "closed" => "state=DECLINED",
                 _ => "state=OPEN",
             };
             let mut path = format!("/repositories/{ws}/{slug}/pullrequests?{state_qs}");
-            if !query.trim().is_empty() {
+            if !asked.query.trim().is_empty() {
                 path.push_str("&q=");
-                path.push_str(&encode_path_segment(&format!("title ~ {}", quoted(query.trim()))));
+                path.push_str(&encode_path_segment(&format!("title ~ {}", quoted(asked.query.trim()))));
             }
+            let me = me_for(&asked, &remote.host, self.fetch_viewer_login(&remote.host)).await?;
             let (remote, path) = (&remote, &path);
             first_matching(
-                limit,
-                |_| true,
+                asked.limit,
+                |pull: &PullSummary| asked.wants(&pull.author, &me),
                 |page| async move {
-                    let (items, more) = self.page(&remote.host, path, limit.min(LARGEST_PULLS_PAGE), page).await?;
+                    let (items, more) = self.page(&remote.host, path, per_page(&asked), page).await?;
                     Ok((items.iter().filter_map(|v| parse_pull_summary(v, remote)).collect(), more))
                 },
             )
@@ -467,32 +468,43 @@ impl ForgeProvider for BitbucketProvider {
     fn list_issues<'a>(
         &'a self,
         ctx: ForgeCtx<'a>,
-        state: &'a str,
-        query: &'a str,
-        limit: usize,
+        asked: ListQuery<'a>,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>> {
         Box::pin(async move {
             let remote = self.remote_at(ctx)?;
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
             let mut filters = Vec::new();
-            match state {
+            match asked.state {
                 "closed" => filters.push("(state = \"resolved\" OR state = \"closed\")".to_owned()),
                 "all" => {}
                 _ => filters.push("(state = \"new\" OR state = \"open\")".to_owned()),
             }
-            if !query.trim().is_empty() {
-                filters.push(format!("title ~ {}", quoted(query.trim())));
+            if !asked.query.trim().is_empty() {
+                filters.push(format!("title ~ {}", quoted(asked.query.trim())));
             }
-            let mut path = format!("/repositories/{ws}/{slug}/issues?pagelen={limit}");
+            let mut params = Vec::new();
+            if asked.author.is_some() {
+                // Those of one author are picked out of the latest.
+                params.push("sort=-updated_on".to_owned());
+            }
             if !filters.is_empty() {
-                path.push_str("&q=");
-                path.push_str(&encode_path_segment(&filters.join(" AND ")));
+                params.push(format!("q={}", encode_path_segment(&filters.join(" AND "))));
             }
-            let list = self.api_json(&remote.host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
-            Ok(list["values"]
-                .as_array()
-                .map(|arr| arr.iter().filter_map(|v| parse_issue_summary(v, &remote)).collect())
-                .unwrap_or_default())
+            let mut path = format!("/repositories/{ws}/{slug}/issues");
+            if !params.is_empty() {
+                path.push_str(&format!("?{}", params.join("&")));
+            }
+            let me = me_for(&asked, &remote.host, self.fetch_viewer_login(&remote.host)).await?;
+            let (remote, path) = (&remote, &path);
+            first_matching(
+                asked.limit,
+                |issue: &IssueSummary| asked.wants(&issue.author, &me),
+                |page| async move {
+                    let (items, more) = self.page(&remote.host, path, per_page(&asked), page).await?;
+                    Ok((items.iter().filter_map(|v| parse_issue_summary(v, remote)).collect(), more))
+                },
+            )
+            .await
         })
     }
 
@@ -1093,6 +1105,7 @@ fn split_comments(raw: &[Value]) -> (Vec<ReviewThread>, Vec<GitHubComment>) {
 mod tests {
     use std::sync::Mutex;
 
+    use icebow_proto::ForgeAuthor;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -1262,7 +1275,7 @@ mod tests {
         let base = spawn_mock_bb(routes, seen.clone()).await;
         let bb = BitbucketProvider::with_api_base(conns, base);
 
-        let pulls = bb.list_pulls(ForgeCtx::of(&repo_dir), "open", "", 30).await.unwrap();
+        let pulls = bb.list_pulls(ForgeCtx::of(&repo_dir), ListQuery::open(30)).await.unwrap();
         assert_eq!(pulls.len(), 1);
         assert_eq!(pulls[0].forge, ForgeKind::Bitbucket);
         assert_eq!(pulls[0].review_decision, ReviewDecision::Approved);
@@ -1335,8 +1348,48 @@ mod tests {
         let repos = bb.list_repos(ctx, "we", 20).await.unwrap();
         let told: Vec<_> = repos.iter().map(|r| (r.full_name.as_str(), r.private)).collect();
         assert_eq!(told, [("ada/web", true), ("acme/web", true)], "the most recently updated first");
-        let pulls = bb.list_pulls(ctx, "open", "", 80).await.unwrap();
+        let pulls = bb.list_pulls(ctx, ListQuery::open(80)).await.unwrap();
         assert_eq!((pulls.len(), pulls[79].number), (80, 80));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn bitbucket_lists_only_what_the_author_asked_for_opened() {
+        let home = std::env::temp_dir().join(format!("icebow-bb-author-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let conns = ForgeConnectors::open(&home).unwrap();
+        conns.set(ForgeKind::Bitbucket, "bitbucket.org", Some("bb-token"), None).unwrap();
+        let get = |path: &str, body: Value| ("GET".to_owned(), format!("/2.0{path}"), 200, body.to_string());
+        let by = |field: &str, n: u64, who: &str| json!({ "id": n, "title": "t", field: { "nickname": who } });
+        let issues = "/repositories/acme/web/issues";
+        let routes = Arc::new(Mutex::new(vec![
+            get("/user", json!({ "nickname": "ada" })),
+            get(
+                "/repositories/acme/web/pullrequests?state=OPEN&pagelen=50",
+                json!({ "values": [by("author", 1, "ada"), by("author", 2, "bob")] }),
+            ),
+            get(
+                &format!(
+                    "{issues}?sort=-updated_on&q=%28state%20%3D%20%22new%22%20OR%20state%20%3D%20%22open%22%29&pagelen=50"
+                ),
+                json!({ "values": [by("reporter", 3, "ada"), by("reporter", 4, "bob")] }),
+            ),
+            get(&format!("{issues}?pagelen=30"), json!({ "values": [by("reporter", 5, "ada")] })),
+        ]));
+        let base = spawn_mock_bb(routes, Arc::new(Mutex::new(Vec::new()))).await;
+        let bb = BitbucketProvider::with_api_base(conns, base);
+        let web = ForgeRemote { kind: ForgeKind::Bitbucket, host: "bitbucket.org".into(), repo: "acme/web".into() };
+        let ctx = ForgeCtx::at(&home, &web);
+        let numbers = |issues: Vec<IssueSummary>| issues.iter().map(|issue| issue.number).collect::<Vec<_>>();
+
+        let mine =
+            bb.list_pulls(ctx, ListQuery { author: Some(&ForgeAuthor::Me), ..ListQuery::open(30) }).await.unwrap();
+        assert_eq!(mine.iter().map(|pull| pull.number).collect::<Vec<_>>(), [1]);
+        let bob = ForgeAuthor::Login("bob".into());
+        let theirs = ListQuery { author: Some(&bob), ..ListQuery::open(30) };
+        assert_eq!(numbers(bb.list_issues(ctx, theirs).await.unwrap()), [4]);
+        let all = ListQuery { state: "all", ..ListQuery::open(30) };
+        assert_eq!(numbers(bb.list_issues(ctx, all).await.unwrap()), [5]);
         let _ = std::fs::remove_dir_all(&home);
     }
 }

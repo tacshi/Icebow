@@ -145,7 +145,7 @@ pub enum By {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Said(pub(crate) u64);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     Link(Link),
     /// The active network transport carrying this remote connection (LAN, Tailscale, direct P2P, or relay).
@@ -220,7 +220,11 @@ pub enum Update {
     /// The folders where the agents' own apps kept sessions the host does not have yet.
     Kept(Vec<icebow_proto::KeptFolder>),
     Branches(icebow_proto::Branches),
-    GitHubList(Box<icebow_proto::GitHubList>),
+    /// The list `asked` for, or why there is none. The host may tell one asked for earlier later.
+    GitHubList {
+        asked: Box<icebow_proto::Call>,
+        list: Result<Box<icebow_proto::GitHubList>, String>,
+    },
     GitHubDetail(Box<icebow_proto::GitHubDetail>),
     /// What [`crate::Client::act_on`] asked to be done to a pull request or issue is over: how it is
     /// now, when the host tells, or why it was not done.

@@ -256,6 +256,7 @@ impl Watch {
             | Did::Next(_)
             | Did::Allowed(_)
             | Did::AllowPluginTool { .. }
+            | Did::AllowedWhilePlanning
             | Did::ApprovedPreviewEval
             | Did::Used(_) => {
                 self.heard = now;

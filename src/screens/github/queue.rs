@@ -1,7 +1,7 @@
 //! The list as it is read and stepped through: what the computers listed, grouped by what each pull
 //! request or issue waits for.
 
-use icebow_proto::{GitHubKind, IssueSummary, PullSummary, SessionId};
+use icebow_proto::{ForgeAuthor, GitHubKind, IssueSummary, PullSummary, SessionId};
 use nsh_core::prelude::*;
 
 use super::{
@@ -61,9 +61,16 @@ pub(super) enum Queue {
 }
 
 impl Queue {
-    /// What is listed of `kind` in the repository `only`, or in all of them, that `narrow` is found in.
-    pub(super) fn of(desk: Desk, kind: GitHubKind, only: Option<&Source>, narrow: &str) -> Self {
-        let (rows, rest) = match listing(desk, kind, only) {
+    /// What is listed of `kind` by `author`, or anyone, in the repository `only`, or in all of them, that
+    /// `narrow` is found in.
+    pub(super) fn of(
+        desk: Desk,
+        kind: GitHubKind,
+        only: Option<&Source>,
+        author: Option<&ForgeAuthor>,
+        narrow: &str,
+    ) -> Self {
+        let (rows, rest) = match listing(desk, kind, only, author) {
             Listing::Loading => return Self::Loading,
             Listing::Failed(why) => return Self::Failed(why),
             Listing::Listed(rows, rest) => (rows, rest),

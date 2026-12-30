@@ -49,6 +49,9 @@ pub(super) struct FakeBridge {
     pub(super) canvases: Mutex<HashMap<(CanvasScope, String, String), Canvas>>,
     pub(super) session_origins: Mutex<HashMap<SessionId, (String, Option<Value>)>>,
     pub(super) session_last_replies: Mutex<HashMap<SessionId, Value>>,
+    /// What `sessions.steps` tells of each session's turns, the latest last, and how often it was asked.
+    pub(super) session_turns: Mutex<HashMap<SessionId, Vec<Value>>>,
+    pub(super) steps_asked: std::sync::atomic::AtomicUsize,
     pub(super) question_replies: Mutex<Vec<(String, String, String)>>,
     pub(super) answer_questions: Mutex<bool>,
     pub(super) created_folders: Mutex<HashMap<SessionId, Vec<String>>>,
@@ -184,6 +187,14 @@ impl HostBridge for FakeBridge {
             return Ok(None);
         }
         Ok(Some(entry.clone()))
+    }
+
+    fn session_steps(&self, session: &SessionId, turn: Option<u64>) -> Result<Option<Value>> {
+        let turns = self.session_turns.lock().unwrap();
+        let is_it = |told: &&Value| turn.is_none_or(|turn| told["number"] == turn);
+        let told = turns.get(session).and_then(|turns| turns.iter().rev().find(is_it)).cloned();
+        self.steps_asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(told)
     }
 
     fn session_projects(&self, session: &SessionId) -> Vec<Value> {
@@ -1957,7 +1968,9 @@ rl.on('line', async (line) => {
     mgr.add_from_dir(&src).await.unwrap();
 
     let sid = SessionId("w-loop".into());
-    mgr.set_session_turn_origin(&sid, Some("loop-demo"), None);
+    mgr.set_session_turn_origin(&sid, Some(1), Some("loop-demo"), None);
+    assert_eq!(mgr.turn_origin(&sid, 1), Some(("loop-demo".into(), None)));
+    assert_eq!(mgr.turn_origin(&sid, 2), None, "the next turn does not pass for this plugin's before it begins");
 
     // Self-origin hook must block all re-entrant session wake calls via the host loop guard.
     mgr.emit_hook("session.turn.after", Some(&sid), json!({ "turn": 1, "origin_plugin": "loop-demo" }));

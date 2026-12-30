@@ -70,6 +70,8 @@ struct Underneath {
     accessory: Signal<f32>,
     /// Whether the Stage is beside the pane, where it says so ([`docks_beside`]).
     beside: Signal<Option<Memo<bool>>>,
+    /// How far into the window what the pane holds starts, which the frame says.
+    pane_from: Signal<Option<Memo<f32>>>,
 }
 
 /// How far down the system's bar reaches over the pages (phones, tablets): where the content of a
@@ -142,6 +144,7 @@ pub fn leave_room_underneath() {
         status: signal(0.0),
         accessory: signal(0.0),
         beside: signal(None),
+        pane_from: signal(None),
     });
     provide_context(Overhead(signal(0.0)));
 }
@@ -1671,6 +1674,10 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
         }
         top => {
             let body = if room::panes() {
+                if let Some(room) = room {
+                    let from = move || safe_area().left.0 + columns.get().before_pane(side());
+                    room.pane_from.set(Some(computed(from)));
+                }
                 let list_divider = (!is_desktop()).then(|| {
                     view()
                         .absolute()

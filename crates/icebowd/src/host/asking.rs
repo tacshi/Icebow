@@ -16,7 +16,7 @@ use icebow_proto::{
 use tokio::sync::oneshot;
 
 use super::shared::{Change, Shared};
-use crate::store::Then;
+use crate::{agent::ALLOW_WHILE_PLANNING, store::Then};
 
 /// What the person chose for a caller-raised request, plus any inline agent/option overrides.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -58,6 +58,10 @@ pub(super) enum Given<'a> {
     Choice { choice: &'a str, override_agent: Option<&'a str>, override_chosen: &'a [Chosen] },
     Answers(&'a [QuestionAnswer]),
 }
+
+/// That the agent may do all it asks while it plans.
+pub(super) const ALL_WHILE_PLANNING: Given<'static> =
+    Given::Choice { choice: ALLOW_WHILE_PLANNING, override_agent: None, override_chosen: &[] };
 
 const MAX_PROMPT_BODY_CHARS: usize = 4_096;
 
@@ -327,7 +331,7 @@ fn waiting_on(request: &Request) -> String {
 /// its own tools, or its own "allow all while it plans" to the agent.
 fn answers_more(answer: &Answer, always: &Choice) -> bool {
     always.kind == ChoiceKind::AllowAlways
-        && (matches!(answer, Answer::Caller { .. }) || always.id == crate::agent::ALLOW_WHILE_PLANNING)
+        && (matches!(answer, Answer::Caller { .. }) || always.id == ALLOW_WHILE_PLANNING)
 }
 
 /// Whether a question behind the one answered offers the very "always" the person chose for it.
@@ -376,16 +380,31 @@ impl Asking {
     /// Takes the person's answer to what the session shows, and shows what it asks next. An
     /// "always" to a question Icebow asked answers those behind it that offer the same "always".
     pub(super) fn answer(&self, session: &SessionId, request: &str, given: Given<'_>) -> Result<Answered> {
-        self.finish(session, request, given)?.context("That has already been answered.")
+        self.finish(session, request, given, false)?.context("That has already been answered.")
     }
 
     pub(super) fn expire(&self, session: &SessionId, request: &str) -> Result<Option<Answered>> {
-        self.finish(session, request, Given::Expired)
+        self.finish(session, request, Given::Expired, true)
     }
 
-    fn finish(&self, session: &SessionId, request: &str, given: Given<'_>) -> Result<Option<Answered>> {
+    /// Answers the oldest question of the agent that offers to allow all it asks while it plans with
+    /// just that, and gives its id. For when the person chose so while the question was on its way.
+    pub(super) fn allow_while_planning(&self, session: &SessionId) -> Result<Option<(String, Answered)>> {
+        let waits = self.lock().get(session).and_then(|asking| {
+            let offers = |request: &Request| request.choices.iter().any(|offered| offered.id == ALLOW_WHILE_PLANNING);
+            let waits = asking.questions.iter().find(|q| matches!(q.answer, Answer::Agent) && offers(&q.request))?;
+            Some(waits.request.id.clone())
+        });
+        let Some(request) = waits else { return Ok(None) };
+        let answered = self.finish(session, &request, ALL_WHILE_PLANNING, true)?;
+        Ok(answered.map(|answered| (request, answered)))
+    }
+
+    /// Takes what is given to `request`: only to the question the session shows or, with `behind`,
+    /// also to one that waits behind it, which then goes without a word.
+    fn finish(&self, session: &SessionId, request: &str, given: Given<'_>, behind: bool) -> Result<Option<Answered>> {
         let mut asked = self.lock();
-        if matches!(given, Given::Expired)
+        if behind
             && let Some(asking) = asked.get_mut(session)
             && let Some(at) = asking.questions.iter().position(|q| q.request.id == request)
             && at > 0

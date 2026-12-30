@@ -1266,6 +1266,8 @@
       "viewing_in_side_panel": "正在侧边栏查看"
     },
     "screens_github": {
+      "all_authors": "所有作者",
+      "author": "作者",
       "back_to_sessions": "返回会话",
       "checks_failed": "检查失败",
       "checks_passed": "检查通过",
@@ -1278,6 +1280,7 @@
       "hide_github_list": "隐藏列表",
       "issue_number_title": "议题 #%{number}：%{title}",
       "loading_from_github": "正在加载…",
+      "me": "我",
       "needs_approval": "需要批准",
       "new_commits": "有新提交",
       "no_github_repositories_in_this_hosts_pro": "你的电脑上没有支持的仓库。",
@@ -1493,11 +1496,6 @@
       "computer_tools": "电脑工具",
       "computer_tools_a_computer_is_asking": "电脑工具：有电脑正在请求",
       "continue_in_icebow": "在 Icebow 中继续",
-      "filter_rex": "筛选 Rex",
-      "filter_rex_active_only": "筛选 Rex，仅活跃",
-      "filter_rex_active_only_hiding_empty_sess": "筛选 Rex，仅活跃，隐藏空会话",
-      "filter_rex_hiding_empty_sessions": "筛选 Rex，隐藏空会话",
-      "hide_empty_sessions": "隐藏空会话",
       "hide_the_list_of_sessions": "隐藏会话列表",
       "more": "更多",
       "new_rex_session": "新建 Rex 会话",
@@ -2622,7 +2620,6 @@
     "fetching_what_from_where": "正在从 %{where} 获取 %{what}…",
     "finished_task": "完成了任务 %{id}：%{title}",
     "full_access": "完全访问",
-    "git_outside_the_sandbox": "在沙盒外运行 git",
     "going_on": "继续进行",
     "guardian_reviewing": "守护审核中…",
     "handing_over_files": "移交文件",
@@ -2810,7 +2807,6 @@
     "this_computer_did_not_say_which_copies_i": "这台电脑没有说明它有哪些副本",
     "this_installs_a_background_service_windo": "这会安装一个后台服务。Windows 会要求你确认一次。",
     "tidying_up_after_a_merge": "合并后清理",
-    "to_agy_sessions_in_a_git_repository": "发给 git 仓库中的 agy 会话",
     "to_sessions_in_a_git_repository": "发给 git 仓库中的会话",
     "to_sessions_with_icebows_tools": "发给带 Icebow 工具的会话",
     "turn_on_the_switch_next_to_called": "打开 **%{called}** 旁的开关",
@@ -3058,6 +3054,10 @@
         "reply_model": {
           "description": "由 Discord 触发的新会话默认使用的智能体、模型和推理强度（可选）。在消息开头使用 [agent/model] 可为该会话覆盖设置（或在子区中切换模型）。",
           "label": "智能体与模型"
+        },
+        "show_steps": {
+          "description": "发送一条消息列出目前的步骤，并持续更新直到回复。频道中的所有人都能看到这些步骤，以及其中提到的命令和文件名。",
+          "label": "工作时显示步骤"
         }
       },
       "description": "列出 Discord 服务器与频道、读取和发送消息，并通过 Discord Gateway 即时回复 @提及与私信。",
@@ -3356,10 +3356,6 @@
       "conversation": "仅对话",
       "files": "对话和文件",
       "title": "回到这条消息？"
-    },
-    "rex": {
-      "active": "活跃",
-      "active_count": "活跃 (%{count})"
     },
     "search": {
       "no_rex": "没有匹配的 Rex 会话",

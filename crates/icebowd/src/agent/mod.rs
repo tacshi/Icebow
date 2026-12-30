@@ -26,8 +26,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 pub(crate) use acp::{Probed, TerminalLogin, is_agent_peer_pid};
 pub(crate) use browser::Browser;
 pub(crate) use catalog::{
-    Account, AgentPrefs, Agents, Login, QuotaOutcome, command_line, is_antigravity, own_login, pins_release, routing,
-    sdk_release,
+    Account, AgentPrefs, Agents, Login, QuotaOutcome, command_line, own_login, pins_release, routing, sdk_release,
 };
 pub use catalog::{KnownAgent, Listing, profiles};
 pub(crate) use desktop::Desktop;
@@ -396,6 +395,9 @@ pub(crate) enum Did {
         plugin: String,
         tool: String,
     },
+    /// The agent heard that the person allows all it asks while it plans, so it asks none of that from
+    /// here on. What it asked just before may still wait for the person.
+    AllowedWhilePlanning,
     /// The person approved a `preview_act` `eval` request at the ACP permission prompt.
     ApprovedPreviewEval,
     Next(Option<String>),

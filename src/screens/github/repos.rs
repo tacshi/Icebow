@@ -1,10 +1,10 @@
 //! The repositories of every computer, as the GitHub view lists them: which computers are asked, and
 //! what each one lists put together, a pull request or an issue listed by two of them shown once.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use icebow_client::ForgeItem;
-use icebow_proto::{GitHubKind, IssueSummary, ProjectId, PullSummary};
+use icebow_proto::{ForgeAuthor, ForgeKind, GitHubKind, GitHubList, IssueSummary, ProjectId, PullSummary};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -97,6 +97,13 @@ trait Item {
     fn repo(&self) -> &str;
     fn number(&self) -> u64;
     fn updated_ms(&self) -> u64;
+    fn author(&self) -> &str;
+    /// The code host it is on, as accounts are connected to it.
+    fn code_host(&self) -> &str;
+}
+
+fn code_host(kind: ForgeKind, host: &str) -> &str {
+    if kind.is_github() { "github.com" } else { host }
 }
 
 impl Item for PullSummary {
@@ -112,6 +119,12 @@ impl Item for PullSummary {
     fn updated_ms(&self) -> u64 {
         self.updated_ms
     }
+    fn author(&self) -> &str {
+        &self.author
+    }
+    fn code_host(&self) -> &str {
+        code_host(self.forge, &self.forge_host)
+    }
 }
 
 impl Item for IssueSummary {
@@ -126,6 +139,12 @@ impl Item for IssueSummary {
     }
     fn updated_ms(&self) -> u64 {
         self.updated_ms
+    }
+    fn author(&self) -> &str {
+        &self.author
+    }
+    fn code_host(&self) -> &str {
+        code_host(self.forge, &self.forge_host)
     }
 }
 
@@ -182,10 +201,62 @@ pub(super) fn hosts_to_ask(desk: Desk) -> Vec<Host> {
     needed(held)
 }
 
-/// What the computers asked have listed. `only` is the repository asked for, if not all were.
-pub(super) fn listing(desk: Desk, kind: GitHubKind, only: Option<&Source>) -> Listing {
+/// The computers whose list is shown.
+fn asked(desk: Desk) -> Vec<Host> {
     let mut asked = by_preference(desk);
     asked.retain(|host| host.github().with(|g| g.list_request.is_some()));
+    asked
+}
+
+/// Whether `item` of the `list` that `host` told is by the `author` wanted. The host knows who is
+/// signed in to each code host and lists only theirs when asked to, unless it is too old, or has yet
+/// to answer.
+fn is_by(author: Option<&ForgeAuthor>, list: &GitHubList, host: Host, item: &impl Item) -> bool {
+    match author {
+        None => true,
+        Some(_) if list.author.as_ref() == author => true,
+        Some(ForgeAuthor::Me) => is_own(host, item),
+        Some(ForgeAuthor::Login(login)) => item.author().eq_ignore_ascii_case(login),
+    }
+}
+
+fn is_own(host: Host, item: &impl Item) -> bool {
+    host.forge_account(item.code_host()).is_some_and(|me| item.author().eq_ignore_ascii_case(&me))
+}
+
+/// Whether `login` is a name to ask for: GitHub's command line calls each app that opened an issue only
+/// `app/`.
+fn is_named(login: &str) -> bool {
+    !login.is_empty() && !login.ends_with('/')
+}
+
+/// Everyone else who opened something the computers list of `kind`, by name.
+pub(super) fn others(desk: Desk, kind: GitHubKind) -> Vec<String> {
+    fn add(found: &mut BTreeMap<String, String>, host: Host, items: &[impl Item]) {
+        for item in items.iter().filter(|item| is_named(item.author()) && !is_own(host, *item)) {
+            found.entry(item.author().to_lowercase()).or_insert_with(|| item.author().to_owned());
+        }
+    }
+    let mut found = BTreeMap::new();
+    for host in asked(desk) {
+        host.github().with(|g| {
+            let shown = g.list.as_ref().filter(|list| list.author != Some(ForgeAuthor::Me));
+            for list in g.everyones_list().into_iter().chain(shown) {
+                if kind == GitHubKind::Issue {
+                    add(&mut found, host, &list.issues);
+                } else {
+                    add(&mut found, host, &list.pulls);
+                }
+            }
+        });
+    }
+    found.into_values().collect()
+}
+
+/// What the computers asked have listed that `author` opened. `only` is the repository asked for, if
+/// not all were.
+pub(super) fn listing(desk: Desk, kind: GitHubKind, only: Option<&Source>, author: Option<&ForgeAuthor>) -> Listing {
+    let asked = asked(desk);
     let several = asked.len() > 1;
     let mut loading = false;
     let mut pulls = Vec::new();
@@ -195,7 +266,9 @@ pub(super) fn listing(desk: Desk, kind: GitHubKind, only: Option<&Source>) -> Li
     let mut more = false;
     for host in asked {
         let (note, capped, coming, error, items) = host.github().with(|g| {
-            let note = g.list.as_ref().map(|list| list.note.clone());
+            // Why those of `author` did not come is told, though the list before them is still here.
+            let answered = g.list.as_ref().filter(|list| g.list_error.is_none() || list.author.as_ref() == author);
+            let note = answered.map(|list| list.note.clone());
             let capped = g.list.as_ref().is_some_and(|list| list.capped);
             let items = g.list.as_ref().map(|list| {
                 if kind == GitHubKind::Issue {
@@ -203,6 +276,7 @@ pub(super) fn listing(desk: Desk, kind: GitHubKind, only: Option<&Source>) -> Li
                         Vec::new(),
                         list.issues
                             .iter()
+                            .filter(|i| is_by(author, list, host, *i))
                             .map(|i| (i.clone(), g.order_ms(i.repo(), GitHubKind::Issue, i.number(), i.updated_ms())))
                             .collect(),
                     )
@@ -210,6 +284,7 @@ pub(super) fn listing(desk: Desk, kind: GitHubKind, only: Option<&Source>) -> Li
                     (
                         list.pulls
                             .iter()
+                            .filter(|p| is_by(author, list, host, *p))
                             .map(|p| {
                                 (p.clone(), g.order_ms(p.repo(), GitHubKind::PullRequest, p.number(), p.updated_ms()))
                             })

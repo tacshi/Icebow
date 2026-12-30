@@ -1,9 +1,9 @@
 //! The list of the GitHub view: pull requests or issues, grouped by what each waits for, with the
-//! filter above it, and which project and kind are listed.
+//! filter above it, and which project and kind, and whose, are listed.
 
 use std::collections::HashSet;
 
-use icebow_proto::GitHubKind;
+use icebow_proto::{ForgeAuthor, GitHubKind};
 use nsh_core::prelude::*;
 
 use super::{
@@ -50,7 +50,7 @@ pub(super) fn list_pane(open: Open, chevron: bool) -> View {
         .pb_1()
         .gap_2()
         .child((!heads_in_bar()).then(|| heads(open, true)))
-        .child(view().flex_row().child(search));
+        .child(view().flex_row().items_center().gap_2().child(search.min_w(px(FILTER_LEAST))).child(author_pick(open)));
 
     let rows = scroll()
         .flex_1()
@@ -378,6 +378,44 @@ pub(super) fn heads(open: Open, fill: bool) -> View {
                 .when(fill, |v| v.flex_grow(1.0).flex_shrink(1.0).min_w(px(0.0)))
                 .child(tabs),
         )
+}
+
+/// The least the filter gives way to beside whose are listed: enough to read what is typed.
+const FILTER_LEAST: f32 = 112.0;
+
+/// What [`author_pick`] calls one's own, as no login can be.
+const ME: &str = "@me";
+
+/// Whose are listed: everyone's, one's own, or those of one of the others.
+fn author_pick(open: Open) -> impl IntoElement {
+    let others = computed(move || open.others());
+    let all = move || {
+        let pick = |key: &str, name: SharedString| Pick { key: key.to_owned().into(), name, about: "".into() };
+        let first = [pick("", tr("app.screens_github.all_authors")), pick(ME, tr("app.screens_github.me"))];
+        let others = others
+            .with(|others| others.iter().map(|login| pick(login, format!("@{login}").into())).collect::<Vec<_>>());
+        first.into_iter().chain(others).collect()
+    };
+    let chosen = move || match open.author() {
+        None => "".into(),
+        Some(ForgeAuthor::Me) => ME.into(),
+        Some(ForgeAuthor::Login(login)) => login.into(),
+    };
+    let choose = move |key: &SharedString| {
+        open.set_author(match key.as_str() {
+            "" => None,
+            ME => Some(ForgeAuthor::Me),
+            login => Some(ForgeAuthor::Login(login.to_owned())),
+        });
+    };
+    view().min_w(px(0.0)).flex_shrink(GIVES_WAY).test_id("github-author").child(pick_one(
+        PickStyle::Standard,
+        || tr("app.screens_github.author"),
+        all,
+        chosen,
+        || false,
+        choose,
+    ))
 }
 
 /// Which repository is listed, all of them first; none while there is only one. One that several

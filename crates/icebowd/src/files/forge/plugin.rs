@@ -25,8 +25,8 @@ use icebow_proto::{
 use serde_json::{Value, json};
 
 use super::{
-    ForgeCtx, ForgeFuture, ForgeProvider, NewPull, OpenedPull,
-    common::{BranchTip, ensure_head, merged_branch, split_unified_diff},
+    ForgeCtx, ForgeFuture, ForgeProvider, ListQuery, NewPull, OpenedPull,
+    common::{BranchTip, ensure_head, me_for, merged_branch, split_unified_diff},
     pattern::{ItemUrlPattern, RemotePattern, sanitize_host_url},
 };
 use crate::files::{
@@ -38,6 +38,8 @@ use crate::files::{
 /// Forge plugin RPC deadline (longer than the general 15 s plugin call limit for merges/diffs).
 pub(crate) const FORGE_OP_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_DIFF_PAGES: usize = 32;
+/// How many a plugin is asked for when only those of one author are kept.
+const MOST_OF_AN_AUTHOR: usize = 100;
 const MAX_DIFF_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 const GIT_DIFF_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -381,22 +383,18 @@ impl ForgeProvider for PluginForgeProvider {
         })
     }
 
-    fn list_pulls<'a>(
-        &'a self,
-        ctx: ForgeCtx<'a>,
-        state: &'a str,
-        query: &'a str,
-        limit: usize,
-    ) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
+    fn list_pulls<'a>(&'a self, ctx: ForgeCtx<'a>, asked: ListQuery<'a>) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
         Box::pin(async move {
             let (decl, remote) =
                 self.target(ctx).context("This repository does not match any enabled plugin code host.")?;
             let raw = self
-                .call_op(&decl, "pulls.list", &remote.repo, json!({ "state": state, "query": query, "limit": limit }))
+                .call_op(&decl, "pulls.list", &remote.repo, list_params(&asked))
                 .await
                 .map_err(|e| anyhow!("{e}"))?;
+            let wanted = wanted_of(&asked, &raw, &decl.host).await?;
             let mut pulls = parse_pull_list(raw, &decl, &remote)?;
-            pulls.truncate(limit);
+            pulls.retain(|pull| wanted(&pull.author));
+            pulls.truncate(asked.limit);
             Ok(pulls)
         })
     }
@@ -404,23 +402,19 @@ impl ForgeProvider for PluginForgeProvider {
     fn list_issues<'a>(
         &'a self,
         ctx: ForgeCtx<'a>,
-        state: &'a str,
-        query: &'a str,
-        limit: usize,
+        asked: ListQuery<'a>,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>> {
         Box::pin(async move {
             let (decl, remote) =
                 self.target(ctx).context("This repository does not match any enabled plugin code host.")?;
-            let raw = match self
-                .call_op(&decl, "issues.list", &remote.repo, json!({ "state": state, "query": query, "limit": limit }))
-                .await
-            {
+            let raw = match self.call_op(&decl, "issues.list", &remote.repo, list_params(&asked)).await {
                 Ok(Value::Null) => return Ok(Vec::new()),
                 Ok(val) if val.get("unsupported").and_then(Value::as_bool) == Some(true) => return Ok(Vec::new()),
                 Ok(val) => val,
                 Err(err) if err.is_unsupported_app_error() => return Ok(Vec::new()),
                 Err(err) => return Err(anyhow!("{err}")),
             };
+            let wanted = wanted_of(&asked, &raw, &decl.host).await?;
             let items = extract_array(raw, "issues")?;
             let mut out = Vec::with_capacity(items.len());
             for item in items {
@@ -429,7 +423,8 @@ impl ForgeProvider for PluginForgeProvider {
                 stamp_issue_summary(&mut issue, &decl, &remote);
                 out.push(issue);
             }
-            out.truncate(limit);
+            out.retain(|issue| wanted(&issue.author));
+            out.truncate(asked.limit);
             Ok(out)
         })
     }
@@ -872,6 +867,26 @@ fn stamp_issue_summary(summary: &mut IssueSummary, decl: &PluginForgeDecl, remot
     summary.project = None;
 }
 
+/// What a plugin is asked to list. It may not know of `author` and list everyone's, so more are asked
+/// for to pick theirs out of.
+fn list_params(asked: &ListQuery<'_>) -> Value {
+    let Some(author) = asked.author_named() else {
+        return json!({ "state": asked.state, "query": asked.query, "limit": asked.limit });
+    };
+    json!({ "state": asked.state, "query": asked.query, "limit": MOST_OF_AN_AUTHOR, "author": author })
+}
+
+/// Which of a plugin's list `raw` are wanted, by who opened them. One that names back the `author` it
+/// was asked for lists only theirs, whatever name they go by there. Of another, one's own are told by
+/// the `viewer` it names: what an account is called here may be an email address or any label.
+async fn wanted_of<'a>(asked: &ListQuery<'a>, raw: &Value, host: &str) -> Result<impl Fn(&str) -> bool + use<'a>> {
+    let asked = *asked;
+    let only_theirs = raw["author"].as_str() == asked.author_named();
+    let viewer = async { raw["viewer"].as_str().unwrap_or_default().trim().to_owned() };
+    let me = if only_theirs { String::new() } else { me_for(&asked, host, viewer).await? };
+    Ok(move |author: &str| only_theirs || asked.wants(author, &me))
+}
+
 fn parse_pull_list(raw: Value, decl: &PluginForgeDecl, remote: &ForgeRemote) -> Result<Vec<PullSummary>> {
     let items = extract_array(raw, "pulls")?;
     let mut out = Vec::with_capacity(items.len());
@@ -1084,6 +1099,8 @@ async fn git_diff_commits(folder: &Path, base: &str, head: &str) -> Result<Strin
 mod tests {
     use std::sync::Mutex;
 
+    use icebow_proto::ForgeAuthor;
+
     use super::*;
 
     type FakeForgeHandler = Box<dyn Fn(&str, Value) -> std::result::Result<Value, ForgeCallError> + Send + Sync>;
@@ -1294,6 +1311,46 @@ mod tests {
         let (_, files) = provider.pull_files(&dir, 1, &head_sha).await.unwrap();
         assert!(files[0].patch.ends_with("\n+world"), "{}", files[0].patch);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn one_authors_are_kept_whether_or_not_the_plugin_knows_of_authors() {
+        let dir = std::env::temp_dir().join(format!("icebow-plugin-forge-author-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        init_repo(&dir, "https://dev.azure.com/acme/proj/_git/web.git");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let asked_h = asked.clone();
+        let provider = PluginForgeProvider::new();
+        provider.attach_bridge(Arc::new(FakeBridge {
+            decls: vec![azure_decl()],
+            handler: Box::new(move |_, params| {
+                asked_h.lock().unwrap().push(params["params"].clone());
+                let pull = |n: u64, by: &str| json!({ "number": n, "state": "open", "author": by });
+                Ok(match params["params"]["query"].as_str() {
+                    Some("kept") => json!({ "pulls": [pull(3, "Countess Ada")], "author": "@me" }),
+                    Some("nameless") => json!({ "pulls": [pull(1, "Ada L"), pull(2, "Bob")] }),
+                    _ => json!({ "pulls": [pull(1, "Ada L"), pull(2, "Bob")], "viewer": "Ada L" }),
+                })
+            }),
+        }));
+        let list = async |author: Option<ForgeAuthor>| {
+            let query = ListQuery { author: author.as_ref(), ..ListQuery::open(30) };
+            let pulls = provider.list_pulls(ForgeCtx::of(&dir), query).await.unwrap();
+            pulls.iter().map(|pull| pull.number).collect::<Vec<_>>()
+        };
+        assert_eq!(list(None).await, [1, 2]);
+        assert_eq!(list(Some(ForgeAuthor::Me)).await, [1]);
+        assert_eq!(list(Some(ForgeAuthor::Login("bob".into()))).await, [2]);
+        let mine = |query| ListQuery { author: Some(&ForgeAuthor::Me), query, ..ListQuery::open(30) };
+        let kept = provider.list_pulls(ForgeCtx::of(&dir), mine("kept")).await.unwrap();
+        assert_eq!(kept[0].number, 3, "one that lists only theirs knows them by another name too");
+        let nameless = provider.list_pulls(ForgeCtx::of(&dir), mine("nameless")).await.unwrap_err();
+        assert!(nameless.to_string().contains("who is signed in to dev.azure.com"), "{nameless}");
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked[0], json!({ "state": "open", "query": "", "limit": 30 }));
+        assert_eq!((&asked[1]["author"], &asked[1]["limit"]), (&json!("@me"), &json!(100)));
+        assert_eq!(asked[2]["author"], json!("bob"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

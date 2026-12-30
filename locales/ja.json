@@ -1266,6 +1266,8 @@
       "viewing_in_side_panel": "サイドパネルに表示中"
     },
     "screens_github": {
+      "all_authors": "すべての作成者",
+      "author": "作成者",
       "back_to_sessions": "セッションに戻る",
       "checks_failed": "チェック失敗",
       "checks_passed": "チェック成功",
@@ -1278,6 +1280,7 @@
       "hide_github_list": "一覧を隠す",
       "issue_number_title": "イシュー #%{number}：%{title}",
       "loading_from_github": "読み込み中…",
+      "me": "自分",
       "needs_approval": "承認が必要",
       "new_commits": "新しいコミット",
       "no_github_repositories_in_this_hosts_pro": "お使いのコンピューターに対応するリポジトリがありません。",
@@ -1493,11 +1496,6 @@
       "computer_tools": "コンピューターツール",
       "computer_tools_a_computer_is_asking": "コンピューターツール：コンピューターが要求しています",
       "continue_in_icebow": "Icebow で続ける",
-      "filter_rex": "Rex を絞り込む",
-      "filter_rex_active_only": "Rex を絞り込む、アクティブのみ",
-      "filter_rex_active_only_hiding_empty_sess": "Rex を絞り込む、アクティブのみ、空のセッションを非表示",
-      "filter_rex_hiding_empty_sessions": "Rex を絞り込む、空のセッションを非表示",
-      "hide_empty_sessions": "空のセッションを非表示",
       "hide_the_list_of_sessions": "セッション一覧を隠す",
       "more": "その他",
       "new_rex_session": "新規 Rex セッション",
@@ -2622,7 +2620,6 @@
     "fetching_what_from_where": "%{where} から %{what} を取得中…",
     "finished_task": "タスク %{id} を完了：%{title}",
     "full_access": "フルアクセス",
-    "git_outside_the_sandbox": "サンドボックス外での git",
     "going_on": "続行中",
     "guardian_reviewing": "ガーディアンが確認中…",
     "handing_over_files": "ファイルの受け渡し",
@@ -2810,7 +2807,6 @@
     "this_computer_did_not_say_which_copies_i": "このコンピュータがどのコピーを持っているか応答しませんでした",
     "this_installs_a_background_service_windo": "バックグラウンドサービスをインストールします。Windows が一度だけ確認します。",
     "tidying_up_after_a_merge": "マージ後の後片付け",
-    "to_agy_sessions_in_a_git_repository": "git リポジトリ内の agy セッション向け",
     "to_sessions_in_a_git_repository": "git リポジトリ内のセッション向け",
     "to_sessions_with_icebows_tools": "Icebow のツールがあるセッション向け",
     "turn_on_the_switch_next_to_called": "**%{called}** の横のスイッチをオンにする",
@@ -3058,6 +3054,10 @@
         "reply_model": {
           "description": "Discord から開始する新しいセッションで使用するエージェント、モデル、推論強度（任意）。メッセージ先頭に [agent/model] を付けると、そのセッションで上書き（スレッド内ではモデル切替）できます。",
           "label": "エージェントとモデル"
+        },
+        "show_steps": {
+          "description": "これまでのステップをメッセージで投稿し、返信するまで更新し続けます。ステップと、そこに含まれるコマンドやファイル名は、チャンネルの全員に表示されます。",
+          "label": "作業中にステップを表示"
         }
       },
       "description": "Discord のサーバーやチャンネル一覧の取得、メッセージの閲覧・投稿に加え、Discord Gateway 経由で @メンションや DM に即座に返信します。",
@@ -3356,10 +3356,6 @@
       "conversation": "会話のみ",
       "files": "会話とファイル",
       "title": "このメッセージまで戻りますか？"
-    },
-    "rex": {
-      "active": "アクティブ",
-      "active_count": "アクティブ (%{count})"
     },
     "search": {
       "no_rex": "一致する Rex セッションはありません",

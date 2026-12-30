@@ -42,10 +42,11 @@ pub(crate) use layout::{
     arriving, bar, bar_row, capsule, capsule_button, column_list, column_list_with_pull, connecting_notice,
     dialog_frame, find_field, fold, following, following_in_stage, foot_aside_signal, foot_menu_button, for_form,
     frame, frame_with_sub, frame_with_swipes, group, home, home_around_line, leave_room_underneath, list_ends,
-    listing_with, nav_bar_tabs, nav_bar_title, notice, overlay_presence, panes, pictures, provide_keyboard_accessory,
-    provide_window_status, quiet_search, result_frame_with, result_sheet_stack, room_above, room_below, row,
-    search_field, sheet_page_body, side_list, side_list_with_pull, side_search_with, sidebar_tabs, stack, stacked,
-    stacked_over_picture, stage_scroll, stage_scroll_when, system_menu, toast, toast_over, waiting,
+    listing_with, nav_bar_tabs, nav_bar_title, notice, overlay_presence, pane_over_picture, panel_over_picture, panes,
+    pictures, provide_keyboard_accessory, provide_window_status, quiet_search, result_frame_with, result_sheet_stack,
+    room_above, room_below, row, search_field, sheet_page_body, side_list, side_list_with_pull, side_search_with,
+    sidebar_tabs, stack, stacked, stacked_over_picture, stage_scroll, stage_scroll_when, system_menu, toast,
+    toast_over, waiting,
 };
 pub(crate) use line::{
     AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, CloudRepo,
@@ -119,7 +120,7 @@ pub(crate) use status::{
 };
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
 pub(crate) use tokens::{
-    Corner, Ink, TILE, blur_tint, corner, ground, grouped, grouped_here, ink, paint, palette_picture, pictured_panel,
+    Corner, Ink, TILE, blur_tint, corner, ground, grouped, grouped_here, ink, paint, palette_picture,
     take_the_systems_colours,
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split, introduced, product_name};

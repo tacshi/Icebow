@@ -71,19 +71,29 @@ pub(crate) fn pictured(page: View) -> View {
 }
 
 /// The same ground, to lie behind what a page of a stack holds: it is as large as the whole page, up
-/// to the top of the screen, where what the page holds starts below the system's bar.
-pub(crate) fn page_ground() -> View {
+/// to the top of the screen, where what the page holds starts below the system's bar. The page starts
+/// `from` points into the window, and shows the window's picture from there: pages side by side are
+/// then one picture. On a computer it ends `above` the window's bottom.
+pub(crate) fn page_ground(from: impl Fn() -> f32 + Copy + 'static, above: impl Fn() -> f32 + Copy + 'static) -> View {
     let whole = view().absolute().inset_0().pointer_events(PointerEvents::None);
-    over_picture(whole, "page-backdrop", || view().absolute().inset_0(), 0.0)
+    over_picture(whole, "page-backdrop", move || as_the_window(above).left(move || px(-from())), 0.0)
 }
 
-/// The side panel, `panel`, with the same behind it. It ends where the window does, right and below,
-/// so its picture is laid from that corner, as large as the window's: the two are then one picture,
-/// however wide the panel is.
-pub(crate) fn pictured_panel(panel: View) -> View {
-    let as_the_window =
-        || view().absolute().right(px(0.0)).bottom(px(0.0)).style_with(|s| s.w(window().width).h(window().height));
-    over_picture(panel, "panel-backdrop", as_the_window, PANEL)
+/// The side panel, `panel`, with the same behind it. It ends where the safe area does on the right,
+/// and its picture where the window does: the two are then one picture, however wide the panel is.
+/// On a computer it ends `above` the window's bottom.
+pub(crate) fn pictured_panel(panel: View, above: impl Fn() -> f32 + Copy + 'static) -> View {
+    let place = move || as_the_window(above).right(|| px(-safe_area().right.0));
+    over_picture(panel, "panel-backdrop", place, PANEL)
+}
+
+/// As high up and as large as the window's picture, in a part of the window that shows its share of
+/// it. On a computer such a part starts somewhere below the window's bar, and ends `above` the
+/// window's bottom. On a phone or a tablet it starts at the window's top, and may end above the
+/// keyboard.
+fn as_the_window(above: impl Fn() -> f32 + Copy + 'static) -> View {
+    let place = view().absolute().style_with(|s| s.w(window().width).h(window().height));
+    if is_desktop() { place.bottom(move || px(-above())) } else { place.top(px(0.0)) }
 }
 
 /// `page` over the picture, which fills what `place` makes, under the veil and `tint` of the page's colour.
@@ -97,7 +107,11 @@ fn over_picture(page: View, id: &'static str, place: impl Fn() -> View + 'static
             .overflow_hidden()
             .pointer_events(PointerEvents::None)
             .test_id(id)
-            .child(place().child(image(ImageSrc::from(picture)).size_full().object_fit(ResizeMode::Cover)))
+            .child(
+                place()
+                    .test_id("backdrop-picture")
+                    .child(image(ImageSrc::from(picture)).size_full().object_fit(ResizeMode::Cover)),
+            )
             .child(view().absolute().inset_0().bg(|| role(VEIL, theme().background)))
             .when(tint > 0.0, |s| s.child(view().absolute().inset_0().bg(move || theme().background.opacity(tint))))
             .into_element()

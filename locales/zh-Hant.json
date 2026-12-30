@@ -1266,6 +1266,8 @@
       "viewing_in_side_panel": "正在側邊欄查看"
     },
     "screens_github": {
+      "all_authors": "所有作者",
+      "author": "作者",
       "back_to_sessions": "返回工作階段",
       "checks_failed": "檢查失敗",
       "checks_passed": "檢查通過",
@@ -1278,6 +1280,7 @@
       "hide_github_list": "隱藏列表",
       "issue_number_title": "議題 #%{number}：%{title}",
       "loading_from_github": "載入中…",
+      "me": "我",
       "needs_approval": "需要核准",
       "new_commits": "有新提交",
       "no_github_repositories_in_this_hosts_pro": "你的電腦上沒有支援的儲存庫。",
@@ -1493,11 +1496,6 @@
       "computer_tools": "電腦工具",
       "computer_tools_a_computer_is_asking": "電腦工具：有電腦正在要求",
       "continue_in_icebow": "在 Icebow 中繼續",
-      "filter_rex": "篩選 Rex",
-      "filter_rex_active_only": "篩選 Rex，僅使用中",
-      "filter_rex_active_only_hiding_empty_sess": "篩選 Rex，僅使用中，隱藏空白工作階段",
-      "filter_rex_hiding_empty_sessions": "篩選 Rex，隱藏空白工作階段",
-      "hide_empty_sessions": "隱藏空白工作階段",
       "hide_the_list_of_sessions": "隱藏工作階段列表",
       "more": "更多",
       "new_rex_session": "新增 Rex 工作階段",
@@ -2622,7 +2620,6 @@
     "fetching_what_from_where": "正在從 %{where} 擷取 %{what}…",
     "finished_task": "完成了任務 %{id}：%{title}",
     "full_access": "完整存取",
-    "git_outside_the_sandbox": "在沙盒外執行 git",
     "going_on": "繼續進行",
     "guardian_reviewing": "守護審核中…",
     "handing_over_files": "移交檔案",
@@ -2810,7 +2807,6 @@
     "this_computer_did_not_say_which_copies_i": "這台電腦沒有說明它有哪些副本",
     "this_installs_a_background_service_windo": "這會安裝一個背景服務。Windows 會要求你確認一次。",
     "tidying_up_after_a_merge": "合併後清理",
-    "to_agy_sessions_in_a_git_repository": "傳給 git 儲存庫中的 agy 工作階段",
     "to_sessions_in_a_git_repository": "傳給 git 儲存庫中的工作階段",
     "to_sessions_with_icebows_tools": "傳給具有 Icebow 工具的工作階段",
     "turn_on_the_switch_next_to_called": "打開 **%{called}** 旁的開關",
@@ -3058,6 +3054,10 @@
         "reply_model": {
           "description": "由 Discord 觸發的新工作階段預設使用的代理、模型與推理強度（選填）。在訊息開頭加上 [agent/model] 可為該工作階段覆寫設定（或在討論串中切換模型）。",
           "label": "代理與模型"
+        },
+        "show_steps": {
+          "description": "傳送一則訊息列出目前的步驟，並持續更新直到回覆。頻道中的所有人都能看到這些步驟，以及其中提到的指令和檔案名稱。",
+          "label": "工作時顯示步驟"
         }
       },
       "description": "列出 Discord 伺服器與頻道、讀取與發送訊息，並透過 Discord Gateway 即時回覆 @提及與私訊。",
@@ -3356,10 +3356,6 @@
       "conversation": "僅對話",
       "files": "對話和檔案",
       "title": "回到這則訊息？"
-    },
-    "rex": {
-      "active": "活躍",
-      "active_count": "活躍 (%{count})"
     },
     "search": {
       "no_rex": "沒有符合的 Rex 工作階段",

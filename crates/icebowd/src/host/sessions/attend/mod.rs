@@ -200,6 +200,7 @@ impl Sessions {
                             Did::Asked(_)
                                 | Did::Allowed(_)
                                 | Did::AllowPluginTool { .. }
+                                | Did::AllowedWhilePlanning
                                 | Did::ApprovedPreviewEval
                                 | Did::Rewound { .. }
                                 | Did::Used(_)
@@ -231,6 +232,7 @@ impl Sessions {
                                 | Did::Next(_)
                                 | Did::Allowed(_)
                                 | Did::AllowPluginTool { .. }
+                                | Did::AllowedWhilePlanning
                                 | Did::ApprovedPreviewEval
                                 | Did::Used(_)
                         );
@@ -284,7 +286,7 @@ impl Sessions {
                         // origin too so self-woken `session.asked` hooks never inherit a prior
                         // plugin channel's routing metadata.
                         if matches!(did, Did::Woke(_)) && active_origin.is_none() {
-                            self.plugins.set_session_turn_origin(session, None, None);
+                            self.plugins.set_session_turn_origin(session, None, None, None);
                         }
                         // A file handed over is offered as it lands, while the turn goes on, not
                         // only once it ends: looked for as the agent moves on, not as it writes.
@@ -341,6 +343,7 @@ impl Sessions {
             Did::Asked(_)
                 | Did::Allowed(_)
                 | Did::AllowPluginTool { .. }
+                | Did::AllowedWhilePlanning
                 | Did::ApprovedPreviewEval
                 | Did::Rewound { .. }
                 | Did::Used(_)
@@ -382,6 +385,7 @@ impl Sessions {
                 }
                 res
             }
+            Did::AllowedWhilePlanning => self.allow_asked_while_planning(session),
             Did::ApprovedPreviewEval => {
                 let mut map = self.approved_preview_evals.lock().unwrap_or_else(|e| e.into_inner());
                 *map.entry(session.clone()).or_insert(0) += 1;
