@@ -173,9 +173,11 @@ mod tests {
             BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), home.join(name).to_string_lossy().into_owned())])
         };
         let (here, there) = (env("here"), env("there"));
-        let project = home.join("here/projects/-code-tides");
-        std::fs::create_dir_all(project.join("s-1/tool-results")).unwrap();
-        let more = project.join("s-1/tool-results/t.txt");
+        // Claude Code names what it kept as the system does, with its own separators.
+        let under = |at: &Path, path: &str| path.split('/').fold(at.to_path_buf(), |at, part| at.join(part));
+        let project = under(&home, "here/projects/-code-tides");
+        let more = under(&project, "s-1/tool-results/t.txt");
+        std::fs::create_dir_all(more.parent().unwrap()).unwrap();
         let words = format!("Read /code/tides/a.txt, the rest is in {}", more.display());
         let line = json!({ "type": "user", "cwd": "/code/tides", "message": { "content": words } });
         std::fs::write(project.join("s-1.jsonl"), format!("{line}\n")).unwrap();
@@ -185,7 +187,7 @@ mod tests {
 
         assert!(remembers(&here, "s-1") && !remembers(&there, "s-1") && !remembers(&here, "s-2"));
         let remembered = pack(&here, "s-1", &home.join("way")).unwrap().unwrap();
-        let folder = home.join("work/tides");
+        let folder = under(&home, "work/tides");
         std::fs::create_dir_all(&folder).unwrap();
         let places = Repath::default().folder("/code/tides", &folder.to_string_lossy());
         unpack(&there, &remembered, &folder, &home.join("way"), &places).unwrap();
