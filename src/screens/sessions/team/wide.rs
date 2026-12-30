@@ -163,7 +163,7 @@ impl Wide {
         effect(move || {
             let newest = self.team.with(|team| {
                 let (_, snap) = team.as_ref()?;
-                Some((snap.root.clone(), snap.posts.iter().map(|post| post.seq).max().unwrap_or(0)))
+                Some((snap.root.clone(), snap.newest_post))
             });
             let reading = self.is_on(TeamTab::Board);
             let Some(newest) = newest else { return };
@@ -245,11 +245,16 @@ impl Wide {
     fn board_row(self) -> View {
         let newest = move || {
             self.team.with(|team| {
-                let post = team.as_ref().and_then(|(_, snap)| snap.posts.last());
-                post.map_or(tr("app.team_wide.no_posts_yet"), |post| {
-                    let line = post.body.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
-                    SharedString::from(line.trim().to_owned())
-                })
+                let Some((host, snap)) = team else { return tr("app.team_wide.no_posts_yet") };
+                match snap.posts.last() {
+                    Some(post) => {
+                        let line = post.body.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+                        SharedString::from(line.trim().to_owned())
+                    }
+                    None if host.gave_up_on_team(&snap.root) => tr("host.could_not_read_the_team_board"),
+                    None if snap.newest_post > 0 => tr("app.sessions_team.loading_team"),
+                    None => tr("app.team_wide.no_posts_yet"),
+                }
             })
         };
         let unread = computed(move || self.unread());
@@ -603,6 +608,7 @@ mod tests {
                     let mut post = team.posts[0].clone();
                     (post.seq, post.body) = (2, "Benchmarks are in".into());
                     team.posts.push(post);
+                    team.newest_post = 2;
                 });
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {

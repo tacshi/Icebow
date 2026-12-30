@@ -4,6 +4,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub const MAX_FRAME: usize = 1024 * 1024;
+/// How long a frame may be that comes in parts, each of them at most `MAX_FRAME`.
+pub const MAX_JOINED_FRAME: usize = 64 * 1024 * 1024;
 /// High bit of the 4-byte big-endian length header: when set, the frame body is raw-deflate
 /// compressed JSON whose uncompressed length is at most `MAX_FRAME`.
 pub const COMPRESSED_FLAG: u32 = 0x8000_0000;

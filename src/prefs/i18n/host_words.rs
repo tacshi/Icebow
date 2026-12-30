@@ -191,6 +191,17 @@ mod tests {
     }
 
     #[test]
+    fn why_a_connection_ended_is_said_in_every_language() {
+        for text in [
+            "The connection to the host was lost.",
+            "The host sent more than this app can take at once.",
+            "The host sent something this app cannot read.",
+        ] {
+            assert!(patterns().iter().any(|known| known.holes.is_empty() && known.words[0] == text), "{text}");
+        }
+    }
+
+    #[test]
     fn changes_of_settings_are_read_back_as_they_were_written() {
         for text in [
             "So that work goes on.\n\nGuardian: on \u{2192} off\nDefault agent: Codex \u{2192} the first that is ready",

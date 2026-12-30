@@ -66,7 +66,8 @@ pub enum Frame {
         answer: Answer,
     },
     Event(Event),
-    /// Contiguous UTF-8 pieces of one serialized Event, published only when complete.
+    /// Contiguous UTF-8 pieces of one serialized frame that is not an answer, published only when
+    /// complete. For a peer without `Feature::FrameParts` it is always an event.
     EventPart {
         text: String,
         last: bool,
@@ -171,7 +172,7 @@ pub enum Frame {
         block_id: String,
         error: String,
     },
-    /// Live team & shared board snapshot pushed on team membership or board state changes.
+    /// A team as it is now, pushed when its members, their states or its tasks change.
     Team(Box<crate::TeamSnapshot>),
     /// Incremental shared board message pushed immediately when any member or the user posts.
     BoardPost {
@@ -1816,7 +1817,8 @@ pub enum Call {
     /// Lists peers currently visible on Icebow's built-in Tailscale tailnet.
     #[serde(rename = "rex.tailnet_peers")]
     RexTailnetPeers {},
-    /// Reads the team roster and shared board posts for `session`.
+    /// Reads the team roster and shared board posts for `session`: the newest, or the first ones after
+    /// `since_post`.
     #[serde(rename = "team.read")]
     TeamRead {
         session: SessionId,

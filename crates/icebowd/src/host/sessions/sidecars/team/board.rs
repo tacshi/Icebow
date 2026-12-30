@@ -31,9 +31,10 @@ pub(super) struct Sleeper {
     pub host: Option<HostId>,
 }
 
+/// The members whose last wake did not work, or only for some of what they have not read, and when
+/// each is tried again.
 #[derive(Default)]
 pub(in crate::host::sessions) struct Wakes {
-    /// Members whose last wake did not work.
     owed: Mutex<HashMap<SessionId, Owed>>,
 }
 
@@ -41,11 +42,57 @@ struct Owed {
     sleeper: Sleeper,
     /// It is tried again after a while.
     retried: bool,
+    /// How often that was, since the last time any of it got there.
+    tries: usize,
+    /// Some of it got there: the rest belongs to the wake that brought that.
+    begun: bool,
 }
 
 impl Wakes {
     fn owed(&self) -> MutexGuard<'_, HashMap<SessionId, Owed>> {
         self.owed.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Who is to be woken as `session`, if it is owed a wake, and whether only for the rest of one.
+    fn owes(&self, session: &SessionId) -> Option<(Sleeper, bool)> {
+        self.owed().get(session).map(|owed| (owed.sleeper.clone(), owed.begun))
+    }
+
+    /// A wake of `sleeper` did not work, or with `begun` it brought only some: the rest has all its
+    /// tries again. Says whether to begin trying.
+    fn missed(&self, sleeper: &Sleeper, begun: bool) -> bool {
+        let mut all = self.owed();
+        let owed = all.entry(sleeper.session.clone()).or_insert_with(|| Owed {
+            sleeper: sleeper.clone(),
+            retried: false,
+            tries: 0,
+            begun: false,
+        });
+        if begun {
+            (owed.tries, owed.begun) = (0, true);
+        }
+        !std::mem::replace(&mut owed.retried, true)
+    }
+
+    /// How long until `session` is tried again, or none when it is owed nothing or was tried enough.
+    fn next_try(&self, session: &SessionId) -> Option<Duration> {
+        let mut all = self.owed();
+        let owed = all.get_mut(session)?;
+        let wait = TRIES_AGAIN.get(owed.tries).copied();
+        if wait.is_some() {
+            owed.tries += 1;
+        } else if owed.sleeper.host.is_some() {
+            all.remove(session);
+        } else {
+            // One here is still woken once it can take it: only that is seen, not another computer.
+            (owed.retried, owed.tries) = (false, 0);
+        }
+        wait
+    }
+
+    /// `session` is owed nothing more.
+    fn settle(&self, session: &SessionId) {
+        self.owed().remove(session);
     }
 }
 
@@ -101,11 +148,13 @@ impl Sessions {
         self.wake_with(root, sleepers, by_person, None).await
     }
 
+    /// Wakes `sleepers`, also with the `news` of a turn. It is `free` when it takes none of the
+    /// automatic wakes: the person asked for it, or it brings the rest of one.
     async fn wake_with(
         self: &Arc<Self>,
         root: &SessionId,
         sleepers: Vec<Sleeper>,
-        by_person: bool,
+        free: bool,
         news: Option<(&TurnReport, &BoardPost)>,
     ) -> Result<Option<Vec<String>>> {
         let mut woken = Vec::new();
@@ -113,11 +162,8 @@ impl Sessions {
             return Ok(Some(woken));
         }
         // Counted first, so that wakes at the same time cannot pass the limit together.
-        if !by_person && !self.count_wake(root)? {
-            let mut owed = self.wakes.owed();
-            for sleeper in &sleepers {
-                owed.remove(&sleeper.session);
-            }
+        if !free && !self.count_wake(root)? {
+            sleepers.iter().for_each(|sleeper| self.wakes.settle(&sleeper.session));
             return Ok(None);
         }
         for sleeper in sleepers {
@@ -126,11 +172,11 @@ impl Sessions {
                 Ok(false) => {}
                 Err(why) => {
                     crate::host_log!("team board wake for {} failed: {why:#}", sleeper.session.0);
-                    self.owe_wake(sleeper);
+                    self.owe_wake(sleeper, false);
                 }
             }
         }
-        if !by_person && woken.is_empty() {
+        if !free && woken.is_empty() {
             self.store().team_mutate(TeamOp::UncountWake(root))?;
         }
         Ok(Some(woken))
@@ -153,11 +199,12 @@ impl Sessions {
         Ok(wakes <= max_wakes)
     }
 
-    fn take_unread(&self, sleeper: &Sleeper) -> Result<Vec<BoardPost>> {
+    /// What `sleeper` has not read, and whether there is more than one message has room for.
+    fn take_unread(&self, sleeper: &Sleeper) -> Result<(Vec<BoardPost>, bool)> {
         let op = TeamOp::TakeUnread { root: &sleeper.root, member_session: &sleeper.session };
         match self.store().team_mutate(op)? {
-            TeamMut::Unread(posts) => Ok(posts),
-            _ => Ok(Vec::new()),
+            TeamMut::Unread { posts, more } => Ok((posts, more)),
+            _ => Ok((Vec::new(), false)),
         }
     }
 
@@ -168,8 +215,8 @@ impl Sessions {
         self.store().team_mutate(op).map(|_| ())
     }
 
-    /// Delivers what `sleeper` has not read, and says whether that woke it. One that `knows` the news
-    /// is not woken: what others wrote as well stays unread.
+    /// Delivers what `sleeper` has not read, in as many messages as it takes, and says whether that
+    /// woke it. One that `knows` the news is not woken: what others wrote as well stays unread.
     async fn hand_unread(
         self: &Arc<Self>,
         sleeper: &Sleeper,
@@ -177,20 +224,34 @@ impl Sessions {
         knows: bool,
     ) -> Result<bool> {
         let _alone = self.board_deliveries.turn(&sleeper.session).await;
-        let unread = self.take_unread(sleeper)?;
-        let woken = if knows || unread.is_empty() { Ok(false) } else { self.hand_posts(sleeper, &unread, news).await };
-        let knows_all = match woken {
-            Ok(true) => true,
-            // It knew the news already, and only that.
-            Ok(false) => unread.iter().all(|post| news.is_some_and(|(_, logged)| post.seq == logged.seq)),
-            Err(_) => false,
-        };
-        if knows_all {
-            self.wakes.owed().remove(&sleeper.session);
-        } else {
-            self.give_back(sleeper, &unread)?;
+        let mut woken = false;
+        loop {
+            let (unread, more) = self.take_unread(sleeper)?;
+            let handed =
+                if knows || unread.is_empty() { Ok(false) } else { self.hand_posts(sleeper, &unread, news).await };
+            let knows_all = match handed {
+                Ok(true) => true,
+                // It knew the news already, and only that.
+                Ok(false) => unread.iter().all(|post| news.is_some_and(|(_, logged)| post.seq == logged.seq)),
+                Err(_) => false,
+            };
+            if !knows_all {
+                self.give_back(sleeper, &unread)?;
+                return match handed {
+                    Err(why) if woken => {
+                        crate::host_log!("the rest of the team board for {} is left: {why:#}", sleeper.session.0);
+                        self.owe_wake(sleeper.clone(), true);
+                        Ok(true)
+                    }
+                    handed => handed.map(|now| now || woken),
+                };
+            }
+            woken |= handed?;
+            if !more {
+                self.wakes.settle(&sleeper.session);
+                return Ok(woken);
+            }
         }
-        woken
     }
 
     async fn hand_posts(
@@ -245,55 +306,40 @@ impl Sessions {
             || self.summary(session).ok().flatten().is_some_and(|known| known.state == SessionState::Done)
     }
 
-    fn owe_wake(self: &Arc<Self>, sleeper: Sleeper) {
-        {
-            let mut owed = self.wakes.owed();
-            let kept = owed
-                .entry(sleeper.session.clone())
-                .or_insert_with(|| Owed { sleeper: sleeper.clone(), retried: false });
-            if std::mem::replace(&mut kept.retried, true) {
-                return;
-            }
+    fn owe_wake(self: &Arc<Self>, sleeper: Sleeper, begun: bool) {
+        if !self.wakes.missed(&sleeper, begun) {
+            return;
         }
         let weak = Arc::downgrade(self);
+        let Sleeper { session, host, .. } = sleeper;
         tokio::spawn(async move {
-            for wait in TRIES_AGAIN {
+            while let Some(wait) = weak.upgrade().and_then(|this| this.wakes.next_try(&session)) {
                 tokio::time::sleep(wait).await;
                 let Some(this) = weak.upgrade() else { return };
-                if !this.wakes.owed().contains_key(&sleeper.session) {
-                    return;
+                if host.is_some() || this.can_wake(&session) {
+                    this.wake_again(&session).await;
                 }
-                if sleeper.host.is_none() && !this.can_wake(&sleeper.session) {
-                    continue;
-                }
-                this.wake_again(&sleeper).await;
-            }
-            let Some(this) = weak.upgrade() else { return };
-            let mut owed = this.wakes.owed();
-            // One here is still woken once it can take it: only that is seen, not another computer.
-            if sleeper.host.is_some() {
-                owed.remove(&sleeper.session);
-            } else if let Some(kept) = owed.get_mut(&sleeper.session) {
-                kept.retried = false;
             }
         });
     }
 
-    async fn wake_again(self: &Arc<Self>, sleeper: &Sleeper) {
-        if let Err(why) = self.wake_members(&sleeper.root, vec![sleeper.clone()], false).await {
-            crate::host_log!("team board wake for {} failed again: {why:#}", sleeper.session.0);
+    /// Delivers what `session` is still owed, if anything.
+    async fn wake_again(self: &Arc<Self>, session: &SessionId) {
+        let Some((sleeper, begun)) = self.wakes.owes(session) else { return };
+        let root = sleeper.root.clone();
+        if let Err(why) = self.wake_with(&root, vec![sleeper], begun, None).await {
+            crate::host_log!("team board wake for {} failed again: {why:#}", session.0);
         }
     }
 
     /// Delivers what a session here is owed once it can take it: it may have waited on the person.
     pub(super) fn wake_if_owed(self: &Arc<Self>, summary: &SessionSummary) {
-        let owed = self.wakes.owed().get(&summary.id).map(|owed| owed.sleeper.clone());
-        let Some(sleeper) = owed.filter(|sleeper| sleeper.host.is_none()) else { return };
-        if !self.can_wake(&summary.id) {
+        let owed_here = self.wakes.owes(&summary.id).is_some_and(|(sleeper, _)| sleeper.host.is_none());
+        if !owed_here || !self.can_wake(&summary.id) {
             return;
         }
-        let this = self.clone();
-        tokio::spawn(async move { this.wake_again(&sleeper).await });
+        let (this, session) = (self.clone(), summary.id.clone());
+        tokio::spawn(async move { this.wake_again(&session).await });
     }
 
     /// Wakes a session here for the computer its team's board is on, unless it was given what
@@ -343,5 +389,37 @@ impl Sessions {
             self.asking.end(target, SessionState::Stopped, &why.to_string())?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wake_that_brought_some_has_all_its_tries_again_for_the_rest() {
+        let far = Sleeper {
+            root: SessionId("w-lead".into()),
+            session: SessionId("w-far".into()),
+            host: Some(HostId("studio".into())),
+        };
+        let here = Sleeper { host: None, ..far.clone() };
+        let wakes = Wakes::default();
+        let next = || wakes.next_try(&far.session);
+        let begun = || wakes.owes(&far.session).map(|(_, begun)| begun);
+        assert_eq!(next(), None, "it is owed nothing");
+        assert!(wakes.missed(&far, false) && begun() == Some(false));
+        assert_eq!([next(), next()], [Some(TRIES_AGAIN[0]), Some(TRIES_AGAIN[1])]);
+        assert!(!wakes.missed(&far, false), "it is being tried");
+        assert_eq!(next(), Some(TRIES_AGAIN[2]), "that brought nothing");
+        assert!(!wakes.missed(&far, true) && begun() == Some(true));
+        assert_eq!(std::array::from_fn(|_| next()), TRIES_AGAIN.map(Some));
+        assert_eq!(next(), None);
+        assert_eq!(begun(), None, "nothing shows when another computer can take it");
+
+        assert!(wakes.missed(&here, false));
+        assert_eq!(std::array::from_fn(|_| next()), TRIES_AGAIN.map(Some));
+        assert_eq!(next(), None);
+        assert!(begun().is_some() && wakes.missed(&here, false), "it is woken once it rests");
     }
 }

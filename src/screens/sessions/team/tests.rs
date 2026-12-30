@@ -1,13 +1,16 @@
 use std::rc::Rc;
 
-use icebow_client::Update;
+use icebow_client::{By, Step, Update};
 use icebow_proto::{BoardPost, Question, Request, SessionState, SessionSummary, SessionTeam, Task, TeamStartMember};
 use nsh_core::platform::Os;
 use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
 use nsh_testing::Headless;
 
-use super::{super::inbox::gone, *};
-use crate::{screens::panels::requests::asks, ui::LineField};
+use super::{
+    super::{inbox::gone, tests::mk_step},
+    *,
+};
+use crate::{host::take_asked, screens::panels::requests::asks, ui::LineField};
 
 pub(super) fn sample_snapshot() -> TeamSnapshot {
     TeamSnapshot {
@@ -80,6 +83,7 @@ pub(super) fn sample_snapshot() -> TeamSnapshot {
             mentions: vec!["w-fe".into(), "w-gpu".into()],
             at_ms: 300,
         }],
+        newest_post: 1,
         tasks: Vec::new(),
         wakes_paused: false,
         updated_ms: 1_000,
@@ -244,6 +248,192 @@ fn one_started_session_is_no_team_until_there_is_a_second() {
     app.wait_for("text:team false, panel false").unwrap();
     app.press("id:second").unwrap();
     app.wait_for("text:team true, panel true").unwrap();
+}
+
+/// The host logs how the one started session did on a board, which has no panel while it is no team.
+#[test]
+fn a_report_offers_the_board_only_once_there_is_a_team() {
+    #[component]
+    fn ReportHarness() -> impl IntoElement {
+        let (desk, host) = leading("report", &["w-fe"]);
+        let root = SessionId("w-root".into());
+        let report = Step {
+            from: Some("Team Board (@w-fe (Frontend panel))".into()),
+            ..mk_step(
+                By::Person,
+                "[Team Board Update]\n\n#1 @w-fe (Frontend panel):\nFinished:\nThe panel is ready.",
+                1,
+            )
+        };
+        host.hear_for_test(Update::Steps { session: root.clone(), steps: vec![report] });
+        let hear = move |team: TeamSnapshot| host.hear_for_test(Update::Team(Box::new(team)));
+        hear(TeamSnapshot { posts: Vec::new(), ..sample_snapshot() });
+        host.hear_for_test(Update::Link(icebow_client::Link::Connected));
+        sync_team(desk);
+        let seen = signal(Vec::<Option<u64>>::new());
+        let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+        let stage = desk.stage();
+        stage.register(TeamSurface::new(desk, gh));
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let second = move || hear_started(host, &["w-fe", "w-gpu"]);
+            let third = move || {
+                let post = BoardPost { seq: 3, ..sample_snapshot().posts.remove(0) };
+                host.hear_for_test(Update::BoardPost { root: SessionId("w-root".into()), post });
+            };
+            let see = move || {
+                let reads = take_asked().into_iter().filter_map(|call| match call {
+                    icebow_proto::Call::TeamRead { since_post, .. } => Some(since_post),
+                    _ => None,
+                });
+                seen.set(reads.collect::<Vec<_>>());
+            };
+            let feed = opened_feed(desk, host, root.clone(), LineField::default(), gh, false);
+            view()
+                .flex_1()
+                .flex_row()
+                .child(
+                    view()
+                        .flex_1()
+                        .child(nsh_base::button().test_id("second").on_press(second).child(text("second")))
+                        .child(
+                            nsh_base::button()
+                                .test_id("read")
+                                .on_press(move || hear(sample_snapshot()))
+                                .child(text("read")),
+                        )
+                        .child(nsh_base::button().test_id("third").on_press(third).child(text("third")))
+                        .child(nsh_base::button().test_id("see").on_press(see).child(text("see")))
+                        .child(label(move || SharedString::from(format!("reads {:?}", seen.get())), Type::Body))
+                        .child(feed),
+                )
+                .child(crate::screens::stage::docked(desk, || false, LineField::default()))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<ReportHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = ViewportSize::new(Points(1440.0), Points(900.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:/The panel is ready/").unwrap();
+    app.wait_for("text:Frontend panel").unwrap();
+    assert_eq!(app.screen().count("id:board-update-open").unwrap(), 0, "it would open a panel that never loads");
+    assert_eq!(app.screen().count("text:/Board/").unwrap(), 0);
+
+    app.press("id:second").unwrap();
+    app.wait_for("id:board-update-open").unwrap();
+    app.wait_for("text:Board #1").unwrap();
+    app.press("id:board-update-open").unwrap();
+    app.wait_for("text:Loading team\u{2026}").unwrap();
+
+    app.press("id:see").unwrap();
+    app.wait_for("text:reads [None]").unwrap();
+
+    // One line stands for what the Board shows beside it, once the Board is read.
+    assert_eq!(app.screen().count("id:board-update-bridge").unwrap(), 0);
+    app.press("id:read").unwrap();
+    app.wait_for("id:team-board-post-1").unwrap();
+    app.wait_for("id:board-update-bridge").unwrap();
+
+    // The second post did not come, so it is read together with the third.
+    app.press("id:third").unwrap();
+    app.press("id:see").unwrap();
+    app.wait_for("text:reads [Some(1)]").unwrap();
+}
+
+/// A read that keeps failing is no wait without end, and a host that comes back is asked what
+/// changed, as it does not say.
+#[test]
+fn a_team_that_could_not_be_read_says_so_and_is_read_again() {
+    #[component]
+    fn UnreadHarness() -> impl IntoElement {
+        let (desk, host) = leading("unread", &["w-fe", "w-gpu"]);
+        let root = stored(SessionId("w-root".into()));
+        host.hear_for_test(Update::Link(icebow_client::Link::Connected));
+        sync_team(desk);
+        let seen = signal(Vec::<Option<u64>>::new());
+        let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+        let stage = desk.stage();
+        stage.register(TeamSurface::new(desk, gh));
+        stage.open(SurfaceId::team());
+        let see = move || {
+            let reads = take_asked().into_iter().filter_map(|call| match call {
+                icebow_proto::Call::TeamRead { since_post, .. } => Some(since_post),
+                _ => None,
+            });
+            seen.set(reads.collect::<Vec<_>>());
+        };
+        let fail = move || {
+            for _ in 0..4 {
+                host.hear_for_test(Update::TeamReadFailed { root: root.get(), why: "The store is busy.".into() });
+            }
+        };
+        let hear = move |posts: Vec<BoardPost>| {
+            host.hear_for_test(Update::Team(Box::new(TeamSnapshot { posts, newest_post: 1, ..sample_snapshot() })));
+        };
+        let back = move || {
+            batch(|| {
+                host.hear_for_test(Update::Link(icebow_client::Link::Lost("sleep".into())));
+                host.hear_for_test(Update::Link(icebow_client::Link::Connected));
+            });
+        };
+        let press =
+            |id: &'static str, on: Rc<dyn Fn()>| nsh_base::button().test_id(id).on_press(move || on()).child(text(id));
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .flex_1()
+                .flex_row()
+                .child(
+                    view()
+                        .flex_1()
+                        .child(press("see", Rc::new(see)))
+                        .child(press("fail", Rc::new(fail)))
+                        .child(press("change", Rc::new(move || hear(Vec::new()))))
+                        .child(press("read", Rc::new(move || hear(sample_snapshot().posts))))
+                        .child(press("back", Rc::new(back)))
+                        .child(label(move || SharedString::from(format!("reads {:?}", seen.get())), Type::Body)),
+                )
+                .child(crate::screens::stage::docked(desk, || false, LineField::default()))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<UnreadHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = ViewportSize::new(Points(1440.0), Points(900.0));
+    let mut app = Headless::start(config).unwrap();
+    let loading = "text:Loading team\u{2026}";
+    let fails_and_is_tried_again = |app: &mut Headless| {
+        app.wait_for(loading).unwrap();
+        app.press("id:see").unwrap();
+        app.wait_for("text:reads [None]").unwrap();
+        app.press("id:fail").unwrap();
+        app.wait_for("id:team-unread").unwrap();
+        app.wait_for("text:Could not read the team board").unwrap();
+        assert_eq!(app.screen().count(loading).unwrap(), 0);
+        app.press("id:see").unwrap();
+        app.wait_for("text:reads []").unwrap();
+        app.press("id:team-read-again").unwrap();
+        app.wait_for(loading).unwrap();
+        assert_eq!(app.screen().count("id:team-unread").unwrap(), 0);
+        app.press("id:see").unwrap();
+        app.wait_for("text:reads [None]").unwrap();
+    };
+    fails_and_is_tried_again(&mut app);
+
+    // The team is there, but not what is on its board.
+    app.press("id:change").unwrap();
+    app.wait_for("id:team-tab-board").unwrap();
+    app.press("id:team-tab-board").unwrap();
+    app.press("id:back").unwrap();
+    fails_and_is_tried_again(&mut app);
+    app.press("id:read").unwrap();
+    app.wait_for("id:team-board-post-1").unwrap();
+    app.press("id:see").unwrap();
+    app.wait_for("text:reads []").unwrap();
+
+    app.press("id:back").unwrap();
+    app.press("id:see").unwrap();
+    app.wait_for("text:reads [Some(1)]").unwrap();
+    app.wait_for("id:team-board-post-1").unwrap();
 }
 
 #[test]
@@ -863,6 +1053,7 @@ fn solo_session_hides_toolbar_button_at_rest_and_auto_team_opens_on_tasks_then_a
                                             title: "Auto team".into(),
                                             members: Vec::new(),
                                             posts: Vec::new(),
+                                            newest_post: 0,
                                             tasks: Vec::new(),
                                             wakes_paused: false,
                                             updated_ms: 100,

@@ -89,8 +89,8 @@ pub use session::team::task::{
     MAX_TASK_DETAILS_BYTES, MAX_TASK_TITLE_CHARS, MAX_TEAM_TASKS, TeamTask, TeamTaskEdit, TeamTaskStatus,
 };
 pub use session::team::{
-    BoardPost, MAX_BOARD_POST_BYTES, MAX_BOARD_SNAPSHOT_POSTS, SessionTeam, TeamMember, TeamMemberState, TeamSnapshot,
-    TeamStart, TeamStartMember, TurnReport, parse_board_mentions,
+    BoardPost, MAX_BOARD_POST_BYTES, MAX_BOARD_SNAPSHOT_POSTS, NO_POSTS, SessionTeam, TeamMember, TeamMemberState,
+    TeamSnapshot, TeamStart, TeamStartMember, TurnReport, parse_board_mentions,
 };
 pub use session::{
     Asker, Changes, Choice, ChoiceKind, Ci, CiState, Claim, CompactMode, CompactionStatus, CompactionTrigger,
@@ -131,7 +131,8 @@ pub use sync::{
 };
 pub use terminal::{Cells, DevServer, ProgramStatus, Ran, Shell, TerminalId, compact_viewport_repaints};
 pub use wire::{
-    Bytes, COMPRESSED_FLAG, Feature, FrameError, Hello, MAX_FRAME, Reader, agree, encode_wire_bytes, try_encode_wire,
+    Bytes, COMPRESSED_FLAG, Feature, FrameError, Hello, MAX_FRAME, MAX_JOINED_FRAME, Reader, agree, encode_wire_bytes,
+    try_encode_wire,
 };
 
 pub const PROTOCOL: &str = "icebow/2";

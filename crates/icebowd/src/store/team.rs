@@ -5,13 +5,19 @@ mod tasks;
 
 use anyhow::Result;
 use icebow_proto::{
-    Asker, BoardPost, Chosen, Event, HostId, MAX_BOARD_POST_BYTES, MAX_BOARD_SNAPSHOT_POSTS, Request, SessionId,
-    SessionTeam, Task, TeamMember, TeamMemberState, TeamSnapshot, TeamTaskEdit, parse_board_mentions,
+    Asker, BoardPost, Chosen, Event, HostId, MAX_BOARD_POST_BYTES, MAX_BOARD_SNAPSHOT_POSTS, NO_POSTS, Request,
+    SessionId, SessionTeam, Task, TeamMember, TeamMemberState, TeamSnapshot, TeamTaskEdit, parse_board_mentions,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::Serialize;
 
 pub(crate) use self::tasks::TaskEdited;
 use super::{changed, lookup_row, now_ms, row_in, state_named};
+
+/// How many bytes the posts an agent is told of at once take, together.
+const POSTS_AT_ONCE_BYTES: usize = 128 * 1024;
+/// How many posts one message to a member brings at most.
+const POSTS_IN_A_MESSAGE: usize = 50;
 
 fn public_id_in(db: &Connection, id: i64) -> Result<SessionId> {
     let public: String =
@@ -126,8 +132,8 @@ pub(crate) enum TeamOp<'a> {
         by: Option<&'a SessionId>,
         edit: &'a TeamTaskEdit,
     },
-    /// Gives the posts others wrote that `member_session` was not given yet, oldest first, and
-    /// takes them as given.
+    /// Gives the posts others wrote that `member_session` was not given yet, oldest first and as many
+    /// as one message has room for, and takes them as given.
     TakeUnread {
         root: &'a SessionId,
         member_session: &'a SessionId,
@@ -161,7 +167,11 @@ pub(crate) enum TeamMut {
     BoundMeta(Event),
     Posted(BoardPost),
     TaskEdited(Box<TaskEdited>),
-    Unread(Vec<BoardPost>),
+    /// With whether there are `more` than one message has room for.
+    Unread {
+        posts: Vec<BoardPost>,
+        more: bool,
+    },
     GivenBack,
     /// Automatic wakes since the person last said something, with this one.
     Wakes(u32),
@@ -454,18 +464,21 @@ fn load_snapshot_in(
              LIMIT ?3",
         )?;
         p_stmt
-            .query_map(params![root_row, since as i64, MAX_BOARD_SNAPSHOT_POSTS as i64], |row| {
-                let mentions_raw: String = row.get(3)?;
-                let mentions: Vec<String> = serde_json::from_str(&mentions_raw).unwrap_or_default();
-                Ok(BoardPost {
-                    seq: row.get::<_, i64>(0)?.max(0) as u64,
-                    author: row.get(1)?,
-                    author_title: row.get(2)?,
-                    mentions,
-                    body: row.get(4)?,
-                    at_ms: row.get::<_, i64>(5)?.max(0) as u64,
-                })
-            })?
+            .query_map(
+                params![root_row, i64::try_from(since).unwrap_or(i64::MAX), MAX_BOARD_SNAPSHOT_POSTS as i64],
+                |row| {
+                    let mentions_raw: String = row.get(3)?;
+                    let mentions: Vec<String> = serde_json::from_str(&mentions_raw).unwrap_or_default();
+                    Ok(BoardPost {
+                        seq: row.get::<_, i64>(0)?.max(0) as u64,
+                        author: row.get(1)?,
+                        author_title: row.get(2)?,
+                        mentions,
+                        body: row.get(4)?,
+                        at_ms: row.get::<_, i64>(5)?.max(0) as u64,
+                    })
+                },
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?
     } else {
         let mut p_stmt = db.prepare(
@@ -493,12 +506,17 @@ fn load_snapshot_in(
         collected
     };
     posts.shrink_to_fit();
+    let newest_post: i64 =
+        db.query_row("SELECT COALESCE(MAX(seq), 0) FROM team_posts WHERE root_session_id = ?1", [root_row], |row| {
+            row.get(0)
+        })?;
 
     Ok(Some(TeamSnapshot {
         root: SessionId(root_id),
         title,
         members,
         posts,
+        newest_post: newest_post.max(0) as u64,
         tasks: tasks::tasks_in(db, root_row)?,
         wakes_paused: (auto_wakes.max(0) as u32) >= max_wakes,
         updated_ms: updated_ms.max(0) as u64,
@@ -613,8 +631,8 @@ fn active_teams_in(db: &Connection, max_wakes: u32) -> Result<Vec<TeamSnapshot>>
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut out = Vec::with_capacity(rows.len());
     for (root_row, planned) in rows {
-        if let Some(snap) = load_snapshot_in(db, root_row, None, max_wakes)?
-            && (planned || !(snap.members.is_empty() && snap.posts.is_empty() && snap.tasks.is_empty()))
+        if let Some(snap) = load_snapshot_in(db, root_row, NO_POSTS, max_wakes)?
+            && (planned || !(snap.members.is_empty() && snap.newest_post == 0 && snap.tasks.is_empty()))
         {
             out.push(snap);
         }
@@ -968,9 +986,28 @@ fn update_remote_in(
         )?;
     }
     let event = recompute_root_meta_in(&tx, root_row)?;
-    let snap = load_snapshot_in(&tx, root_row, None, max_wakes)?;
+    let snap = load_snapshot_in(&tx, root_row, NO_POSTS, max_wakes)?;
     tx.commit()?;
     Ok(TeamMut::MaybeUpdated(snap.map(|s| (s, event))))
+}
+
+fn cut_to(body: &str, most: usize) -> String {
+    if body.len() <= most {
+        return body.to_owned();
+    }
+    format!("{}…", body[..body.floor_char_boundary(most)].trim_end())
+}
+
+/// How many of `posts`, in this order, an agent may be told of at once, each of them whole.
+pub(crate) fn posts_at_once<'a, P: Serialize + 'a>(posts: impl Iterator<Item = &'a P>) -> usize {
+    let mut taken = 0;
+    posts
+        .take_while(|post| {
+            // As it is sent, where line breaks and quotes take more.
+            taken += serde_json::to_vec(post).map_or(POSTS_AT_ONCE_BYTES, |sent| sent.len());
+            taken <= POSTS_AT_ONCE_BYTES
+        })
+        .count()
 }
 
 fn append_post_in(
@@ -981,11 +1018,7 @@ fn append_post_in(
     body: &str,
 ) -> Result<TeamMut> {
     let now = now_ms();
-    let bounded_body = if body.len() > MAX_BOARD_POST_BYTES {
-        format!("{}…", &body[..body.floor_char_boundary(MAX_BOARD_POST_BYTES)])
-    } else {
-        body.to_owned()
-    };
+    let bounded_body = cut_to(body, MAX_BOARD_POST_BYTES);
     let mentions = parse_board_mentions(&bounded_body);
     let mentions_json = serde_json::to_string(&mentions)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1034,7 +1067,7 @@ fn count_wake_in(db: &Connection, root: &SessionId, by: i64) -> Result<TeamMut> 
 fn take_unread_in(db: &mut Connection, root: &SessionId, member_session: &SessionId) -> Result<TeamMut> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let Some(root_row) = lookup_row(&tx, root)? else {
-        return Ok(TeamMut::Unread(Vec::new()));
+        return Ok(TeamMut::Unread { posts: Vec::new(), more: false });
     };
     let last_seen: i64 = if member_session == root {
         tx.query_row("SELECT root_seen_seq FROM teams WHERE root_session_id = ?1", [root_row], |r| r.get(0))
@@ -1054,10 +1087,12 @@ fn take_unread_in(db: &mut Connection, root: &SessionId, member_session: &Sessio
          FROM team_posts
          WHERE root_session_id = ?1 AND seq > ?2 AND author != ?3
          ORDER BY seq ASC
-         LIMIT 50",
+         LIMIT ?4",
     )?;
-    let posts = stmt
-        .query_map(params![root_row, last_seen, member_session.0], |row| {
+    // One more than it brings, to see whether there are more.
+    let most = POSTS_IN_A_MESSAGE as i64 + 1;
+    let mut posts = stmt
+        .query_map(params![root_row, last_seen, member_session.0, most], |row| {
             let mentions_raw: String = row.get(3)?;
             let mentions: Vec<String> = serde_json::from_str(&mentions_raw).unwrap_or_default();
             Ok(BoardPost {
@@ -1071,6 +1106,9 @@ fn take_unread_in(db: &mut Connection, root: &SessionId, member_session: &Sessio
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(stmt);
+    let fit = posts_at_once(posts.iter().take(POSTS_IN_A_MESSAGE));
+    let more = fit < posts.len();
+    posts.truncate(fit);
     if let Some(max_seq) = posts.last().map(|p| p.seq as i64) {
         if member_session == root {
             tx.execute(
@@ -1086,7 +1124,7 @@ fn take_unread_in(db: &mut Connection, root: &SessionId, member_session: &Sessio
         }
     }
     tx.commit()?;
-    Ok(TeamMut::Unread(posts))
+    Ok(TeamMut::Unread { posts, more })
 }
 
 fn give_back_in(db: &Connection, root: &SessionId, member_session: &SessionId, seq: u64) -> Result<TeamMut> {
@@ -1122,7 +1160,7 @@ fn reset_auto_wakes_in(db: &mut Connection, session: &SessionId, max_wakes: u32)
     if changed_rows == 0 {
         return Ok(TeamMut::MaybeUpdated(None));
     }
-    let snap = load_snapshot_in(db, member.root_row, None, max_wakes)?;
+    let snap = load_snapshot_in(db, member.root_row, NO_POSTS, max_wakes)?;
     Ok(TeamMut::MaybeUpdated(snap.map(|s| (s, None))))
 }
 
@@ -1135,7 +1173,7 @@ fn refresh_for_session_in(db: &mut Connection, session: &SessionId, max_wakes: u
     }
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let event = recompute_root_meta_in(&tx, member.root_row)?;
-    let snap = load_snapshot_in(&tx, member.root_row, None, max_wakes)?;
+    let snap = load_snapshot_in(&tx, member.root_row, NO_POSTS, max_wakes)?;
     tx.commit()?;
     Ok(TeamMut::MaybeUpdated(snap.map(|s| (s, event))))
 }
@@ -1233,6 +1271,68 @@ mod tests {
             panic!("expected session event");
         };
         session.id
+    }
+
+    #[test]
+    fn a_team_is_told_of_without_its_posts_which_come_whole_when_read() {
+        let mut store = temp_store();
+        let root = open_test_session(&mut store, "Refactor auth", "Working");
+        let body = "a\n".repeat(MAX_BOARD_POST_BYTES / 2);
+        let count = MAX_BOARD_SNAPSHOT_POSTS as u64 + 1;
+        for _ in 0..count {
+            let op = TeamOp::AppendPost { root: &root, author: "w-far", author_title: "", body: &body };
+            store.team_mutate(op).unwrap();
+        }
+
+        let refreshed = store.team_mutate(TeamOp::RefreshForSession { session: &root, max_wakes: 24 }).unwrap();
+        let TeamMut::MaybeUpdated(Some((told, _))) = refreshed else { panic!("expected a team") };
+        assert_eq!((told.posts.len(), told.newest_post), (0, count));
+
+        let read = |since_post| {
+            let op = TeamQuery::Snapshot { session: &root, since_post, max_wakes: 24 };
+            let TeamInfo::Snapshot(Some(snap)) = store.team_query(op).unwrap() else { panic!("expected a team") };
+            assert_eq!(snap.newest_post, count);
+            assert!(snap.posts.iter().all(|post| post.body == body));
+            snap.posts.iter().map(|post| post.seq).collect::<Vec<_>>()
+        };
+        assert_eq!(read(None), (2..=count).collect::<Vec<_>>());
+        assert_eq!(read(Some(count - 2)), [count - 1, count]);
+        assert_eq!(read(NO_POSTS), [0; 0]);
+    }
+
+    #[test]
+    fn one_that_has_not_read_long_posts_is_given_them_in_turn_and_whole() {
+        let mut store = temp_store();
+        let root = open_test_session(&mut store, "Refactor auth", "Working");
+        let body = "a\n".repeat(MAX_BOARD_POST_BYTES / 2);
+        for _ in 0..40 {
+            let op = TeamOp::AppendPost { root: &root, author: "w-far", author_title: "", body: &body };
+            store.team_mutate(op).unwrap();
+        }
+        let mut given = Vec::new();
+        loop {
+            let unread = TeamOp::TakeUnread { root: &root, member_session: &root };
+            let TeamMut::Unread { posts, more } = store.team_mutate(unread).unwrap() else { panic!("expected Unread") };
+            assert!(serde_json::to_vec(&posts).unwrap().len() <= POSTS_AT_ONCE_BYTES + posts.len() + 1);
+            assert!(posts.iter().all(|post| post.body == body));
+            given.extend(posts.iter().map(|post| post.seq));
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(given, (1..=40).collect::<Vec<_>>());
+
+        // Short ones too: the one past what a message brings is told to be left.
+        for _ in 0..=POSTS_IN_A_MESSAGE {
+            let op = TeamOp::AppendPost { root: &root, author: "w-far", author_title: "", body: "Noted" };
+            store.team_mutate(op).unwrap();
+        }
+        let mut take = || {
+            let unread = TeamOp::TakeUnread { root: &root, member_session: &root };
+            let TeamMut::Unread { posts, more } = store.team_mutate(unread).unwrap() else { panic!("expected Unread") };
+            (posts.len(), more)
+        };
+        assert_eq!([take(), take(), take()], [(POSTS_IN_A_MESSAGE, true), (1, false), (0, false)]);
     }
 
     #[test]
@@ -1364,7 +1464,7 @@ mod tests {
         };
         let take = |store: &mut Store, member: &SessionId| {
             let op = TeamOp::TakeUnread { root: &root, member_session: member };
-            let TeamMut::Unread(posts) = store.team_mutate(op).unwrap() else { panic!("expected Unread") };
+            let TeamMut::Unread { posts, .. } = store.team_mutate(op).unwrap() else { panic!("expected Unread") };
             posts.iter().map(|post| post.seq).collect::<Vec<_>>()
         };
         assert_eq!(post(&mut store, &root, &format!("@{} @{} start", child.0, remote_sid.0)).seq, 1);

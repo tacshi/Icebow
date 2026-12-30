@@ -3,8 +3,8 @@ use std::{collections::HashMap, sync::Arc};
 use anyhow::{Result, bail};
 use icebow_link::{Hears, LocalDoor, Says};
 use icebow_proto::{
-    Answer, Bytes, Call, DeviceId, Event, Feature, Frame, Hello, Reader, Seq, SessionId, Shell, TerminalId, agree,
-    encode_wire_bytes, try_encode_wire,
+    Answer, Bytes, Call, DeviceId, Event, Feature, Frame, Hello, NO_POSTS, Reader, Seq, SessionId, Shell, TeamSnapshot,
+    TerminalId, agree,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -30,9 +30,11 @@ use crate::{
 mod link;
 mod permit;
 mod web;
+mod wire;
 
 pub(crate) use link::listen;
 pub(crate) use web::keep_open;
+use wire::Takes;
 
 const SENT_AT_ONCE: usize = 256 * 1024;
 const OUTPUT_QUEUE: usize = 32;
@@ -766,9 +768,7 @@ pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Term
             agent_peer,
             errands: if plugin_peer { None } else { Some(errands.clone()) },
             reader: Reader::default(),
-            event_parts: false,
-            response_parts: false,
-            compress: false,
+            takes: Takes::default(),
             shell: None,
             shell_light: None,
             ui_registered: false,
@@ -801,9 +801,7 @@ pub(crate) async fn serve(
         agent_peer: false,
         errands: None,
         reader: Reader::default(),
-        event_parts: false,
-        response_parts: false,
-        compress: false,
+        takes: Takes::default(),
         shell: None,
         shell_light: None,
         ui_registered: false,
@@ -843,9 +841,7 @@ struct Connection {
     agent_peer: bool,
     errands: Option<Arc<Errands>>,
     reader: Reader,
-    event_parts: bool,
-    response_parts: bool,
-    compress: bool,
+    takes: Takes,
     shell: Option<Seq>,
     /// Set when the client subscribed via `Call::SubscribeLight`; holds the optional target
     /// session so `catch_up()` stays compact instead of sending the full historical snapshot.
@@ -875,69 +871,6 @@ impl Drop for Connection {
 }
 
 impl Connection {
-    fn encode_frame(&self, frame: &Frame, out: &mut Vec<u8>) -> Result<()> {
-        let mut wire = vec![0; 4];
-        serde_json::to_writer(&mut wire, frame)?;
-        let length = wire.len() - 4;
-        if length <= icebow_proto::MAX_FRAME {
-            if self.compress {
-                let framed = encode_wire_bytes(&wire[4..], true)?;
-                out.extend_from_slice(&framed);
-            } else {
-                wire[..4].copy_from_slice(&(length as u32).to_be_bytes());
-                out.extend_from_slice(&wire);
-            }
-            return Ok(());
-        }
-        match frame {
-            Frame::Event(_) => {}
-            Frame::Res { .. } if self.response_parts && length <= 64 * 1024 * 1024 => {}
-            Frame::Res { id, .. } => {
-                let refused =
-                    Frame::Res { id: *id, answer: Answer::Error("This response is too large to send.".into()) };
-                out.extend_from_slice(&try_encode_wire(&serde_json::to_value(refused)?, false)?);
-                return Ok(());
-            }
-            Frame::Item { session, seq, at, .. } => {
-                let fallback = Frame::Item {
-                    session: session.clone(),
-                    seq: *seq,
-                    at: *at,
-                    item: icebow_proto::Item::Step {
-                        text: "An item in this session was too large to send.".into(),
-                        moment: true,
-                        detail: None,
-                    },
-                };
-                out.extend_from_slice(&try_encode_wire(&serde_json::to_value(fallback)?, false)?);
-                return Ok(());
-            }
-            _ => bail!("This response exceeds the protocol frame limit."),
-        }
-        if matches!(frame, Frame::Event(_)) && !self.event_parts {
-            let bye = Frame::Bye { reason: "Update this app to read the host's session history.".into() };
-            out.extend_from_slice(&try_encode_wire(&serde_json::to_value(bye)?, false)?);
-            bail!("The client cannot receive a paged event.")
-        }
-        let mut rest = std::str::from_utf8(&wire[4..])?;
-        while !rest.is_empty() {
-            // The serialized JSON has no literal control bytes. Quoting it can at most double its length.
-            let end = rest.floor_char_boundary((icebow_proto::MAX_FRAME / 3).min(rest.len()));
-            let (text, remaining) = rest.split_at(end);
-            let last = remaining.is_empty();
-            let text = text.to_owned();
-            let part = if matches!(frame, Frame::Res { .. }) {
-                Frame::ResponsePart { text, last }
-            } else {
-                Frame::EventPart { text, last }
-            };
-            let encoded = try_encode_wire(&serde_json::to_value(part)?, self.compress)?;
-            out.extend_from_slice(&encoded);
-            rest = remaining;
-        }
-        Ok(())
-    }
-
     async fn flush_batch(&mut self, batch: &mut Vec<u8>, flush: bool) -> Result<()> {
         if !batch.is_empty() {
             self.write.write_all(batch).await?;
@@ -951,7 +884,7 @@ impl Connection {
 
     async fn send(&mut self, frame: &Frame) -> Result<()> {
         let mut batch = Vec::new();
-        let encoded = self.encode_frame(frame, &mut batch);
+        let encoded = self.takes.encode(frame, &mut batch);
         if !batch.is_empty() {
             self.write.write_all(&batch).await?;
             self.write.flush().await?;
@@ -1008,9 +941,7 @@ impl Connection {
             let reason = "This app and this host speak different versions of Icebow. Update the older one.";
             return self.send(&Frame::Bye { reason: reason.into() }).await;
         }
-        self.event_parts = theirs.has(Feature::EventParts);
-        self.response_parts = theirs.has(Feature::ResponseParts);
-        self.compress = theirs.has(Feature::Deflate);
+        self.takes = Takes::of(&theirs);
         let mut changes = self.host.listen();
         let mut listing = self.terminals.listen();
         let (host, device) = (self.host.clone(), self.device.clone());
@@ -1637,20 +1568,19 @@ impl Connection {
                 self.host.look_handed(&session);
                 let mut batch = Vec::new();
                 let last = self.replay_into(&session, cursor, &mut batch).await?;
-                self.encode_frame(
-                    &Frame::Busy { session: session.clone(), text: self.host.busy(&session) },
-                    &mut batch,
-                )?;
+                self.takes
+                    .encode(&Frame::Busy { session: session.clone(), text: self.host.busy(&session) }, &mut batch)?;
                 if let Ok(canvases) = self.host.canvases_for(Some(&session)) {
                     for canvas in canvases {
-                        self.encode_frame(&Frame::Canvas { canvas: Box::new(canvas) }, &mut batch)?;
+                        self.takes.encode(&Frame::Canvas { canvas: Box::new(canvas) }, &mut batch)?;
                         if batch.len() >= REPLAY_FLUSH_BYTES {
                             self.flush_batch(&mut batch, false).await?;
                         }
                     }
                 }
-                if let Ok(Some(team)) = self.host.team_snapshot_for(&session) {
-                    self.encode_frame(&Frame::Team(Box::new(team)), &mut batch)?;
+                let posts = if self.takes.board_reads { NO_POSTS } else { None };
+                if let Ok(Some(team)) = self.host.team_snapshot_for(&session, posts) {
+                    self.takes.encode(&Frame::Team(Box::new(team)), &mut batch)?;
                 }
                 self.flush_batch(&mut batch, true).await?;
                 self.watching.touch(session, last);
@@ -1857,7 +1787,7 @@ impl Connection {
             }
             Change::Team(snapshot) => {
                 if self.shell.is_some() {
-                    self.send(&Frame::Team(snapshot)).await?;
+                    self.tell_team(snapshot).await?;
                 }
             }
             Change::BoardPost { root, post } => {
@@ -1878,15 +1808,15 @@ impl Connection {
         let mut last = cursor.unwrap_or(Seq(0));
         let items = self.host.items_after(session, cursor)?;
         if !items.is_empty() {
-            self.encode_frame(&Frame::Replay { session: session.clone(), finished: false }, batch)?;
+            self.takes.encode(&Frame::Replay { session: session.clone(), finished: false }, batch)?;
             for timed in items {
                 last = timed.seq;
-                self.encode_frame(&timed.frame(session.clone()), batch)?;
+                self.takes.encode(&timed.frame(session.clone()), batch)?;
                 if batch.len() >= REPLAY_FLUSH_BYTES {
                     self.flush_batch(batch, false).await?;
                 }
             }
-            self.encode_frame(&Frame::Replay { session: session.clone(), finished: true }, batch)?;
+            self.takes.encode(&Frame::Replay { session: session.clone(), finished: true }, batch)?;
         }
         Ok(last)
     }
@@ -1916,10 +1846,20 @@ impl Connection {
         self.send(&Frame::Event(snapshot)).await?;
         if let Ok(teams) = self.host.active_teams() {
             for team in teams {
-                self.send(&Frame::Team(Box::new(team))).await?;
+                self.tell_team(Box::new(team)).await?;
             }
         }
         Ok(seq)
+    }
+
+    /// Tells of `team`, which comes without posts. An older app takes the board only together with it.
+    async fn tell_team(&mut self, mut team: Box<TeamSnapshot>) -> Result<()> {
+        if !self.takes.board_reads
+            && let Ok(Some(with_board)) = self.host.team_snapshot_for(&team.root, None)
+        {
+            *team = with_board;
+        }
+        self.send(&Frame::Team(team)).await
     }
 
     async fn catch_up(&mut self) -> Result<()> {
@@ -1941,7 +1881,7 @@ impl Connection {
             let last = self.replay_into(&session, Some(heard), &mut batch).await?;
             if let Ok(canvases) = self.host.canvases_for(Some(&session)) {
                 for canvas in canvases {
-                    self.encode_frame(&Frame::Canvas { canvas: Box::new(canvas) }, &mut batch)?;
+                    self.takes.encode(&Frame::Canvas { canvas: Box::new(canvas) }, &mut batch)?;
                     if batch.len() >= REPLAY_FLUSH_BYTES {
                         self.flush_batch(&mut batch, false).await?;
                     }

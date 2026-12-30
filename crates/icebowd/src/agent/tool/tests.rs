@@ -1328,3 +1328,19 @@ fn consult_schema_advertises_auto_return_report_option_and_wire_default() {
     let decoded: icebow_proto::ConsultSidecar = serde_json::from_value(agent_wire).unwrap();
     assert!(decoded.report);
 }
+
+#[test]
+fn an_agent_that_reads_a_long_board_is_given_the_posts_that_fit_each_whole() {
+    let body = "a\n".repeat(8 * 1024);
+    let read = |count: u64, since_post| {
+        let posts: Vec<Value> = (1..=count).map(|seq| json!({ "seq": seq, "body": body })).collect();
+        let mut answer = json!({ "team": { "posts": posts, "newest_post": count }, "live_count": 1 });
+        dispatch::leave_posts_at_once(&mut answer, since_post);
+        let left = answer["team"]["posts"].as_array().unwrap();
+        assert!(left.iter().all(|post| post["body"] == body));
+        (left.first().unwrap()["seq"].as_u64().unwrap(), left.last().unwrap()["seq"].as_u64().unwrap())
+    };
+    assert_eq!(read(3, None), (1, 3));
+    assert_eq!(read(20, None), (16, 20));
+    assert_eq!(read(20, Some(0)), (1, 5));
+}

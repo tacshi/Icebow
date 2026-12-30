@@ -94,8 +94,12 @@ impl Host {
         self.sessions.active_teams()
     }
 
-    pub(crate) fn team_snapshot_for(&self, session: &SessionId) -> Result<Option<icebow_proto::TeamSnapshot>> {
-        self.sessions.team_snapshot_for(session)
+    pub(crate) fn team_snapshot_for(
+        &self,
+        session: &SessionId,
+        since_post: Option<u64>,
+    ) -> Result<Option<icebow_proto::TeamSnapshot>> {
+        self.sessions.query_team_snapshot(session, since_post)
     }
 
     pub(crate) fn summary(&self, session: &SessionId) -> Result<Option<SessionSummary>> {

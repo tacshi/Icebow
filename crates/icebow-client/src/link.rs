@@ -405,6 +405,11 @@ pub enum Update {
         session: SessionId,
         done: Result<Vec<icebow_proto::Checkout>, String>,
     },
+    /// The host did not give the team led by `root`, or what it was asked of its board.
+    TeamReadFailed {
+        root: SessionId,
+        why: String,
+    },
     /// The host did not take the person's answer to what `session` asks in `request`.
     AnswerRefused {
         session: SessionId,

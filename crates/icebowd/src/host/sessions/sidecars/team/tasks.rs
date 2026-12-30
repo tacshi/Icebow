@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    Call, Item, SessionId, StepDetail, StepKind, TeamMemberState, TeamSnapshot, TeamTask, TeamTaskEdit, TeamTaskStatus,
+    Call, Item, NO_POSTS, SessionId, StepDetail, StepKind, TeamMemberState, TeamSnapshot, TeamTask, TeamTaskEdit,
+    TeamTaskStatus,
 };
 use serde_json::{Value, json};
 
@@ -140,7 +141,7 @@ impl Sessions {
 
     /// The task `id` of the team of `asker`, which it is about to start a session for.
     pub(in crate::host) async fn task_to_hand(self: &Arc<Self>, asker: &SessionId, id: u32) -> Result<TeamTask> {
-        let read = self.team_read_async(asker, Some(u64::MAX)).await?;
+        let read = self.team_read_async(asker, NO_POSTS).await?;
         let snap: TeamSnapshot = serde_json::from_value(read["team"].clone()).context("The team could not be read.")?;
         let Some(task) = snap.tasks.iter().find(|task| task.id == id) else {
             bail!("There is no task {id} on the team board.")
@@ -183,7 +184,7 @@ impl Sessions {
     /// Gives task `id` to `child`, a new member that `parent` took it for.
     pub(super) fn hand_task(&self, root: &SessionId, parent: &SessionId, child: &SessionId, id: u32) {
         let handed = || -> Result<()> {
-            let snap = self.query_team_snapshot(root, Some(u64::MAX))?.context("The team is gone.")?;
+            let snap = self.query_team_snapshot(root, NO_POSTS)?.context("The team is gone.")?;
             let held = |task: &&TeamTask| task.id == id && task.status == TeamTaskStatus::Doing;
             let Some(task) = snap.tasks.iter().find(held).filter(|task| task.owner.as_ref() == Some(parent)) else {
                 bail!("@{} no longer has it.", parent.0)

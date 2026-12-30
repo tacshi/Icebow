@@ -1,3 +1,7 @@
+mod teams;
+
+pub(super) use teams::Teams;
+
 use crate::i18n::{tr, tr_args_string};
 use std::{
     collections::HashMap,
@@ -256,8 +260,9 @@ impl Host {
                     m.insert(project, why.into());
                 });
             }
-            Update::Team(snap) => self.hear_team(*snap),
-            Update::BoardPost { root, post } => self.hear_board_post(root, post),
+            Update::Team(team) => self.teams.update(|teams| teams.hear(*team)),
+            Update::BoardPost { root, post } => self.teams.update(|teams| teams.hear_post(&root, post)),
+            Update::TeamReadFailed { root, why } => self.hear_team_read_failed(root, why),
             Update::Sessions(sessions) => self.hear_sessions(sessions),
             Update::Projects(projects) => self.heard_projects(projects),
             Update::Steps { session, steps } => self.hear_steps(session, steps),
@@ -460,6 +465,7 @@ impl Host {
         if back {
             self.shells.connected();
             self.simulators.connected();
+            self.teams.update(Teams::connected);
             self.look_settings();
             self.flush_drafts_after_snapshot.replace(true);
         }
@@ -583,11 +589,6 @@ impl Host {
                 self.ask(Call::Attached { session: session.clone() });
             }
             self.load_artifacts(&session);
-            if let Some(meta) = self.session(&session).and_then(|s| s.team)
-                && meta.root_host.is_none()
-            {
-                self.team_read(&meta.root);
-            }
         }
     }
 
@@ -1666,40 +1667,6 @@ impl Host {
         was_loading
     }
 
-    fn hear_team(&self, snap: TeamSnapshot) {
-        let root = snap.root.clone();
-        self.teams.update(|all| {
-            all.insert(root, snap);
-        });
-    }
-
-    fn hear_board_post(&self, root: SessionId, post: BoardPost) {
-        let mut need_fetch = false;
-        self.teams.update(|all| {
-            if let Some(snap) = all.get_mut(&root) {
-                if !snap.posts.iter().any(|p| p.seq == post.seq) {
-                    snap.posts.push(post.clone());
-                    if snap.posts.len() > icebow_proto::MAX_BOARD_SNAPSHOT_POSTS {
-                        let excess = snap.posts.len() - icebow_proto::MAX_BOARD_SNAPSHOT_POSTS;
-                        snap.posts.drain(0..excess);
-                    }
-                    snap.updated_ms = snap.updated_ms.max(post.at_ms);
-                }
-            } else {
-                need_fetch = true;
-            }
-        });
-        if need_fetch {
-            self.team_read(&root);
-        }
-    }
-
-    pub(crate) fn team_read(&self, session: &SessionId) {
-        if self.connected() {
-            let _ = self.ask(Call::TeamRead { session: session.clone(), since_post: None });
-        }
-    }
-
     pub(crate) fn board_post(&self, session: &SessionId, body: String) {
         if !self.ask(Call::BoardPost { session: session.clone(), body, from_user: true, author_session: None }) {
             self.say(tr("common.host_did_not_hear"));
@@ -1714,6 +1681,19 @@ impl Host {
             self.say(tr("common.host_did_not_hear"));
         }
         asked
+    }
+
+    fn hear_team_read_failed(&self, root: SessionId, why: String) {
+        let mut wait = None;
+        self.teams.update(|teams| wait = teams.fail(&root));
+        let Some(wait) = wait else { return self.say(why) };
+        let host = *self;
+        self.task(async move {
+            timer(wait).await;
+            if !host.ended.get_untracked() {
+                host.teams.update(|teams| teams.retry(&root));
+            }
+        });
     }
 
     fn hear_refused(&self, why: String) {

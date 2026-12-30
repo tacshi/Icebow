@@ -1154,6 +1154,9 @@ fn how_a_sessions_repositories_stand_never_opens_that_session() {
     assert!(matches!(heard, Update::Checkouts { session: of, checkouts } if of == session && checkouts.len() == 1));
     let heard = host.answers(push(), stands());
     assert!(matches!(heard, Update::GitActed { session: of, done: Ok(all) } if of == session && all.len() == 1));
+    let read = Call::TeamRead { session: session.clone(), since_post: None };
+    let heard = host.answers(read, Answer::Error("busy".into()));
+    assert!(matches!(heard, Update::TeamReadFailed { root, why } if root == session && why == "busy"));
     let heard = host.answers(push(), Answer::Error("git said: no".into()));
     assert!(matches!(heard, Update::GitActed { session: of, done: Err(why) } if of == session && why.contains("no")));
 

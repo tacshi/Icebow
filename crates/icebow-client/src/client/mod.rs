@@ -161,6 +161,8 @@ enum Asking {
     GitStatus(SessionId),
     /// Something the person does to one of a session's repositories.
     GitAct(SessionId),
+    /// The team led by a session, read by the app itself.
+    TeamRead(SessionId),
     /// The person's answer to what a session asks.
     Answer {
         session: SessionId,
@@ -269,6 +271,7 @@ impl Shared {
             Call::RemoveManagedProject { project, .. } => Asking::RemoveManagedProject(project.clone()),
             Call::GitStatus { session } => Asking::GitStatus(session.clone()),
             Call::GitAct { session, .. } => Asking::GitAct(session.clone()),
+            Call::TeamRead { session, .. } => Asking::TeamRead(session.clone()),
             Call::Choose { session, request, .. } | Call::Reply { session, request, .. } => {
                 Asking::Answer { session: session.clone(), request: request.clone() }
             }
