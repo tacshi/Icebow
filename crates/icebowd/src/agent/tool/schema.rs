@@ -37,7 +37,7 @@ pub(super) fn tools() -> Value {
                     },
                     "running_only": {
                         "type": "boolean",
-                        "description": "Leave out projects and finished sessions."
+                        "description": "Only live load, running work and claims."
                     },
                     "project": { "type": "string", "description": "Only sessions of this project (name or path)." }
                 }

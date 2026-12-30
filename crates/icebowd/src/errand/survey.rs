@@ -76,7 +76,6 @@ fn described_config(settings: &HostSettings, auto_allow: bool) -> DescribedConfi
         errand_defaults_only: settings.errand_defaults_only,
         errand_pick: settings.errand_pick,
         keep_awake: settings.keep_awake,
-        awake_now: settings.awake_now,
         allow_tunnels: settings.allow_tunnels,
         guardian: settings.guardian,
         auto_failover: settings.auto_failover,
@@ -192,7 +191,7 @@ fn offline_described(host: &Host, computer: Computer, unreached: &str) -> Descri
 }
 
 async fn there(host: Arc<Host>, computer: Computer, reaching: Duration) -> Described {
-    let unreached = "It did not answer now: it may be asleep, switched off, or on another network.";
+    let unreached = "Did not answer.";
     let door = door_of(&host, &computer);
     let fast_door = door.clone();
     let fast = tokio::time::timeout(
@@ -717,7 +716,6 @@ mod tests {
 
         let mut settings = minimal_settings();
         settings.keep_awake = icebow_proto::KeepAwake::Always;
-        settings.awake_now = true;
         settings.allow_tunnels = true;
         settings.guardian = true;
         settings.errand_defaults_only = true;
@@ -749,7 +747,6 @@ mod tests {
         assert!(cfg.auto_allow);
         assert!(cfg.errand_defaults_only);
         assert_eq!(cfg.keep_awake, icebow_proto::KeepAwake::Always);
-        assert!(cfg.awake_now);
         assert!(cfg.allow_tunnels);
         assert!(cfg.guardian);
         assert!(cfg.auto_failover);

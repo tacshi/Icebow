@@ -91,9 +91,6 @@ pub struct DescribedConfig {
     /// Host keep-awake policy (`off`, `while_busy`, `always`).
     #[serde(default)]
     pub keep_awake: KeepAwake,
-    /// Whether the host is currently holding an OS wake assertion.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub awake_now: bool,
     /// Whether paired devices may tunnel localhost ports (e.g. dev servers) on this computer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_tunnels: bool,
