@@ -108,7 +108,7 @@ pub(crate) use settings::{
     projects::{FolderBrowser, Kept, Listing, Projects},
     rows::{
         Allowance, RowIconTone, StatusPillTone, allowances, card_status_header, group_footnote, group_of,
-        group_of_with_action, group_of_with_footnote, listed, note, off_card, preview_box, row_button,
+        group_of_with_action, group_of_with_footnote, listed, note, off_card, preview_box, row_button, row_copy_button,
         row_ghost_icon_button, row_icon_button, rule, rule_inset, setting, setting_with_status, soft_toggle_button,
         spaced, status_note, toggle, toggle_when,
     },

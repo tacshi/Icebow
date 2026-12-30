@@ -19,8 +19,8 @@ use crate::{
     timeline,
     ui::{
         AgentRow, Icon, NavFocusable, Pick, PickStyle, STRONG, Type, UseTicketAction, agent_split, dialog_frame,
-        file_size, glyph_tile, group_of, icon, kept_field, label, listed, note, pick, quota_details_with, row_button,
-        rule, setting, settings_input, small_icon_button, tile_row, toggle,
+        file_size, glyph_tile, group_of, icon, kept_field, label, listed, note, pick, quota_details_with, refresh_spin,
+        row_button, rule, setting, settings_input, small_icon_button, small_refresh_button, tile_row, toggle,
     },
 };
 
@@ -425,7 +425,9 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
             _ => tr("settings.agents.checked_not_yet"),
         }
     };
+    let spin = refresh_spin(move || hosts().iter().any(Host::checking_agents));
     let check_all = move || {
+        spin.trigger();
         for h in untracked(hosts) {
             if h.connected() {
                 h.check_agents();
@@ -437,7 +439,7 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
         .items_center()
         .gap_2()
         .child(view().flex_1().min_w(px(0.0)).child(note(checked).number_of_lines(1)))
-        .child(row_button(Tr("settings.agents.check_again"), false).on_press(check_all).nav_focus_in_trap(
+        .child(small_refresh_button(|| tr("settings.agents.check_again"), spin).on_press(check_all).nav_focus_in_trap(
             2,
             10,
             false,

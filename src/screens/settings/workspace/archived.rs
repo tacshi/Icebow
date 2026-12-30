@@ -12,8 +12,8 @@ use crate::{
     i18n::{Tr, tr, tr_args},
     timeline,
     ui::{
-        Icon, NavFocusable, RowIconTone, Size, Type, Variant, button, confirm_destructive, glyph_tile,
-        group_of_with_action, label, note, row_ghost_icon_button, rule, spaced, tile_row,
+        Icon, NavFocusable, RowIconTone, Type, confirm_destructive, glyph_tile, group_of_with_action, label, note,
+        row_ghost_icon_button, rule, spaced, tile_row,
     },
 };
 
@@ -108,14 +108,19 @@ pub(in crate::screens::settings) fn archived(desk: Desk, open: Open) -> impl Int
     let clear_action = when(
         move || clearable_count.get() > 0,
         move || {
-            button(Variant::Danger, Size::Xs, Tr("common.clear"))
-                .test_id("archived-sessions-clear")
-                .accessibility_label(tr("app.settings_sessions.clear_archived"))
-                .on_press(confirm_clear)
-                .nav_focus_in_trap(2, 9, false, move || {
-                    confirm_clear();
-                    true
-                })
+            row_ghost_icon_button(
+                || Icon::Trash,
+                RowIconTone::Danger,
+                || false,
+                || tr("app.settings_sessions.clear_archived"),
+                || tr("app.settings_sessions.clear_archived"),
+            )
+            .test_id("archived-sessions-clear")
+            .on_press(confirm_clear)
+            .nav_focus_in_trap(2, 9, false, move || {
+                confirm_clear();
+                true
+            })
         },
     );
     let kept_banner = when(

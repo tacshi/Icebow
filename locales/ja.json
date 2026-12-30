@@ -2355,7 +2355,6 @@
     "disconnect": "切断",
     "done": "完了",
     "edit": "編集",
-    "edit_ellipsis": "編集…",
     "error": "エラー",
     "hide": "隠す",
     "host_did_not_hear": "ホストから応答がありませんでした。",
@@ -2371,7 +2370,6 @@
     "reconnect": "再接続",
     "refresh": "更新",
     "remove": "削除",
-    "remove_ellipsis": "削除…",
     "required": "必須",
     "reset": "リセット",
     "resume": "再開",
@@ -4681,6 +4679,7 @@
       "open_last": "前回のセッション",
       "open_managed": "%{title} を開く（%{name} が管理）",
       "open_plugin": "%{name} を開く",
+      "open_run": "セッションを開く",
       "outcome": {
         "attention": "完了",
         "failed": "失敗",

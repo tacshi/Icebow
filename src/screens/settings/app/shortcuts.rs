@@ -11,8 +11,9 @@ use crate::{
     keybindings::{ActionGroup, ActionId, BadgeMode, Preset},
     plugins::DesktopPlugins,
     ui::{
-        Icon, NavFocusable, STRONG, SegmentedStyle, Size, Type, Variant, binding_chips, button, group_of, icon,
-        key_recorder, label, note, row_button, rule, segmented, setting, toggle,
+        Icon, NavFocusable, RowIconTone, STRONG, SegmentedStyle, Size, Type, Variant, binding_chips, button, group_of,
+        icon, key_recorder, label, note, row_button, row_ghost_icon_button, rule, segmented, setting,
+        small_icon_button, toggle,
     },
 };
 
@@ -180,7 +181,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
         .child(when(
             move || filter.with(|q| !q.is_empty()),
             move || {
-                button(Variant::Ghost, Size::Xs, Tr("common.clear"))
+                small_icon_button(Icon::Close, || tr("common.clear"))
                     .on_press(move || filter.set(String::new()))
                     .nav_focus_in_trap(2, 40, false, move || {
                         filter.set(String::new());
@@ -310,13 +311,19 @@ fn action_row(
     let reset_btn = when(
         move || kb.is_customized(action),
         move || {
-            button(Variant::Ghost, Size::Xs, Tr("common.reset"))
-                .test_id(&format!("reset-{}", action.id()))
-                .on_press(move || kb.reset_action(action))
-                .nav_focus_in_trap(2, 61, false, move || {
-                    kb.reset_action(action);
-                    true
-                })
+            row_ghost_icon_button(
+                || Icon::Rewind,
+                RowIconTone::Neutral,
+                || false,
+                || tr("common.reset"),
+                move || SharedString::from(format!("{}: {}", tr("common.reset"), action.label())),
+            )
+            .test_id(&format!("reset-{}", action.id()))
+            .on_press(move || kb.reset_action(action))
+            .nav_focus_in_trap(2, 61, false, move || {
+                kb.reset_action(action);
+                true
+            })
         },
     );
 

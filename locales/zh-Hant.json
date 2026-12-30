@@ -2355,7 +2355,6 @@
     "disconnect": "中斷連線",
     "done": "完成",
     "edit": "編輯",
-    "edit_ellipsis": "編輯…",
     "error": "錯誤",
     "hide": "隱藏",
     "host_did_not_hear": "主機沒有收到該指令。",
@@ -2371,7 +2370,6 @@
     "reconnect": "重新連線",
     "refresh": "重新整理",
     "remove": "移除",
-    "remove_ellipsis": "移除…",
     "required": "必填",
     "reset": "重設",
     "resume": "繼續",
@@ -4681,6 +4679,7 @@
       "open_last": "上次的工作階段",
       "open_managed": "打開 %{title}，由 %{name} 管理",
       "open_plugin": "打開 %{name}",
+      "open_run": "開啟工作階段",
       "outcome": {
         "attention": "已完成",
         "failed": "失敗",

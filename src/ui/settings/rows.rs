@@ -726,6 +726,22 @@ pub fn row_ghost_icon_button(
     )
 }
 
+/// A [`row_ghost_icon_button`] that copies something: its glyph turns to a check, and its tooltip
+/// says so, while `copied` holds.
+pub fn row_copy_button(
+    copied: Signal<bool>,
+    tip: impl Fn() -> SharedString + Copy + 'static,
+    spoken: impl Fn() -> SharedString + 'static,
+) -> ButtonElement {
+    row_ghost_icon_button(
+        move || if copied.get() { Icon::Check } else { Icon::Copy },
+        RowIconTone::Neutral,
+        || false,
+        move || if copied.get() { crate::i18n::tr("common.copied") } else { tip() },
+        move || if copied.get() { crate::i18n::tr("common.copied") } else { spoken() },
+    )
+}
+
 fn row_ghost_icon_button_inner(
     glyph: Stored<Rc<dyn Fn() -> Icon>>,
     tone: RowIconTone,

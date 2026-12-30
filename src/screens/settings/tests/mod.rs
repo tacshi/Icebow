@@ -19,7 +19,7 @@ use super::{
     app::stop_hosting_warning,
     host_sidebar_detail,
     network::{
-        embedded_tailscale_status_line, normalize_relay_domain, own_relay_panel, proxy_about, proxy_mode_controls,
+        embedded_tailscale_status_line, normalize_relay_domain, own_relay_panel, proxy_about, proxy_controls,
         proxy_status, reach_way_chosen, reach_ways, relay_setup_command, rex_host_compact_status, rex_peer_suggestions,
         rex_section_visible, tailscale_says,
     },
@@ -27,7 +27,7 @@ use super::{
     permissions::allowances_of,
     teams::{TeamProvider, fleet_providers_of, model_choice, provider_access_row},
 };
-use crate::ui::{grouped_here, row_button, setting, setting_with_status};
+use crate::ui::{StatusPillTone, grouped_here, row_button, setting};
 
 fn offered(name: &str, found: bool) -> AgentOffer {
     AgentOffer { id: format!("{}-acp", name.to_lowercase()), name: name.to_owned(), found, ..AgentOffer::default() }
@@ -672,56 +672,55 @@ fn own_relay_panel_expands_setup_drawer_and_switches_between_vps_and_docker() ->
 }
 
 #[test]
-fn proxy_mode_controls_span_card_width_on_compact_ios_without_collapsing() -> Result<(), String> {
+fn proxy_controls_fit_a_phone_with_edit_beside_the_title_and_the_modes_below() -> Result<(), String> {
+    use nsh_core::platform::Idiom;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
     #[component]
-    fn ProxyModeBench() -> impl IntoElement {
-        nsh_core::element::desktop::window().id("main").open(true).content(|| {
-            grouped_here();
-            let mode = signal(ProxyMode::Custom);
-            let controls =
-                proxy_mode_controls(true, move || mode.get(), move || mode.get() == ProxyMode::Custom, |_| {}, || {})
-                    .test_id("proxy-controls");
-            view().w(px(340.0)).p_4().child(setting_with_status(
-                "Proxy mode",
-                "Follows your operating system and environment proxy settings.",
-                || false,
-                "No system proxy is set.",
-                controls,
-                true,
-            ))
-        })
+    fn ProxyControlsBench() -> impl IntoElement {
+        grouped_here();
+        let mode = signal(ProxyMode::Custom);
+        view().w(px(340.0)).p_4().child(proxy_controls(
+            || SharedString::from("Routing through http://127.0.0.1:7890"),
+            || Some((StatusPillTone::Live, SharedString::from("Active"))),
+            move || mode.get(),
+            move || mode.get() == ProxyMode::Custom,
+            |_| {},
+            || {},
+        ))
     }
 
-    let mut config = EngineConfig::new(Root::of::<ProxyModeBench>());
+    let mut config = EngineConfig::new(Root::of::<ProxyControlsBench>());
     config.environment.os = Os::Ios;
+    config.environment.idiom = Idiom::Phone;
     config.viewport = nsh_core::Size::new(Points(390.0), Points(844.0));
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
-    app.wait_for("id:proxy-controls")?;
+    app.wait_for("id:proxy-modes")?;
 
-    let status = app.screen().layout("text:/^No system proxy/")?.ok_or("missing proxy status")?.bounds;
-    let controls = app.screen().layout("id:proxy-controls")?.ok_or("missing proxy-controls")?.bounds;
-    let edit = app.screen().layout("text:/^Edit$/")?.ok_or("missing Edit button")?.bounds;
+    let title = app.screen().layout("text:Proxy mode")?.ok_or("missing title")?.bounds;
+    let status = app.screen().layout("text:/^Routing through/")?.ok_or("missing proxy status")?.bounds;
+    let modes = app.screen().layout("id:proxy-modes")?.ok_or("missing proxy modes")?.bounds;
+    let edit = app.screen().layout("label:Edit proxy settings")?.ok_or("missing Edit button")?.bounds;
 
     assert!(
-        controls.size.width.0 >= 300.0,
-        "compact iOS proxy controls must span the card width instead of collapsing: {controls:?}"
+        (edit.size.width.0 - 44.0).abs() <= 2.0 && (edit.size.height.0 - 44.0).abs() <= 2.0,
+        "Edit must be a square icon button at the full touch target on a phone: {edit:?}"
     );
     assert!(
-        status.origin.y.0 + status.size.height.0 + 8.0 <= controls.origin.y.0,
-        "proxy controls must sit below the status line: status={status:?}, controls={controls:?}"
+        title.origin.x.0 + title.size.width.0 <= edit.origin.x.0 && edit.origin.x.0 + edit.size.width.0 <= 340.0,
+        "Edit must sit after the title and inside the card: title={title:?}, edit={edit:?}"
     );
+    assert!(modes.size.width.0 >= 300.0, "the modes must span the card instead of collapsing: {modes:?}");
     assert!(
-        edit.size.width.0 > 0.0 && edit.size.width.0 < 160.0,
-        "Edit button must stay visible at its natural width on compact iOS: {edit:?}"
+        status.origin.y.0 + status.size.height.0 <= modes.origin.y.0,
+        "the modes must sit below the status line: status={status:?}, modes={modes:?}"
     );
     Ok(())
 }
 
 #[test]
-fn proxy_mode_controls_mount_ios_system_segmented_control_and_switch_modes() -> Result<(), String> {
+fn proxy_controls_mount_the_ios_system_segmented_control_and_switch_modes() -> Result<(), String> {
     use std::{
         sync::mpsc::{Sender, channel},
         time::Duration,
@@ -741,8 +740,9 @@ fn proxy_mode_controls_mount_ios_system_segmented_control_and_switch_modes() -> 
     fn ProxyModeChangeBench() -> impl IntoElement {
         grouped_here();
         let mode = signal(ProxyMode::System);
-        let controls = proxy_mode_controls(
-            true,
+        let controls = proxy_controls(
+            SharedString::default,
+            || None,
             move || mode.get(),
             || false,
             move |key| {

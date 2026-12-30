@@ -1,4 +1,4 @@
-use crate::i18n::{Tr, tr, tr_args, tr_args_string};
+use crate::i18n::{tr, tr_args, tr_args_string};
 use icebow_proto::{HandedFile, Quote, SessionId};
 use nsh_core::prelude::*;
 
@@ -177,7 +177,7 @@ impl Surface for HandedSurface {
                                     .items_center()
                                     .gap_1p5()
                                     .child(
-                                        button(Variant::Soft, Size::Sm, Tr("common.open"))
+                                        small_icon_button(Icon::External, || tr("common.open"))
                                             .accessibility_label(move || {
                                                 Some(tr_args("app.files_handed.open_name", &[("name", &name.get())]))
                                             })

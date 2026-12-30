@@ -16,9 +16,9 @@ use crate::{
     },
     presence, timeline,
     ui::{
-        Icon, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, confirm_destructive,
-        group_of, label, mono, on_a_computer, pick, quiet_kept_field, row_button, rule, segmented, setting,
-        setting_with_status, share_slider, swatches, toggle,
+        Icon, NavFocusable, Pick, PickStyle, RowIconTone, STRONG, SegmentedStyle, Size, Type, Variant, button,
+        confirm_destructive, group_of, label, mono, on_a_computer, pick, quiet_kept_field, row_button,
+        row_ghost_icon_button, rule, segmented, setting, setting_with_status, share_slider, swatches, toggle,
     },
 };
 
@@ -490,15 +490,26 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                         .number_of_lines(1)
                         .text_color(crate::ui::paint::MUTED_FG),
                 )
-                .child(row_button(Tr("common.edit_ellipsis"), false).on_press(open_manual).nav_focus_in_trap(
-                    2,
-                    20,
-                    false,
-                    move || {
+                .child(
+                    row_ghost_icon_button(
+                        || Icon::Edit,
+                        RowIconTone::Neutral,
+                        || false,
+                        || tr("common.edit"),
+                        || {
+                            SharedString::from(format!(
+                                "{}: {}",
+                                tr("common.edit"),
+                                tr("settings.general.editor.custom_title")
+                            ))
+                        },
+                    )
+                    .on_press(open_manual)
+                    .nav_focus_in_trap(2, 20, false, move || {
                         open_manual();
                         true
-                    },
-                ))
+                    }),
+                )
         },
     );
 
@@ -599,18 +610,21 @@ fn pinned_quick_actions_group(desk: Desk) -> impl IntoElement {
                     }
                 };
                 let order = 50_u16.saturating_add((idx.get_untracked().min(10) as u16) * 2);
-                let remove = button(Variant::Ghost, Size::Xs, Tr("settings.general.pinned_spells.unpin"))
-                    .test_id(&format!("settings-unpin-spell-{key}"))
-                    .accessibility_label(move || {
-                        Some(tr_args("app.line_along.unpin_title", &[("title", &format!("/{key_spoken}"))]))
-                    })
-                    .on_press(move || {
-                        desk.toggle_pinned_spell(&key_press);
-                    })
-                    .nav_focus_in_trap(2, order, false, move || {
-                        desk.toggle_pinned_spell(&key_nav);
-                        true
-                    });
+                let remove = row_ghost_icon_button(
+                    || Icon::Close,
+                    RowIconTone::Neutral,
+                    || false,
+                    || tr("settings.general.pinned_spells.unpin"),
+                    move || tr_args("app.line_along.unpin_title", &[("title", &format!("/{key_spoken}"))]),
+                )
+                .test_id(&format!("settings-unpin-spell-{key}"))
+                .on_press(move || {
+                    desk.toggle_pinned_spell(&key_press);
+                })
+                .nav_focus_in_trap(2, order, false, move || {
+                    desk.toggle_pinned_spell(&key_nav);
+                    true
+                });
                 view().child(when(move || idx.get() > 0, rule)).child(setting(title, about, remove, false))
             };
             group_of(
@@ -685,12 +699,18 @@ pub(in crate::screens::settings) fn general(desk: Desk, own: Option<Host>) -> im
     }
 
     if on_a_computer() {
-        let downloads = row_button(Tr("common.show_folder"), false)
-            .on_press(|| drop(open_path(crate::host::downloads())))
-            .nav_focus_in_trap(2, 40, false, || {
-                drop(open_path(crate::host::downloads()));
-                true
-            });
+        let downloads = row_ghost_icon_button(
+            || Icon::Folder,
+            RowIconTone::Neutral,
+            || false,
+            || tr("common.show_folder"),
+            || tr("common.show_folder"),
+        )
+        .on_press(|| drop(open_path(crate::host::downloads())))
+        .nav_focus_in_trap(2, 40, false, || {
+            drop(open_path(crate::host::downloads()));
+            true
+        });
         push_row(
             setting(
                 Tr("settings.general.downloads.title"),
@@ -754,25 +774,51 @@ fn backdrop_rows(desk: Desk) -> impl IntoElement {
     });
     let buttons = view()
         .flex_row()
-        .gap_2()
+        .items_center()
+        .gap_1p5()
         .child(when(
             move || there.get(),
             move || {
-                row_button(Tr("common.remove"), false).on_press(remove).nav_focus_in_trap(2, 41, false, move || {
+                row_ghost_icon_button(
+                    || Icon::Trash,
+                    RowIconTone::Danger,
+                    || false,
+                    || tr("common.remove"),
+                    || {
+                        SharedString::from(format!(
+                            "{}: {}",
+                            tr("common.remove"),
+                            tr("settings.appearance.backdrop.title")
+                        ))
+                    },
+                )
+                .on_press(remove)
+                .nav_focus_in_trap(2, 41, false, move || {
                     remove();
                     true
                 })
             },
         ))
-        .child(row_button(move || choose_says.get(), false).on_press(choose).nav_focus_in_trap(
-            2,
-            42,
-            false,
-            move || {
+        .child(
+            row_ghost_icon_button(
+                || Icon::Photo,
+                RowIconTone::Neutral,
+                || false,
+                move || choose_says.get(),
+                move || {
+                    SharedString::from(format!(
+                        "{}: {}",
+                        choose_says.get().trim_end_matches('\u{2026}'),
+                        tr("settings.appearance.backdrop.title")
+                    ))
+                },
+            )
+            .on_press(choose)
+            .nav_focus_in_trap(2, 42, false, move || {
                 choose();
                 true
-            },
-        ));
+            }),
+        );
     let about = move || {
         let trouble = trouble.get();
         if trouble.is_empty() { tr("settings.appearance.backdrop.about") } else { trouble }

@@ -10,7 +10,7 @@ use crate::{
     i18n::{Tr, tr, tr_args, tr_string},
     ui::{
         NavFocusable, STRONG, SegmentedStyle, Size, Type, Variant, button, fingers, grouped, label, mono, note,
-        row_button, rule, segmented, touch_target,
+        row_button, row_copy_button, rule, segmented, touch_target,
     },
 };
 
@@ -271,11 +271,11 @@ pub(in crate::screens::settings) fn own_relay_panel(
 
             let command_text = move || SharedString::from(relay_setup_command(setup_method.get(), &setup_domain.get()));
 
-            let copy_btn = row_button(
-                move || if copied.get() { tr("common.copied") } else { tr("settings.network.own_relay.copy_command") },
-                false,
+            let copy_btn = row_copy_button(
+                copied,
+                || tr("settings.network.own_relay.copy_command"),
+                || tr("settings.network.own_relay.copy_command_a11y"),
             )
-            .accessibility_label(|| Some(tr("settings.network.own_relay.copy_command_a11y")))
             .on_press(move || {
                 let cmd = relay_setup_command(setup_method.get_untracked(), &setup_domain.get_untracked());
                 drop(set_clipboard_text(cmd));

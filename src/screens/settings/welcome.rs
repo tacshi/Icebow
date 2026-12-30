@@ -24,7 +24,8 @@ use crate::{
     i18n::{Tr, l, tr, tr_args, tr_count},
     ui::{
         Devices, Icon, NavFocusable, Paired, Pick, PickStyle, Size, Type, Variant, agent_list, button, compact,
-        group_of, icon, label, note, off_card, pick, row_button, rule, setting, spaced, toggle,
+        group_of, icon, label, note, off_card, pick, refresh_spin, row_button, rule, setting, small_refresh_button,
+        spaced, toggle,
     },
 };
 
@@ -196,16 +197,18 @@ fn import_body(host: Host) -> impl IntoElement {
             passed: names(skipped),
         });
     };
+    let spin = refresh_spin(move || kept().is_none());
     let controls = view()
         .flex_row()
         .flex_wrap()
         .items_center()
         .gap_2()
         .child(
-            row_button(Tr("common.refresh"), false)
+            small_refresh_button(|| tr("common.refresh"), spin)
                 .test_id("settings-import-refresh")
                 .disabled(move || kept().is_none() || busy())
                 .on_press(move || {
+                    spin.trigger();
                     imported.set(None);
                     host.look_kept(since(&days.get_untracked()));
                 })
@@ -215,6 +218,7 @@ fn import_body(host: Host) -> impl IntoElement {
                     false,
                     move || kept().is_some() && !busy(),
                     move || {
+                        spin.trigger();
                         imported.set(None);
                         host.look_kept(since(&days.get_untracked()));
                         true
