@@ -87,9 +87,9 @@ pub(crate) use session::{
     SwipeAct, SwipeTone, TeamBoardCards, TreeStep, TreeStepStatus, TreeTone, Waiting, asking_card, auto_collapse_hold,
     branch_status_mark, concise_outcome, disclosure_chevron, errand_request_body, format_elapsed_ms, glance, glanced,
     grouped_rows, is_own_worktree_branch, live_clock_ms, nested_tree, offer_card, offering, picture, plan_name,
-    plan_tile_bound, questions_form, quiet_tree_card, request_card, should_park_side_for_glance, stall_warning_strip,
-    step_rail_list, steps_aside, stopped_strip, tree_divider, tree_header_glyph, tree_meta_text, tree_row_divider,
-    unfolded, waiting_list,
+    plan_tile_bound, questions_form, quiet_tree_card, request_card, row_card, should_park_side_for_glance,
+    stall_warning_strip, step_rail_list, steps_aside, stopped_strip, tree_divider, tree_header_glyph, tree_meta_text,
+    tree_row_divider, unfolded, waiting_list,
 };
 pub(crate) use settings::{
     HostStatus, Part,

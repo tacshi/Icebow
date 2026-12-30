@@ -602,15 +602,15 @@ fn session_row_listed_inner(row: SessionRowInner<'_>) -> View {
         .child(trailing_tray_open)
 }
 
-/// The rows of one group of the list. Where they are swiped each is opaque, so there they share one
-/// card: a picture behind the app shows around the group, and not between its rows.
+/// Rows of a list, one under another. Where they are swiped each is opaque, so there they share one
+/// card: a picture behind the app shows around them all, and not between them.
+pub fn row_card<M>(rows: impl IntoChild<M>) -> View {
+    view().when(!is_desktop(), |s| s.rounded(crate::ui::paint::CORNER_MD).bg(crate::ui::paint::BACKGROUND)).child(rows)
+}
+
+/// The rows of one group of the list, in a [`row_card`], or a little apart where they have none.
 pub fn grouped_rows<M>(rows: impl IntoChild<M>) -> View {
-    let group = if is_desktop() {
-        view().gap_0p5()
-    } else {
-        view().rounded(crate::ui::paint::CORNER_MD).bg(crate::ui::paint::BACKGROUND)
-    };
-    group.child(rows)
+    row_card(rows).when(is_desktop(), |s| s.gap_0p5())
 }
 
 /// Indented vertical thread container (`12px` left margin) for nested child sessions under an

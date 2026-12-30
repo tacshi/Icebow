@@ -624,8 +624,11 @@ fn build_inbox(
             if on_rex_tab.get() {
                 let show_host = multi_rex_servers.get();
                 untracked(|| {
-                    let rex_rows =
-                        each(move || found_rex.get().unwrap_or_default(), ListedRex::key, rex_row(show_host));
+                    let rex_rows = grouped_rows(each(
+                        move || found_rex.get().unwrap_or_default(),
+                        ListedRex::key,
+                        rex_row(show_host),
+                    ));
                     group(
                         Tr("sessions.group.found"),
                         Tone::Neutral,
