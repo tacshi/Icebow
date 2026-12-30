@@ -1515,7 +1515,7 @@ impl Sessions {
     /// folders it works in: said once those are there. Whether it is `antigravity` was settled with
     /// the command that starts it.
     fn brief(&self, start: &mut Start, role: Option<&SessionSidecar>, antigravity: bool) {
-        let git = start.folders.iter().any(|folder| files::is_repository(folder));
+        let git = start.folders.iter().any(|folder| files::in_repository(folder));
         let github = self.setup.github() && start.folders.iter().any(|folder| self.forge.repo_slug(folder).is_some());
         let has = Has { tools: start.tool.is_some(), git, antigravity, handed: &start.outbox, received: &start.inbox };
         start.told = self.setup.told(&has);

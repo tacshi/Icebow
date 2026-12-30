@@ -82,6 +82,93 @@ fn resolve_git_pointer(base: &Path, raw: &str) -> Option<PathBuf> {
     std::fs::canonicalize(resolved).ok()
 }
 
+fn is_valid_git_dir(dir: &Path) -> bool {
+    dir.join("HEAD").is_file()
+        && dir.join("objects").is_dir()
+        && (dir.join("refs").is_dir() || dir.join("reftable").is_dir())
+}
+
+fn canonical_plain(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).map(|p| strip_verbatim_prefix(&p)).unwrap_or_else(|_| strip_verbatim_prefix(path))
+}
+
+pub(crate) fn home_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    home.or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty())).map(PathBuf::from)
+}
+
+enum EnclosingGit {
+    /// A regular `.git` directory containing valid repository metadata.
+    Dir,
+    /// A `.git` file pointing at a valid git directory (linked worktree, submodule, or separate
+    /// gitdir), with its canonical `gitdir` and optional `commondir`.
+    File { dot_git: PathBuf, gitdir: PathBuf, common: Option<PathBuf> },
+}
+
+fn read_git_file(root: &Path, dot_git: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
+    let raw = std::fs::read_to_string(dot_git).ok()?;
+    let target = raw.lines().next().and_then(|line| line.trim().strip_prefix("gitdir:"))?;
+    let canon_gitdir = resolve_git_pointer(root, target)?;
+    if !canon_gitdir.join("HEAD").is_file() {
+        return None;
+    }
+    let canon_common = std::fs::read_to_string(canon_gitdir.join("commondir"))
+        .ok()
+        .and_then(|common| resolve_git_pointer(&canon_gitdir, &common))
+        .filter(|common| is_valid_git_dir(common));
+    if canon_common.is_none() && !is_valid_git_dir(&canon_gitdir) {
+        return None;
+    }
+    Some((canon_gitdir, canon_common))
+}
+
+/// Walks up `folder`'s ancestors looking for the nearest valid `.git` entry.
+///
+/// Stops before climbing into `ceiling` (the user's home directory) so a dotfiles repository at
+/// `$HOME` does not make every unrelated folder under `$HOME` look like a git repository. Empty or
+/// incomplete `.git/` directories are skipped (matching git's own discovery), whereas a broken or
+/// oversized `.git` file stops the walk rather than leaking into an outer repository.
+fn find_enclosing_git(folder: &Path, ceiling: Option<&Path>) -> Option<EnclosingGit> {
+    if !folder.is_dir() {
+        return None;
+    }
+    let start = canonical_plain(folder);
+    let stop = ceiling.map(canonical_plain);
+    for dir in start.ancestors() {
+        if stop.as_deref().is_some_and(|home| dir != start && dir == home) {
+            break;
+        }
+        let dot_git = dir.join(".git");
+        let Ok(meta) = std::fs::metadata(&dot_git) else {
+            continue;
+        };
+        if meta.is_dir() {
+            if is_valid_git_dir(&dot_git) {
+                return Some(EnclosingGit::Dir);
+            }
+            continue;
+        }
+        if meta.is_file() {
+            if meta.len() > 4096 {
+                return None;
+            }
+            let (gitdir, common) = read_git_file(dir, &dot_git)?;
+            return Some(EnclosingGit::File { dot_git, gitdir, common });
+        }
+    }
+    None
+}
+
+/// Whether `folder` is a git repository or sits inside one (including linked worktrees and
+/// submodules), walking up ancestors without climbing into the user's home directory.
+///
+/// Unlike [`is_repository`], which requires `folder` itself to be the repository root, this
+/// returns `true` for subfolders of a repository.
+pub(crate) fn in_repository(folder: &Path) -> bool {
+    let home = home_dir();
+    find_enclosing_git(folder, home.as_deref()).is_some()
+}
+
 /// External git metadata directories a linked worktree needs to read and write inside an agent
 /// sandbox: only `<common>/objects`, `<common>/refs`, `<common>/logs` (when present), and the
 /// worktree's own `<common>/worktrees/<name>` directory.
@@ -91,31 +178,15 @@ fn resolve_git_pointer(base: &Path, raw: &str) -> Option<PathBuf> {
 /// `gitdir` sits directly inside `<common>/worktrees/` so a crafted `.git` file inside a session
 /// folder can never gain access to another repository.
 pub(crate) fn worktree_git_dirs(folder: &Path) -> Vec<PathBuf> {
-    let Some((Some(dot_git), root)) = folder.ancestors().find_map(|dir| {
-        let dot_git = dir.join(".git");
-        if dot_git.is_dir() {
-            return Some((None, dir));
-        }
-        let meta = std::fs::metadata(&dot_git).ok()?;
-        (meta.is_file() && meta.len() <= 4096).then_some((Some(dot_git), dir))
-    }) else {
-        return Vec::new();
-    };
-    let Ok(raw) = std::fs::read_to_string(&dot_git) else {
-        return Vec::new();
-    };
-    let Some(target) = raw.lines().find_map(|line| line.trim().strip_prefix("gitdir:")) else {
-        return Vec::new();
-    };
-    let Some(canon_gitdir) = resolve_git_pointer(root, target) else {
+    let home = home_dir();
+    let Some(EnclosingGit::File { dot_git, gitdir: canon_gitdir, common: Some(canon_common) }) =
+        find_enclosing_git(folder, home.as_deref())
+    else {
         return Vec::new();
     };
     let Ok(canon_dot_git) = std::fs::canonicalize(&dot_git) else {
         return Vec::new();
     };
-    if !canon_gitdir.join("HEAD").is_file() {
-        return Vec::new();
-    }
     let back_matches = std::fs::read_to_string(canon_gitdir.join("gitdir"))
         .ok()
         .and_then(|back| resolve_git_pointer(&canon_gitdir, &back))
@@ -123,14 +194,6 @@ pub(crate) fn worktree_git_dirs(folder: &Path) -> Vec<PathBuf> {
     if !back_matches {
         return Vec::new();
     }
-
-    let Some(canon_common) = std::fs::read_to_string(canon_gitdir.join("commondir"))
-        .ok()
-        .and_then(|common| resolve_git_pointer(&canon_gitdir, &common))
-        .filter(|common| common.join("HEAD").is_file() && common.join("objects").is_dir())
-    else {
-        return Vec::new();
-    };
     let Ok(canon_worktrees) = std::fs::canonicalize(canon_common.join("worktrees")) else {
         return Vec::new();
     };
@@ -721,6 +784,79 @@ pub(crate) mod tests {
         // Same spoof attempt without `commondir` must also be rejected (no fallback).
         std::fs::remove_file(fake_gitdir.join("commondir")).unwrap();
         assert!(worktree_git_dirs(&spoofed).is_empty());
+
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn in_repository_walks_ancestors_across_subfolders_and_worktrees_and_respects_ceilings_and_broken_git() {
+        let (home, repo) = repository("in-repository");
+        let sub = repo.join("packages/app");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert!(in_repository(&repo));
+        assert!(in_repository(&sub));
+        assert!(!is_repository(&sub));
+
+        // Linked worktree and a subfolder inside it both count.
+        let wt = home.join("wt/linked");
+        out(git(&repo).args(["worktree", "add", "--quiet", "-b", "wt-sub", &wt.to_string_lossy(), "main"])).unwrap();
+        let wt_sub = wt.join("packages/app");
+        std::fs::create_dir_all(&wt_sub).unwrap();
+        assert!(in_repository(&wt));
+        assert!(in_repository(&wt_sub));
+
+        // A folder outside any repository (and a nonexistent path inside a repo) does not count.
+        let outside = home.join("plain/notes");
+        std::fs::create_dir_all(&outside).unwrap();
+        assert!(!in_repository(&outside));
+        assert!(!in_repository(&repo.join("does-not-exist")));
+
+        // Empty or incomplete `.git/` folders do not count on their own, and are skipped when an
+        // outer valid repository exists (matching git's discovery).
+        let empty_standalone = home.join("empty-git");
+        std::fs::create_dir_all(empty_standalone.join(".git")).unwrap();
+        assert!(!in_repository(&empty_standalone));
+        let partial_standalone = home.join("partial-git");
+        std::fs::create_dir_all(partial_standalone.join(".git")).unwrap();
+        std::fs::write(partial_standalone.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert!(!in_repository(&partial_standalone));
+
+        let empty_inside = repo.join("stray-empty/nested");
+        std::fs::create_dir_all(repo.join("stray-empty/.git")).unwrap();
+        std::fs::create_dir_all(&empty_inside).unwrap();
+        assert!(in_repository(&empty_inside));
+
+        // Broken `.git` files (garbage or dangling `gitdir:`) neither count on their own nor leak
+        // past the boundary into an enclosing repository.
+        let broken_standalone = home.join("broken-file");
+        std::fs::create_dir_all(&broken_standalone).unwrap();
+        std::fs::write(broken_standalone.join(".git"), "gitdir: /nonexistent/gitdir\n").unwrap();
+        assert!(!in_repository(&broken_standalone));
+
+        let broken_inside = repo.join("broken-sub/nested");
+        std::fs::create_dir_all(&broken_inside).unwrap();
+        std::fs::write(repo.join("broken-sub/.git"), "not a gitdir\n").unwrap();
+        assert!(!in_repository(&broken_inside));
+        std::fs::write(repo.join("broken-sub/.git"), "gitdir: /nonexistent/gitdir\n").unwrap();
+        assert!(!in_repository(&broken_inside));
+
+        // A dotfiles repository at `$HOME` must not make unrelated folders under `$HOME` count,
+        // while repositories nested inside `$HOME` (and their subfolders) still do.
+        let fake_home = home.join("fake-home");
+        std::fs::create_dir_all(&fake_home).unwrap();
+        run(&fake_home, &["init", "--quiet"]);
+        let unrelated = fake_home.join(".icebow/general");
+        std::fs::create_dir_all(&unrelated).unwrap();
+        assert!(find_enclosing_git(&unrelated, Some(&fake_home)).is_none());
+        assert!(find_enclosing_git(&fake_home, Some(&fake_home)).is_some());
+
+        let nested_repo = fake_home.join("code/monorepo");
+        std::fs::create_dir_all(&nested_repo).unwrap();
+        run(&nested_repo, &["init", "--quiet"]);
+        let nested_sub = nested_repo.join("packages/web");
+        std::fs::create_dir_all(&nested_sub).unwrap();
+        assert!(find_enclosing_git(&nested_repo, Some(&fake_home)).is_some());
+        assert!(find_enclosing_git(&nested_sub, Some(&fake_home)).is_some());
 
         let _ = std::fs::remove_dir_all(home);
     }
