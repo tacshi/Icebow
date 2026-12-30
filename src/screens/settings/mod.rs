@@ -27,7 +27,7 @@ use paired::{paired_elsewhere, paired_here};
 use permissions::permissions;
 pub(crate) use welcome::{role, step as welcome_step, welcome};
 pub(crate) use workspace::Open;
-use workspace::{archived, per_computer, projects, schedules};
+use workspace::{Aim, archived, per_computer, projects, schedules};
 
 use crate::{
     desk::Desk,
@@ -229,7 +229,7 @@ fn host_sidebar_detail(
     }
 }
 
-fn body(desk: Desk, open: Open, part: &'static str, connect: Signal<Option<String>>) -> AnyElement {
+fn body(desk: Desk, open: Open, part: &'static str, aim: Signal<Option<Aim>>) -> AnyElement {
     match (part, desk.own()) {
         (GENERAL, own) => general(desk, own).into_element(),
         (SHORTCUTS, _) => shortcuts(desk).into_element(),
@@ -238,10 +238,14 @@ fn body(desk: Desk, open: Open, part: &'static str, connect: Signal<Option<Strin
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
         (PERMISSIONS, _) => per_computer(desk, open, |host, _| permissions(host).into_element()).into_element(),
         (PROJECTS, _) => projects(desk, open).into_element(),
-        (CONNECTORS, _) => connectors::page(desk, open, connect).into_element(),
-        (PLUGINS, _) => plugins::page(desk, open, connect).into_element(),
+        (CONNECTORS, _) => connectors::page(desk, open, aim).into_element(),
+        (PLUGINS, _) => plugins::page(desk, open, aim).into_element(),
         (SESSIONS, _) => sessions_page(desk, open).into_element(),
-        (SCHEDULES, _) => schedules(desk, open).into_element(),
+        (SCHEDULES, _) => schedules(desk, open, move |plugin| {
+            aim.set(Some(Aim::Plugin(plugin.to_owned())));
+            open.set(Some(PLUGINS));
+        })
+        .into_element(),
         (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
         (PAIRED, None) => paired_elsewhere(desk, open).into_element(),
         (NETWORK, own) => network(desk, own, open).into_element(),
@@ -255,29 +259,29 @@ fn body(desk: Desk, open: Open, part: &'static str, connect: Signal<Option<Strin
 #[derive(Clone, Copy)]
 pub(crate) struct Opener {
     open: Open,
-    connect: Signal<Option<String>>,
+    aim: Signal<Option<Aim>>,
 }
 
 impl Opener {
     pub(crate) fn new(open: Open) -> Self {
-        Self { open, connect: signal(None) }
+        Self { open, aim: signal(None) }
     }
 
     /// Opens Settings → Connectors with `provider`'s (`"github"`, `"linear"`, …) dialog up.
     pub(crate) fn connect(self, provider: &str) {
-        self.connect.set(Some(provider.to_owned()));
+        self.aim.set(Some(Aim::Connector(provider.to_owned())));
         self.open.set(Some(CONNECTORS));
     }
 
     /// Opens Settings → Connectors without pre-selecting a specific provider dialog.
     pub(crate) fn open_connectors(self) {
-        self.connect.set(None);
+        self.aim.set(None);
         self.open.set(Some(CONNECTORS));
     }
 }
 
 pub(crate) fn settings(desk: Desk, opener: Opener) -> AnyElement {
-    let Opener { open, connect } = opener;
+    let Opener { open, aim } = opener;
     // Warm forge CLI sign-in status on the closed→open transition so Connectors is already
     // populated when its tab is shown, instead of flashing the empty state behind the probe.
     // Tab switches while open don't re-warm; hear_link covers reconnects.
@@ -289,11 +293,11 @@ pub(crate) fn settings(desk: Desk, opener: Opener) -> AnyElement {
             }
         } else {
             let _ = warmed.replace(false);
-            connect.set(None);
+            aim.set(None);
         }
     });
     if on_sheet() {
-        return sheet(desk, open, connect).into_element();
+        return sheet(desk, open, aim).into_element();
     }
     let is_open = move || open.with(Option::is_some);
     let last_part = signal(GENERAL);
@@ -321,7 +325,7 @@ pub(crate) fn settings(desk: Desk, opener: Opener) -> AnyElement {
                 let body = dynamic(move || {
                     let part = shown();
                     let _own = desk.own();
-                    untracked(|| body(desk, open, part, connect))
+                    untracked(|| body(desk, open, part, aim))
                 });
                 let host_status = move || {
                     let host = desk.own().unwrap_or_else(|| desk.current());
@@ -360,7 +364,7 @@ pub(crate) fn settings(desk: Desk, opener: Opener) -> AnyElement {
 
 /// The system's sheet, its parts listed on a first page and each pushed
 /// over it as a page of its own.
-fn sheet(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoElement {
+fn sheet(desk: Desk, open: Open, aim: Signal<Option<Aim>>) -> impl IntoElement {
     let close = move || open.set(None);
     let all = computed(move || parts(desk));
     let done = move || BarButton::new("close-settings", Icon::Check, "checkmark", l("common.done"), close);
@@ -377,7 +381,7 @@ fn sheet(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoEl
             let part = shown();
             untracked(|| {
                 let bar = PageBar::new(move || named(part)).trail([done()]);
-                stack(stacked(part, Some(bar), || {}, grouped_page(body(desk, open, part, connect))), None::<View>)
+                stack(stacked(part, Some(bar), || {}, grouped_page(body(desk, open, part, aim))), None::<View>)
             })
         });
         let columns_ref = element_ref();
@@ -434,7 +438,7 @@ fn sheet(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoEl
                 shown.map(|part| {
                     let back = move || open.set(Some(LIST));
                     let bar = PageBar::new(move || named(part));
-                    stacked(part, Some(bar), back, grouped_page(body(desk, open, part, connect)))
+                    stacked(part, Some(bar), back, grouped_page(body(desk, open, part, aim)))
                 })
             })
         });

@@ -7,6 +7,7 @@ mod jobs;
 mod mcp_app;
 mod node;
 mod remote;
+mod schedules;
 mod sync;
 
 use std::collections::HashMap;

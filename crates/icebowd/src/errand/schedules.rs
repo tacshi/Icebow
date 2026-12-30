@@ -9,9 +9,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use chrono::NaiveDate;
 use icebow_proto::{
-    AgentOffer, Base, Branching, Call, Choice, ChoiceKind, Chosen, Event, Gate, HourRange, Memory, Missed, OnMiss,
+    AgentOffer, Base, Branching, Call, Choice, ChoiceKind, Chosen, Event, Gate, KeeperState, Memory, Missed, OnMiss,
     OnOverlap, OptionKind, Project, ProjectId, Request, Schedule, ScheduleAct, ScheduleWords, SessionId, When,
     match_option_choice,
 };
@@ -21,7 +20,7 @@ use super::{NO, Place, YES, brief, door_of, place, prompt_preview, refused};
 use crate::{
     agent::format_elapsed,
     attached,
-    host::{Host, Screen},
+    host::{Host, Screen, schedule_words},
     machine::time::now_ms,
 };
 
@@ -30,8 +29,6 @@ const READING: Duration = Duration::from_secs(12);
 const CHANGING: Duration = Duration::from_secs(60);
 /// How much of a request is told where several are listed, in characters.
 const MOST_LISTED: usize = 300;
-
-const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 static ASKED: AtomicU64 = AtomicU64::new(1);
 
@@ -101,26 +98,6 @@ impl On {
         now.iter().find(|one| one.text == text && self.schedules.iter().all(|had| had.id != one.id))
     }
 
-    fn project(&self, wanted: &str) -> Result<ProjectId> {
-        let path = |path: &str| path.trim_end_matches(['/', '\\']).to_owned();
-        let exact = self.projects.iter().find(|it| it.id.0 == wanted || path(&it.path) == path(wanted));
-        if let Some(found) = exact {
-            return Ok(found.id.clone());
-        }
-        let named: Vec<_> = self.projects.iter().filter(|it| it.name.eq_ignore_ascii_case(wanted)).collect();
-        match named.as_slice() {
-            [only] => Ok(only.id.clone()),
-            [] => {
-                let known: Vec<&str> = self.projects.iter().map(|it| it.name.as_str()).collect();
-                bail!("There is no project {wanted} on {}. There is: {}.", self.name, known.join(", "))
-            }
-            several => {
-                let paths: Vec<&str> = several.iter().map(|it| it.path.as_str()).collect();
-                bail!("Several projects on {} are called {wanted}. Name one by path: {}.", self.name, paths.join(", "))
-            }
-        }
-    }
-
     fn agent(&self, wanted: &str) -> Result<String> {
         let wanted = wanted.trim_start_matches('@');
         let offered = || self.agents.iter().filter(|it| it.found && !it.disabled);
@@ -164,110 +141,41 @@ impl On {
     fn worded(&self, before: &Schedule, words: ScheduleWords) -> Result<Schedule> {
         let is_new = before.id.is_empty();
         let mut schedule = before.clone();
-        let said = |words: Option<String>| words.map(|it| it.trim().to_owned()).filter(|it| !it.is_empty());
-        if let Some(title) = words.title {
+        let said =
+            |words: &Option<String>| words.as_deref().map(str::trim).filter(|it| !it.is_empty()).map(str::to_owned);
+        if let Some(title) = &words.title {
             schedule.title = title.trim().to_owned();
         }
-        match said(words.request) {
+        match said(&words.request) {
             Some(request) => schedule.text = request,
             None if is_new => bail!("A new schedule needs `request`: what each session is asked to do."),
             None => {}
         }
-        let time_given = said(words.time);
-        let once_given = said(words.once);
-        if time_given.is_some() && once_given.is_some() {
-            bail!("Pass either `time` (repeating) or `once` (one-shot), not both.");
+        if matches!(schedule.when, When::Unknown) && words.time.is_some() {
+            bail!("Update Icebow on {} before changing this schedule.", self.name)
         }
-        if let Some(once) = once_given {
-            if words.every_hours.is_some()
-                || words.between.as_deref().is_some_and(|s| !s.trim().is_empty())
-                || words.days.as_ref().is_some_and(|d| !d.is_empty())
-            {
-                bail!("A one-shot `once` schedule cannot use `days`, `every_hours`, or `between`.");
-            }
-            schedule.when = once_of(&once)?;
-        } else {
-            if let Some(time) = time_given {
-                let (next_hour, next_minute) = time_of(&time)?;
-                match &mut schedule.when {
-                    When::Clock { hour, minute, every_hours, between, .. } => {
-                        *hour = next_hour;
-                        *minute = next_minute;
-                        if next_hour.is_some() {
-                            *every_hours = None;
-                            *between = None;
-                        }
-                    }
-                    When::Once { .. } => {
-                        schedule.when = When::Clock {
-                            days: Vec::new(),
-                            hour: next_hour,
-                            minute: next_minute,
-                            every_hours: None,
-                            between: None,
-                        };
-                    }
-                    When::Unknown => bail!("Update Icebow on {} before changing this schedule.", self.name),
-                }
-            } else if is_new {
-                bail!("A new schedule needs `time` (\"HH:MM\" or \":MM\") or `once` (\"YYYY-MM-DD HH:MM\").");
-            }
-            let wants_clock_edit = words.every_hours.is_some() || words.between.is_some() || words.days.is_some();
-            if wants_clock_edit {
-                let When::Clock { days, hour, every_hours, between, .. } = &mut schedule.when else {
-                    bail!("Only repeating schedules can use `days`, `every_hours`, or `between`.");
-                };
-                if let Some(step) = words.every_hours {
-                    if step == 1 {
-                        *every_hours = None;
-                    } else if (2..=12).contains(&step) {
-                        if hour.is_some() {
-                            bail!("Only hourly schedules (\":MM\") can use `every_hours`.");
-                        }
-                        *every_hours = Some(step);
-                    } else {
-                        bail!("Invalid `every_hours` `{step}`: use 1 (every hour) or 2..=12.");
-                    }
-                }
-                if let Some(window) = words.between {
-                    let trimmed = window.trim();
-                    if trimmed.is_empty() {
-                        *between = None;
-                    } else {
-                        if hour.is_some() {
-                            bail!("Only hourly schedules (\":MM\") can use `between`.");
-                        }
-                        let parsed = between_of(trimmed)?;
-                        *between = (!parsed.is_all_day()).then_some(parsed);
-                    }
-                }
-                if let Some(wanted_days) = words.days {
-                    *days = wanted_days.iter().map(|day| day_of(day)).collect::<Result<_>>()?;
-                    days.sort_unstable();
-                    days.dedup();
-                }
-            }
-        }
-        if let Some(project) = words.project {
+        schedule_words::read_when(&mut schedule.when, &words, is_new)?;
+        if let Some(project) = &words.project {
             schedule.projects = match project.trim() {
                 "" => Vec::new(),
-                wanted => vec![self.project(wanted)?],
+                wanted => vec![schedule_words::project_called(&self.projects, wanted, &self.name)?],
             };
         }
-        match said(words.worktree).as_deref() {
+        match said(&words.worktree).as_deref() {
             None => {}
             Some("share") => schedule.branching = None,
             Some("new") if schedule.projects.is_empty() => bail!("A worktree is of a project: name one as `project`."),
             Some("new") => schedule.branching = Some(Branching::New { from: Base::Trunk }),
             Some(other) => bail!("Unknown worktree `{other}` (use \"share\" or \"new\")."),
         }
-        if schedule.projects.is_empty() {
+        // What a plugin asks for waits for another project instead.
+        if words.project.is_some() && schedule.projects.is_empty() && schedule.plugin.is_none() {
             schedule.branching = None;
             if matches!(schedule.gate, Some(Gate::NewCommits)) {
                 schedule.gate = None;
             }
         }
-        if let Some(agent) = words.agent {
+        if let Some(agent) = &words.agent {
             let next_agent = match agent.trim() {
                 "" => None,
                 wanted => Some(self.agent(wanted)?),
@@ -277,13 +185,13 @@ impl On {
                 schedule.chosen.clear();
             }
         }
-        if let Some(model) = words.model {
-            self.set_option(&mut schedule, OptionKind::Model, "model", &model)?;
+        if let Some(model) = &words.model {
+            self.set_option(&mut schedule, OptionKind::Model, "model", model)?;
         }
-        if let Some(effort) = words.effort {
-            self.set_option(&mut schedule, OptionKind::Effort, "effort", &effort)?;
+        if let Some(effort) = &words.effort {
+            self.set_option(&mut schedule, OptionKind::Effort, "effort", effort)?;
         }
-        let gate_cmd = words.gate_command.map(|s| s.trim().to_owned());
+        let gate_cmd = words.gate_command.as_deref().map(|s| s.trim().to_owned());
         match words.only_if.as_deref().map(str::trim) {
             None => {
                 if let Some(cmd) = gate_cmd {
@@ -316,43 +224,14 @@ impl On {
             }
             Some(other) => bail!("Unknown `only_if` `{other}` (use \"always\", \"new_commits\", or \"command\")."),
         }
-        if let Some(ac) = words.on_ac_power {
-            schedule.policy.on_ac_power = ac;
-        }
-        if let Some(mins) = words.skip_if_late_mins {
-            if mins == 0 {
-                schedule.policy.on_miss = OnMiss::RunOnce;
-            } else if mins <= 1440 {
-                schedule.policy.on_miss = OnMiss::SkipIfLate { mins };
-            } else {
-                bail!("Invalid `skip_if_late_mins` `{mins}`: use 0 (run on wake) or 1..=1440.");
-            }
-        }
-        match words.on_overlap.as_deref().map(str::trim) {
-            None => {}
-            Some("" | "skip") => schedule.policy.on_overlap = OnOverlap::Skip,
-            Some("cancel_previous") => schedule.policy.on_overlap = OnOverlap::CancelPrevious,
-            Some(other) => bail!("Unknown `on_overlap` `{other}` (use \"skip\" or \"cancel_previous\")."),
-        }
-        if let Some(mins) = words.max_mins {
-            if mins == 0 {
-                schedule.policy.max_mins = None;
-            } else if mins <= 1440 {
-                schedule.policy.max_mins = Some(mins);
-            } else {
-                bail!("Invalid `max_mins` `{mins}`: use 0 (no limit) or 1..=1440.");
-            }
-        }
-        if let Some(quiet) = words.quiet_when_clear {
-            schedule.policy.quiet_when_clear = quiet;
-        }
-        match words.memory.as_deref().map(str::trim) {
-            None => {}
-            Some("" | "fresh") => schedule.policy.memory = Memory::Fresh,
-            Some("last_summary") => schedule.policy.memory = Memory::LastSummary,
-            Some(other) => bail!("Unknown `memory` `{other}` (use \"fresh\" or \"last_summary\")."),
-        }
+        schedule_words::read_policy(&mut schedule.policy, &words)?;
         schedule.paused = words.paused.unwrap_or(schedule.paused);
+        if schedule.needs_project() {
+            if words.paused == Some(false) {
+                bail!("It watches a project for new commits: name one as `project` to turn it on.")
+            }
+            schedule.paused = true;
+        }
         Ok(schedule)
     }
 
@@ -377,7 +256,7 @@ impl On {
 
     /// When and where it runs, on one line.
     fn about(&self, schedule: &Schedule) -> String {
-        let mut parts = vec![when(&schedule.when)];
+        let mut parts = vec![schedule_words::when(&schedule.when)];
         let project = |id: &ProjectId| {
             self.projects.iter().find(|it| it.id == *id).map_or_else(|| id.0.clone(), |it| it.name.clone())
         };
@@ -427,6 +306,9 @@ impl On {
         if schedule.paused {
             parts.push("paused".to_owned());
         }
+        if let Some(keeper) = &schedule.plugin {
+            parts.push(format!("managed by the {} plugin", keeper.name));
+        }
         parts.join(", ")
     }
 
@@ -442,6 +324,17 @@ impl On {
             head.push_str(&format!(", next in {wait}"));
         }
         let mut lines = vec![head];
+        if let Some(keeper) = &schedule.plugin {
+            lines.push("Only `paused`, `agent`, `model`, `effort` and `project` of it can change.".to_owned());
+            match keeper.state {
+                KeeperState::Off => lines.push(format!("{} is off, so it does not run.", keeper.name)),
+                KeeperState::Gone => {
+                    lines.push(format!("{} is not installed anymore: it can be removed.", keeper.name))
+                }
+                _ if keeper.new => lines.push("It is new: the person has not turned it on yet.".to_owned()),
+                _ => {}
+            }
+        }
         if let Some(session) = &schedule.session {
             let ago = schedule.begun_ms.and_then(|begun| format_elapsed(now, begun));
             lines.push(format!("Last began {}{}.", session.0, ago.map(|it| format!(", {it} ago")).unwrap_or_default()));
@@ -484,110 +377,6 @@ impl On {
     }
 }
 
-/// The hour, none for every hour, and the minute that `time` says.
-fn time_of(time: &str) -> Result<(Option<u8>, u8)> {
-    let read = || {
-        let (hour, minute) = time.split_once(':')?;
-        let hour = match hour {
-            "" => None,
-            hour => Some(hour.parse().ok().filter(|hour| *hour < 24)?),
-        };
-        Some((hour, minute.parse().ok().filter(|minute| *minute < 60)?))
-    };
-    read().with_context(|| format!("There is no time {time}: use \"HH:MM\" (24-hour), or \":MM\" for every hour."))
-}
-
-fn parse_hour_bound(raw: &str, max: u8) -> Option<u8> {
-    let raw = raw.trim();
-    if let Some((h, m)) = raw.split_once(':') {
-        if m.trim() != "00" {
-            return None;
-        }
-        return h.trim().parse::<u8>().ok().filter(|&v| v <= max);
-    }
-    raw.parse::<u8>().ok().filter(|&v| v <= max)
-}
-
-fn between_of(raw: &str) -> Result<HourRange> {
-    let read = || {
-        let (a, b) = raw.split_once('-').or_else(|| raw.split_once('\u{2013}'))?;
-        let start = parse_hour_bound(a, 23)?;
-        let end = parse_hour_bound(b, 24)?;
-        let range = HourRange { start, end };
-        range.is_valid().then_some(range)
-    };
-    read().with_context(|| {
-        format!("There is no active-hours window `{raw}`: use whole 24-hour bounds like \"09:00-18:00\".")
-    })
-}
-
-fn day_of(wanted: &str) -> Result<u8> {
-    let wanted = wanted.trim();
-    let is = |day: &str| day.eq_ignore_ascii_case(wanted) || day[..3].eq_ignore_ascii_case(wanted);
-    let found = DAYS.iter().position(|day| is(day)).and_then(|at| u8::try_from(at).ok());
-    found.with_context(|| format!("There is no day {wanted}: use mon, tue, wed, thu, fri, sat or sun."))
-}
-
-fn once_of(raw: &str) -> Result<When> {
-    let read = || {
-        let (date_str, time_str) = raw.trim().split_once(' ').or_else(|| raw.trim().split_once('T'))?;
-        let mut date_parts = date_str.trim().split('-');
-        let year = date_parts.next()?.parse::<i32>().ok()?;
-        let month = date_parts.next()?.parse::<u8>().ok()?;
-        let day = date_parts.next()?.parse::<u8>().ok()?;
-        if date_parts.next().is_some() {
-            return None;
-        }
-        NaiveDate::from_ymd_opt(year, u32::from(month), u32::from(day))?;
-        let (hour_str, min_str) = time_str.trim().split_once(':')?;
-        let hour = hour_str.parse::<u8>().ok().filter(|&h| h < 24)?;
-        let minute = min_str.parse::<u8>().ok().filter(|&m| m < 60)?;
-        Some(When::Once { year, month, day, hour, minute })
-    };
-    read().with_context(|| {
-        format!("There is no one-shot date and time `{raw}`: use \"YYYY-MM-DD HH:MM\" (24-hour, host local clock).")
-    })
-}
-
-fn when(when: &When) -> String {
-    match when {
-        When::Once { year, month, day, hour, minute } => {
-            format!("once on {year:04}-{month:02}-{day:02} at {hour:02}:{minute:02}")
-        }
-        When::Unknown => "on a schedule from a newer Icebow".to_owned(),
-        When::Clock { days, hour, minute, every_hours, between } => {
-            let days_label = match days.as_slice() {
-                [] => "every day".to_owned(),
-                [0, 1, 2, 3, 4] => "every weekday".to_owned(),
-                days => {
-                    let names: Vec<String> = days
-                        .iter()
-                        .filter_map(|day| DAYS.get(usize::from(*day)))
-                        .map(|day| (*day).to_owned())
-                        .collect();
-                    format!("every {}", attached::listed(&names))
-                }
-            };
-            match hour {
-                Some(hour) => format!("{days_label} at {hour:02}:{minute:02}"),
-                None => {
-                    let step = match every_hours {
-                        Some(n) if *n > 1 => format!("every {n} hours"),
-                        _ => "every hour".to_owned(),
-                    };
-                    let window =
-                        between.map(|r| format!(" between {:02}:00 and {:02}:00", r.start, r.end)).unwrap_or_default();
-                    if days.is_empty() {
-                        format!("{step} at :{minute:02}{window}")
-                    } else {
-                        format!("{days_label}, {step} at :{minute:02}{window}")
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// `schedule` as a person or an agent wrote it, without what its host says of how it goes.
 fn as_written(schedule: &Schedule) -> Schedule {
     Schedule {
@@ -619,10 +408,34 @@ impl Change {
                 if after == before {
                     bail!("That is how schedule {id} is already: say what of it to change.")
                 }
+                if let Some(keeper) = &before.plugin
+                    && after != before.with_choices_of(&after)
+                {
+                    bail!(
+                        "Only `paused`, `agent`, `model`, `effort` and `project` of schedule {id} can change, as the \
+                         {} plugin manages it. Create one of the person's own for anything else.",
+                        keeper.name
+                    )
+                }
                 Self::Update { before, after: Box::new(after) }
             }
-            ScheduleAct::Remove { id } => Self::Remove(on.one(&id)?.clone()),
-            ScheduleAct::Start { id } => Self::Start(on.one(&id)?.clone()),
+            ScheduleAct::Remove { id } => {
+                let one = on.one(&id)?;
+                if let Some(keeper) = one.plugin.as_ref().filter(|keeper| keeper.state != KeeperState::Gone) {
+                    bail!(
+                        "Schedule {id} cannot be removed, as the {} plugin manages it. It can be paused.",
+                        keeper.name
+                    )
+                }
+                Self::Remove(one.clone())
+            }
+            ScheduleAct::Start { id } => {
+                let one = on.one(&id)?;
+                if let Some(keeper) = one.plugin.as_ref().filter(|keeper| keeper.state != KeeperState::On) {
+                    bail!("Schedule {id} cannot start while the {} plugin is off.", keeper.name)
+                }
+                Self::Start(one.clone())
+            }
         })
     }
 
@@ -682,7 +495,7 @@ impl Change {
         let told = |one: Option<&Schedule>| one.map(|one| on.told(one, now, MOST_LISTED)).unwrap_or_default();
         let (step, told) = match self {
             Self::Create(one) => {
-                let step = format!("Scheduled {}: {}", when(&one.when), one.text);
+                let step = format!("Scheduled {}: {}", schedule_words::when(&one.when), one.text);
                 let text = one.text.clone();
                 let all = on.change(host, Call::SaveSchedule { schedule: one }).await?;
                 (step, format!("Scheduled on {name}.\n{}", told(on.added(&all, &text))))
@@ -954,5 +767,58 @@ mod tests {
             "{gated_what}"
         );
         assert!(act(serde_json::json!({ "action": "update", "id": "a1", "time": "09:00" })).is_err());
+    }
+
+    #[test]
+    fn a_plugins_schedule_changes_only_in_what_is_the_persons() {
+        let keeper = icebow_proto::ScheduleKeeper {
+            plugin: "linear".into(),
+            key: "triage".into(),
+            name: "Linear".into(),
+            new: true,
+            ..Default::default()
+        };
+        let kept = Schedule {
+            id: "linear:triage".into(),
+            text: "Triage".into(),
+            branching: Some(Branching::New { from: Base::Trunk }),
+            gate: Some(Gate::NewCommits),
+            paused: true,
+            projects: vec![ProjectId("p1".into())],
+            plugin: Some(keeper.clone()),
+            ..Schedule::default()
+        };
+        let act = |on: &On, given: Value| Change::asked(on, serde_json::from_value(given).unwrap());
+        let on_it = on(vec![kept.clone()]);
+        let told = on_it.told_all(0);
+        assert!(told.contains("managed by the Linear plugin") && told.contains("has not turned it on"), "{told}");
+        let theirs = serde_json::json!({
+            "action": "update", "id": "linear:triage", "paused": false, "agent": "Wren", "model": "opus"
+        });
+        let Ok(Change::Update { after, .. }) = act(&on_it, theirs) else { panic!("it is the person's to choose") };
+        assert_eq!((&after.gate, &after.branching, after.paused), (&kept.gate, &kept.branching, false));
+        let away = serde_json::json!({ "action": "update", "id": "linear:triage", "project": "" });
+        let watching = on(vec![Schedule { paused: false, ..kept.clone() }]);
+        let Ok(Change::Update { after, .. }) = act(&watching, away) else { panic!("its project is the person's") };
+        assert!(after.paused && after.gate == kept.gate, "the person is shown that it turns off");
+        let at_once = serde_json::json!({
+            "action": "update", "id": "linear:triage", "project": "", "paused": false
+        });
+        assert!(act(&on_it, at_once).err().unwrap().to_string().contains("name one as `project`"));
+        for refused in [
+            serde_json::json!({ "action": "update", "id": "linear:triage", "request": "Else" }),
+            serde_json::json!({ "action": "update", "id": "linear:triage", "paused": false, "time": "10:00" }),
+            serde_json::json!({ "action": "remove", "id": "linear:triage" }),
+        ] {
+            let why = act(&on_it, refused).err().unwrap().to_string();
+            assert!(why.contains("Linear plugin manages it"), "{why}");
+        }
+
+        let state =
+            |state| Schedule { plugin: Some(icebow_proto::ScheduleKeeper { state, ..keeper.clone() }), ..kept.clone() };
+        let start = serde_json::json!({ "action": "start", "id": "linear:triage" });
+        assert!(act(&on(vec![state(KeeperState::Off)]), start).is_err());
+        let remove = serde_json::json!({ "action": "remove", "id": "linear:triage" });
+        assert!(act(&on(vec![state(KeeperState::Gone)]), remove).is_ok(), "nothing else removes what was left");
     }
 }

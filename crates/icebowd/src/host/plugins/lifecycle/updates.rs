@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::GzDecoder;
-use icebow_proto::{CanvasScope, PluginSummary, PluginToolApproval, PluginUpdatePreview};
+use icebow_proto::{CanvasScope, PluginSummary, PluginToolApproval, PluginUpdatePreview, Schedule};
 use reqwest::{StatusCode, header::HeaderMap};
 use semver::Version;
 use tar::Archive;
@@ -23,6 +23,7 @@ use super::super::{
         CachedUpdateCheck, FetchPolicy, MANIFEST_FILE, PluginManifest, PluginSource, hash_files, is_safe_relative,
         sha256_bytes, valid_github_repo, validate_url_syntax,
     },
+    runtime::subprocess::PluginApprovalPrompt,
     sandbox,
     triggers::now_unix_ms,
 };
@@ -677,6 +678,17 @@ pub(in crate::host::plugins) fn compute_update_warnings(
     if next.inject.iter().any(|c| c == "sessions.wake") {
         warnings.push("Can create or message sessions and post timeline cards (`sessions.wake`).".to_owned());
     }
+    let key_of = |one: &Schedule| one.plugin.as_ref().map(|keeper| keeper.key.clone());
+    // The plugin's own name is in each: a new one changes none of them.
+    let alone = |one: &Schedule| Schedule { plugin: None, ..one.clone() };
+    for schedule in &next.shipped_schedules {
+        let what = match prev.shipped_schedules.iter().find(|had| key_of(had) == key_of(schedule)) {
+            None => "Adds a scheduled session, off until you turn it on",
+            Some(had) if alone(had) != alone(schedule) => "Changes a scheduled session",
+            Some(_) => continue,
+        };
+        warnings.push(format!("{what}: {}", PluginApprovalPrompt::schedule(schedule)));
+    }
     if next.inject.iter().any(|c| c == "jobs") {
         warnings.push("Can run configured host commands unsandboxed inside workspace folders (`jobs`).".to_owned());
         let prev_cfg: BTreeMap<&str, &serde_json::Value> =
@@ -872,6 +884,7 @@ impl PluginManager {
                 self.secrets.forget_plugin(&id);
                 self.outbox.forget(&id);
                 self.triggers.forget(&id);
+                self.forget_schedules(&id);
                 if let Err(why) = std::fs::remove_dir_all(&dst) {
                     crate::host_log!("could not retire removed built-in plugin `{id}`: {why}");
                     continue;

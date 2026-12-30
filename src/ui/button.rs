@@ -741,6 +741,39 @@ pub fn tile_row<M>(
     under: impl IntoChild<M>,
     end: impl IntoElement,
 ) -> ButtonElement {
+    tile_row_inner(lead, tile_name(name), under, end)
+}
+
+/// A [`tile_row`] with `marks` after its name, such as a badge: on a line of their own where the two
+/// do not fit on one.
+pub fn marked_tile_row<M>(
+    lead: impl IntoElement,
+    name: impl IntoReactive<SharedString>,
+    marks: impl IntoElement,
+    under: impl IntoChild<M>,
+    end: impl IntoElement,
+) -> ButtonElement {
+    let named = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_x_2()
+        .gap_y_0p5()
+        .child(tile_name(name).flex_shrink(1.0).min_w(px(0.0)))
+        .child(marks);
+    tile_row_inner(lead, named, under, end)
+}
+
+fn tile_name(name: impl IntoReactive<SharedString>) -> Text {
+    label(name, Type::Step).font_weight(STRONG).number_of_lines(1)
+}
+
+fn tile_row_inner<M>(
+    lead: impl IntoElement,
+    named: impl IntoElement,
+    under: impl IntoChild<M>,
+    end: impl IntoElement,
+) -> ButtonElement {
     nsh_base::button()
         .flex_1()
         .min_w(px(0.0))
@@ -756,13 +789,7 @@ pub fn tile_row<M>(
         .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(focus_ring)
         .child(lead)
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
-                .child(under),
-        )
+        .child(view().flex_1().min_w(px(0.0)).child(named).child(under))
         .child(end)
 }
 

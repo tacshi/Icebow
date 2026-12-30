@@ -188,7 +188,6 @@ fn ensure_desired_entry<'a>(
     enabled: bool,
 ) -> Option<&'a mut SyncedPlugin> {
     let id = &manifest.id;
-    let needs_single_host = !manifest.schedules.is_empty() || manifest.runtime.single_host;
     let rec = st.record(id).cloned();
     if !is_sync_owned(source, rec.as_ref()) {
         return None;
@@ -205,7 +204,7 @@ fn ensure_desired_entry<'a>(
         describe(entry, manifest);
         entry.installed_hash = installed_hash;
         entry.platforms = normalize_platforms(&manifest.platforms);
-        entry.schedule_host = if needs_single_host { own_host_id.map(str::to_owned) } else { None };
+        entry.schedule_host = if manifest.runs_on_one_host() { own_host_id.map(str::to_owned) } else { None };
         entry.enabled = enabled;
         entry.deleted = false;
         entry.normalize();
@@ -216,7 +215,7 @@ fn ensure_desired_entry<'a>(
         if entry.platforms.is_empty() && !manifest.platforms.is_empty() {
             entry.platforms = normalize_platforms(&manifest.platforms);
         }
-        if needs_single_host
+        if manifest.runs_on_one_host()
             && entry.schedule_host.is_none()
             && let Some(owner) = own_host_id
         {
@@ -300,11 +299,7 @@ impl PluginManager {
                 source: Some(synced_source),
                 installed_hash,
                 platforms: normalize_platforms(&slot.manifest.platforms),
-                schedule_host: if slot.manifest.schedules.is_empty() && !slot.manifest.runtime.single_host {
-                    None
-                } else {
-                    self.own_host_id()
-                },
+                schedule_host: slot.manifest.runs_on_one_host().then(|| self.own_host_id()).flatten(),
                 enabled: slot.enabled,
                 config,
                 secrets,
@@ -395,6 +390,16 @@ impl PluginManager {
         true
     }
 
+    /// Whether the person has another of the paired computers run the schedules of `id`. Unlike
+    /// [`Self::owns_schedules`] this claims nothing.
+    pub(in crate::host::plugins) fn runs_schedules_elsewhere(&self, id: &str) -> bool {
+        let owner = {
+            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            st.desired(id).filter(|entry| !entry.deleted).and_then(|entry| entry.schedule_host.clone())
+        };
+        owner.filter(|owner| !owner.trim().is_empty()).is_some_and(|owner| self.own_host_id() != Some(owner))
+    }
+
     pub(in crate::host::plugins) fn record_local_install_in(
         st: &mut PluginsState,
         manifest: &PluginManifest,
@@ -421,7 +426,7 @@ impl PluginManager {
         describe(entry, manifest);
         entry.installed_hash = installed_hash.to_owned();
         entry.platforms = normalize_platforms(&manifest.platforms);
-        if !manifest.schedules.is_empty() {
+        if manifest.has_schedules() {
             if entry.schedule_host.is_none() || was_deleted {
                 entry.schedule_host = own_host_id.map(str::to_owned);
             }
@@ -955,9 +960,7 @@ impl PluginManager {
 
         // Claim single-host ownership when unset so synced schedules and persistent listeners
         // never double-run across paired computers.
-        if (!slot.manifest.schedules.is_empty() || slot.manifest.runtime.single_host)
-            && desired.schedule_host.as_deref().is_none_or(str::is_empty)
-        {
+        if slot.manifest.runs_on_one_host() && desired.schedule_host.as_deref().is_none_or(str::is_empty) {
             let _ = self.owns_schedules(id);
         }
         if slot.manifest.runtime.single_host {

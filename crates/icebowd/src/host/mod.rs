@@ -28,8 +28,8 @@ use std::{
 
 use anyhow::{Result, bail};
 use icebow_proto::{
-    AutoMerge, Call, ConsultSidecar, DeviceId, Event, Frame, HostActivity, HostId, HostSettings, PasswordAsk, Saying,
-    Seq, SessionId, Simulator,
+    AutoMerge, Call, ConsultSidecar, DeviceId, Event, Frame, HostActivity, HostId, HostSettings, KeeperState,
+    PasswordAsk, Saying, Seq, SessionId, Simulator,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast};
@@ -59,7 +59,7 @@ pub(crate) use self::{
     asking::CallerAnswer,
     bridge::wrap_untrusted_plugin_output,
     sessions::MOST_HOPS,
-    shared::{Awaited, Change, Screen},
+    shared::{Awaited, Change, Screen, schedule_book::words as schedule_words},
 };
 use crate::{
     agent::{Agents, KnownAgent},
@@ -267,7 +267,11 @@ impl Host {
         let prompt_soon = Arc::new(Notify::new());
         rex.attach_prompt_soon(prompt_soon.clone());
         let asking = AtomicU8::new(screen::Asking::No.as_u8());
-        let schedules = Arc::new(Schedules::new(shared.clone(), sessions.clone()));
+        let keepers = Arc::downgrade(&plugins);
+        let standing =
+            move |plugin: &str| keepers.upgrade().map_or(KeeperState::Off, |plugins| plugins.schedule_standing(plugin));
+        let schedules = Arc::new(Schedules::new(shared.clone(), sessions.clone(), Box::new(standing)));
+        plugin_bridge.attach_schedules(&schedules);
         let schedules_weak = Arc::downgrade(&schedules);
         sessions.on_session_done(move |session, says| {
             schedules_weak.upgrade().is_some_and(|s| s.on_session_done(session, says))

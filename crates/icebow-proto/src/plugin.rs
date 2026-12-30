@@ -842,6 +842,12 @@ impl PluginSummary {
     pub fn is_built_in(&self) -> bool {
         self.source.kind == PluginSourceKind::BuiltIn
     }
+
+    /// Whether it has work, or can add some as it runs, that one of the paired computers is to do
+    /// for all of them.
+    pub fn runs_on_one_host(&self) -> bool {
+        self.single_host || !self.schedules.is_empty() || self.inject.iter().any(|one| one == "schedules")
+    }
 }
 
 /// Per-tool permission state reported on [`PluginSummary`] for Settings → Plugins.

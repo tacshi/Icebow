@@ -13,7 +13,6 @@ use icebow_proto::{Branching, Gate, GateCheck, GateVerdict, ProjectId};
 use crate::{files, host::shared::Shared};
 
 pub(super) const GATE_TIMEOUT: Duration = Duration::from_secs(30);
-pub(super) const MAX_GATE_COMMAND: usize = 2_000;
 const MAX_ERR_BYTES: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

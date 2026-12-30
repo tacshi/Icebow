@@ -17,8 +17,8 @@ use icebow_proto::{
     HapticStatus, HapticTarget, HapticTriggerMode, HapticTriggerRequest, Item, JobId, JobState, JobStatus,
     MAX_CANVAS_HTML, MAX_CANVAS_STATE, MAX_PLUGIN_CARD_ACTIONS, MAX_SOURCE_ITEM_ID_LEN, PluginAuthSpec,
     PluginCardAction, PluginCardTone, PluginConfigField, PluginConfigKind, PluginDockBadge, PluginDockBadgeTone,
-    PluginLink, PluginToolApproval, PluginToolSpec, RequestDetail, SessionId, SessionSummary, clamp_canvas_height,
-    parse_card_blocks, valid_canvas_slug,
+    PluginLink, PluginToolApproval, PluginToolSpec, RequestDetail, Schedule, SessionId, SessionSummary,
+    clamp_canvas_height, parse_card_blocks, valid_canvas_slug,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -28,12 +28,16 @@ use tokio::{
 
 use super::super::{
     connectors::HostConnectors,
-    manifest::PermissionsSpec,
+    manifest::{PermissionsSpec, SCHEDULES},
     sandbox::{self, SandboxPaths, SpawnConfig},
     scope::{EffectScope, MAX_CONCURRENT_PLUGIN_JOBS, PluginStorage},
     triggers::{ScheduleSpec, Schedules, min_interval_secs, now_unix_ms},
 };
-use crate::machine::{terminals::job::Tree, vault::SecretVault};
+use super::schedules::KeptSchedules;
+use crate::{
+    host::schedule_words,
+    machine::{terminals::job::Tree, vault::SecretVault},
+};
 
 pub(in crate::host::plugins) const PROTOCOL_VERSION: &str = "icebow-plugin/1";
 const INIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -42,6 +46,8 @@ pub(in crate::host::plugins) const HOOK_TIMEOUT: Duration = Duration::from_secs(
 pub(in crate::host::plugins) const MAX_STDOUT_LINE_BYTES: usize = 2 * 1024 * 1024;
 pub(in crate::host::plugins) const MAX_STDERR_LINE_BYTES: usize = 16 * 1024;
 const HOST_REQ_QUEUE_CAP: usize = 64;
+/// How much of a schedule that comes with a plugin is shown for approval, in characters.
+const MAX_SCHEDULE_CHARS: usize = 400;
 /// The most characters of one field shown on an approval card.
 pub(crate) const MAX_APPROVAL_TEXT: usize = 4_000;
 const MAX_APPROVAL_FIELDS: usize = 12;
@@ -241,6 +247,14 @@ impl PluginApprovalPrompt {
             None => text.to_owned(),
         }
     }
+
+    /// `schedule` on one line, for the person who decides on the plugin it comes with.
+    pub(in crate::host::plugins) fn schedule(schedule: &Schedule) -> String {
+        let title = if schedule.title.is_empty() { "Untitled" } else { &schedule.title };
+        let request = schedule.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = format!("{title}, {}: {request}", schedule_words::when(&schedule.when));
+        Self::shown(&line, MAX_SCHEDULE_CHARS)
+    }
 }
 
 pub(crate) type BridgeFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -376,6 +390,16 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         bail!("Session model switching is unavailable on this bridge.")
     }
 
+    /// Whether the schedules `plugin` keeps run on this one of the paired computers.
+    fn schedules_run_here(&self, _plugin: &str) -> bool {
+        true
+    }
+
+    /// Starts the session of the schedule of `id` now.
+    fn schedule_begin(&self, _id: &str) -> Result<SessionId> {
+        bail!("Schedules are unavailable on this bridge.")
+    }
+
     fn session_reply_question(&self, _plugin: &str, _session: &SessionId, _text: &str) -> Result<bool> {
         Ok(false)
     }
@@ -445,7 +469,10 @@ pub(in crate::host::plugins) struct HostContext {
     pub(in crate::host::plugins) secrets: Arc<SecretVault>,
     pub(in crate::host::plugins) connectors: Arc<HostConnectors>,
     pub(in crate::host::plugins) bridge: Arc<dyn HostBridge>,
-    pub(in crate::host::plugins) schedules: Arc<Schedules>,
+    /// The timers of `triggers.*`, which call the plugin.
+    pub(in crate::host::plugins) triggers: Arc<Schedules>,
+    /// The schedules of `schedules.*`, which start sessions.
+    pub(in crate::host::plugins) kept: KeptSchedules,
     pub(in crate::host::plugins) pgids: PgidRegistry,
 }
 
@@ -785,6 +812,7 @@ fn required_capability(method: &str) -> Option<&'static str> {
         | "sessions.reply_question" => Some("sessions.wake"),
         "jobs.start" | "jobs.status" | "jobs.stop" => Some("jobs"),
         "triggers.schedule" | "triggers.cancel" | "triggers.list" => Some("triggers"),
+        "schedules.set" | "schedules.remove" | "schedules.list" | "schedules.start" => Some(SCHEDULES),
         "providers.report_quota" => Some("providers"),
         "storage.get" | "storage.set" | "storage.delete" | "storage.list" => Some("storage"),
         "secrets.get" => Some("secrets"),
@@ -1070,6 +1098,16 @@ fn parse_scope(params: &Value) -> CanvasScope {
         Some(session) => CanvasScope::session(SessionId(session.to_owned())),
         None => CanvasScope::Host,
     }
+}
+
+/// Lets the plugin start or wake a session with `method` once more, unless that would go round in
+/// circles or it did so too often just now.
+fn take_wake(ctx: &HostContext, method: &str) -> Result<()> {
+    let mut scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
+    if scope.in_self_origin_hook() {
+        bail!("Loop guard: plugin `{}` cannot call `{method}` while handling a self-origin hook event.", ctx.plugin_id);
+    }
+    scope.try_consume_wake_budget(&ctx.plugin_id)
 }
 
 fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Result<Value> {
@@ -1358,16 +1396,7 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             let effort = params["effort"].as_str().map(str::trim).filter(|s| !s.is_empty());
             let strict_model = params["strict_model"].as_bool().unwrap_or(true);
             let origin_meta = sanitize_origin_meta(params.get("origin_meta"))?;
-            {
-                let mut scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
-                if scope.in_self_origin_hook() {
-                    bail!(
-                        "Loop guard: plugin `{}` cannot call `sessions.create` while handling a self-origin hook event.",
-                        ctx.plugin_id
-                    );
-                }
-                scope.try_consume_wake_budget(&ctx.plugin_id)?;
-            }
+            take_wake(ctx, method)?;
             let req = PluginSessionCreate {
                 prompt,
                 folders: &folders,
@@ -1395,16 +1424,7 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             let effort = params["effort"].as_str().map(str::trim).filter(|s| !s.is_empty());
             let strict_model = params["strict_model"].as_bool().unwrap_or(true);
             let origin_meta = sanitize_origin_meta(params.get("origin_meta"))?;
-            {
-                let mut scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
-                if scope.in_self_origin_hook() {
-                    bail!(
-                        "Loop guard: plugin `{}` cannot call `sessions.send` while handling a self-origin hook event.",
-                        ctx.plugin_id
-                    );
-                }
-                scope.try_consume_wake_budget(&ctx.plugin_id)?;
-            }
+            take_wake(ctx, method)?;
             let req = PluginSessionSend { prompt, model, effort, strict_model, origin_meta: origin_meta.as_ref() };
             let sent = ctx.bridge.session_send(&ctx.plugin_id, &SessionId(session_raw.to_owned()), &req)?;
             Ok(json!({ "session": sent.0 }))
@@ -1456,18 +1476,18 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             spec.validate(min_interval_secs())?;
             let now = now_unix_ms();
             let next_ms = spec.compute_next_ms(now).context("could not compute next schedule run")?;
-            ctx.schedules.set(&ctx.plugin_id, &spec, next_ms)?;
+            ctx.triggers.set(&ctx.plugin_id, &spec, next_ms)?;
             ctx.bridge.on_settings_changed();
             Ok(json!({ "id": spec.id, "next_run_ms": next_ms, "cadence": spec.cadence_label() }))
         }
         "triggers.cancel" => {
             let id = params["id"].as_str().context("`triggers.cancel` requires `id`")?.trim();
-            let removed = ctx.schedules.cancel(&ctx.plugin_id, id)?;
+            let removed = ctx.triggers.cancel(&ctx.plugin_id, id)?;
             ctx.bridge.on_settings_changed();
             Ok(json!({ "removed": removed }))
         }
         "triggers.list" => {
-            let rows = ctx.schedules.of(&ctx.plugin_id)?;
+            let rows = ctx.triggers.of(&ctx.plugin_id)?;
             let items: Vec<Value> = rows
                 .into_iter()
                 .map(|r| {
@@ -1481,6 +1501,13 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
                 })
                 .collect();
             Ok(json!({ "schedules": items }))
+        }
+        "schedules.set" | "schedules.remove" | "schedules.list" | "schedules.start" => {
+            let runs_here = ctx.bridge.schedules_run_here(&ctx.plugin_id);
+            ctx.kept.answer(method, params, runs_here, |id| {
+                take_wake(ctx, method)?;
+                ctx.bridge.schedule_begin(id)
+            })
         }
         "providers.report_quota" => {
             let agent_id = params["agent"]

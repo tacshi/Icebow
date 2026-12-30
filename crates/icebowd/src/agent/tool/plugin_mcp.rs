@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
-    sync::{OnceLock, RwLock},
+    sync::RwLock,
     time::Duration,
 };
 
@@ -24,9 +24,18 @@ struct PluginToolPolicy {
     approval: PluginToolApproval,
 }
 
+#[cfg(not(test))]
 fn plugin_policies() -> &'static RwLock<HashMap<String, PluginToolPolicy>> {
-    static POLICIES: OnceLock<RwLock<HashMap<String, PluginToolPolicy>>> = OnceLock::new();
-    POLICIES.get_or_init(|| RwLock::new(HashMap::new()))
+    static POLICIES: std::sync::LazyLock<RwLock<HashMap<String, PluginToolPolicy>>> =
+        std::sync::LazyLock::new(RwLock::default);
+    &POLICIES
+}
+
+/// Each test's own: the plugins of one that runs beside it would take the place of what it set.
+#[cfg(test)]
+fn plugin_policies() -> &'static RwLock<HashMap<String, PluginToolPolicy>> {
+    thread_local!(static POLICIES: &'static RwLock<HashMap<String, PluginToolPolicy>> = Box::leak(Box::default()));
+    POLICIES.with(|policies| *policies)
 }
 
 pub(crate) fn sync_plugin_tool_policies(specs: &[PluginToolSpec]) {

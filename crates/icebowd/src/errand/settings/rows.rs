@@ -353,7 +353,7 @@ fn signed_in(agent: &AgentOffer) -> &'static str {
 /// Which computer runs the schedules of `plugin`, where that is one of several to choose.
 fn schedule_host(settings: &HostSettings, computers: &[Computer], plugin: &PluginSummary) -> Option<Row> {
     let synced = settings.shared_config.as_ref()?.plugins.get(&plugin.id).filter(|synced| !synced.deleted)?;
-    if plugin.schedules.is_empty() && !plugin.single_host {
+    if !plugin.runs_on_one_host() {
         return None;
     }
     let chosen = synced.schedule_host.as_deref().unwrap_or_default();

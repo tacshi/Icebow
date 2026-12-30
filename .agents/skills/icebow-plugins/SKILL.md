@@ -1,6 +1,6 @@
 ---
 name: icebow-plugins
-description: 'Author, test, and propose Icebow host plugins (`icebow-plugin.json` + `icebow-plugin/1` stdio JSON-RPC + `"tier": "mcp"` bridges). Use whenever creating or modifying plugins in `~/.icebow/plugins/`, `plugins/`, Stage Canvases (`window.icebow.call`), `/spells`, `@prefix:` context sources, durable schedules, custom providers/quotas, custom file openers, or calling `propose_plugin`.'
+description: 'Author, test, and propose Icebow host plugins (`icebow-plugin.json` + `icebow-plugin/1` stdio JSON-RPC + `"tier": "mcp"` bridges). Use whenever creating or modifying plugins in `~/.icebow/plugins/`, `plugins/`, Stage Canvases (`window.icebow.call`), `/spells`, `@prefix:` context sources, durable schedules, sessions on a schedule (`scheduled_sessions`), custom providers/quotas, custom file openers, or calling `propose_plugin`.'
 ---
 
 # Icebow Plugins
@@ -10,7 +10,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
 ## Choose the Lightest Tier
 
 1. **`"tier": "declarative"` (Zero Process):**
-   Pure `icebow-plugin.json` + sibling `.md` / `.html` files. Supports `/spells` (`"commands"` with `"prompt"` or `"template"`), bundled agent skills (`"skills": "skills"` pointing to `<name>/SKILL.md` folders), static Right Stage Canvases (`"canvases"`), scheduled Markdown session prompts (`"schedules"`), custom ACP agent wrappers (`"providers"`), and Stage/desktop file openers (`"openers"`).
+   Pure `icebow-plugin.json` + sibling `.md` / `.html` files. Supports `/spells` (`"commands"` with `"prompt"` or `"template"`), bundled agent skills (`"skills": "skills"` pointing to `<name>/SKILL.md` folders), static Right Stage Canvases (`"canvases"`), sessions on a schedule the person sees and controls (`"scheduled_sessions"`), background Markdown prompts on a timer (`"schedules"` with a `"prompt"`), custom ACP agent wrappers (`"providers"`), and Stage/desktop file openers (`"openers"`).
 2. **`"tier": "mcp"` (Stdio or Streamable HTTP MCP Bridge + MCP Apps):**
    Mounts an unmodified stdio MCP server (`"runtime": { "command": [...] }`, or via `icebowd plugin add-mcp <id> -- <cmd...>`) or a remote Streamable HTTP MCP server (`"runtime": { "transport": "streamable_http", "url": "https://...", "auth": "<auth_id>" }`) into Icebow's `EffectScope`, OS sandbox, Host Connectors / Keychain `secret_env`, and 5-strike circuit breaker, exposing `plugin_<id>__<tool>` to every agent on the host. Supports **MCP Apps (`io.modelcontextprotocol/ui`)**: Icebow advertises `text/html;profile=mcp-app`, fetches `ui://` HTML resources from tools declaring `_meta.ui.resourceUri` (or embedded `ui://` resources), enforces validated `_meta.ui.csp` allowlists, renders them as interactive inline cards with an "Open in side panel" action, and proxies app-initiated `tools/call` and `resources/read` requests.
 3. **`"tier": "subprocess"` (`icebow-plugin/1` JSON-RPC 2.0 over stdio):**
@@ -36,7 +36,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
     "env": { "LOG_LEVEL": "info" },
     "secret_env": { "SERVICE_API_KEY": "SERVICE_API_KEY" }
   },
-  "inject": ["canvas", "dock", "haptics", "auth", "approvals", "tools", "sources", "triggers", "providers", "sessions.read", "sessions.wake", "jobs", "storage", "secrets"],
+  "inject": ["canvas", "dock", "haptics", "auth", "approvals", "tools", "sources", "triggers", "providers", "sessions.read", "sessions.wake", "schedules", "jobs", "storage", "secrets"],
   "permissions": {
     "network": ["*"],
     "filesystem": "none",
@@ -46,6 +46,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
   "hooks": ["session.turn.after", "ci.failed"],
   "interceptors": ["session.turn.before"],
   "schedules": [{ "id": "heartbeat", "every_secs": 300 }],
+  "scheduled_sessions": [{ "id": "triage", "title": "Morning triage", "request": "Triage new issues.", "time": "09:00", "days": ["mon", "tue", "wed", "thu", "fri"] }],
   "canvases": [{ "id": "panel", "title": "My Panel", "file": "ui/panel.html", "focus": "passive", "state": {} }],
   "dock": [{ "id": "panel", "label": "My Panel", "icon": "sparkles", "canvas": "panel" }],
   "openers": [{ "id": "stage-view", "name": "Inspect in My Panel", "canvas": "panel" }],
@@ -94,6 +95,18 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
 - **Windows file restrictions:** Unless `permissions.filesystem` is `"host"`, Windows refuses to start a plugin through a batch script (`npx`, `npm` and other `.cmd` / `.bat` commands), with a Node.js older than 20, or with a Node.js inside the plugin's own folder, as it cannot limit which files those read. Use `["node", "server.mjs"]`; for an npm package, install it and run its script by full path with `node`. Any other program with `"filesystem": "none"` runs in an AppContainer: it must be in the plugin's folder or installed for all users (Program Files), and it cannot reach servers on `localhost`.
 - **Agent environment allowlist:** `worktree.setup` and `agent.spawn.before` can only inject `PLUGIN_[A-Z0-9_]+` environment keys into host agents.
 - **Connectors, secrets & tool policies:** Never hardcode tokens in `icebow-plugin.json` or Canvas state. Prefer `auth` + `permissions.auth` (backed by `Settings -> Connectors`) over per-plugin `secrets` for supported SaaS accounts (Google, Microsoft, Linear, Slack, Notion, Atlassian, Figma, Discord, GitHub, GitLab, Bitbucket, Codeberg) so one connected account can be shared across plugins and synced securely. Reserve `secrets` + `permissions.secrets` for custom services or keys without a connector. `auto_allow` and `read_only` tool flags are honored strictly from the approved `icebow-plugin.json` manifest.
+
+## Sessions on a Schedule (`"scheduled_sessions"`)
+
+Sessions the plugin starts on a schedule, listed with the person's own in `Settings -> Schedules` under a badge with the plugin's name. They need `"schedules"` in `inject`, and work in every tier. `"schedules"` in the manifest is something else: timers that `Settings -> Schedules` does not list, which call a `subprocess` plugin (`plugin.trigger`) or start a session with the `prompt` of a `declarative` one.
+
+- **Fields:** `id`, `title`, `request` (or `prompt`, a file of the plugin), and `time` (`"HH:MM"`, or `":MM"` for hourly) with optional `days`, `every_hours` (2-12) and `between`. Optional: `agent` (an agent's id, such as `claude-agent-acp`), `only_if` (`"always"` or `"new_commits"`), `worktree` (`"share"` or `"new"`), `quiet_when_clear`, `memory` (`"fresh"` or `"last_summary"`), `on_overlap` (`"skip"` or `"cancel_previous"`), `skip_if_late_mins`, `max_mins`, `on_ac_power`.
+- **On or off:** those in the manifest start on when the person installs the plugin, as they approved them then. All others stay off until the person turns them on: those of a built-in plugin that Icebow added turned off, and those that come with an update or through `schedules.set`. One with `only_if: "new_commits"` is off while it has no project.
+- **Changing one that is on:** what the person turned on is what it did then. `schedules.set` can change its `title`; once it changes anything else (`request`, its times, `only_if`, `worktree` and the other options) the schedule is off again until the person turns it back on. An update of the manifest shows what it changes before the person takes it, and leaves it on.
+- **Paired computers:** each keeps the schedules, and the one the person picked for the plugin runs and lists them. `schedules.set` and `schedules.list` answer with `runs_here`.
+- **The person's to choose:** on or off, agent and project. Changes by the plugin or an update keep these. The manifest cannot set `project` or `once`, and neither way can set `paused`, `model`, `effort` or a command as the check.
+- **Removing:** the person cannot remove one, only turn it off or make a copy of their own. Turning the plugin off pauses them; uninstalling removes them. Sessions already started stay.
+- **Limit:** 20 in the manifest. `schedules.set` adds no more once the plugin has 20 in all.
 
 ## `icebow-plugin/1` Stdio Protocol
 
@@ -157,6 +170,7 @@ Spell names exactly: the manifest does not validate them, so a misspelled hook n
 - `"sessions.wake"`: `sessions.post_card` (set `open_canvas: "<slug>"` on an action to open Stage directly on client), `sessions.link_item`, `sessions.create` (accepts `{ prompt, folders?, agent?, model?, effort?, strict_model? }`; `strict_model` defaults to `true`, pass `false` for resilient fallback on synced plugin defaults), `sessions.send` (accepts `{ session, prompt, model?, effort?, strict_model? }`), `sessions.set_model` (updates `{ session, model?, effort?, reset? }` on an existing session without starting a turn), `sessions.reply_question` (answers a pending structured question form on a plugin-originated turn; never answers approval cards; rate-limited to 6 wakes/min with turn-bound `origin_plugin` loop suppression and self-origin hook re-entry guard)
 - `"jobs"`: `jobs.start` (`{ command_key, folder, timeout_secs? }` — runs a manifest-declared `string` config command unsandboxed on the host inside a permitted workspace root; never accepts arbitrary runtime commands), `jobs.status` (`{ job_id, wait_secs? }`), `jobs.stop` (`{ job_id }`) — strictly scoped to jobs started by this plugin (max 2 concurrent)
 - `"triggers"`: `triggers.schedule` (`{ id, every_secs? | cron?, payload? }`), `triggers.cancel`, `triggers.list`
+- `"schedules"`: `schedules.set` (one of `scheduled_sessions`, with `request` rather than `prompt`; also takes `project` and `once: "YYYY-MM-DD HH:MM"`; adds it, or changes the one of that `id`), `schedules.remove` (`{ id }`), `schedules.list` (each with `on`, `when`, `next_ms` and its last 5 `runs`), `schedules.start` (`{ id }`, only one that is on; counts toward the wakes per minute). Those in the manifest can only be changed there
 - `"providers"`: `providers.report_quota` (`{ agent, quota: { windows: [...], credits?: ... } }`)
 
 ## Timeline Cards (`sessions.post_card`)

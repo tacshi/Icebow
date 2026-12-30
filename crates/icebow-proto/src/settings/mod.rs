@@ -1127,6 +1127,72 @@ pub struct Schedule {
     /// Consecutive failures; the host auto-pauses the schedule once this reaches 3.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub fail_streak: u8,
+    /// The plugin that keeps it, for one the person did not write. The host's to say: what a client
+    /// sends here is passed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<ScheduleKeeper>,
+}
+
+impl Schedule {
+    /// This schedule with what is the person's to choose of a plugin's taken from `asked`: whether
+    /// it is on, its agent and its project. All else is the plugin's.
+    pub fn with_choices_of(&self, asked: &Self) -> Self {
+        Self {
+            paused: asked.paused,
+            agent: asked.agent.clone(),
+            chosen: asked.chosen.clone(),
+            projects: asked.projects.clone(),
+            ..self.clone()
+        }
+    }
+
+    /// Whether it cannot run on its own before a project is chosen for it: it watches one.
+    pub fn needs_project(&self) -> bool {
+        self.gate == Some(Gate::NewCommits) && self.projects.is_empty()
+    }
+}
+
+/// The plugin that keeps a schedule: it alone changes what it asks and when, and it is removed with
+/// the plugin.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleKeeper {
+    /// The plugin's id, and what the plugin calls the schedule.
+    pub plugin: String,
+    pub key: String,
+    /// The plugin's name, for people.
+    #[serde(default)]
+    pub name: String,
+    /// Whether it comes with the plugin, rather than being added by it as it runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shipped: bool,
+    /// Whether it was added turned off, and the person has not turned it on yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new: bool,
+    #[serde(default, skip_serializing_if = "KeeperState::is_default")]
+    pub state: KeeperState,
+}
+
+/// Whether the plugin that keeps a schedule lets it run on this computer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeeperState {
+    #[default]
+    On,
+    /// The plugin is turned off, and its schedules rest with it.
+    Off,
+    /// The plugin runs its schedules on another computer. A host leaves these out of what it lists.
+    Elsewhere,
+    /// The plugin is not there anymore: the person can remove what it left.
+    Gone,
+    /// A state from a newer host.
+    #[serde(other)]
+    Unknown,
+}
+
+impl KeeperState {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::On)
+    }
 }
 
 fn is_zero_u8(value: &u8) -> bool {

@@ -22,7 +22,10 @@ use serde_json::{Value, json};
 use super::{
     CanvasUpsert, INSTALL_SEQ, PluginManager, PluginSlot,
     intercept::is_valid_manifest_env_key,
-    manifest::{DeclaredOpener, DeclaredProvider, MANIFEST_FILE, PluginManifest, PluginSource, is_safe_relative},
+    manifest::{
+        DeclaredOpener, DeclaredProvider, MANIFEST_FILE, PluginManifest, PluginSource, SCHEDULES, is_safe_relative,
+    },
+    runtime::subprocess::PluginApprovalPrompt,
     sandbox,
     triggers::now_unix_ms,
 };
@@ -442,6 +445,7 @@ fn placeholder_manifest(id: &str) -> PluginManifest {
         config: Vec::new(),
         secrets: Vec::new(),
         schedules: Vec::new(),
+        scheduled_sessions: Vec::new(),
         openers: Vec::new(),
         dock: Vec::new(),
         auth: Vec::new(),
@@ -449,6 +453,7 @@ fn placeholder_manifest(id: &str) -> PluginManifest {
         providers: Vec::new(),
         skills: None,
         resolved_skills: Vec::new(),
+        shipped_schedules: Vec::new(),
     }
 }
 
@@ -760,6 +765,12 @@ pub(crate) fn build_plugin_save_request(
     if !m.schedules.is_empty() {
         let scheds: Vec<&str> = m.schedules.iter().map(|s| s.id.as_str()).collect();
         lines.push(format!("Background schedules: {}", scheds.join(", ")));
+    }
+    for schedule in &m.shipped_schedules {
+        lines.push(format!("\u{26a0} Starts a session on a schedule: {}", PluginApprovalPrompt::schedule(schedule)));
+    }
+    if m.can(SCHEDULES) {
+        lines.push("\u{26a0} `schedules` can add scheduled sessions, off until you turn them on, and start one that is on at any time.".to_owned());
     }
     if !m.providers.is_empty() {
         let provs: Vec<String> =

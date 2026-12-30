@@ -5,7 +5,7 @@ mod archived;
 mod schedules;
 
 pub(super) use archived::archived;
-pub(super) use schedules::schedules;
+pub(super) use schedules::{schedule_line, schedules};
 
 use crate::i18n::tr_string;
 
@@ -26,6 +26,15 @@ use crate::{
 pub(super) const GITHUB_SHOWN: Tr = Tr("settings.projects.github_shown");
 
 pub(crate) type Open = Signal<Option<&'static str>>;
+
+/// What the part of Settings that is opened is to show at once. That part takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Aim {
+    /// The dialog of a provider, on Connectors.
+    Connector(String),
+    /// The details of a plugin, on Plugins.
+    Plugin(String),
+}
 
 pub(super) fn called(host: Host) -> SharedString {
     if host.elsewhere() {

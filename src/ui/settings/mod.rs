@@ -1,3 +1,4 @@
+pub(in crate::ui) mod badges;
 pub(in crate::ui) mod choices;
 pub(in crate::ui) mod fields;
 pub(in crate::ui) mod instructions;

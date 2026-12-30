@@ -9,7 +9,7 @@ use icebow_proto::{
     CanvasFocus, ForgeCapabilities, MAX_CANVAS_HTML, MAX_PLUGIN_DOCK_ITEMS, PluginAuthSpec, PluginCommandSpec,
     PluginConfigField, PluginConfigKind, PluginDockBadge, PluginDockItem, PluginForgeSummary, PluginIcon,
     PluginOpenerSpec, PluginSourceInfo, PluginSourceKind, PluginSourceSpec, PluginTier, PluginToolApproval,
-    PluginToolSpec, PluginUpdateStatus, encode_plugin_tool_name, valid_canvas_slug, valid_plugin_id,
+    PluginToolSpec, PluginUpdateStatus, Schedule, encode_plugin_tool_name, valid_canvas_slug, valid_plugin_id,
     valid_plugin_tool_name,
 };
 use serde::{Deserialize, Serialize};
@@ -29,9 +29,12 @@ use crate::{
         auth::normalize_host,
         pattern::{ItemUrlPattern, RemotePattern},
     },
+    host::shared::schedule_book::{ScheduledSession, shipped},
     machine::vault::{SecretVault, valid_secret_key},
 };
 
+/// The `inject` capability to keep schedules among the person's own.
+pub(super) const SCHEDULES: &str = "schedules";
 pub(super) const MANIFEST_FILE: &str = "icebow-plugin.json";
 const STATE_FILE: &str = "state.json";
 
@@ -63,6 +66,7 @@ const KNOWN_CAPABILITIES: &[&str] = &[
     "mesh",
     "storage",
     "secrets",
+    SCHEDULES,
 ];
 
 const BUILTIN_FORGE_HOSTS: &[&str] = &["github.com", "gitlab.com", "codeberg.org", "bitbucket.org"];
@@ -665,6 +669,9 @@ pub(super) struct PluginManifest {
     pub(super) secrets: Vec<DeclaredSecret>,
     #[serde(default)]
     pub(super) schedules: Vec<ScheduleSpec>,
+    /// Sessions it starts on a schedule, listed in Settings with the person's own.
+    #[serde(default)]
+    pub(super) scheduled_sessions: Vec<ScheduledSession>,
     #[serde(default)]
     pub(super) openers: Vec<DeclaredOpener>,
     #[serde(default)]
@@ -679,6 +686,9 @@ pub(super) struct PluginManifest {
     pub(super) skills: Option<String>,
     #[serde(skip)]
     pub(super) resolved_skills: Vec<ResolvedSkill>,
+    /// `scheduled_sessions` as they are kept.
+    #[serde(skip)]
+    pub(super) shipped_schedules: Vec<Schedule>,
 }
 
 fn default_version() -> String {
@@ -703,6 +713,9 @@ impl PluginManifest {
         let mut manifest: Self = serde_json::from_str(&raw)
             .with_context(|| format!("could not parse plugin manifest {}", path.display()))?;
         manifest.validate(plugin_dir)?;
+        manifest.shipped_schedules = shipped(&manifest.id, &manifest.name, &manifest.scheduled_sessions, |file| {
+            read_plugin_asset(plugin_dir, file)
+        })?;
         if let Some(skills_rel) = manifest.skills.as_deref() {
             manifest.resolved_skills = load_plugin_skills(&manifest.id, plugin_dir, skills_rel)?;
         }
@@ -712,6 +725,21 @@ impl PluginManifest {
     /// Whether the setting `key` is each computer's own, and so never synced.
     pub(super) fn keeps_config_here(&self, key: &str) -> bool {
         self.config.iter().any(|field| field.key == key && field.per_computer)
+    }
+
+    /// Whether it asks for `capability` in `inject`.
+    pub(super) fn can(&self, capability: &str) -> bool {
+        self.inject.iter().any(|it| it == capability)
+    }
+
+    /// Whether it has work that is to run on one of the paired computers alone.
+    pub(super) fn runs_on_one_host(&self) -> bool {
+        self.has_schedules() || self.runtime.single_host
+    }
+
+    /// Whether it does anything on a schedule, or can add schedules as it runs.
+    pub(super) fn has_schedules(&self) -> bool {
+        !self.schedules.is_empty() || self.can(SCHEDULES)
     }
 
     fn validate(&self, plugin_dir: &Path) -> Result<()> {
@@ -974,6 +1002,9 @@ impl PluginManifest {
                 let _ = read_plugin_asset(plugin_dir, rel)
                     .with_context(|| format!("plugin `{}` schedule `{}` prompt `{rel}`", self.id, sched.id))?;
             }
+        }
+        if !self.scheduled_sessions.is_empty() && !self.can(SCHEDULES) {
+            bail!("Plugin `{}` declares `scheduled_sessions` without listing `{}` in `inject`.", self.id, SCHEDULES);
         }
         let mut seen_openers = BTreeSet::new();
         for opener in &self.openers {

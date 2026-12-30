@@ -11,7 +11,10 @@ use icebow_proto::{
 };
 use serde_json::{Value, json};
 
-use super::super::Sessions;
+use super::{
+    super::{QueueMode, Screen, Sent, Sessions},
+    TurnOrigin,
+};
 use crate::{
     agent::{AmbiguousClassifier, ClassifierFuture, GuardianVerdict, PluginClassifier, Start},
     host::{
@@ -510,6 +513,17 @@ impl Sessions {
             return self.setup.pin(Some(&matched.agent_id));
         }
         self.setup.pin(Some(raw))
+    }
+
+    /// Sends what `plugin` says, with the plugin and what it notes of the turn as its origin.
+    pub(in crate::host) fn send_from_plugin(
+        self: &Arc<Self>,
+        said: &Saying,
+        plugin: &str,
+        origin_meta: Option<Value>,
+    ) -> Result<Sent> {
+        let origin = TurnOrigin::Plugin { plugin: plugin.to_owned(), meta: origin_meta };
+        self.send_inner(said, Screen::Own, QueueMode::Live, origin)
     }
 
     /// Starts a new session on behalf of `plugin` (`sessions.create` / declarative schedule),

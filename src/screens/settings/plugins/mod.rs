@@ -9,7 +9,7 @@ use nsh_core::prelude::*;
 use super::{
     CONNECTORS,
     connectors::merged_accounts,
-    workspace::{Open, offline_sync_note},
+    workspace::{Aim, Open, offline_sync_note},
 };
 use crate::{
     desk::Desk,
@@ -45,7 +45,7 @@ const LEAD_GAP: f32 = 8.0;
 /// all that is under the name.
 const WORDS_INSET: f32 = DOT + LEAD_GAP + EMBLEM + LEAD_GAP;
 
-pub(super) fn page(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoElement {
+pub(super) fn page(desk: Desk, open: Open, aim: Signal<Option<Aim>>) -> impl IntoElement {
     desk.look_all_settings();
     let any_supported = move || {
         desk.hosts().iter().any(|h| h.connected() && h.settings().is_some_and(|s| s.supports_plugins))
@@ -59,13 +59,22 @@ pub(super) fn page(desk: Desk, open: Open, connect: Signal<Option<String>>) -> i
     view()
         .child(offline_sync_note(desk))
         .child(when(move || !any_supported(), move || off_card(note(status_note))))
-        .child(when(any_supported, move || plugins_body(desk, open, connect)))
+        .child(when(any_supported, move || plugins_body(desk, open, aim)))
 }
 
-fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoElement {
+fn plugins_body(desk: Desk, open: Open, aim: Signal<Option<Aim>>) -> impl IntoElement {
     let plugins = move || merged_plugins(desk);
     let built_ins = move || merged_built_ins(desk);
     let expanded: Signal<Option<String>> = signal(None);
+    // Once, as the page opens.
+    effect(move || {
+        untracked(|| {
+            if let Some(Aim::Plugin(id)) = aim.get() {
+                aim.set(None);
+                expanded.set(plugins().into_iter().find(|plugin| plugin.id == id).map(|plugin| plugin.key));
+            }
+        });
+    });
     let installing: Signal<Option<String>> = signal(None);
     let checking_updates = signal(false);
     let check_updates_seq = stored(0_u64);
@@ -286,11 +295,11 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                         button(Variant::Soft, Size::Xs, caption)
                             .test_id(&tid)
                             .on_press(move || {
-                                connect.set(Some(provider.clone()));
+                                aim.set(Some(Aim::Connector(provider.clone())));
                                 open.set(Some(CONNECTORS));
                             })
                             .nav_focus_in_trap(2, 128, false, move || {
-                                connect.set(Some(prov_nav.clone()));
+                                aim.set(Some(Aim::Connector(prov_nav.clone())));
                                 open.set(Some(CONNECTORS));
                                 true
                             })
@@ -406,7 +415,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
 
         let id_for_rule = stored(id.clone());
         let details = when(is_open, move || {
-            plugin_details(desk, open, connect, item, id_stored.get(), expanded, previewing_update, applying_update)
+            plugin_details(desk, open, aim, item, id_stored.get(), expanded, previewing_update, applying_update)
         });
         let is_last_plugin = move || plugins().last().is_some_and(|p| p.id == id_for_rule.get());
 

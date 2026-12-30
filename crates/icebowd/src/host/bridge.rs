@@ -7,13 +7,13 @@ use std::{
 use anyhow::{Result, bail};
 use icebow_proto::{
     Event, HapticPlayRequest, HapticStatus, HapticTarget, HapticTriggerRequest, JobId, JobShell, JobStatus, JobSync,
-    PluginHapticCommand, SessionId, SessionSummary,
+    KeeperState, PluginHapticCommand, SessionId, SessionSummary,
 };
 use serde_json::{Value, json};
 
 use super::{
     apps::PreviewHub,
-    jobs::{Jobs, StartRequest},
+    jobs::{Jobs, Schedules, StartRequest},
     plugins::{
         self, CanvasMutation, CanvasUpsert, HostBridge, HostConnectors, PluginManager, PluginSessionCreate,
         PluginSessionSend, PluginSessionSetModel, fence_untrusted,
@@ -29,12 +29,17 @@ pub(super) struct HostPluginBridge {
     preview: Arc<PreviewHub>,
     plugins: std::sync::OnceLock<std::sync::Weak<PluginManager>>,
     sessions: std::sync::OnceLock<std::sync::Weak<Sessions>>,
+    schedules: std::sync::OnceLock<std::sync::Weak<Schedules>>,
     haptics: icebow_haptics::ControllerDispatcher,
 }
 
 impl HostPluginBridge {
     pub(super) fn attach_sessions(&self, sessions: &Arc<Sessions>) {
         let _ = self.sessions.set(Arc::downgrade(sessions));
+    }
+
+    pub(super) fn attach_schedules(&self, schedules: &Arc<Schedules>) {
+        let _ = self.schedules.set(Arc::downgrade(schedules));
     }
 }
 
@@ -227,6 +232,16 @@ impl HostBridge for HostPluginBridge {
         sessions.plugin_set_model(plugin, session, req)
     }
 
+    fn schedules_run_here(&self, plugin: &str) -> bool {
+        let plugins = self.plugins.get().and_then(|w| w.upgrade());
+        plugins.is_none_or(|plugins| plugins.schedule_standing(plugin) != KeeperState::Elsewhere)
+    }
+
+    fn schedule_begin(&self, id: &str) -> Result<SessionId> {
+        let schedules = self.schedules.get().and_then(|w| w.upgrade());
+        schedules.ok_or_else(|| anyhow::anyhow!("Host sessions are shutting down."))?.begin(id)
+    }
+
     fn session_reply_question(&self, plugin: &str, session: &SessionId, text: &str) -> Result<bool> {
         let sessions = self
             .sessions
@@ -382,6 +397,7 @@ pub(super) fn open_plugins_with_bridge(
         preview,
         plugins: std::sync::OnceLock::new(),
         sessions: std::sync::OnceLock::new(),
+        schedules: std::sync::OnceLock::new(),
         haptics: icebow_haptics::ControllerDispatcher::default(),
     });
     let plugins = PluginManager::open(home, bridge.clone(), shared.clone(), connectors)?;

@@ -501,6 +501,64 @@ async fn scheduled_work_begins_when_due_and_not_over_what_it_began_before() {
 }
 
 #[tokio::test]
+async fn a_plugins_schedules_are_the_persons_to_turn_off_but_not_to_remove() {
+    use icebow_proto::{KeeperState, Schedule};
+
+    let home = std::env::temp_dir().join(format!("mf-schedules-plugin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let source = home.join("source");
+    std::fs::create_dir_all(&source).unwrap();
+    let manifest = json!({
+        "id": "planner",
+        "name": "Planner",
+        "tier": "declarative",
+        "inject": ["schedules"],
+        "scheduled_sessions": [{ "id": "triage", "request": "Triage new issues", "time": "09:00", "worktree": "new" }],
+    });
+    std::fs::write(source.join("icebow-plugin.json"), manifest.to_string()).unwrap();
+    let terminals = Arc::new(Terminals::default());
+    let host = Host::open(&home, Duration::from_secs(5), None, Vec::new(), Vec::new(), None, terminals).unwrap();
+    host.plugins.add_from_dir(&source).await.unwrap();
+    let only = || host.settings().schedules.unwrap().remove(0);
+    let ask = |call: Call| host.answer_on(call, None, Screen::Own);
+    let kept = only();
+    assert_eq!(
+        kept.plugin.as_ref().map(|keeper| (keeper.name.as_str(), keeper.state)),
+        Some(("Planner", KeeperState::On))
+    );
+
+    let refused = ask(Call::RemoveSchedule { id: kept.id.clone() }).await.unwrap_err();
+    assert!(refused.to_string().contains("Planner manages this schedule"), "{refused:#}");
+    ask(Call::SaveSchedule { schedule: Schedule { text: "Mine".into(), paused: true, ..kept.clone() } }).await.unwrap();
+    assert_eq!((only().text.as_str(), only().paused), ("Triage new issues", true));
+    ask(Call::SaveSchedule { schedule: kept.clone() }).await.unwrap();
+
+    let begin_due = |now: u64| {
+        let schedules = host.schedules.clone();
+        tokio::task::spawn_blocking(move || schedules.begin_due_with_power(now, false).unwrap())
+    };
+    host.plugins.set_enabled("planner", false).await.unwrap();
+    let due = only().next_ms.unwrap();
+    begin_due(due).await.unwrap();
+    let rested = only();
+    assert_eq!(rested.plugin.as_ref().unwrap().state, KeeperState::Off);
+    assert!(rested.session.is_none() && !rested.paused && rested.next_ms.unwrap() > due);
+    assert!(ask(Call::BeginSchedule { id: kept.id.clone() }).await.unwrap_err().to_string().contains("Planner is off"));
+
+    host.plugins.set_enabled("planner", true).await.unwrap();
+    begin_due(rested.next_ms.unwrap()).await.unwrap();
+    let begun = only();
+    let session = begun.session.expect("it began, in no worktree as it has no project");
+    assert!(begun.missed.is_none());
+
+    host.plugins.remove("planner").await.unwrap();
+    assert!(host.settings().schedules.unwrap().is_empty());
+    assert!(host.shared.store().summary(&session).unwrap().is_some(), "what it began stays");
+    host.plugins.shutdown().await;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
 async fn scheduled_quiet_runs_and_last_summary_memory() {
     use icebow_proto::{Event, Memory, RunOutcome, RunRecord, Schedule, SchedulePolicy, SessionState, When};
 

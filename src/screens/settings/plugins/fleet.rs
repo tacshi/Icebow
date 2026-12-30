@@ -8,7 +8,7 @@ use std::{
 
 use icebow_proto::{
     BuiltInPlugin, MAX_PINNED_DOCK_ITEMS, PluginConfigField, PluginSourceInfo, PluginSourceKind, PluginSummary,
-    PluginSyncState, PluginTier, SharedConfig, SyncedPlugin, SyncedPluginSource,
+    PluginSyncState, PluginTier, Schedule, SharedConfig, SyncedPlugin, SyncedPluginSource,
 };
 use nsh_core::prelude::*;
 use serde_json::Value;
@@ -634,6 +634,24 @@ pub(super) fn merged_plugins(desk: Desk) -> Vec<MergedPlugin> {
         })
         .collect();
     merge_plugin_snapshots(&cfg, &snapshots, &built_ins, primary_home.as_deref())
+}
+
+/// The schedules `mp` keeps, each once however many computers have it.
+pub(super) fn kept_schedules(desk: Desk, mp: &MergedPlugin) -> Vec<Schedule> {
+    let mut kept: Vec<Schedule> = Vec::new();
+    for host in desk.hosts() {
+        if !mp.hosts.iter().any(|entry| entry.home == *host.place().home()) {
+            continue;
+        }
+        for one in host.settings().and_then(|settings| settings.schedules).unwrap_or_default() {
+            if one.plugin.as_ref().is_some_and(|keeper| keeper.plugin == mp.id)
+                && !kept.iter().any(|had| had.id == one.id)
+            {
+                kept.push(one);
+            }
+        }
+    }
+    kept
 }
 
 pub(super) fn synced_pinned_dock(desk: Desk) -> Vec<String> {
