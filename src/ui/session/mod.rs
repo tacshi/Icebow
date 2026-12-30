@@ -20,7 +20,8 @@ pub use parallel_tree::{
 pub use plan::{plan_name, plan_tile_bound};
 pub use row::{
     Act, Face, NestedSessionRow, Origin, PluginOrigin, RowExtras, RowSwipes, SessionFold, SessionFoldTone, SessionRow,
-    SettlesWith, SidecarRowBadge, SidecarRowState, SwipeAct, SwipeTone, is_own_worktree_branch, nested_tree, offering,
+    SettlesWith, SidecarRowBadge, SidecarRowState, SwipeAct, SwipeTone, grouped_rows, is_own_worktree_branch,
+    nested_tree, offering,
 };
 pub(crate) use turn::StartedCards;
 pub use turn::{
