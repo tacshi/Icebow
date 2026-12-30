@@ -774,6 +774,12 @@ impl Host {
                 Ok(json!({ "session": session, "checkouts": self.git.checkouts(&session).await? }))
             }
             Call::GitAct { session, at, act } => self.git_act(&session, at, act).await,
+            Call::Move { session, act } => sessions.move_session(&session, act).await,
+            Call::MoveIn { session, act } => {
+                let from = from.and_then(|device| crate::vouch::computer_screened_by(self.home(), device));
+                let from = from.context("Only a paired computer can move a session here.")?;
+                sessions.move_in(&session, act, from).await
+            }
             Call::TaskOutput { session, task } => sessions.task_output(&session, &task),
             Call::StopTask { session, task } => sessions.stop_task(&session, &task).map(done),
             Call::WatchBackground {

@@ -21,7 +21,7 @@ pub use link::{
     By, CanvasRef, CompactionRef, ForgeItem, Link, PluginCardRef, Printed, RoleRef, Said, SpawnedRef, Step, Update,
 };
 pub use once::{
-    Delivered, ask, ask_once, ask_once_with_timeout, ask_timeout, attach, attach_ids, brief_settings,
+    Delivered, ask, ask_once, ask_once_with_timeout, ask_timeout, attach, attach_heard, attach_ids, brief_settings,
     brief_settings_and_overview, deliver, describe, peer_overview,
 };
 pub use sessions::{Heard, Sessions};

@@ -5,8 +5,11 @@ use std::{cmp::Reverse, collections::HashMap};
 use icebow_proto::{Call, SessionId, SessionSummary};
 use nsh_core::prelude::*;
 
-use super::order::{
-    HostIndex, InboxBucket, SessionKey, SidecarActivity, ThreadSpec, ended, group_session_threads_with, led_team,
+use super::{
+    moving::list_where_they_go_on,
+    order::{
+        HostIndex, InboxBucket, SessionKey, SidecarActivity, ThreadSpec, ended, group_session_threads_with, led_team,
+    },
 };
 use crate::{desk::Desk, host::Host, i18n::tr};
 
@@ -57,6 +60,7 @@ pub(crate) fn with_grouped_threads<R>(
                     }
                 }
             }
+            list_where_they_go_on(&mut pairs, |(_, session)| session);
             pairs.sort_by_key(|(_, session)| Reverse(session.updated_ms));
             let by_key: HashMap<IndexedSessionKey<'_>, &SessionSummary> =
                 pairs.iter().map(|&(k, session)| (k, session)).collect();

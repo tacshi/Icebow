@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use icebow_proto::MissedMirror;
 use sha2::{Digest, Sha256};
 
-use super::{git, is_repository, out, word};
+use super::{git, is_repository, objects, out, word};
 
 /// A packaged git repository snapshot (`HEAD` bundle + optional binary diff of uncommitted changes).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,7 +151,7 @@ pub(crate) struct IncrementalBundle {
     pub skipped_too_large: bool,
 }
 
-fn is_valid_commit_hash(sha: &str) -> bool {
+pub(super) fn is_valid_commit_hash(sha: &str) -> bool {
     let sha = sha.trim();
     (sha.len() == 40 || sha.len() == 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -237,23 +237,29 @@ pub(crate) fn collect_repo_have_tips(repo: &Path) -> Vec<String> {
     if !is_repository(repo) {
         return Vec::new();
     }
-    let mut tips = Vec::new();
-    for candidate in [
-        "HEAD",
-        "refs/remotes/origin/HEAD",
-        "refs/remotes/origin/main",
-        "refs/remotes/origin/master",
-        "refs/heads/main",
-        "refs/heads/master",
-    ] {
-        if let Ok(sha) = word(git(repo).args(["rev-parse", "--verify", "--quiet", &format!("{candidate}^{{commit}}")]))
-            && is_valid_commit_hash(&sha)
-            && !tips.contains(&sha)
-        {
-            tips.push(sha);
+    commits_at(repo, &TIPS)
+}
+
+/// Where `HEAD` and the trunk of a repository are named.
+pub(super) const TIPS: [&str; 6] = [
+    "HEAD",
+    "refs/remotes/origin/HEAD",
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+    "refs/heads/main",
+    "refs/heads/master",
+];
+
+/// The commits `repo` has at `names`, each once.
+pub(super) fn commits_at(repo: &Path, names: &[&str]) -> Vec<String> {
+    let asked: Vec<String> = names.iter().map(|name| format!("{name}^{{commit}}")).collect();
+    let mut commits = Vec::new();
+    for commit in objects(repo, &asked).unwrap_or_default().into_iter().flatten() {
+        if !commits.contains(&commit) {
+            commits.push(commit);
         }
     }
-    tips
+    commits
 }
 
 /// Computes a binary git diff capturing all uncommitted tracked edits and untracked non-ignored

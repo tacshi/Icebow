@@ -1,19 +1,6 @@
 use super::*;
+use crate::desk::projects::same_checkout_path;
 use crate::i18n::{tr, tr_args, tr_args_string, tr_string};
-
-fn normalize_checkout_path(path: &str) -> &str {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() && !path.is_empty() { "/" } else { trimmed }
-}
-
-pub(super) fn same_checkout_path(a: &str, b: &str) -> bool {
-    let (a, b) = (normalize_checkout_path(a), normalize_checkout_path(b));
-    if a == b {
-        return true;
-    }
-    let windows = a.as_bytes().get(1) == Some(&b':') || b.as_bytes().get(1) == Some(&b':');
-    windows && a.eq_ignore_ascii_case(b)
-}
 
 fn session_places_for(
     host: Host,
@@ -102,14 +89,14 @@ pub(super) fn runs(desk: Desk) -> impl IntoElement {
             if is_archived {
                 place_mark(move || other_computer(desk, desk.current()), names, branch).into_element()
             } else {
-                let trigger =
-                    session_place_chip(move || other_computer(desk, desk.current()), names, move || listed.get());
+                let trigger = session_place_chip(|| None, names, move || listed.get());
                 view()
                     .flex_row()
                     .flex_shrink(1.0)
                     .min_w(px(0.0))
                     .items_center()
                     .gap_1()
+                    .child(super::super::moving::computer(desk))
                     .child(session_folders_picker(desk, listed, Some(trigger)))
                     .child(branch_mark(branch))
                     .into_element()

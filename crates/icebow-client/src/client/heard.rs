@@ -31,6 +31,7 @@ impl Keeper {
         emit(&self.hear, Update::SupportsTeamStart(theirs.has(Feature::TeamStart)));
         emit(&self.hear, Update::SupportsManagedRepos(theirs.has(Feature::ManagedRepos)));
         emit(&self.hear, Update::SupportsAutoMerge(theirs.has(Feature::AutoMerge)));
+        emit(&self.hear, Update::MovesSessions(theirs.has(Feature::MoveSessions)));
         emit(&self.hear, Update::RewindsFiles(theirs.has(Feature::RewindFiles)));
         emit(&self.hear, Update::SwitchesMidTurn(theirs.has(Feature::SwitchMidTurn)));
         emit(&self.hear, Update::SearchesSessions(theirs.has(Feature::SearchSessions)));

@@ -30,7 +30,7 @@ pub(crate) use catalog::{
 };
 pub use catalog::{KnownAgent, Listing, profiles};
 pub(crate) use desktop::Desktop;
-pub(crate) use dialect::Dialect;
+pub(crate) use dialect::{Dialect, memory};
 pub(crate) use guardian::{
     AmbiguousClassifier, ClassifierFuture, PluginClassifier, Verdict as GuardianVerdict, is_safe_dev_server_command,
     is_safe_watch_command,

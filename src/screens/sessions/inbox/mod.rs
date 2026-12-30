@@ -42,7 +42,7 @@ use crate::{
     host::Host,
     i18n::{Tr, tr, tr_args},
     keybindings::{ActionId, Keybindings, NavHandlers, NavMode, NavPriority, NavZone},
-    timeline::brief,
+    timeline::{brief, on_its_way},
     ui::{
         Act, Face, Icon, NestedSessionRow, Origin, RowExtras, RowSwipes, STRONG, SessionFold, SessionRow, SettlesWith,
         Size, SwipeAct, SwipeTone, Tone, Type, Variant, button, fold, group, grouped_rows, icon, label, mono,
@@ -1338,7 +1338,7 @@ fn listed_with_fold(
         do_settle,
         RowExtras { swipes: Some(swipes), hide_pin: in_pinned, fold, settles_with: Some(settles_with) },
     );
-    acted_on_with(desk, host, id, row, thread_for_menu)
+    acted_on_with(desk, rex_open, host, id, row, thread_for_menu)
 }
 
 /// The button of a remote that settles the session of the row at `key` now: the one highlighted while
@@ -1388,7 +1388,7 @@ fn nested_child_row(
         open,
         Some(settles_with),
     );
-    acted_on_with(desk, host, id, row, None)
+    acted_on_with(desk, rex_open, host, id, row, None)
 }
 
 fn threaded_row(
@@ -1449,6 +1449,7 @@ fn threaded_row(
 /// A session's row or tile, `shown`, with what can be done to the session from its menu.
 pub(super) fn acted_on(
     desk: Desk,
+    rex_open: rex::Open,
     host: Host,
     id: impl Fn() -> SessionId + Copy + 'static,
     shown: impl IntoElement + 'static,
@@ -1459,11 +1460,12 @@ pub(super) fn acted_on(
         on_settle: Rc::new(move || settle_session(desk, host, &id())),
         on_archive: Rc::new(move || archive_session(desk, host, &id())),
     };
-    acted_on_with(desk, host, id, shown, Some(thread))
+    acted_on_with(desk, rex_open, host, id, shown, Some(thread))
 }
 
 fn acted_on_with(
     desk: Desk,
+    rex_open: rex::Open,
     host: Host,
     id: impl Fn() -> SessionId + Copy + 'static,
     shown: impl IntoElement + 'static,
@@ -1473,9 +1475,14 @@ fn acted_on_with(
     let thread = stored(thread);
     let act = move |key: &'static str| {
         let session = id();
+        // These open the session, which a Rex conversation would stand in front of.
+        if matches!(key, START_TEAM | MOVE) {
+            rex_open.close();
+        }
         match key {
             BESIDE => desk.stage().open_beside(untracked(|| desk.current()), &host, &session),
             START_TEAM => desk.open_team_setup_for(host, &session),
+            MOVE => desk.open_move(host, &session),
             PIN => host.command(Call::Pin { session, pinned: true }),
             UNPIN => host.command(Call::Pin { session, pinned: false }),
             SETTLE => thread.with(|t| match t {
@@ -1511,7 +1518,13 @@ fn acted_on_with(
                 None => can_archive && !session.settled,
             });
             let can_start_team = desk.can_start_team_for(host, &session);
-            acts_with(&session, muted, can_beside, can_settle, can_archive, can_start_team)
+            let mut acts = acts_with(&session, muted, can_beside, can_settle, can_archive, can_start_team);
+            if desk.can_move(host, &session) {
+                let at = acts.iter().position(|act| matches!(act.key, PIN | UNPIN)).unwrap_or(0);
+                let symbol = "desktopcomputer.and.arrow.down";
+                acts.insert(at, Act::new(MOVE, "app.moving.move_to_ellipsis", symbol).with_icon(Icon::MoveTo));
+            }
+            acts
         },
         act,
     )
@@ -1530,6 +1543,7 @@ fn row_key(host: Host, id: &SessionId) -> String {
 
 const BESIDE: &str = "beside";
 const START_TEAM: &str = "start-team";
+const MOVE: &str = "move-to";
 const PIN: &str = "pin";
 const UNPIN: &str = "unpin";
 const SETTLE: &str = "settle";
@@ -1736,6 +1750,7 @@ pub(super) fn face(
             scheduled: session.is_scheduled(),
             title: SharedString::from(session.clean_title().to_owned()),
             computer,
+            moves_to: session.moving.as_ref().filter(|moved| moved.under_way()).map(|moved| desk.moved_name(moved)),
             remote: desk.several() && host.elsewhere(),
             agents: session_agents(&session),
             when,
@@ -1758,6 +1773,9 @@ fn when_line_lazy(session: &SessionSummary, now_ms: impl FnOnce() -> f64) -> Sha
     match shown_state(session) {
         SessionState::Waiting => tr("sessions.group.needs_you"),
         SessionState::Running if session.retrying() => tr("sessions.status.retrying"),
+        SessionState::Running if on_its_way(session) => {
+            brief(now_ms(), session.moving.as_ref().map_or(0, |moved| moved.at_ms)).into()
+        }
         SessionState::Running if ended(session) => tr("sessions.status.in_background"),
         SessionState::Running if session.active_stall_warning().is_some() => {
             let warn = session.active_stall_warning().unwrap();
@@ -1827,6 +1845,7 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
         claims: Vec::new(),
         links: Vec::new(),
         plugin_links: Vec::new(),
+        moving: None,
         pr_watch: None,
         paused: None,
         from: None,

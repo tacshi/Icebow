@@ -78,6 +78,22 @@ pub(crate) fn taken_host(home: &Path, files: &[String]) -> Result<Vec<PathBuf>> 
     taken(home, files, true)
 }
 
+/// Whether `id` could name the folder of a file kept here.
+fn is_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The parts of `text` that could name such a folder.
+pub(crate) fn ids_in(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|letter: char| !letter.is_ascii_hexdigit()).filter(|part| is_id(part))
+}
+
+/// Whether `file` is one that a host can be given: it can be read, and is not too large.
+pub(crate) fn can_put(file: &Path) -> bool {
+    let about = std::fs::File::open(file).and_then(|file| file.metadata());
+    about.is_ok_and(|about| about.is_file() && about.len() <= MOST)
+}
+
 pub(crate) fn put(home: &Path, id: Option<&str>, name: &str, at: u64, data: &[u8]) -> Result<Value> {
     if !plain(name) {
         bail!("A file is attached by its own name, with no folder before it.")
@@ -85,9 +101,7 @@ pub(crate) fn put(home: &Path, id: Option<&str>, name: &str, at: u64, data: &[u8
     let _guard = put_lock().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (id, into) = match id {
         None => fresh(home)?,
-        Some(id) if id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
-            (id.to_owned(), folder(home).join(id))
-        }
+        Some(id) if is_id(id) => (id.to_owned(), folder(home).join(id)),
         Some(_) => bail!("That is not a file this host began to take."),
     };
     if !std::fs::symlink_metadata(&into).is_ok_and(|meta| meta.is_dir()) {
@@ -313,8 +327,7 @@ pub(crate) fn shown_file(home: &Path, session: &SessionId, at: &str, name: &str)
 }
 
 pub(crate) fn kept_file(home: &Path, at: &str, name: &str) -> Option<PathBuf> {
-    let made = at.len() == 16 && at.bytes().all(|byte| byte.is_ascii_hexdigit());
-    (made && plain(name))
+    (is_id(at) && plain(name))
         .then(|| folder(home).join(at).join(name))
         .filter(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()))
 }
@@ -680,5 +693,12 @@ mod tests {
         for words in ["Mail ada@example.com", "A [@broken](link", "[@open", "See [docs](https://x.org)"] {
             assert_eq!(titled(words), words);
         }
+    }
+
+    #[test]
+    fn the_files_said_with_messages_are_found_by_their_ids() {
+        let said = r#"{"files":["/home/ada/.icebow/attached/0123456789abcdef/tide.png"],"at":"fedcba9876543210"}"#;
+        assert_eq!(ids_in(said).collect::<Vec<_>>(), ["0123456789abcdef", "fedcba9876543210"]);
+        assert_eq!(ids_in("0123456789abcdef0 is a longer number").count(), 0);
     }
 }

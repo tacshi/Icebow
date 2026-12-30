@@ -2,6 +2,7 @@ use icebow_proto::{CiState, HostId, Task};
 
 use super::*;
 
+mod clear_archived;
 mod naming;
 mod schedules;
 mod words;

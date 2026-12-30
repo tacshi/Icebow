@@ -419,6 +419,7 @@ pub(crate) struct Host {
     supports_team_tasks: Signal<bool>,
     supports_team_start: Signal<bool>,
     supports_managed_repos: Signal<bool>,
+    moves_sessions: Signal<bool>,
     supports_auto_merge: Signal<bool>,
     rewinds_files: Signal<bool>,
     switches_mid_turn: Signal<bool>,
@@ -616,6 +617,23 @@ impl AskedSounds {
 }
 
 impl Host {
+    pub(crate) fn host_name(&self) -> Option<SharedString> {
+        self.host_name.get().filter(|_| self.has_host())
+    }
+
+    pub(crate) fn computer_name(&self) -> SharedString {
+        if self.elsewhere {
+            self.host_name().unwrap_or_else(|| tr("settings.workspace.your_host"))
+        } else {
+            this_computer()
+        }
+    }
+
+    /// Whether sessions can move from and to it, which an older Icebow cannot do.
+    pub(crate) fn moves_sessions(&self) -> bool {
+        self.moves_sessions.get()
+    }
+
     pub(crate) fn elsewhere(&self) -> bool {
         self.elsewhere
     }
@@ -727,6 +745,7 @@ impl Host {
                 supports_team_tasks: signal(false),
                 supports_team_start: signal(false),
                 supports_managed_repos: signal(false),
+                moves_sessions: signal(false),
                 supports_auto_merge: signal(false),
                 rewinds_files: signal(false),
                 switches_mid_turn: signal(false),

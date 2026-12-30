@@ -466,13 +466,19 @@ fn schedule_segment(
 pub(in crate::ui::session) fn row_meta(key: &str, face: Memo<Face>, size: Type, height: f32) -> View {
     let computer = move || face.with(|face| face.computer.clone());
     let remote = move || face.with(|face| face.remote);
+    let moves = move || face.with(|face| face.moves_to.is_some());
     let plugin_meta = move || face.with(|face| (!face.folders.is_empty()).then(|| face.plugin.clone()).flatten());
     let schedule_meta = move || face.with(shows_schedule_meta);
     let branch = move || face.with(custom_worktree_branch);
     let holds = move || face.with(|face| face.holds.clone());
     let agents = move || face.with(|face| face.agents.clone());
     let has_computer = move || !computer().is_empty();
+    let moves_to = move || face.with(|face| face.moves_to.clone().unwrap_or_default());
     let on_computer = when(has_computer, move || {
+        let lead = dynamic(move || match moves() {
+            true => crisp_ring(Ink::Live, 13.0).into_element(),
+            false => icon(Icon::Computer, 13.0).into_element(),
+        });
         view()
             .flex_row()
             .flex_shrink(1.0)
@@ -480,14 +486,18 @@ pub(in crate::ui::session) fn row_meta(key: &str, face: Memo<Face>, size: Type, 
             .items_center()
             .gap_1p5()
             .style_with(move |s| {
-                if remote() {
+                if moves() {
+                    s.text_color(crate::ui::paint::LIVE)
+                } else if remote() {
                     s.text_color(|| theme().foreground.opacity(0.85))
                 } else {
                     s.text_color(crate::ui::paint::MUTED_FG)
                 }
             })
-            .child(icon(Icon::Computer, 13.0).flex_shrink_0())
+            .child(view().flex_shrink_0().child(lead))
             .child(label(computer, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)))
+            .child(when(moves, || icon(Icon::ArrowRight, 11.0).flex_shrink_0()))
+            .child(when(moves, move || label(moves_to, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0))))
     });
     let from_plugin = plugin_segment(plugin_meta, has_computer, size);
     let from_schedule = schedule_segment(schedule_meta, move || has_computer() || plugin_meta().is_some(), size);

@@ -117,18 +117,6 @@ impl Host {
         self.pushes.get()
     }
 
-    pub(crate) fn host_name(&self) -> Option<SharedString> {
-        self.host_name.get().filter(|_| self.has_host())
-    }
-
-    pub(crate) fn computer_name(&self) -> SharedString {
-        if self.elsewhere {
-            self.host_name().unwrap_or_else(|| tr("settings.workspace.your_host"))
-        } else {
-            this_computer()
-        }
-    }
-
     /// What words call this computer: its name in Settings (else the device's) when it is this one,
     /// the name it gave when it was paired when it is another.
     pub(crate) fn called(&self) -> SharedString {
@@ -1060,6 +1048,7 @@ impl Host {
             claims: Vec::new(),
             links: Vec::new(),
             plugin_links: Vec::new(),
+            moving: None,
             pr_watch: None,
             paused: None,
             from: None,

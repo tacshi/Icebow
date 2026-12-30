@@ -45,6 +45,7 @@ impl Sessions {
         resume: bool,
         chosen: &[Chosen],
     ) -> Result<()> {
+        self.store().stays_here(session)?;
         let summary = self.store().summary(session)?;
         let working = summary.filter(|known| matches!(known.state, SessionState::Running | SessionState::Waiting));
         let (name, _) = self.agent_asked(asked)?;
@@ -54,28 +55,10 @@ impl Sessions {
         for option in chosen {
             self.setup.offered(&name, &option.id, &option.value)?;
         }
-        if self.rewinds.all().contains_key(session) {
-            bail!("This session is going back to a message. Wait for it to finish.")
-        }
         if self.store().pending_prepare(session)?.is_some() {
             bail!("Its folders are still being prepared: switch its agent once they are ready.")
         }
-        let old = {
-            let mut live = self.live();
-            let compacting = live.get(session).and_then(|agent| agent.compaction.as_ref());
-            if compacting.is_some_and(|compaction| compaction.status == CompactionStatus::InProgress) {
-                bail!("It is compacting: switch its agent once that is done, or stop it first.")
-            }
-            live.remove(session)
-        };
-        // The agent goes before its turn ends, so that nothing it still reports ends the turn itself
-        // and lets a queued message begin the next one with it.
-        if let Some(old) = old {
-            if let Some(note) = self.unfinished(session, &old.words) {
-                let _ = self.record(session, note, None);
-            }
-            self.let_go(session, old);
-        }
+        self.agent_leaves(session)?;
         let recovery = self.end_for(session, &working, &name)?;
         let goes_on = recovery.is_some();
         self.switch_agent_inner(session, asked, chosen, resume || goes_on, None, recovery).inspect_err(|why| {
@@ -91,25 +74,36 @@ impl Sessions {
         Ok(())
     }
 
+    /// Lets go of the agent of `session`, if one is there, in the middle of its turn or not. It goes
+    /// before the turn ends, so that nothing it still reports ends the turn itself and lets a queued
+    /// message begin the next one with it.
+    pub(in crate::host::sessions) fn agent_leaves(&self, session: &SessionId) -> Result<()> {
+        if self.rewinds.all().contains_key(session) {
+            bail!("This session is going back to a message. Wait for it to finish.")
+        }
+        let old = {
+            let mut live = self.live();
+            let compacting = live.get(session).and_then(|agent| agent.compaction.as_ref());
+            if compacting.is_some_and(|compaction| compaction.status == CompactionStatus::InProgress) {
+                bail!("It is compacting. Wait until that is done, or stop it first.")
+            }
+            live.remove(session)
+        };
+        if let Some(old) = old {
+            if let Some(note) = self.unfinished(session, &old.words) {
+                let _ = self.record(session, note, None);
+            }
+            self.let_go(session, old);
+        }
+        Ok(())
+    }
+
     /// Ends the turn that `working` is in for the agent `name` to take over. Gives back the recovery
     /// the new agent goes on with that turn under, so that who follows the session waits for it; none
     /// when there is nothing to go on with yet: the turn had ended, or proposed a plan that no one has
     /// approved, which is kept for the person to answer to the new agent.
     fn end_for(&self, session: &SessionId, working: &SessionSummary, name: &str) -> Result<Option<Recovery>> {
         let why = format!("Stopped to go on with {name}.");
-        let asked = self.asking.call_off(session);
-        let planned = !asked.plans.is_empty();
-        for text in asked.plans {
-            self.record(session, Item::Proposal { text }, None)?;
-        }
-        if let Some(says) = asked.rests {
-            self.asking.end(session, SessionState::Done, &says)?;
-            return Ok(None);
-        }
-        if planned {
-            self.asking.end(session, SessionState::Stopped, &why)?;
-            return Ok(None);
-        }
         let recovery = Recovery {
             turn: working.recovery.as_ref().map_or(working.turns, |earlier| earlier.turn),
             attempts: 0,
@@ -118,8 +112,31 @@ impl Sessions {
             retry_ms: now_ms().saturating_add(TAKING_OVER_MS),
             given_up: false,
         };
-        let ended = self.asking.end_by_itself(session, &why, Some(&recovery))?;
-        Ok(matches!(ended, Ended::Now).then_some(recovery))
+        Ok(self.end_turn_for(session, &why, Some(&recovery))?.then_some(recovery))
+    }
+
+    /// Ends the turn of `session`, whose agent is gone, for it to go on elsewhere: `why` says where, and
+    /// `recovery` is what it is kept under until then. Says whether there is a turn to go on with.
+    pub(in crate::host::sessions) fn end_turn_for(
+        &self,
+        session: &SessionId,
+        why: &str,
+        recovery: Option<&Recovery>,
+    ) -> Result<bool> {
+        let asked = self.asking.call_off(session);
+        let planned = !asked.plans.is_empty();
+        for text in asked.plans {
+            self.record(session, Item::Proposal { text }, None)?;
+        }
+        if let Some(says) = asked.rests {
+            self.asking.end(session, SessionState::Done, &says)?;
+            return Ok(false);
+        }
+        if planned {
+            self.asking.end(session, SessionState::Stopped, why)?;
+            return Ok(false);
+        }
+        Ok(matches!(self.asking.end_by_itself(session, why, recovery)?, Ended::Now))
     }
 
     /// The name of the host's agent `asked`, by its id or name, and what a session keeps to have it.
@@ -152,6 +169,7 @@ impl Sessions {
         moment: Option<String>,
         recovery: Option<Recovery>,
     ) -> Result<()> {
+        self.store().stays_here(session)?;
         let (name, choice) = self.agent_asked(asked)?;
         if self.has_agent(session, &name) {
             return chosen.iter().try_for_each(|option| self.prefer(session, &option.id, &option.value));

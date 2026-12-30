@@ -1,6 +1,9 @@
 //! What GitHub says about a repository, asked through `gh` in its folder: pull requests, issues,
 //! batched GraphQL watch snapshots, CI logs, safe head-SHA-checked mutations, and quota tracking.
 
+pub(super) mod checks;
+mod list;
+
 use std::{
     path::Path,
     process::Stdio,
@@ -16,14 +19,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 
-mod list;
-
 pub(crate) use list::{ListQuery, list_issues, list_pulls, repos_page};
 
-use super::{
-    checks::{graphql_checks, graphql_checks_to_come, graphql_checks_unread, parse_checks_array, rollup_checks},
-    git, word,
-};
+use super::{git, word};
+use checks::{graphql_checks, graphql_checks_to_come, graphql_checks_unread, parse_checks_array, rollup_checks};
 
 const ASKS_FOR: Duration = Duration::from_secs(20);
 const MUTATES_FOR: Duration = Duration::from_secs(30);

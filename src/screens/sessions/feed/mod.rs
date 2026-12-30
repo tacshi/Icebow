@@ -15,7 +15,10 @@ use super::super::{
     panels::{file, requests},
     preview,
 };
-use super::inbox::{gone, shown_state};
+use super::{
+    inbox::{gone, shown_state},
+    moving,
+};
 use crate::{
     desk::Desk,
     host::{Host, ShownPage},
@@ -797,7 +800,10 @@ fn opened_feed_live(
         },
     );
     let why = move || {
-        Some(of()).filter(|session| session.state == SessionState::Stopped).map(|session| {
+        // One stopped to move goes on where it is going.
+        let stopped =
+            |session: &SessionSummary| session.state == SessionState::Stopped && !timeline::on_its_way(session);
+        Some(of()).filter(stopped).map(|session| {
             let now = host.now_ms();
             stopped_line(&session, now)
         })
@@ -1441,7 +1447,8 @@ fn opened_feed_live(
         .child(ci_offer)
         .child(pr_offer)
         .child(pr_watch_offer)
-        .child(queued(host, id, move || live() || of().retrying()));
+        .child(moving::under(desk, host, of))
+        .child(queued(host, id, move || live() || of().retrying(), move || moving::on_its_way_to(desk, &of())));
     let hide_latest = move || {
         quoting.active()
             || sought().is_some()
@@ -1495,6 +1502,7 @@ fn queued(
     host: Host,
     id: impl Fn() -> SessionId + Copy + 'static,
     live: impl Fn() -> bool + Copy + 'static,
+    moves_to: impl Fn() -> Option<SharedString> + Copy + 'static,
 ) -> impl IntoElement {
     let held = move || {
         let session = host.session(&id()).map(|session| session.held).unwrap_or_default();
@@ -1507,6 +1515,9 @@ fn queued(
         move || !held().is_empty(),
         move || {
             let heading = move || {
+                if let Some(name) = moves_to() {
+                    return tr_args("app.moving.goes_out_once_on_name", &[("name", &name)]);
+                }
                 if live() {
                     return tr("app.sessions_feed.next_once_this_turn_ends");
                 }
@@ -1516,7 +1527,7 @@ fn queued(
                     .unwrap_or_else(|| tr("app.sessions_feed.waiting_to_be_sent"))
             };
             let send = when(
-                move || !live(),
+                move || !live() && moves_to().is_none(),
                 move || {
                     row(button(Variant::Default, Size::Sm, Tr("app.sessions_feed.send_now"))
                         .on_press(move || host.command(Call::Release { session: id() }))

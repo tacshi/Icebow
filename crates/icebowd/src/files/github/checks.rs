@@ -8,7 +8,7 @@ use crate::time::parse_rfc3339_ms;
 
 /// The checks of a commit, one for each check: a re-run of a check leaves its earlier runs on the
 /// commit, and only its latest run, the one started last, says how it stands.
-pub(super) fn parse_checks_array(nodes: &[Value]) -> Vec<CheckItem> {
+pub(in crate::files) fn parse_checks_array(nodes: &[Value]) -> Vec<CheckItem> {
     let mut latest: Vec<(String, String, CheckItem)> = Vec::new();
     for node in nodes {
         let Some((workflow, started, check)) = parse_check(node) else { continue };
@@ -65,7 +65,7 @@ fn parse_check(node: &Value) -> Option<(String, String, CheckItem)> {
     Some((workflow, started, check))
 }
 
-pub(super) fn rollup_checks(checks: &[CheckItem]) -> CheckRollup {
+pub(in crate::files) fn rollup_checks(checks: &[CheckItem]) -> CheckRollup {
     if checks.is_empty() {
         return CheckRollup::None;
     }
@@ -84,7 +84,7 @@ pub(super) fn rollup_checks(checks: &[CheckItem]) -> CheckRollup {
     CheckRollup::Unknown
 }
 
-pub(super) fn graphql_checks(pr: &Value) -> Vec<CheckItem> {
+pub(in crate::files) fn graphql_checks(pr: &Value) -> Vec<CheckItem> {
     let nodes = pr["commits"]["nodes"]
         .as_array()
         .and_then(|n| n.first())
@@ -111,7 +111,7 @@ fn required_contexts(base: &Value) -> Vec<String> {
 }
 
 /// Adds the `required` checks that none of `checks` stands for, as still to come.
-pub(super) fn add_unreported(
+pub(in crate::files) fn add_unreported(
     checks: &mut Vec<CheckItem>,
     required: Vec<String>,
     stands_for: impl Fn(&str, &str) -> bool,
@@ -130,7 +130,7 @@ const CHECKS_SHOW_UP_WITHIN_MS: u64 = 3 * 60 * 1000;
 /// not started: it is open, it or its head commit was made just now, and the repository's latest pull
 /// requests, `recent`, do get checks. When it was last updated does not count, as a comment or an
 /// approval updates it too, and GitHub no longer tells when a commit was pushed.
-pub(super) fn graphql_checks_to_come(repository: &Value, now_ms: u64) -> bool {
+pub(in crate::files) fn graphql_checks_to_come(repository: &Value, now_ms: u64) -> bool {
     let pr = &repository["pullRequest"];
     let head = |pr: &Value| pr["commits"]["nodes"][0]["commit"].clone();
     // The clock of who made the commit may be ahead.
@@ -146,7 +146,7 @@ pub(super) fn graphql_checks_to_come(repository: &Value, now_ms: u64) -> bool {
 }
 
 /// Whether the pull request has more checks than one answer lists.
-pub(super) fn graphql_checks_unread(pr: &Value) -> bool {
+pub(in crate::files) fn graphql_checks_unread(pr: &Value) -> bool {
     pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["pageInfo"]["hasNextPage"] == true
 }
 

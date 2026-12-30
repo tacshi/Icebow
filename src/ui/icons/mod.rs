@@ -96,6 +96,7 @@ pub enum Icon {
     UpdateCheck,
     Update,
     Computer,
+    MoveTo,
     Screen,
     Canvas,
     Sliders,
@@ -417,6 +418,9 @@ impl Icon {
             Icon::Update => r#"<circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/>"#,
             Icon::Computer => {
                 r#"<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>"#
+            }
+            Icon::MoveTo => {
+                r#"<path d="M22 9.5V5a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h7"/><path d="M8 21h4"/><path d="M14 15h8"/><path d="m19 12 3 3-3 3"/>"#
             }
             Icon::Screen => {
                 r#"<path d="M13 3H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-3"/><path d="M8 21h8"/><path d="M12 17v4"/><path d="m17 8 5-5"/><path d="M17 3h5v5"/>"#
@@ -976,7 +980,9 @@ mod tests {
 
     #[test]
     fn stage_dock_icons_parse_as_valid_vector_drawings() {
-        for glyph in [Icon::StageExpand, Icon::StageDock, Icon::EyeOff, Icon::Filter, Icon::History, Icon::Pause] {
+        for glyph in
+            [Icon::StageExpand, Icon::StageDock, Icon::EyeOff, Icon::Filter, Icon::History, Icon::Pause, Icon::MoveTo]
+        {
             let markup = glyph.bar_symbol();
             let drawing = nsh_core::svg::drawing(&markup).expect("valid Stage dock vector drawing");
             assert!(!drawing.ops.is_empty(), "{glyph:?} should draw vector ops");

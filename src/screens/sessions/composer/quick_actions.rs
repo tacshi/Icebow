@@ -10,6 +10,7 @@ use crate::{
     desk::Desk,
     i18n::{tr, tr_args},
     screens::github,
+    timeline::on_its_way,
     ui::{Icon, LineField, QuickAction, QuickActionKind, QuickActionsBar},
 };
 
@@ -223,7 +224,7 @@ pub(super) fn bar(
         let Some(session) = host.open_session() else {
             return Vec::new();
         };
-        if !host.can_send() || host.is_sending_to(&session.id) {
+        if !host.can_send() || host.is_sending_to(&session.id) || on_its_way(&session) {
             return Vec::new();
         }
         if nudge_visible() || voice_active() {

@@ -233,9 +233,6 @@ impl Sessions {
                 }
             }
             drop(host);
-            if needed.is_empty() {
-                return;
-            }
             tokio::runtime::Handle::current().spawn(async move {
                 for session in needed {
                     let Some(host) = weak.upgrade() else { return };
@@ -561,6 +558,10 @@ impl Sessions {
         archived: bool,
         on_archived: impl FnOnce(),
     ) -> Result<()> {
+        // One that only waits to move no longer does, once it is archived.
+        if self.store().is_moving(session)? {
+            self.store().stays_here(session)?;
+        }
         if archived {
             self.terminals.forget(session);
             self.results.close_doors(session);

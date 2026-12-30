@@ -119,6 +119,7 @@ impl Sessions {
         files: bool,
         screen: Screen,
     ) -> Result<Value> {
+        self.store().stays_here(session)?;
         let back = if files { Some(self.files_back(session, to).await?) } else { None };
         let (done, outcome) = oneshot::channel();
         let operation = self.starts.fetch_add(1, Ordering::Relaxed);

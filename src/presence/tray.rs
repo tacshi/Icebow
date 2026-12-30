@@ -214,7 +214,7 @@ fn needs_attention(session: &SessionSummary) -> Option<String> {
 
 fn is_running(session: &SessionSummary) -> bool {
     session.state == SessionState::Running
-        || (session.state == SessionState::Stopped && session.retrying())
+        || (session.state == SessionState::Stopped && (session.retrying() || timeline::on_its_way(session)))
         || session.tasks.iter().any(timeline::live)
 }
 
@@ -435,6 +435,7 @@ mod tests {
                 claims: Vec::new(),
                 links: Vec::new(),
                 plugin_links: Vec::new(),
+                moving: None,
                 pr_watch: None,
                 paused: None,
                 from: None,

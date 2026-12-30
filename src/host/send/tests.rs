@@ -32,6 +32,7 @@ fn done_session(next: Option<&str>, offer: Option<PrOffer>) -> SessionSummary {
         claims: Vec::new(),
         links: Vec::new(),
         plugin_links: Vec::new(),
+        moving: None,
         pr_watch: offer.map(|pending_offer| PrWatchState {
             number: 146,
             pending_offer: Some(pending_offer),
