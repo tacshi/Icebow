@@ -159,9 +159,19 @@ pub(super) fn words(answer: Value) -> String {
     answer["told"].as_str().unwrap_or_default().to_owned()
 }
 
+#[cfg(test)]
 pub(super) fn told(errand: &Errand) -> String {
+    told_with_steer(errand, false)
+}
+
+pub(super) fn told_with_steer(errand: &Errand, interrupted_by_user: bool) -> String {
     let Errand { id, computer, says, .. } = errand;
     let again = format!("Call {WAIT} with errand \"{id}\" to go on waiting for it.");
+    let steer_note = if interrupted_by_user {
+        " Paused waiting because the person sent a new message; respond to them first."
+    } else {
+        ""
+    };
     let session = match &errand.session {
         Some(session) => format!(" The session is {} on {computer}.", session.0),
         None => String::new(),
@@ -169,15 +179,15 @@ pub(super) fn told(errand: &Errand) -> String {
     match errand.state {
         ErrandState::Asking => format!(
             "The person is being asked whether to allow this, and has not answered yet. Nothing has been passed \
-             on. {again}"
+             on.{steer_note} {again}"
         ),
-        ErrandState::Reaching => format!("{computer} is being reached. {again}"),
+        ErrandState::Reaching => format!("{computer} is being reached.{steer_note} {again}"),
         ErrandState::Working | ErrandState::Unknown => {
-            format!("It is being worked on, on {computer}. It says: {says}{session} {again}")
+            format!("It is being worked on, on {computer}. It says: {says}{session}{steer_note} {again}")
         }
         ErrandState::NeedsYou => format!(
             "The agent there is waiting for the person to allow something: {says} They can answer it in Icebow, \
-             where {computer}'s sessions are listed.{session} {again}"
+             where {computer}'s sessions are listed.{session}{steer_note} {again}"
         ),
         ErrandState::Refused | ErrandState::Failed => says.clone(),
         ErrandState::Done => {
@@ -194,16 +204,26 @@ pub(super) fn told(errand: &Errand) -> String {
     }
 }
 
+#[cfg(test)]
 pub(super) fn told_job(job: &RemoteJob) -> String {
+    told_job_with_steer(job, false)
+}
+
+pub(super) fn told_job_with_steer(job: &RemoteJob, interrupted_by_user: bool) -> String {
     let RemoteJob { id, computer, says, .. } = job;
     let again = format!("Call {REMOTE_JOB} with job \"{id}\" to keep waiting, or with action \"stop\" to cancel it.");
+    let steer_note = if interrupted_by_user {
+        " Paused waiting because the person sent a new message; respond to them first."
+    } else {
+        ""
+    };
     match job.state {
         ErrandState::Asking => format!(
-            "The person is being asked whether to allow this command on {computer}, and has not answered yet. {again}"
+            "The person is being asked whether to allow this command on {computer}, and has not answered yet.{steer_note} {again}"
         ),
-        ErrandState::Reaching => format!("{computer} is being reached. {again}"),
+        ErrandState::Reaching => format!("{computer} is being reached.{steer_note} {again}"),
         ErrandState::Working | ErrandState::NeedsYou | ErrandState::Unknown => {
-            let mut out = format!("Running on {computer}: {says} {again}");
+            let mut out = format!("Running on {computer}: {says}{steer_note} {again}");
             if !job.tail.trim().is_empty() {
                 out.push_str(&format!("\n\nLatest output:\n```\n{}\n```", job.tail.trim_end()));
             }

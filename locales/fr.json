@@ -2634,6 +2634,7 @@
     "inspecting_preview_dom": "Inspection du DOM de l’aperçu…",
     "interacted_with_preview": "Interaction avec l’aperçu effectuée",
     "interacting_with_preview": "Interaction avec l’aperçu…",
+    "interrupted_foreground_sleep_duration": "Attente au premier plan interrompue (%{duration})",
     "it_asks_to_be_allowed_this": "Demande l’autorisation pour ceci.",
     "it_could_not_be_packed": "il n’a pas pu être préparé",
     "it_could_not_be_sent": "il n’a pas pu être envoyé",

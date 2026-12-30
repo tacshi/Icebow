@@ -2634,6 +2634,7 @@
     "inspecting_preview_dom": "正在檢查預覽 DOM…",
     "interacted_with_preview": "已與預覽互動",
     "interacting_with_preview": "正在與預覽互動…",
+    "interrupted_foreground_sleep_duration": "已中斷前景等待（%{duration}）",
     "it_asks_to_be_allowed_this": "請求允許此操作。",
     "it_could_not_be_packed": "無法打包",
     "it_could_not_be_sent": "無法傳送",

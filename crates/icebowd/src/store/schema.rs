@@ -118,6 +118,14 @@ CREATE TABLE IF NOT EXISTS session_untold (
     text TEXT NOT NULL DEFAULT '',
     before_waits INTEGER NOT NULL DEFAULT 0
 );
+-- Mid-turn human messages steered into a running turn that have not yet been answered, so a stop,
+-- crash, restart, or follow-up after stopping never loses them from the agent's context.
+CREATE TABLE IF NOT EXISTS session_steers (
+    session_id INTEGER NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    saw_step_done INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_id, seq)
+);
 -- The folders a session runs in, as they were when it started: a project renamed or removed since
 -- does not change where the session was.
 CREATE TABLE IF NOT EXISTS inherited_pictures (
@@ -394,6 +402,7 @@ pub(super) fn migrate_all(tx: &Transaction<'_>) -> Result<()> {
     migrate_session_roles_remote(tx)?;
     migrate_sessions_team(tx)?;
     migrate_push_tokens_kind(tx)?;
+    migrate_session_steers_step_done(tx)?;
     migrate(tx)
 }
 
@@ -471,6 +480,18 @@ fn migrate_push_tokens_kind(tx: &Transaction<'_>) -> Result<()> {
         })?;
     if !exists {
         tx.execute("ALTER TABLE push_tokens ADD COLUMN kind TEXT NOT NULL DEFAULT 'apns'", [])?;
+    }
+    Ok(())
+}
+
+fn migrate_session_steers_step_done(tx: &Transaction<'_>) -> Result<()> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_steers') WHERE name = 'saw_step_done')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        tx.execute("ALTER TABLE session_steers ADD COLUMN saw_step_done INTEGER NOT NULL DEFAULT 0", [])?;
     }
     Ok(())
 }

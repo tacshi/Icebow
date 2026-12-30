@@ -6,6 +6,7 @@
 //! as it runs or writes to a file, is asked about each time.
 
 mod paths;
+pub(in crate::agent) mod sleep;
 
 use std::{
     collections::HashMap,

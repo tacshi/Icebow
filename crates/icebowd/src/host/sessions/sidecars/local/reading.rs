@@ -251,7 +251,7 @@ impl Sessions {
                     };
                     let room = MAX_READ_MAIN_DIFF_BYTES.saturating_sub(body.len());
                     if room > 0 {
-                        let extra = untracked_pack(folder, room);
+                        let extra = context::untracked_pack(folder, room);
                         if !extra.is_empty() {
                             if !body.is_empty() {
                                 body.push('\n');

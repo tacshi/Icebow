@@ -83,6 +83,7 @@ async fn acp_v2_prompt_waits_for_idle_state_update_and_handles_cancel_request() 
         last_model_error: None,
         needs_folder_reconnect: false,
         untold: Untold::default(),
+        sleep_guard: SleepGuard::default(),
     };
 
     // `$/cancel_request` prunes matching pending permission request.
@@ -233,6 +234,7 @@ async fn acp_v2_steered_prompt_ignores_stale_idle_before_ack_and_merges_pre_turn
         last_model_error: None,
         needs_folder_reconnect: false,
         untold: Untold::default(),
+        sleep_guard: SleepGuard::default(),
     };
 
     // A stale `idle` from the preceding cycle arriving before the steered prompt's `{ messageId }`
@@ -366,6 +368,7 @@ async fn acp_v2_quota_error_notice_before_idle_end_turn_emits_out_with_reset_tim
         last_model_error: None,
         needs_folder_reconnect: false,
         untold: Untold::default(),
+        sleep_guard: SleepGuard::default(),
     };
 
     // Reproduce `claude-agent-acp` v2 hitting the 5-hour limit mid-turn:
@@ -594,4 +597,423 @@ async fn acp_v2_quota_error_notice_before_idle_end_turn_emits_out_with_reset_tim
         );
         assert!(!events.iter().any(|d| matches!(d, Did::Finished(_))), "{events:?}");
     }
+}
+
+#[tokio::test]
+async fn main_thread_long_foreground_sleep_is_interrupted_and_continues_with_user_steer() {
+    let emitted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Did>::new()));
+    let record = {
+        let emitted = emitted.clone();
+        move |_turn: u64, did: Did| emitted.lock().unwrap().push(did)
+    };
+    let words = crate::agent::Words::default();
+    let mut runner = Runner {
+        command: Vec::new(),
+        start: Start {
+            folders: Vec::new(),
+            agent_session: None,
+            outbox: std::path::PathBuf::new(),
+            inbox: std::path::PathBuf::new(),
+            attached: std::path::PathBuf::new(),
+            tool: None,
+            allowed: Vec::new(),
+            browser: None,
+            desktop: None,
+            told: String::new(),
+            instructions: Default::default(),
+            before: None,
+            guardian: false,
+            read_only: false,
+            env: std::collections::BTreeMap::new(),
+            disabled_tools: Vec::new(),
+            classifier: None,
+            workspace_conflict: None,
+            words: words.clone(),
+        },
+        did: record,
+        session: None,
+        options: Vec::new(),
+        commands: Vec::new(),
+        legacy_modes: false,
+        legacy_models: false,
+        chosen: VecDeque::new(),
+        deferred_chosen: Vec::new(),
+        choosing: None,
+        tasks: Tasks::default(),
+        running_subagents: shape::RunningSubagents::default(),
+        subagents: Subagents::default(),
+        agy_transcript: None,
+        subagent_poll_at: None,
+        ran: Ran::default(),
+        tool_calls: ToolCalls::default(),
+        waiting: VecDeque::new(),
+        pending_compact: None,
+        steering: HashMap::new(),
+        follow: VecDeque::new(),
+        doing: Doing::Prompted {
+            turn: 4,
+            wait: PromptWait::State { ack: None, saw_active: true, steered: false },
+            speaking: Speaking::new(words.clone(), None),
+        },
+        last: 4,
+        answering: None,
+        open: true,
+        pending: Vec::new(),
+        asked_for: 0,
+        allowed: Allowed::new(Vec::new()),
+        stopping: None,
+        allowed_while_planning: false,
+        read_only_denied: None,
+        read_only_continuations: 0,
+        plan_answered: false,
+        confirm_model: false,
+        last_chosen: Vec::new(),
+        desired_model: None,
+        active_said: None,
+        retried_model_turn: None,
+        last_model_error: None,
+        needs_folder_reconnect: false,
+        untold: Untold::default(),
+        sleep_guard: SleepGuard::default(),
+    };
+
+    // Subagent long sleep must NOT interrupt the main thread.
+    runner
+        .updated(
+            Some("sub-1"),
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "sub-call-1",
+                "kind": "execute",
+                "status": "in_progress",
+                "rawInput": { "command": "sleep 420" }
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(!runner.is_stopping(), "subagent sleep must not cancel main turn");
+
+    // Main-thread `sleep 420; gh pr checks 849` (split across tool_call + tool_call_update) interrupts immediately.
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call-sleep-1",
+                "kind": "execute",
+                "status": "pending",
+                "rawInput": {}
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(!runner.is_stopping());
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call-sleep-1",
+                "status": "in_progress",
+                "rawInput": { "command": "cd /tmp/repo; sleep 420; gh pr checks 849 2>&1 | head -30" }
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(runner.is_stopping(), "main-thread sleep 420 must trigger cancel");
+    assert!(
+        emitted
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|d| matches!(d, Did::Moment(text) if text == "Interrupted foreground sleep (7m)")),
+        "{:?}",
+        emitted.lock().unwrap()
+    );
+
+    // A user steer arriving while the cancel unwinds is absorbed into the continuation prompt.
+    runner.asked(Ask::Steer { turn: 4, text: "why do you sleep so long?".into(), files: Vec::new() }).await.unwrap();
+
+    // Once the agent settles to idle after cancel, the continuation queues cleanly without Did::Stopped.
+    runner
+        .updated(None, &json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled" }))
+        .await
+        .unwrap();
+    assert!(matches!(runner.doing, Doing::Idle));
+    assert!(
+        !emitted.lock().unwrap().iter().any(|d| matches!(d, Did::Stopped)),
+        "internal sleep interrupt must not emit Did::Stopped: {:?}",
+        emitted.lock().unwrap()
+    );
+    let next = runner.waiting.pop_front().expect("continuation prompt queued");
+    assert_eq!(next.turn, 4);
+    assert!(next.text.contains("watch_background"), "{}", next.text);
+    assert!(next.text.contains("why do you sleep so long?"), "{}", next.text);
+
+    // Explicit user Stop cancels any pending sleep-interrupt continuation.
+    runner.doing = Doing::Prompted {
+        turn: 4,
+        wait: PromptWait::State { ack: None, saw_active: true, steered: false },
+        speaking: Speaking::new(words, None),
+    };
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call-sleep-2",
+                "kind": "execute",
+                "status": "in_progress",
+                "rawInput": { "command": "sleep 120" }
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(runner.is_stopping());
+    runner.stop().await.unwrap();
+    runner
+        .updated(None, &json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled" }))
+        .await
+        .unwrap();
+    assert!(runner.waiting.is_empty(), "explicit user Stop must cancel auto-continuation");
+    assert!(emitted.lock().unwrap().iter().any(|d| matches!(d, Did::Stopped)));
+}
+
+#[tokio::test]
+async fn pre_sleep_accepted_steers_and_background_subagents_survive_sleep_interrupt() {
+    use std::sync::{Arc, Mutex};
+
+    use crate::agent::dialect::Dialect;
+
+    let make_runner = |dialect: Dialect, turn: u64| {
+        let words = crate::agent::Words::default();
+        let emitted: Arc<Mutex<Vec<Did>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&emitted);
+        let record = move |_turn: u64, did: Did| sink.lock().unwrap().push(did);
+        let start = Start {
+            folders: Vec::new(),
+            agent_session: None,
+            outbox: std::path::PathBuf::new(),
+            inbox: std::path::PathBuf::new(),
+            attached: std::path::PathBuf::new(),
+            tool: None,
+            allowed: Vec::new(),
+            browser: None,
+            desktop: None,
+            told: String::new(),
+            instructions: Default::default(),
+            before: None,
+            guardian: false,
+            read_only: false,
+            env: std::collections::BTreeMap::new(),
+            disabled_tools: Vec::new(),
+            classifier: None,
+            workspace_conflict: None,
+            words: words.clone(),
+        };
+        let retelling = Retelling::new(dialect, &start, "sess-sleep-steer", std::path::Path::new("/tmp"));
+        let runner = Runner {
+            command: Vec::new(),
+            start,
+            did: record,
+            session: Some(Session {
+                wire: Wire::test_sink(dialect),
+                id: "sess-sleep-steer".into(),
+                cwd: std::path::PathBuf::from("/tmp"),
+                can_resume: true,
+                can_reconnect_for_folders: false,
+                retelling,
+                tokens: CallTokens::default(),
+            }),
+            options: Vec::new(),
+            commands: Vec::new(),
+            legacy_modes: false,
+            legacy_models: false,
+            chosen: VecDeque::new(),
+            deferred_chosen: Vec::new(),
+            choosing: None,
+            tasks: Tasks::default(),
+            running_subagents: shape::RunningSubagents::default(),
+            subagents: Subagents::default(),
+            agy_transcript: None,
+            subagent_poll_at: None,
+            ran: Ran::default(),
+            tool_calls: ToolCalls::default(),
+            waiting: VecDeque::new(),
+            pending_compact: None,
+            steering: HashMap::new(),
+            follow: VecDeque::new(),
+            doing: Doing::Prompted {
+                turn,
+                wait: PromptWait::State { ack: None, saw_active: true, steered: false },
+                speaking: Speaking::new(words, None),
+            },
+            last: turn,
+            answering: None,
+            open: true,
+            pending: Vec::new(),
+            asked_for: 0,
+            allowed: Allowed::new(Vec::new()),
+            stopping: None,
+            allowed_while_planning: false,
+            read_only_denied: None,
+            read_only_continuations: 0,
+            plan_answered: false,
+            confirm_model: false,
+            last_chosen: Vec::new(),
+            desired_model: None,
+            active_said: None,
+            retried_model_turn: None,
+            last_model_error: None,
+            needs_folder_reconnect: false,
+            untold: Untold::default(),
+            sleep_guard: SleepGuard::default(),
+        };
+        (runner, emitted)
+    };
+
+    // 1. Steering::Request (e.g. Claude Code 0.120.1):
+    //    - Steer #1 ("also fix the typo") is answered after a completed step -> must NOT be re-sent.
+    //    - Steer #2 ("why do you sleep so long?") is acked as "injected" BEFORE `sleep 420` starts ->
+    //      `runner.steering` drops its copy, yet the sleep-interrupt continuation MUST keep it.
+    //    - A running background subagent MUST stay running across the sleep-interrupt cancel.
+    let req_dialect = Dialect::from_initialize(&json!({
+        "protocolVersion": 2,
+        "_meta": { "steering": { "supported": true } }
+    }));
+    let (mut runner, emitted) = make_runner(req_dialect, 1);
+
+    runner.asked(Ask::Steer { turn: 1, text: "also fix the typo".into(), files: Vec::new() }).await.unwrap();
+    let steer1_id = *runner.steering.keys().next().expect("steer 1 sent via _session/steering");
+    runner.answered(steer1_id, Ok(json!({ "outcome": "injected" }))).await.unwrap();
+    assert!(runner.steering.is_empty(), "adapter acked steer 1 as injected");
+
+    // Step finishes, then agent replies in prose and starts another step -> steer #1 is answered.
+    runner
+        .updated(
+            None,
+            &json!({ "sessionUpdate": "tool_call", "toolCallId": "edit-1", "kind": "edit", "status": "in_progress" }),
+        )
+        .await
+        .unwrap();
+    runner
+        .updated(None, &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "edit-1", "status": "completed" }))
+        .await
+        .unwrap();
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "Fixed the typo, now checking CI." }
+            }),
+        )
+        .await
+        .unwrap();
+    // Launching a background subagent flushes the prose ("Fixed the typo...") and starts a running subagent card.
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "sub-bg-1",
+                "name": "invoke_subagent",
+                "title": "Code Reviewer",
+                "status": "in_progress",
+                "rawInput": { "Role": "Code Reviewer", "Prompt": "Review diff" }
+            }),
+        )
+        .await
+        .unwrap();
+
+    // Now the person sends Steer #2 while the agent is preparing `sleep 420`.
+    runner.asked(Ask::Steer { turn: 1, text: "why do you sleep so long?".into(), files: Vec::new() }).await.unwrap();
+    let steer2_id = *runner.steering.keys().next().expect("steer 2 sent via _session/steering");
+    runner.answered(steer2_id, Ok(json!({ "outcome": "injected" }))).await.unwrap();
+    assert!(runner.steering.is_empty(), "adapter acked steer 2 as injected");
+
+    // Pre-steer prose flushes right as `sleep 420` starts — must NOT clear steer #2.
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "Waiting for CI checks..." }
+            }),
+        )
+        .await
+        .unwrap();
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "sleep-1",
+                "kind": "execute",
+                "status": "in_progress",
+                "rawInput": { "command": "sleep 420; gh pr checks 849" }
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(runner.is_stopping(), "sleep 420 must trigger cancel");
+    emitted.lock().unwrap().clear();
+
+    runner
+        .updated(None, &json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled" }))
+        .await
+        .unwrap();
+    let next = runner.waiting.pop_front().expect("continuation queued");
+    assert!(
+        next.text.contains("why do you sleep so long?"),
+        "pre-sleep injected steer must survive sleep interrupt: {}",
+        next.text
+    );
+    assert!(!next.text.contains("also fix the typo"), "already-answered steer must not be re-injected: {}", next.text);
+    assert!(
+        !runner.running_subagents.is_empty(),
+        "background subagent must stay carried across sleep-interrupt continuation"
+    );
+    assert!(
+        !emitted.lock().unwrap().iter().any(|d| matches!(
+            d,
+            Did::Step { detail: Some(detail), .. }
+                if detail.id == "sub-bg-1" && detail.status != icebow_proto::StepStatus::Running
+        )),
+        "sleep interrupt must not mark running background subagent as finished: {:?}",
+        emitted.lock().unwrap()
+    );
+
+    // 2. Steering::Prompt (ACP v2): steer sent via `session/prompt` BEFORE `sleep 420` starts
+    //    must also survive the sleep-interrupt cancel.
+    let prompt_dialect = Dialect::from_initialize(&json!({ "protocolVersion": 2 }));
+    let (mut v2_runner, _v2_emitted) = make_runner(prompt_dialect, 2);
+    v2_runner
+        .asked(Ask::Steer { turn: 2, text: "stop sleeping and answer me".into(), files: Vec::new() })
+        .await
+        .unwrap();
+    v2_runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "sleep-v2",
+                "kind": "execute",
+                "status": "in_progress",
+                "rawInput": { "command": "sleep 300" }
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(v2_runner.is_stopping());
+    v2_runner
+        .updated(None, &json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled" }))
+        .await
+        .unwrap();
+    let v2_next = v2_runner.waiting.pop_front().expect("v2 continuation queued");
+    assert!(
+        v2_next.text.contains("stop sleeping and answer me"),
+        "Steering::Prompt steer accepted before sleep must survive interrupt: {}",
+        v2_next.text
+    );
 }

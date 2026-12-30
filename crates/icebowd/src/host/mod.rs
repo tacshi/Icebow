@@ -59,7 +59,7 @@ pub(crate) use self::{
     asking::CallerAnswer,
     bridge::wrap_untrusted_plugin_output,
     sessions::MOST_HOPS,
-    shared::{Awaited, Change, Screen, schedule_book::words as schedule_words},
+    shared::{Awaited, Change, Screen, schedule_book::words as schedule_words, wait_user_steer},
 };
 use crate::{
     agent::{Agents, KnownAgent},
@@ -1809,6 +1809,10 @@ impl Host {
 
     pub(crate) fn listen(&self) -> broadcast::Receiver<Change> {
         self.shared.listen()
+    }
+
+    pub(crate) fn has_pending_user_steer(&self, session: &SessionId) -> bool {
+        self.shared.store().has_pending_user_steer(session).unwrap_or(false)
     }
 
     pub(crate) fn home(&self) -> &Path {

@@ -20,14 +20,14 @@ use icebow_proto::{
     Errand, ErrandOffer, ErrandState, HostId, HostSettings, OptionKind, RemoteJob, Request, RequestDetail, Saying,
     SessionId, SessionSummary, THIS_COMPUTER, TeamTask, active_option_name, match_option_choice,
 };
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 
 pub(crate) use job::AskedJob;
 pub(crate) use survey::{here as here_described, list_agents, survey};
 
 use crate::{
     agent::routing,
-    host::{Awaited, Host, MOST_HOPS},
+    host::{Awaited, Change, Host, MOST_HOPS, wait_user_steer},
 };
 
 const REACH: Duration = Duration::from_secs(20);
@@ -1258,18 +1258,50 @@ impl Errands {
         self.all.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub(crate) async fn standing(&self, id: &str, wait: u64) -> Result<Errand> {
+    pub(crate) async fn standing(
+        &self,
+        id: &str,
+        wait: u64,
+        mut changes: Option<broadcast::Receiver<Change>>,
+        has_pending_steer: impl FnOnce(&SessionId) -> bool,
+    ) -> Result<(Errand, bool)> {
         let entry = self.lock().get(id).cloned();
         let entry = entry.with_context(|| format!("There is no errand {id} on this host."))?;
         let wait = Duration::from_secs(if wait == 0 { USUAL } else { wait.min(LONGEST) });
         let mut now = entry.now.subscribe();
-        let over = now.wait_for(|errand| over(errand.state));
-        drop(tokio::time::timeout(wait, over).await);
+        {
+            let errand = entry.now.borrow().clone();
+            if self::over(errand.state) {
+                entry.awaited.given();
+                return Ok((errand, false));
+            }
+            if has_pending_steer(&entry.session) {
+                return Ok((errand, true));
+            }
+        }
+        let mut interrupted_by_user = false;
+        let sleep = tokio::time::sleep(wait);
+        tokio::pin!(sleep);
+        tokio::select! {
+            biased;
+            _ = now.wait_for(|errand| over(errand.state)) => {}
+            () = async {
+                if let Some(rx) = changes.as_mut() {
+                    wait_user_steer(rx, &entry.session).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                interrupted_by_user = true;
+            }
+            () = &mut sleep => {}
+        }
         let errand = entry.now.borrow().clone();
-        if self::over(errand.state) {
+        let still_running = !self::over(errand.state);
+        if !still_running {
             entry.awaited.given();
         }
-        Ok(errand)
+        Ok((errand, interrupted_by_user && still_running))
     }
 
     pub(crate) fn ask_job(&self, host: &Arc<Host>, session: &SessionId, asked: AskedJob) -> Result<String> {
@@ -1356,7 +1388,14 @@ impl Errands {
         Ok(id)
     }
 
-    pub(crate) async fn job_standing(&self, id: &str, wait: u64, caller: Option<&SessionId>) -> Result<RemoteJob> {
+    pub(crate) async fn job_standing(
+        &self,
+        id: &str,
+        wait: u64,
+        caller: Option<&SessionId>,
+        changes: Option<broadcast::Receiver<Change>>,
+        has_pending_steer: impl FnOnce(&SessionId) -> bool,
+    ) -> Result<(RemoteJob, bool)> {
         let entry = self
             .jobs
             .lock()
@@ -1369,7 +1408,8 @@ impl Errands {
         {
             bail!("Remote job {id} belongs to another session.");
         }
-        Ok(job::wait_for(entry, wait).await)
+        let pending = has_pending_steer(&entry.session);
+        Ok(job::wait_for(entry, wait, changes, pending).await)
     }
 
     pub(crate) async fn stop_job(&self, id: &str, caller: Option<&SessionId>) -> Result<RemoteJob> {
@@ -1387,7 +1427,7 @@ impl Errands {
         }
         entry.cancelled.store(true, Ordering::Release);
         entry.cancel.notify_waiters();
-        Ok(job::wait_for(entry, 5).await)
+        Ok(job::wait_for(entry, 5, None, false).await.0)
     }
 }
 
@@ -1762,5 +1802,44 @@ mod tests {
         custom.command = "my-custom-agent".into();
         let req_default = aim(Place::Here, None);
         assert!(resolve_launch_with_access(&req_default, &custom, &empty, &no_caller).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn standing_yields_immediately_when_user_steer_is_already_pending_on_entry() {
+        let home = std::env::temp_dir().join(format!("icebow-errand-pending-steer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let host = Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(crate::Terminals::default()))
+            .unwrap();
+        let errands = Errands::default();
+        let owner = SessionId("w-errand-owner".into());
+        let first = Errand {
+            id: "e1".into(),
+            computer: "ROCKYPC".into(),
+            session: None,
+            state: ErrandState::Working,
+            says: "Working.".into(),
+            answer: None,
+            files: Vec::new(),
+        };
+        let entry = Arc::new(Entry {
+            session: owner.clone(),
+            here: AtomicBool::new(true),
+            awaited: host.awaits(&owner, None),
+            now: watch::channel(first).0,
+        });
+        errands.lock().insert("e1".into(), Arc::clone(&entry));
+
+        let (_tx, rx) = broadcast::channel::<Change>(8);
+        let (standing, interrupted) =
+            tokio::time::timeout(Duration::from_secs(1), errands.standing("e1", 30, Some(rx), |sid| sid == &owner))
+                .await
+                .expect("pending steer on entry must return immediately")
+                .unwrap();
+        assert!(interrupted);
+        assert_eq!(standing.state, ErrandState::Working);
+
+        drop(host);
+        let _ = std::fs::remove_dir_all(home);
     }
 }

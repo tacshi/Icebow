@@ -89,7 +89,8 @@ impl Sessions {
                         continue;
                     }
                     let has_fg_tool = watch.has_foreground_tool();
-                    if self.turn_waits_or_works(session, id, has_fg_tool) {
+                    let has_pending_steer = watch.has_pending_steer();
+                    if self.turn_waits_or_works(session, id, has_fg_tool, has_pending_steer) {
                         watch.touch();
                         if warning_shown {
                             self.keep_stall_warning(session, None);

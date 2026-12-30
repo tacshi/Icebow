@@ -26,6 +26,12 @@ pub(super) fn did_of(shown: shape::Shown) -> Did {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct HeardProgress {
+    pub(super) step_completed: bool,
+    pub(super) replied: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Speaking {
     seen: shape::Turn,
@@ -185,20 +191,38 @@ impl Speaking {
         (self.seen.take_message(), self.proposed.take())
     }
 
-    pub(super) fn heard(&mut self, turn: u64, update: &Value, did: &impl Fn(u64, Did)) {
+    pub(super) fn heard(&mut self, turn: u64, update: &Value, did: &impl Fn(u64, Did)) -> HeardProgress {
         let now = tokio::time::Instant::now();
         let mut emitted_activity = false;
+        let mut progress = HeardProgress::default();
+        let mut emitted_subagent_step = false;
         for shown in self.seen.shown(update) {
             match shown {
                 shape::Shown::Proposal(plan) => {
                     self.had_steps = true;
                     self.proposed = Some(plan);
+                    progress.replied = true;
                     emitted_activity = true;
                 }
                 shown => {
                     if matches!(shown, shape::Shown::Said(_) | shape::Shown::Step { update: false, .. }) {
                         self.flush_saying = None;
                         self.passed = None;
+                    }
+                    if let shape::Shown::Said(ref text) = shown
+                        && !text.trim().is_empty()
+                    {
+                        progress.replied = true;
+                    }
+                    if let shape::Shown::Step { detail: Some(ref detail), .. } = shown {
+                        if detail.kind == Some(icebow_proto::StepKind::Subagent) {
+                            emitted_subagent_step = true;
+                        } else if matches!(
+                            detail.status,
+                            icebow_proto::StepStatus::Done | icebow_proto::StepStatus::Failed
+                        ) {
+                            progress.step_completed = true;
+                        }
                     }
                     if matches!(shown, shape::Shown::Step { .. } | shape::Shown::Picture(_)) {
                         self.had_steps = true;
@@ -210,6 +234,13 @@ impl Speaking {
         }
         self.observe_out_signals(update);
         let kind = update["sessionUpdate"].as_str();
+        if !emitted_subagent_step
+            && kind == Some("tool_call_update")
+            && (matches!(update["status"].as_str(), Some("completed" | "failed"))
+                || update["_meta"]["terminal_exit"].is_object())
+        {
+            progress.step_completed = true;
+        }
         let writing = matches!(kind, Some("agent_message_chunk" | "agent_message"));
         let quiet = match kind {
             Some("agent_message_chunk" | "agent_message") => Some(WROTE),
@@ -238,6 +269,7 @@ impl Speaking {
             self.last_heartbeat = Some(now);
             did(turn, Did::Heartbeat);
         }
+        progress
     }
 
     /// Emits any streamed words held back by the [`SAYING`] throttle so trailing chunks never
