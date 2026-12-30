@@ -93,6 +93,12 @@ fn names(line: &str, id: &str) -> bool {
         .any(|(at, _)| apart(line[..at].chars().next_back()) && apart(line[at + id.len()..].chars().next()))
 }
 
+/// Whether what starts with `command` is Antigravity: the agent Icebow knows by `id`, wherever its
+/// program is, or else what the command names.
+pub(crate) fn is_antigravity(id: Option<&str>, command: &[String]) -> bool {
+    id.map_or_else(|| names(&command.join(" "), account::AGY), |id| id == account::AGY)
+}
+
 pub(crate) fn command_line(written: &str) -> Option<Vec<String>> {
     let written = written.trim();
     let listed = serde_json::from_str::<Vec<String>>(written).ok();

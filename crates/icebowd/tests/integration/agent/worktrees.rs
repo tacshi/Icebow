@@ -852,3 +852,60 @@ fn clearing_archived_sessions_keeps_dirty_worktrees_and_clears_finished_ones() {
     assert_eq!(remaining[0].id, dirty_wt);
     assert!(tree.join("uncommitted.txt").is_file(), "dirty worktree must remain on disk");
 }
+
+#[test]
+fn antigravity_is_told_to_run_git_outside_its_sandbox_in_a_repository_and_in_a_worktree_of_it() {
+    let home = home("sandboxed-git");
+    let known = |id: &str, name: &str, flags: &[&str]| icebowd::KnownAgent {
+        id: id.into(),
+        name: name.into(),
+        command: scripted_agent().into_iter().chain(flags.iter().map(|flag| (*flag).to_owned())).collect(),
+        found: true,
+        listed: None,
+    };
+    let _host = icebowd::start(icebowd::Config {
+        home: home.clone(),
+        pace: std::time::Duration::ZERO,
+        agent: None,
+        agents: vec![known("agy", "Antigravity", &["--antigravity"]), known("quill-acp", "Quill", &[])],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(icebow_link::Relays::Off),
+    })
+    .unwrap();
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0).id;
+    let apart = || Some(icebow_proto::Branching::New { from: icebow_proto::Base::Current });
+    for (agent, projects, branching, outside) in [
+        ("agy", vec![project.clone()], None, true),
+        ("agy", vec![project.clone()], apart(), true),
+        ("agy", Vec::new(), None, false),
+        ("quill-acp", vec![project.clone()], None, false),
+        ("quill-acp", vec![project], apart(), false),
+    ] {
+        let place = format!("{agent}, projects: {}, in a worktree: {}", projects.len(), branching.is_some());
+        assert!(device.ask(Call::Send(icebow_proto::Saying {
+            text: "Say what were you told".into(),
+            agent: Some(agent.into()),
+            projects,
+            branching,
+            ..icebow_proto::Saying::default()
+        })));
+        let session = started(&updates);
+        let told = until(&updates, |update| match update {
+            Update::Message { text, .. } if text.starts_with("Told: ") => Some(text.clone()),
+            _ => None,
+        });
+        assert!(told.contains("You are in Icebow."), "{place}: {told}");
+        assert_eq!(told.contains("`BypassSandbox`"), outside, "{place}: {told}");
+        ended(&updates, &session, SessionState::Done);
+    }
+}

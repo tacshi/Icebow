@@ -6,7 +6,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
     Base, Branches, Branching, ForgeRemote, ManagedProjectStatus, PrepareFailure, PrepareFailureKind, ProjectId,
-    SessionId, SessionState, SessionSummary,
+    SessionId, SessionState,
 };
 use tokio::sync::oneshot;
 
@@ -782,7 +782,7 @@ impl Sessions {
         self: &Arc<Self>,
         session: &SessionId,
         spec: PrepareSpec,
-    ) -> Option<(SessionSummary, Vec<PathBuf>)> {
+    ) -> Option<Vec<PathBuf>> {
         let mut last_remote: Option<ForgeRemote> = spec.repos.first().cloned();
         let is_still_running =
             || self.store().summary(session).ok().flatten().is_some_and(|now| now.state == SessionState::Running);
@@ -919,6 +919,6 @@ impl Sessions {
         if let Ok(event) = self.store().set_prepare_failure(session, None) {
             self.tell(Change::Shell(event));
         }
-        Some((summary, folders))
+        Some(folders)
     }
 }
