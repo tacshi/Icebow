@@ -601,6 +601,17 @@ impl Wire {
             None => anyhow::anyhow!("The agent took too long to answer {method}."),
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn test_sink(dialect: Dialect) -> Self {
+        #[cfg(unix)]
+        let command = vec!["sh".to_owned(), "-c".to_owned(), "cat >/dev/null".to_owned()];
+        #[cfg(windows)]
+        let command = vec!["cmd".to_owned(), "/C".to_owned(), "more >NUL".to_owned()];
+        let mut wire = Self::start(&command, None, &[]).expect("spawn test sink wire");
+        wire.dialect = dialect;
+        wire
+    }
 }
 
 #[cfg(test)]

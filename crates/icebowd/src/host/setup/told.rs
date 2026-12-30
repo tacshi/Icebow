@@ -111,10 +111,11 @@ const PIECES: [Piece; 9] = [
         "tools",
         "Icebow\u{2019}s tools",
         "Check `icebow` MCP tools for sessions (`start_session`, `consult`), a team's `board`, paired computers, live \
-         UI (`canvas_*`, `preview_*`), dev servers, schedules, Rex, GitHub, and Icebow's own `settings`. Don't poll or end idle: \
-         `watch_background` wakes you when a command or CI run ends, `watch_pull_request` when your PR fails CI or \
-         conflicts. `claim` the screen, a shared push, or the one simulator you're using (`simulator <UDID>`, not all \
-         simulators) only during use, then `release_claim`. If it's taken, use another device if RAM allows.",
+         UI (`canvas_*`, `preview_*`), dev servers, schedules, Rex, GitHub, and Icebow's own `settings`. Don't poll, \
+         sleep in the foreground, or end idle: `watch_background` wakes you when a command or CI run ends, \
+         `watch_pull_request` when your PR fails CI or conflicts. `claim` the screen, a shared push, or the one \
+         simulator you're using (`simulator <UDID>`, not all simulators) only during use, then `release_claim`. If \
+         it's taken, use another device if RAM allows.",
         Goes::Tools,
     ),
     theirs(

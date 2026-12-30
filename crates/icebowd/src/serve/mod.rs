@@ -736,11 +736,11 @@ pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Term
                             timeout_secs,
                         };
                         let job_id = errands.ask_job_from_rex(&host, session.as_ref(), asked)?;
-                        let job = errands.job_standing(&job_id, wait_secs, None).await?;
+                        let (job, _) = errands.job_standing(&job_id, wait_secs, None, None, |_| false).await?;
                         Ok(json!({ "remote_job": job }))
                     }
                     crate::host::RexJobRequest::Wait { job, wait_secs } => {
-                        let standing = errands.job_standing(&job, wait_secs, None).await?;
+                        let (standing, _) = errands.job_standing(&job, wait_secs, None, None, |_| false).await?;
                         Ok(json!({ "remote_job": standing }))
                     }
                     crate::host::RexJobRequest::Stop { job } => {
@@ -1419,8 +1419,15 @@ impl Connection {
                     task,
                     text,
                 };
+                let changes = host.listen();
                 let errand = errands.ask(&host, &session, asked)?;
-                Ok(json!({ "errand": errands.standing(&errand, wait).await? }))
+                let (standing, interrupted) =
+                    errands.standing(&errand, wait, Some(changes), |sid| host.has_pending_user_steer(sid)).await?;
+                let mut answer = json!({ "errand": standing });
+                if interrupted {
+                    answer["interrupted_by_user"] = json!(true);
+                }
+                Ok(answer)
             }
             Call::Survey { computer } => {
                 errands_only()?;
@@ -1461,7 +1468,15 @@ impl Connection {
                 Ok(Value::Null)
             }
             Call::AwaitErrand { errand, wait } => {
-                Ok(json!({ "errand": errands_only()?.standing(&errand, wait).await? }))
+                let changes = host.listen();
+                let (standing, interrupted) = errands_only()?
+                    .standing(&errand, wait, Some(changes), |sid| host.has_pending_user_steer(sid))
+                    .await?;
+                let mut answer = json!({ "errand": standing });
+                if interrupted {
+                    answer["interrupted_by_user"] = json!(true);
+                }
+                Ok(answer)
             }
             Call::RunOnComputer {
                 session,
@@ -1478,11 +1493,27 @@ impl Connection {
                 let errands = errands_only()?;
                 host.reject_if_read_only_role(&session, "run_on_computer")?;
                 let asked = AskedJob { computer, command, summary, folder, shell, sync, artifacts, timeout_secs };
+                let changes = host.listen();
                 let job = errands.ask_job(&host, &session, asked)?;
-                Ok(json!({ "remote_job": errands.job_standing(&job, wait, Some(&session)).await? }))
+                let (standing, interrupted) = errands
+                    .job_standing(&job, wait, Some(&session), Some(changes), |sid| host.has_pending_user_steer(sid))
+                    .await?;
+                let mut answer = json!({ "remote_job": standing });
+                if interrupted {
+                    answer["interrupted_by_user"] = json!(true);
+                }
+                Ok(answer)
             }
             Call::AwaitRemoteJob { job, wait, session } => {
-                Ok(json!({ "remote_job": errands_only()?.job_standing(&job, wait, session.as_ref()).await? }))
+                let changes = host.listen();
+                let (standing, interrupted) = errands_only()?
+                    .job_standing(&job, wait, session.as_ref(), Some(changes), |sid| host.has_pending_user_steer(sid))
+                    .await?;
+                let mut answer = json!({ "remote_job": standing });
+                if interrupted {
+                    answer["interrupted_by_user"] = json!(true);
+                }
+                Ok(answer)
             }
             Call::StopRemoteJob { job, session } => {
                 if let Some(ref s) = session {
@@ -1811,6 +1842,7 @@ impl Connection {
                     self.send(&Frame::PluginAudio(command)).await?;
                 }
             }
+            Change::UserSteered { .. } => {}
         }
         Ok(())
     }

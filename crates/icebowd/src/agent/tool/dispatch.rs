@@ -18,8 +18,8 @@ use super::{
     READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, SCHEDULE_STATUS, SETTINGS, START, START_DEV_SERVER, START_REX,
     STOP_DEV_SERVER, Telling, WAIT, WATCH_BACKGROUND, WATCH_PR, call_id, forge,
     format::{
-        listed_terminals, listed_with_options, now_ms, told, told_dev_server_started, told_dev_server_stopped,
-        told_job, words,
+        listed_terminals, listed_with_options, now_ms, told_dev_server_started, told_dev_server_stopped,
+        told_job_with_steer, told_with_steer, words,
     },
     past, plugin_mcp, schedules, settings,
 };
@@ -61,8 +61,9 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
     };
     let wait = given["seconds"].as_u64().unwrap_or(0);
     let errand = |answer: Value| {
+        let interrupted = answer["interrupted_by_user"].as_bool() == Some(true);
         let errand: Errand = serde_json::from_value(answer["errand"].clone()).map_err(|why| why.to_string())?;
-        Ok((told(&errand), Some(errand)))
+        Ok((told_with_steer(&errand, interrupted), Some(errand)))
     };
     let asked = |text: String,
                  capability: Option<String>,
@@ -609,8 +610,9 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 wait,
             };
             let answer = icebow_client::ask_once_with_timeout(home, call, client_timeout_for_wait(wait))?;
+            let interrupted = answer["interrupted_by_user"].as_bool() == Some(true);
             let job: RemoteJob = serde_json::from_value(answer["remote_job"].clone()).map_err(|e| e.to_string())?;
-            Ok((told_job(&job), None))
+            Ok((told_job_with_steer(&job, interrupted), None))
         }
         REMOTE_JOB => {
             let job_id = text("job")?;
@@ -620,8 +622,9 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 Some(other) => return Err(format!("{name}: unknown action `{other}`.")),
             };
             let answer = icebow_client::ask_once_with_timeout(home, call, client_timeout_for_wait(wait))?;
+            let interrupted = answer["interrupted_by_user"].as_bool() == Some(true);
             let job: RemoteJob = serde_json::from_value(answer["remote_job"].clone()).map_err(|e| e.to_string())?;
-            Ok((told_job(&job), None))
+            Ok((told_job_with_steer(&job, interrupted), None))
         }
         LIST_TERMINALS => {
             let answer = icebow_client::ask_once(home, Call::Terminals {})?;

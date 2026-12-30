@@ -878,7 +878,7 @@ impl Sessions {
             self.moment(&session, &format!("Attached {}", attached::listed(&names)));
         }
         let (told_about, quoted) = self.quoted_pictures(said.session.as_ref(), &about);
-        let files: Vec<PathBuf> = files.into_iter().chain(quoted).collect();
+        let mut files: Vec<PathBuf> = files.into_iter().chain(quoted).collect();
         let mut asked = attached::asked_about(&told_about, text);
         if let Some(ref team_start) = said.team {
             let (team_words, _) =
@@ -944,6 +944,9 @@ impl Sessions {
                 }
             };
             if steered {
+                if is_user_turn {
+                    self.tell(Change::UserSteered { session: session.clone() });
+                }
                 if let Some(telling) = &telling {
                     self.commit_telling(telling);
                 }
@@ -967,6 +970,31 @@ impl Sessions {
                 self.commit_telling(telling);
             }
             return Ok(Sent { session, turn: Some(turn), held: None });
+        }
+        if said.session.is_some()
+            && !agent::is_command(&asked)
+            && let Some((steers_text, steer_files)) = self.unanswered_user_steers(&session).map_err(fail_back)?
+        {
+            for path in steer_files {
+                if !files.contains(&path) {
+                    files.push(path);
+                }
+            }
+            asked = if asked.trim().is_empty() {
+                format!(
+                    "This is Icebow: before the previous turn stopped, the person also sent the \
+                     following message(s) that may not have been answered yet (oldest \
+                     first):\n\n{steers_text}\n\nAddress them if you have not already, along with \
+                     the files attached now."
+                )
+            } else {
+                format!(
+                    "This is Icebow: before the previous turn stopped, the person also sent the \
+                     following message(s) that may not have been answered yet (oldest \
+                     first):\n\n{steers_text}\n\nAddress them if you have not already, along with \
+                     their new message now:\n{asked}"
+                )
+            };
         }
         let turn = self.store().turn(&session);
         let turn = turn.map_err(fail_back)?;

@@ -50,13 +50,29 @@ fn holder(held: &Holding) -> String {
     format!("session {} \u{201c}{title}\u{201d}, {}{why}", session.0, for_how_long(claim.since_ms))
 }
 
-/// Waits for a change to one of the sessions `of` until `until`: whether one came.
-async fn changed(changes: &mut broadcast::Receiver<Change>, of: [&SessionId; 2], until: Instant) -> bool {
+enum ClaimWait {
+    Changed,
+    TimedOut,
+    UserSteered,
+}
+
+/// Waits for a change to `session` or `holder`, or a mid-turn user steer on `session`, until `until`.
+async fn changed(
+    changes: &mut broadcast::Receiver<Change>,
+    session: &SessionId,
+    holder: &SessionId,
+    until: Instant,
+) -> ClaimWait {
     loop {
         match tokio::time::timeout_at(until, changes.recv()).await {
-            Err(_) | Ok(Err(RecvError::Closed)) => return false,
-            Ok(Err(RecvError::Lagged(_))) => return true,
-            Ok(Ok(Change::Shell(Event::Session { session, .. }))) if of.contains(&&session.id) => return true,
+            Err(_) | Ok(Err(RecvError::Closed)) => return ClaimWait::TimedOut,
+            Ok(Err(RecvError::Lagged(_))) => return ClaimWait::Changed,
+            Ok(Ok(Change::UserSteered { session: of })) if of == *session => return ClaimWait::UserSteered,
+            Ok(Ok(Change::Shell(Event::Session { session: changed, .. })))
+                if changed.id == *session || changed.id == *holder =>
+            {
+                return ClaimWait::Changed;
+            }
             Ok(Ok(_)) => {}
         }
     }
@@ -198,6 +214,13 @@ impl Claims {
                 }
                 Claimed::By(held) => held,
             };
+            if self.shared.store().has_pending_user_steer(session).unwrap_or(false) {
+                return Ok(format!(
+                    "{what} is still held by {}. Paused waiting because the person sent a new message; \
+                     respond to them first, then call claim again if you still need it.",
+                    holder(&held)
+                ));
+            }
             if !waiting {
                 waiting = true;
                 let waiting_for = match held.claim.resolved_label().or(cached_label.as_deref()) {
@@ -211,11 +234,21 @@ impl Claims {
                 self.sessions
                     .step(session, &format!("Waiting for {waiting_for}, held by \u{201c}{}\u{201d}", held.title));
             }
-            if !changed(&mut changes, [session, &held.session], until).await {
-                return Ok(format!(
-                    "{what} is held by {}. Call claim again to go on waiting for it, or do something else first.",
-                    holder(&held)
-                ));
+            match changed(&mut changes, session, &held.session, until).await {
+                ClaimWait::Changed => {}
+                ClaimWait::TimedOut => {
+                    return Ok(format!(
+                        "{what} is held by {}. Call claim again to go on waiting for it, or do something else first.",
+                        holder(&held)
+                    ));
+                }
+                ClaimWait::UserSteered => {
+                    return Ok(format!(
+                        "{what} is still held by {}. Paused waiting because the person sent a new message; \
+                         respond to them first, then call claim again if you still need it.",
+                        holder(&held)
+                    ));
+                }
             }
         }
     }
@@ -371,6 +404,61 @@ mod tests {
         assert_eq!(released, format!("Released {raw}."));
         let summary = host.shared.store().summary(&session).unwrap().unwrap();
         assert_eq!(summary.says, "Released Pixel 9 API 36");
+
+        drop(host);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn waiting_claim_yields_immediately_when_the_person_steers() {
+        let session = SessionId("w-claim-waiter".into());
+        let holder = SessionId("w-claim-holder".into());
+        let (tx, mut rx) = broadcast::channel::<Change>(8);
+        let until = Instant::now() + Duration::from_secs(30);
+        let _ = tx.send(Change::UserSteered { session: holder.clone() });
+        let _ = tx.send(Change::UserSteered { session: session.clone() });
+        let outcome = tokio::time::timeout(Duration::from_secs(1), changed(&mut rx, &session, &holder, until))
+            .await
+            .expect("must wake immediately on user steer");
+        assert!(matches!(outcome, ClaimWait::UserSteered));
+    }
+
+    #[tokio::test]
+    async fn claim_yields_immediately_when_user_steer_is_already_pending_on_entry() {
+        let home = std::env::temp_dir().join(format!("icebow-claims-pending-steer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let host =
+            Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default())).unwrap();
+        let taken = Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 };
+        let Event::Session { session: holder, .. } =
+            host.shared.store().start("Holder", "Starting", &[], taken, None).unwrap()
+        else {
+            panic!("holder should start")
+        };
+        let Event::Session { session: waiter, .. } =
+            host.shared.store().start("Waiter", "Starting", &[], taken, None).unwrap()
+        else {
+            panic!("waiter should start")
+        };
+        let held = host.claim(&holder.id, "screen", "UI test", 1, &[]).await.unwrap();
+        assert!(held.contains("is yours"), "{held}");
+
+        // Person steers the waiting session before it calls `claim`: `claim` must yield immediately.
+        let steered = icebow_proto::Item::Said {
+            delivery: None,
+            text: "stop waiting and answer me".into(),
+            about: Vec::new(),
+            from: None,
+            files: Vec::new(),
+        };
+        host.shared.store().steer(&waiter.id, None, &steered, 0).unwrap().expect("steer recorded");
+        let answer =
+            tokio::time::timeout(Duration::from_secs(1), host.claim(&waiter.id, "screen", "UI check", 30, &[]))
+                .await
+                .expect("claim must yield immediately on pending user steer")
+                .unwrap();
+        assert!(answer.contains("Paused waiting because the person sent a new message"), "{answer}");
 
         drop(host);
         let _ = std::fs::remove_dir_all(&home);

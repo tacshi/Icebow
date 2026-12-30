@@ -1374,6 +1374,346 @@ async fn a_host_that_was_quit_while_a_folder_was_made_starts_again() {
     let known = host.sessions.store().summary(&session).unwrap().unwrap();
     assert_eq!(known.state, SessionState::Stopped);
     assert_eq!(known.prepare_failure.unwrap().message, "Icebow restarted while preparing this repository.");
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn stop_then_resume_and_followup_carry_unanswered_steered_questions() {
+    let home = std::env::temp_dir().join(format!("icebow-unanswered-steer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+
+    // 1. Turn 1 starts ("Commit the changes and open a pull request.") with steering enabled.
+    let session = sessions
+        .begin("Commit the changes and open a pull request.", "", &[], AGENT_AUTO, 0, &Saying::default())
+        .unwrap();
+    let (asks, mut rx) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        session.clone(),
+        Live {
+            id: 41,
+            name: "Claude Code".into(),
+            asks,
+            turn: 1,
+            steers: true,
+            outputs: HashMap::new(),
+            agent_tasks: Vec::new(),
+            user_stops: Default::default(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
+            quiet: recover::QuietControl::default(),
+        },
+    );
+
+    // 2. While turn 1 runs, the person steers two questions.
+    sessions
+        .send(
+            &Saying { session: Some(session.clone()), text: "why do you sleep so long?".into(), ..Saying::default() },
+            Screen::Own,
+        )
+        .unwrap();
+    sessions
+        .send(&Saying { session: Some(session.clone()), text: "Answer me".into(), ..Saying::default() }, Screen::Own)
+        .unwrap();
+    assert!(matches!(rx.try_recv(), Ok(Ask::Steer { turn: 1, .. })));
+    assert!(matches!(rx.try_recv(), Ok(Ask::Steer { turn: 1, .. })));
+    assert!(
+        sessions.store().has_pending_user_steer(&session).unwrap(),
+        "fresh mid-turn steer must be pending before any step completes"
+    );
+
+    // 3. The person stops the blocked turn and taps Resume.
+    sessions.stop(&session).unwrap();
+    assert!(matches!(rx.try_recv(), Ok(Ask::Stop)));
+
+    sessions.resume(&session).unwrap();
+    assert!(
+        !sessions.store().has_pending_user_steer(&session).unwrap(),
+        "starting a resumed turn must not look like a new mid-turn steer to wait tools"
+    );
+    match rx.try_recv() {
+        Ok(Ask::Turn { turn: 2, text, .. }) => {
+            assert!(
+                text.contains("why do you sleep so long?") && text.contains("Answer me"),
+                "resume prompt must carry unanswered steered questions: {text}"
+            );
+            assert!(
+                text.contains("Do not automatically restart the stopped work unless they ask you to."),
+                "user-stopped resume must keep do-not-restart guidance: {text}"
+            );
+        }
+        other => panic!("expected Ask::Turn on resume, got {other:?}"),
+    }
+
+    // 4. If the resumed turn is stopped again with another steered question, a subsequent new
+    //    user message ("Answer me now") must also carry the unanswered steers from before the stop.
+    sessions
+        .send(
+            &Saying {
+                session: Some(session.clone()),
+                text: "Just answer the sleep question".into(),
+                ..Saying::default()
+            },
+            Screen::Own,
+        )
+        .unwrap();
+    assert!(matches!(rx.try_recv(), Ok(Ask::Steer { turn: 2, .. })));
+
+    sessions.stop(&session).unwrap();
+    assert!(matches!(rx.try_recv(), Ok(Ask::Stop)));
+
+    sessions
+        .send(
+            &Saying { session: Some(session.clone()), text: "Answer me now".into(), ..Saying::default() },
+            Screen::Own,
+        )
+        .unwrap();
+    match rx.try_recv() {
+        Ok(Ask::Turn { turn: 3, text, .. }) => {
+            assert!(
+                text.contains("why do you sleep so long?")
+                    && text.contains("Just answer the sleep question")
+                    && text.contains("Answer me now"),
+                "follow-up after stop must carry unanswered steers: {text}"
+            );
+        }
+        other => panic!("expected Ask::Turn on follow-up after stop, got {other:?}"),
+    }
+
+    // 5. Once a turn finishes cleanly (`Did::Finished`), earlier steers are cleared and a later
+    //    normal stop + resume does NOT re-inject already-answered steers.
+    sessions.did(&session, 41, 3, Did::Finished("I slept 420s waiting for CI.".into()));
+    sessions
+        .send(
+            &Saying { session: Some(session.clone()), text: "Run cargo test".into(), ..Saying::default() },
+            Screen::Own,
+        )
+        .unwrap();
+    match rx.try_recv() {
+        Ok(Ask::Turn { turn: 4, text, .. }) => {
+            assert_eq!(text, "Run cargo test", "finished turn must clear unanswered steers");
+        }
+        other => panic!("expected Ask::Turn 4, got {other:?}"),
+    }
+    sessions.stop(&session).unwrap();
+    assert!(matches!(rx.try_recv(), Ok(Ask::Stop)));
+    sessions.resume(&session).unwrap();
+    match rx.try_recv() {
+        Ok(Ask::Turn { turn: 5, text, .. }) => {
+            assert!(
+                !text.contains("why do you sleep so long?"),
+                "answered steers must not leak into later resume: {text}"
+            );
+            assert!(text.contains("Continue from where you stopped"), "{text}");
+        }
+        other => panic!("expected Ask::Turn 5, got {other:?}"),
+    }
+
+    // 6. Restarting a quiet turn (`recover_now`) after an unanswered steer also carries it forward.
+    sessions
+        .send(
+            &Saying {
+                session: Some(session.clone()),
+                text: "Stop running tests and explain".into(),
+                ..Saying::default()
+            },
+            Screen::Own,
+        )
+        .unwrap();
+    assert!(matches!(rx.try_recv(), Ok(Ask::Steer { turn: 5, .. })));
+    let (steers, _) = sessions.unanswered_user_steers(&session).unwrap().expect("unanswered steer recorded");
+    assert!(steers.contains("Stop running tests and explain"), "{steers}");
+
+    // 7. A busy Icebow tool (`live.busy.has_tool()`) suppresses ordinary idle warnings, but MUST NOT
+    //    suppress a pending mid-turn user steer warning.
+    sessions.tool_busy(&session, Some("Connecting to ROCKYPC\u{2026}".into()), Some("call-job-1".into()));
+    assert!(sessions.turn_waits_or_works(&session, 41, false, false));
+    assert!(
+        !sessions.turn_waits_or_works(&session, 41, false, true),
+        "busy Icebow tool must not wipe pending user steer warning"
+    );
+    sessions.tool_busy(&session, None, Some("call-job-1".into()));
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn answered_mid_turn_steer_is_cleared_before_later_stop_and_resume() {
+    let home = std::env::temp_dir().join(format!("icebow-answered-steer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+
+    let session = sessions.begin("Refactor auth layer", "", &[], AGENT_AUTO, 0, &Saying::default()).unwrap();
+    let (asks, mut rx) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        session.clone(),
+        Live {
+            id: 51,
+            name: "Claude Code".into(),
+            asks,
+            turn: 1,
+            steers: true,
+            outputs: HashMap::new(),
+            agent_tasks: Vec::new(),
+            user_stops: Default::default(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
+            quiet: recover::QuietControl::default(),
+        },
+    );
+
+    // 1. User steers "also fix the typo" mid-turn.
+    sessions
+        .send(
+            &Saying { session: Some(session.clone()), text: "also fix the typo".into(), ..Saying::default() },
+            Screen::Own,
+        )
+        .unwrap();
+    assert!(matches!(rx.try_recv(), Ok(Ask::Steer { turn: 1, .. })));
+    assert!(sessions.store().has_pending_user_steer(&session).unwrap());
+
+    // 2. Pre-steer prose flushed right before a tool call (no step completed yet) must NOT clear it.
+    sessions.did(&session, 51, 1, Did::Said("Checking auth module first.".into()));
+    assert!(sessions.store().has_pending_user_steer(&session).unwrap());
+    assert!(sessions.unanswered_user_steers(&session).unwrap().is_some());
+
+    // 3. A main-thread tool finishes: wait tools no longer treat the steer as unseen, while
+    //    `unanswered_user_steers` keeps it until the agent responds in prose or ends the turn.
+    sessions.did(
+        &session,
+        51,
+        1,
+        Did::Step {
+            text: "Edit auth.rs".into(),
+            detail: Some(icebow_proto::StepDetail {
+                id: "edit-1".into(),
+                status: icebow_proto::StepStatus::Done,
+                kind: Some(icebow_proto::StepKind::Edit),
+                ..icebow_proto::StepDetail::default()
+            }),
+            update: true,
+        },
+    );
+    assert!(!sessions.store().has_pending_user_steer(&session).unwrap());
+    assert!(sessions.unanswered_user_steers(&session).unwrap().is_some());
+
+    // 4. Agent responds in prose after the step completed -> steer is now cleared!
+    sessions.did(&session, 51, 1, Did::Said("Fixed the typo, continuing with the refactor.".into()));
+    assert!(
+        sessions.unanswered_user_steers(&session).unwrap().is_none(),
+        "post-step prose reply must clear the earlier steer"
+    );
+
+    // 5. Much later, the user stops and resumes -> resume prompt does NOT re-inject the answered steer.
+    sessions.stop(&session).unwrap();
+    assert!(matches!(rx.try_recv(), Ok(Ask::Stop)));
+    sessions.resume(&session).unwrap();
+    match rx.try_recv() {
+        Ok(Ask::Turn { turn: 2, text, .. }) => {
+            assert!(!text.contains("also fix the typo"), "answered steer must not be re-injected: {text}");
+            assert!(text.contains("Continue from where you stopped"), "{text}");
+        }
+        other => panic!("expected Ask::Turn 2, got {other:?}"),
+    }
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn consult_sidecar_wait_yields_immediately_when_user_steer_is_pending_on_entry() {
+    let home = std::env::temp_dir().join(format!("icebow-consult-pending-steer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    #[cfg(unix)]
+    let slow_cmd = vec!["sh".into(), "-c".into(), "cat >/dev/null".into()];
+    #[cfg(windows)]
+    let slow_cmd = vec!["cmd".into(), "/C".into(), "more >NUL".into()];
+    let slow_sidecar = crate::agent::KnownAgent {
+        id: "second".into(),
+        name: "Second".into(),
+        command: slow_cmd,
+        found: true,
+        listed: None,
+    };
+    let host = crate::host::Host::open(
+        &home,
+        Duration::from_secs(60),
+        None,
+        vec![slow_sidecar],
+        vec![],
+        None,
+        Arc::new(Terminals::default()),
+    )
+    .unwrap();
+    let sessions = &host.sessions;
+
+    let parent = sessions.begin("Main task", "", &[], AGENT_AUTO, 0, &Saying::default()).unwrap();
+    let (asks, _rx) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        parent.clone(),
+        Live {
+            id: 61,
+            name: "Main".into(),
+            asks,
+            turn: 1,
+            steers: true,
+            outputs: HashMap::new(),
+            agent_tasks: Vec::new(),
+            user_stops: Default::default(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
+            quiet: recover::QuietControl::default(),
+        },
+    );
+
+    // Person sends a steer BEFORE `consult` enters its wait loop.
+    sessions
+        .send(
+            &Saying { session: Some(parent.clone()), text: "Answer me first!".into(), ..Saying::default() },
+            Screen::Own,
+        )
+        .unwrap();
+    assert!(sessions.store().has_pending_user_steer(&parent).unwrap());
+
+    let req = icebow_proto::ConsultSidecar {
+        session: Some(parent.clone()),
+        agent: "second".into(),
+        context_mode: icebow_proto::SidecarContextMode::RepoOnly,
+        text: "Review the diff".into(),
+        wait_seconds: Some(30),
+        from_agent: true,
+        report: true,
+        ..icebow_proto::ConsultSidecar::default()
+    };
+    let out = tokio::time::timeout(Duration::from_secs(2), host.consult_on(req, None, Screen::Own, true))
+        .await
+        .expect("consult_sidecar_wait must yield immediately when steer is already pending")
+        .unwrap();
+    assert_eq!(out["interrupted_by_user"], json!(true), "{out}");
+    assert_eq!(out["auto_return"], json!(true), "{out}");
+    assert!(out["note"].as_str().unwrap_or_default().contains("respond to them first"), "{out}");
+
     drop(host);
     let _ = std::fs::remove_dir_all(home);
 }

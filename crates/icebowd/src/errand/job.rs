@@ -24,7 +24,7 @@ use super::{ALWAYS, LONGEST, NO, Place, REACH, USUAL, YES, door_of, over};
 use crate::{
     agent::cap_step_output,
     files::bundle,
-    host::{Change, Host},
+    host::{Change, Host, wait_user_steer},
 };
 
 const POLL_WAIT: u64 = 30;
@@ -275,6 +275,19 @@ fn stopped(change: &Change, session: &SessionId) -> bool {
     matches!(change, Change::Shell(Event::Session { session: now, .. }) if now.id == *session && now.state == SessionState::Stopped && !now.recovering())
 }
 
+async fn wait_session_stopped(here: &mut broadcast::Receiver<Change>, host: &Host, session: &SessionId) {
+    loop {
+        if host.was_stopped(session) {
+            return;
+        }
+        match here.recv().await {
+            Ok(change) if stopped(&change, session) => return,
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => std::future::pending::<()>().await,
+        }
+    }
+}
+
 async fn connect_and_check(computer: &str, updates: &mut mpsc::UnboundedReceiver<Update>) -> Result<()> {
     let mut runs_jobs = false;
     let reached = async {
@@ -504,6 +517,9 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
     let connect_outcome = tokio::select! {
         biased;
         () = entry.cancel.notified() => Err(anyhow!("The job was stopped.")),
+        () = wait_session_stopped(&mut here, &host, &entry.session) => {
+            Err(anyhow!("The job was stopped with the session that asked."))
+        }
         res = connect_and_check(&computer, &mut updates) => res,
     };
     if let Err(why) = connect_outcome {
@@ -519,6 +535,9 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
         let sync_outcome = tokio::select! {
             biased;
             () = entry.cancel.notified() => Err(anyhow!("The job was stopped.")),
+            () = wait_session_stopped(&mut here, &host, &entry.session) => {
+                Err(anyhow!("The job was stopped with the session that asked."))
+            }
             res = prepare_sync(&host, &entry.session, &door, &job_errand_id) => res,
         };
         match sync_outcome {
@@ -661,12 +680,42 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
     });
 }
 
-pub(super) async fn wait_for(entry: Arc<JobEntry>, wait: u64) -> RemoteJob {
+pub(super) async fn wait_for(
+    entry: Arc<JobEntry>,
+    wait: u64,
+    mut changes: Option<broadcast::Receiver<Change>>,
+    pending_steer: bool,
+) -> (RemoteJob, bool) {
     let wait = Duration::from_secs(if wait == 0 { USUAL } else { wait.min(LONGEST) });
     let mut now = entry.now.subscribe();
-    let done = now.wait_for(|job| over(job.state));
-    drop(tokio::time::timeout(wait, done).await);
-    entry.now.borrow().clone()
+    {
+        let job = entry.now.borrow().clone();
+        if over(job.state) {
+            return (job, false);
+        }
+        if pending_steer {
+            return (job, true);
+        }
+    }
+    let mut interrupted_by_user = false;
+    let sleep = tokio::time::sleep(wait);
+    tokio::pin!(sleep);
+    tokio::select! {
+        biased;
+        _ = now.wait_for(|job| over(job.state)) => {}
+        () = async {
+            if let Some(rx) = changes.as_mut() {
+                wait_user_steer(rx, &entry.session).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => {
+            interrupted_by_user = true;
+        }
+        () = &mut sleep => {}
+    }
+    let job = entry.now.borrow().clone();
+    (job, interrupted_by_user && !over(entry.now.borrow().state))
 }
 
 #[cfg(test)]
@@ -712,5 +761,79 @@ mod tests {
         assert!(!piped_label.contains("Select-Object"), "label: {piped_label}");
 
         assert_eq!(summarize_command("cargo test -p icebowd", JobShell::Default), "Run cargo test -p icebowd");
+    }
+
+    #[tokio::test]
+    async fn wait_for_yields_immediately_when_the_person_steers_the_session() {
+        let session = SessionId("w-steer-job".into());
+        let initial = RemoteJob {
+            id: "j1".into(),
+            computer: "ROCKYPC".into(),
+            job: None,
+            state: ErrandState::Reaching,
+            exit_code: None,
+            says: "Reaching ROCKYPC.".into(),
+            tail: String::new(),
+            cut: false,
+            files: Vec::new(),
+        };
+        let entry = Arc::new(JobEntry {
+            session: session.clone(),
+            now: watch::channel(initial).0,
+            cancel: Notify::new(),
+            cancelled: AtomicBool::new(false),
+        });
+        let (tx, rx) = broadcast::channel::<Change>(8);
+        let waiter = tokio::spawn(wait_for(Arc::clone(&entry), 30, Some(rx), false));
+        tokio::task::yield_now().await;
+        // Steering another session must not interrupt this wait.
+        let _ = tx.send(Change::UserSteered { session: SessionId("w-other".into()) });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!waiter.is_finished(), "steer on another session must not wake this job wait");
+
+        let _ = tx.send(Change::UserSteered { session });
+        let (job, interrupted) = tokio::time::timeout(Duration::from_secs(1), waiter).await.unwrap().unwrap();
+        assert!(interrupted, "user steer on owning session must wake wait_for immediately");
+        assert_eq!(job.state, ErrandState::Reaching, "job itself must stay alive and not be cancelled");
+        assert!(!entry.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn wait_for_yields_immediately_when_steer_was_already_pending_on_entry() {
+        let session = SessionId("w-steer-entry".into());
+        let initial = RemoteJob {
+            id: "j2".into(),
+            computer: "ROCKYPC".into(),
+            job: None,
+            state: ErrandState::Working,
+            exit_code: None,
+            says: "Running on ROCKYPC.".into(),
+            tail: String::new(),
+            cut: false,
+            files: Vec::new(),
+        };
+        let entry = Arc::new(JobEntry {
+            session,
+            now: watch::channel(initial).0,
+            cancel: Notify::new(),
+            cancelled: AtomicBool::new(false),
+        });
+        let (_tx, rx) = broadcast::channel::<Change>(8);
+        let (job, interrupted) =
+            tokio::time::timeout(Duration::from_secs(1), wait_for(Arc::clone(&entry), 30, Some(rx), true))
+                .await
+                .expect("pending steer on entry must return immediately");
+        assert!(interrupted, "must report interrupted_by_user when steer was already pending");
+        assert_eq!(job.state, ErrandState::Working);
+        assert!(!entry.is_cancelled());
+
+        // If the job is already finished on entry, return the result instead of interrupted_by_user.
+        entry.stands(ErrandState::Done, "Finished.");
+        let (done_job, done_interrupted) =
+            tokio::time::timeout(Duration::from_secs(1), wait_for(Arc::clone(&entry), 30, None, true))
+                .await
+                .expect("completed job must return immediately");
+        assert!(!done_interrupted);
+        assert_eq!(done_job.state, ErrandState::Done);
     }
 }

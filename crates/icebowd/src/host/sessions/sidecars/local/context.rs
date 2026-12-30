@@ -315,3 +315,27 @@ pub(super) fn build_main_history_entries(
     }
     entries
 }
+
+/// New files git does not track yet: `git diff HEAD` leaves them out, and they are often what most
+/// needs inspection. Each text file that fits in `room` bytes is shown whole; the rest are named.
+pub(super) fn untracked_pack(folder: &Path, mut room: usize) -> String {
+    let Some(listed) = files::git_output(folder, &["ls-files", "--others", "--exclude-standard"]) else {
+        return String::new();
+    };
+    let mut shown = String::new();
+    let mut named = Vec::new();
+    for path in listed.lines() {
+        let text = std::fs::read(folder.join(path)).ok().filter(|bytes| !bytes.contains(&0));
+        match text.and_then(|bytes| String::from_utf8(bytes).ok()) {
+            Some(text) if text.len() <= room => {
+                room -= text.len();
+                shown.push_str(&format!("\nNew file (untracked) {path}:\n```\n{}\n```", text.trim_end()));
+            }
+            _ => named.push(path),
+        }
+    }
+    if !named.is_empty() {
+        shown.push_str(&format!("\nMore new files (untracked; inspect directly):\n{}", named.join("\n")));
+    }
+    shown
+}
