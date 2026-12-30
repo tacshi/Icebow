@@ -513,12 +513,14 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
             NavMode::Session => theme().foreground,
         };
         let dpad_desc = move || match nav.mode() {
-            NavMode::Session => hints(&[
-                hint(UP_DOWN, tr("app.tv_remote.feed")),
-                hint(LEFT, tr("sessions.turn.todos.title")),
-                hint("\u{25b6}/2\u{00d7}\u{25b6}", tr("app.tv_remote.suggestion")),
-                hint(&held(RemoteButton::Right), NavMode::Stage.label()),
-            ]),
+            NavMode::Session => {
+                let mut each = vec![hint(UP_DOWN, tr("app.tv_remote.feed"))];
+                let todos = plugin.button_for(ActionId::SessionTodos);
+                each.extend(todos.map(|button| hint(&button, tr("sessions.turn.todos.title"))));
+                each.push(hint("\u{25b6}/2\u{00d7}\u{25b6}", tr("app.tv_remote.suggestion")));
+                each.push(hint(&held(RemoteButton::Right), NavMode::Stage.label()));
+                hints(&each)
+            }
             NavMode::Navigate => {
                 hints(&[hint(UP_DOWN, tr("app.tv_remote.pick")), hint(SIDEWAYS, tr("app.tv_remote.move_across"))])
             }

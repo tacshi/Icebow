@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 use crate::ui::room;
 use icebow_proto::{Todo, TodoState};
 use nsh_base::theme;
@@ -7,7 +5,7 @@ use nsh_core::{RevealOptions, ScrollAlignment, color::Rgba, element::ImageSrc, p
 
 use crate::{
     i18n::{tr, tr_args},
-    keybindings::{ActionId, Keybindings, NavHandlers, NavPriority, NavZone, current_keybindings},
+    keybindings::{ActionId, Keybindings, NavZone, current_keybindings},
     ui::{
         button::{NavFocusable, action_badge, focus_ring},
         icons::{Icon, data_url, icon, icon_of},
@@ -125,24 +123,13 @@ pub fn docked_todos(
 /// Lets a remote open and close the to-dos, and gives the badge that names its button while it does.
 fn answer_remote(kb: Keybindings, open: Signal<bool>, in_reach: impl Fn() -> bool + Copy + 'static) -> AnyElement {
     let in_reach = move || kb.on_open_session() && in_reach();
-    let toggles = move || in_reach() && !kb.kept_by_card(ActionId::SessionTodos);
-    kb.register_action_when(ActionId::SessionTodos, toggles, move || {
+    kb.register_action_when(ActionId::SessionTodos, in_reach, move || {
         open.update(|open| *open = !*open);
         true
     });
-    // Ahead of a card that Back would turn down: a list closed by mistake opens again, an answer doesn't.
-    kb.nav().register_nav(
-        NavPriority::Surface,
-        move || open.get() && in_reach(),
-        NavHandlers {
-            back: Some(Rc::new(move || {
-                open.set(false);
-                true
-            })),
-            ..NavHandlers::default()
-        },
-    );
-    action_badge(ActionId::SessionTodos, false, toggles).into_element()
+    // A list closed by mistake opens again, and a card turned down does not come back.
+    kb.register_dismissed_first(move || open.get() && in_reach(), move || open.set(false));
+    action_badge(ActionId::SessionTodos, false, in_reach).into_element()
 }
 
 /// `docked` above the Line, where the to-dos are those of what goes on now.

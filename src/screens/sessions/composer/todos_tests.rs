@@ -21,7 +21,7 @@ use crate::{
         plugins::tv_remote::{RemoteButton, RemoteTrigger, TV_REMOTE_PRESET_KEY, TvRemoteConfig},
     },
     host::take_asked,
-    keybindings::{ActionId, NavMode, Preset},
+    keybindings::{ActionId, Binding, NavMode, Preset},
     screens::{
         sessions::{inbox::gone, sessions, tests::mk_step},
         settings,
@@ -127,20 +127,33 @@ fn TodosHarness() -> impl IntoElement {
 
         let chosen = signal(String::new());
         drop(take_asked());
+        let notes = move || {
+            let choices = take_asked().into_iter().filter_map(|call| match call {
+                Call::Choose { choice, .. } => Some(choice),
+                _ => None,
+            });
+            chosen.set(choices.collect::<Vec<_>>().join(", "));
+        };
         let does = |id: &str, act: Act| pressable().test_id(id).size(px(8.0)).on_press(act);
         let mut all = view().flex_row();
         for (id, trigger) in BUTTONS {
             let press = move || {
                 let _ = remote.handle_trigger(trigger, false);
-                let choices = take_asked().into_iter().filter_map(|call| match call {
-                    Call::Choose { choice, .. } => Some(choice),
-                    _ => None,
-                });
-                chosen.set(choices.collect::<Vec<_>>().join(", "));
+                notes();
             };
             all = all.child(does(id, Box::new(press)));
         }
-        let acts: [(&str, Act); 8] = [
+        let hold_left = || Binding::plugin(RemoteTrigger::hold(RemoteButton::Left).canonical());
+        let acts: [(&str, Act); 14] = [
+            ("notes", Box::new(notes)),
+            ("no-remote", Box::new(move || kb.set_preset(Preset::Default))),
+            ("toggles", Box::new(move || _ = kb.dispatch_action(ActionId::SessionTodos))),
+            ("adds-f9", Box::new(move || kb.add_binding(ActionId::SessionTodos, Binding::key("f9"), false))),
+            (
+                "rebinds",
+                Box::new(move || kb.give_bindings(ActionId::SessionTodos, vec![hold_left()]).expect("no one has it")),
+            ),
+            ("guide", Box::new(move || remote.toggle_hud())),
             ("asks", Box::new(move || has(asking(&[])))),
             ("asks-one", Box::new(move || has(asking(&["Which way?"])))),
             ("asks-two", Box::new(move || has(asking(&["Which way?", "How far?"])))),
@@ -184,6 +197,12 @@ impl Tv {
         Ok(())
     }
 
+    /// Presses `key` of a keyboard, or of a remote that sends what one does.
+    fn press_key(&mut self, key: &str) -> Result<(), String> {
+        self.0.press_key(key)?;
+        self.press(&["notes"])
+    }
+
     fn is_open(&self) -> Result<bool, String> {
         Ok(self.0.screen().count("id:pinned-todos >> text:Step 0")? > 0)
     }
@@ -193,7 +212,12 @@ impl Tv {
         Ok(self.0.screen().count("id:pinned-todos >> text:\u{25c0}")? > 0)
     }
 
-    /// What the last button of the remote chose on the card.
+    /// Whether the card says that Back turns it down.
+    fn rejects_with_back(&self) -> Result<bool, String> {
+        Ok(self.0.screen().count("text:/^<$/")? > 0)
+    }
+
+    /// What the last button chose on the card.
     fn chosen(&self) -> Result<String, String> {
         Ok(self.0.screen().match_texts("id:chosen")?.concat())
     }
@@ -233,13 +257,57 @@ fn the_todos_open_on_the_one_gone_on_with() -> Result<(), String> {
 #[test]
 fn back_closes_the_todos_before_it_turns_a_card_down() -> Result<(), String> {
     let mut tv = Tv::start()?;
-    tv.press(&["left", "asks"])?;
+    tv.press(&["asks"])?;
+    assert!(tv.rejects_with_back()?);
+    tv.press(&["left"])?;
     assert!(tv.names_left()? && tv.is_open()?, "a card that has no use for Left leaves it to them");
+    assert!(!tv.rejects_with_back()?, "Back closes them first");
     tv.press(&["back"])?;
-    assert!(!tv.is_open()?);
+    assert!(!tv.is_open()? && tv.rejects_with_back()?);
     assert_eq!(tv.chosen()?, "");
     tv.press(&["back"])?;
     assert_eq!(tv.chosen()?, "no");
+    Ok(())
+}
+
+#[test]
+fn the_keys_that_stand_for_back_close_the_todos_first_too() -> Result<(), String> {
+    for key in ["escape", "backspace"] {
+        let mut tv = Tv::start()?;
+        tv.press(&["left", "asks"])?;
+        tv.press_key(key)?;
+        assert!(!tv.is_open()?, "{key} left them open");
+        assert_eq!(tv.chosen()?, "", "{key} turned the card down");
+        tv.press_key(key)?;
+        assert_eq!(tv.chosen()?, "no");
+    }
+    let mut tv = Tv::start()?;
+    tv.press(&["no-remote", "toggles"])?;
+    tv.press_key("escape")?;
+    assert!(tv.is_open()?, "Escape is no Back at a keyboard");
+    Ok(())
+}
+
+#[test]
+fn a_card_keeps_only_the_button_it_shares_with_the_todos() -> Result<(), String> {
+    let mut tv = Tv::start()?;
+    tv.press(&["adds-f9", "asks-two"])?;
+    assert!(!tv.names_left()?);
+    assert_eq!(tv.0.screen().count("id:pinned-todos >> text:F9")?, 1);
+    tv.press(&["left"])?;
+    assert!(!tv.is_open()?);
+    tv.press_key("f9")?;
+    assert!(tv.is_open()?);
+    Ok(())
+}
+
+#[test]
+fn the_guide_names_the_button_the_todos_have() -> Result<(), String> {
+    let mut tv = Tv::start()?;
+    tv.press(&["guide"])?;
+    assert_eq!(tv.0.screen().count("text:/Feed · \u{25c0} To-dos · /")?, 1);
+    tv.press(&["guide", "rebinds", "guide"])?;
+    assert_eq!(tv.0.screen().count("text:/Feed · Hold \u{25c0} To-dos · /")?, 1);
     Ok(())
 }
 

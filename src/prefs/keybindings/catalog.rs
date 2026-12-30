@@ -671,6 +671,12 @@ impl ActionId {
         )
     }
 
+    /// Whether the active card keeps a button it shares with this action, even one it has nothing to do
+    /// for just then, as to go back from the first of its questions.
+    pub(crate) fn yields_to_card(self) -> bool {
+        matches!(self, Self::ComposerSendTo | Self::SessionTodos)
+    }
+
     /// Whether keyboard auto-repeat should re-trigger this action while held.
     pub(crate) fn repeats_on_hold(self) -> bool {
         matches!(self, Self::FeedScrollUp | Self::FeedScrollDown | Self::GitHubPrev | Self::GitHubNext)
