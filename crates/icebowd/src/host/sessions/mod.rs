@@ -1377,7 +1377,6 @@ impl Sessions {
         let (outbox, inbox) = (self.results.outbox(session)?, self.results.inbox(session)?);
         let folders = self.folders(session)?;
         let role_meta = self.store().summary(session)?.and_then(|summary| summary.role);
-        let antigravity = taking.as_ref().is_some_and(|(_, command)| self.setup.runs_antigravity(session, command));
         let read_only = role_meta.as_ref().is_some_and(|r| r.access == icebow_proto::SidecarAccess::ReadOnly);
         let before = if turn > 1 {
             let now = match &ask {
@@ -1494,7 +1493,7 @@ impl Sessions {
                     None => true,
                 };
                 if ready {
-                    host.brief(&mut start, role_meta.as_ref(), antigravity);
+                    host.brief(&mut start, role_meta.as_ref());
                     let words = start.instructions.read().all_models.text;
                     if !words.trim().is_empty() {
                         start.told.push_str("\n\n");
@@ -1512,12 +1511,11 @@ impl Sessions {
     }
 
     /// What Icebow tells the agent of `start`, and the tools it keeps from it, which both go by the
-    /// folders it works in: said once those are there. Whether it is `antigravity` was settled with
-    /// the command that starts it.
-    fn brief(&self, start: &mut Start, role: Option<&SessionSidecar>, antigravity: bool) {
+    /// folders it works in: said once those are there.
+    fn brief(&self, start: &mut Start, role: Option<&SessionSidecar>) {
         let git = start.folders.iter().any(|folder| files::in_repository(folder));
         let github = self.setup.github() && start.folders.iter().any(|folder| self.forge.repo_slug(folder).is_some());
-        let has = Has { tools: start.tool.is_some(), git, antigravity, handed: &start.outbox, received: &start.inbox };
+        let has = Has { tools: start.tool.is_some(), git, handed: &start.outbox, received: &start.inbox };
         start.told = self.setup.told(&has);
         if let Some(sidecar) = role {
             let (extra, kept_from_it) = self.sidecar_system_prompt(sidecar);
