@@ -573,7 +573,7 @@ fn list(
                     .child(view().when(across, |v| v.flex_1().min_w(px(0.0))).child(edits))
                     .child(acts),
             )
-            .child(when(is_history_open, move || history::panel(desk, host, open, history_state)))
+            .child(when(is_history_open, move || history::panel(desk, host, open, history_state, order(4))))
     };
     let begin_new = move || {
         written.set(Some(Schedule::default()));

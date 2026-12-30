@@ -1032,57 +1032,48 @@ fn previews_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement> {
     ))
 }
 
-#[cfg(test)]
-pub(super) fn proxy_mode_controls(
-    compact: bool,
+/// How the proxy stands, with a button to edit a custom one, over the choice of its mode.
+pub(super) fn proxy_controls(
+    says: impl Fn() -> SharedString + 'static,
+    pill: impl Fn() -> Option<(StatusPillTone, SharedString)> + Copy + 'static,
     shown_mode: impl Fn() -> ProxyMode + Copy + 'static,
     can_edit: impl Fn() -> bool + Copy + 'static,
     choose_mode: impl Fn(&'static str) + Copy + 'static,
     open_editor: impl Fn() + Copy + 'static,
 ) -> View {
-    let modes = vec![
-        ("system", None, Tr("settings.network.proxy.mode_system")),
-        ("none", None, Tr("settings.network.proxy.mode_none")),
-        ("custom", None, Tr("settings.network.proxy.mode_custom")),
-    ];
-    let style = if compact { SegmentedStyle::Fill } else { SegmentedStyle::Standard };
-    let mode_control =
-        segmented("settings.network.proxy.a11y", style, modes, move || shown_mode().as_str(), choose_mode);
-    if compact {
-        let edit_row = when(can_edit, move || {
-            view().self_start().child(
-                row_ghost_icon_button(
-                    || Icon::Edit,
-                    RowIconTone::Neutral,
-                    || false,
-                    || tr("common.edit"),
-                    || tr("settings.network.proxy.edit_a11y"),
-                )
-                .on_press(open_editor)
-                .nav_focus_in_trap(2, 35, false, move || {
-                    open_editor();
-                    true
-                }),
-            )
-        });
-        view().w_full().gap_2().child(mode_control).child(edit_row)
-    } else {
-        let edit_btn = when(can_edit, move || {
-            row_ghost_icon_button(
-                || Icon::Edit,
-                RowIconTone::Neutral,
-                || false,
-                || tr("common.edit"),
-                || tr("settings.network.proxy.edit_a11y"),
-            )
-            .on_press(open_editor)
-            .nav_focus_in_trap(2, 35, false, move || {
-                open_editor();
-                true
-            })
-        });
-        view().flex_row().items_center().gap_2().child(mode_control).child(edit_btn)
-    }
+    let edit_btn = when(can_edit, move || {
+        row_ghost_icon_button(
+            || Icon::Edit,
+            RowIconTone::Neutral,
+            || false,
+            || tr("common.edit"),
+            || tr("settings.network.proxy.edit_a11y"),
+        )
+        .on_press(move || {
+            glides();
+            open_editor();
+        })
+        .nav_focus_in_trap(2, 35, false, move || {
+            glides();
+            open_editor();
+            true
+        })
+    });
+
+    let header_row = card_status_header(Tr("settings.network.proxy.mode_title"), says, pill, edit_btn);
+
+    let mode_bar = dynamic(move || {
+        let modes = vec![
+            ("system", None, Tr("settings.network.proxy.mode_system")),
+            ("none", None, Tr("settings.network.proxy.mode_none")),
+            ("custom", None, Tr("settings.network.proxy.mode_custom")),
+        ];
+        let style = if crate::ui::compact() { SegmentedStyle::Fill } else { SegmentedStyle::Standard };
+        let seg = segmented("settings.network.proxy.a11y", style, modes, move || shown_mode().as_str(), choose_mode);
+        view().test_id("proxy-modes").pb_2().child(seg)
+    });
+
+    view().child(header_row).child(mode_bar)
 }
 
 pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
@@ -1337,46 +1328,18 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
         Some((if live { StatusPillTone::Live } else { StatusPillTone::Muted }, label_str))
     };
 
-    let edit_btn = when(can_edit, move || {
-        row_ghost_icon_button(
-            || Icon::Edit,
-            RowIconTone::Neutral,
-            || false,
-            || tr("common.edit"),
-            || tr("settings.network.proxy.edit_a11y"),
-        )
-        .on_press(move || {
-            glides();
-            open_editor();
-        })
-        .nav_focus_in_trap(2, 35, false, move || {
-            glides();
-            open_editor();
-            true
-        })
-    });
-
-    let header_row = card_status_header(
-        Tr("settings.network.proxy.mode_title"),
+    let controls = proxy_controls(
         move || SharedString::from(status().1),
         proxy_pill,
-        edit_btn,
+        shown_mode,
+        can_edit,
+        choose_mode,
+        open_editor,
     );
-
-    let mode_bar = dynamic(move || {
-        let modes = vec![
-            ("system", None, Tr("settings.network.proxy.mode_system")),
-            ("none", None, Tr("settings.network.proxy.mode_none")),
-            ("custom", None, Tr("settings.network.proxy.mode_custom")),
-        ];
-        let style = if crate::ui::compact() { SegmentedStyle::Fill } else { SegmentedStyle::Standard };
-        let seg = segmented("settings.network.proxy.a11y", style, modes, move || shown_mode().as_str(), choose_mode);
-        view().pb_2().child(seg)
-    });
 
     group_of_with_footnote(
         Tr("settings.network.proxy.title"),
-        view().child(header_row).child(mode_bar).child(custom_editor),
+        view().child(controls).child(custom_editor),
         group_footnote(about),
     )
 }

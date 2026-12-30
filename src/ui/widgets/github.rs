@@ -2,7 +2,7 @@
 
 use crate::i18n::{Tr, tr, tr_args, tr_string};
 use crate::ui::room;
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use nsh_base::{DiffDecoration, DiffLayout, DiffViewEvent, MenuButtonItem, diff_view, input, tab, tabs, theme};
 use nsh_core::{color::rgb, element::IntoChild, geometry::Axis, prelude::*};
@@ -21,6 +21,9 @@ use crate::ui::{
 
 /// Maximum reading column width for GitHub detail header, body, and footer.
 pub const GH_READING: f32 = 720.0;
+
+/// How long a copied failure log shows its check.
+const COPIED_FOR: Duration = Duration::from_secs(2);
 
 /// What a pull request, an issue or a check is, in GitHub's own colours on every device, so a
 /// state reads as it does on GitHub: open and passing green, merged purple, closed and failing
@@ -1014,7 +1017,6 @@ pub fn gh_check_log_row(
         })));
     let head = view().flex_row().items_center().gap_1().child(trigger).child(external);
     let drawer = when(expanded, move || {
-        let copied = signal(false);
         let body = dynamic(move || match log_state() {
             GhCheckLogState::Idle | GhCheckLogState::Loading => view()
                 .px_3()
@@ -1024,8 +1026,13 @@ pub fn gh_check_log_row(
                 )
                 .into_element(),
             GhCheckLogState::Loaded(text) => {
-                let copy_text = text.clone();
-                let copy_text_nav = text.clone();
+                let copied = signal(false);
+                let log = stored(text.clone());
+                let copy = move || {
+                    drop(set_clipboard_text(log.get().to_string()));
+                    copied.set(true);
+                    set_timeout(COPIED_FOR, move || copied.set(false));
+                };
                 let copy_label = move || if copied.get() { tr("common.copied") } else { tr("app.ui_github.copy_log") };
                 let bar = view()
                     .flex_row()
@@ -1039,13 +1046,9 @@ pub fn gh_check_log_row(
                     )
                     .child(
                         small_icon_button_of(move || if copied.get() { Icon::Check } else { Icon::Copy }, copy_label)
-                            .on_press(move || {
-                                drop(set_clipboard_text(copy_text.to_string()));
-                                copied.set(true);
-                            })
+                            .on_press(copy)
                             .nav_focus_in_scope(2, 25, false, move || {
-                                drop(set_clipboard_text(copy_text_nav.to_string()));
-                                copied.set(true);
+                                copy();
                                 true
                             }),
                     );
