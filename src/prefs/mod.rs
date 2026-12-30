@@ -1532,8 +1532,17 @@ mod tests {
                 assert_eq!(Chosen::read(&folder), entry);
             }
         }
-        let remembered =
-            [STAGE_WIDTH, GITHUB_REPO, STAGE_SPLIT, MUTED, WELCOMED, SIDECAR_PANE, UPDATES_SKIPPED, SEEN_VERSION];
+        let remembered = [
+            STAGE_WIDTH,
+            GITHUB_REPO,
+            STAGE_SPLIT,
+            MUTED,
+            WELCOMED,
+            SIDECAR_PANE,
+            UPDATES_SKIPPED,
+            SEEN_VERSION,
+            SENT_TO,
+        ];
         for line in std::fs::read_to_string(folder.join("prefs")).unwrap().lines() {
             let (key, _) = line.split_once('=').unwrap();
             let known_as = match key {
