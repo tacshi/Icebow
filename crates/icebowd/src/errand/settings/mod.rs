@@ -3,6 +3,7 @@
 //! person in it.
 
 mod held;
+mod pick;
 mod rows;
 
 use std::sync::{

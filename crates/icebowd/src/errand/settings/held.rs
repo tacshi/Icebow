@@ -4,11 +4,10 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Result, anyhow, bail};
 use icebow_proto::{
-    AppAct, Call, DeviceId, Event, HostId, HostSettings, PluginConfigKind, Project, ProviderInstructions, SessionId,
-    SettingChange, SharedConfig, SyncedStringList, SyncedText, THIS_COMPUTER, normalize_pinned_spells,
+    AppAct, Call, DeviceId, Event, HostId, HostSettings, Project, ProviderInstructions, SessionId, SettingChange,
+    SharedConfig, SyncedStringList, SyncedText, THIS_COMPUTER, normalize_pinned_spells,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::rows::{self, HERE, Row, Rows};
 use crate::{
@@ -180,11 +179,8 @@ fn call(row: &Row, value: &str, settings: &HostSettings, projects: &[Project]) -
             let (plugin, key) = parts();
             let schema = settings.plugins.iter().find(|one| one.id == plugin).map(|one| &one.config_schema);
             let field = schema.and_then(|fields| fields.iter().find(|field| field.key == key));
-            let value = match field.map(|field| field.kind) {
-                Some(PluginConfigKind::Boolean) => Value::Bool(on),
-                _ => Value::String(value.to_owned()),
-            };
-            Call::SetPluginConfig { plugin, key, value }
+            let kind = field.map(|field| field.kind).unwrap_or_default();
+            Call::SetPluginConfig { plugin, key, value: rows::as_value(kind, value) }
         }
         "plugin-schedule-host:" => Call::SetPluginScheduleHost { plugin: id, host_id: value.to_owned() },
         "plugin-tool-auto-allow:" => {
@@ -220,7 +216,10 @@ fn call(row: &Row, value: &str, settings: &HostSettings, projects: &[Project]) -
 
 #[cfg(test)]
 mod tests {
-    use icebow_proto::{AgentOffer, PluginConfigField, PluginSummary, ProjectId, SETTINGS, SettingGuard, SettingPlace};
+    use icebow_proto::{
+        AgentOffer, PluginConfigField, PluginConfigKind, PluginSummary, ProjectId, SETTINGS, SettingGuard, SettingPlace,
+    };
+    use serde_json::Value;
 
     use super::*;
 
@@ -306,11 +305,24 @@ mod tests {
             options: Vec::new(),
             per_computer: false,
         };
-        let config_schema = vec![field("daily", PluginConfigKind::Boolean), field("folder", PluginConfigKind::String)];
-        let settings =
-            HostSettings { plugins: vec![PluginSummary { config_schema, ..plugin }], ..HostSettings::default() };
+        let config_schema = vec![
+            field("daily", PluginConfigKind::Boolean),
+            field("folder", PluginConfigKind::String),
+            field("replies", PluginConfigKind::AgentModel),
+        ];
+        let config_values = [("replies".to_owned(), serde_json::json!({ "agent": "quill-acp", "effort": "high" }))];
+        let plugin = PluginSummary { config_schema, config_values: config_values.into(), ..plugin };
+        let settings = HostSettings { plugins: vec![plugin], ..HostSettings::default() };
         let set = |key: &str, value| Call::SetPluginConfig { plugin: "notes".into(), key: key.into(), value };
         assert_eq!(told(&settings, "plugin-config:notes:daily", "true"), set("daily", Value::Bool(true)));
         assert_eq!(told(&settings, "plugin-config:notes:folder", "true"), set("folder", Value::String("true".into())));
+        let replies = rows::of_computer(&settings, &[], &[]).find("plugin-config:notes:replies").unwrap();
+        for (value, kept) in [
+            (replies.value.as_str(), serde_json::json!({ "agent": "quill-acp", "effort": "high" })),
+            ("quill-acp, quill-5", serde_json::json!({ "agent": "quill-acp", "model": "quill-5" })),
+            ("", serde_json::json!({})),
+        ] {
+            assert_eq!(told(&settings, "plugin-config:notes:replies", value), set("replies", kept), "{value}");
+        }
     }
 }

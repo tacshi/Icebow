@@ -3,10 +3,12 @@
 use std::borrow::Cow;
 
 use icebow_proto::{
-    AgentOffer, Computer, HostSettings, Instruction, PluginConfigKind, PluginSummary, PluginToolApproval, Project,
-    ProxySettings, Setting, SettingGuard, SettingKind, SettingNow, setting,
+    AgentOffer, Computer, HostSettings, Instruction, PluginAgentModel, PluginConfigKind, PluginSummary,
+    PluginToolApproval, Project, ProxySettings, Setting, SettingGuard, SettingKind, SettingNow, setting,
 };
 use serde_json::Value;
+
+use super::pick;
 
 /// How much of a value is said on one line, in characters.
 const LINE: usize = 100;
@@ -36,6 +38,8 @@ pub(super) struct Row {
     /// What it starts as, where that is known.
     usual: Option<String>,
     choices: Vec<Choice>,
+    /// The agents there are, for one that is a [`pick`] of them.
+    agents: Option<Vec<AgentOffer>>,
     pub(super) guard: SettingGuard,
     /// Whether changing it changes more than setting it back does.
     for_good: bool,
@@ -62,6 +66,7 @@ impl Row {
             value: value.into(),
             usual: setting.usual.map(str::to_owned),
             choices: Vec::new(),
+            agents: None,
             guard: setting.guard_of(id),
             for_good: setting.for_good,
         }
@@ -98,7 +103,8 @@ impl Row {
         match self.setting.kind {
             _ if choice.is_some() => choice.map(|choice| line(&choice.name)),
             SettingKind::Switch => Some(if value == "true" { "on" } else { "off" }.to_owned()),
-            _ => value.is_empty().then(|| "not set".to_owned()),
+            _ if value.is_empty() => Some("not set".to_owned()),
+            _ => self.agents.as_ref().map(|agents| line(&pick::named(agents, value))),
         }
     }
 
@@ -124,6 +130,9 @@ impl Row {
         let Some(asked) = asked else {
             return self.usual.clone().ok_or_else(|| format!("Say what {} should be.", self.label));
         };
+        if let Some(agents) = &self.agents {
+            return pick::picked(agents, asked);
+        }
         if !self.choices.is_empty() && !matches!(self.setting.kind, SettingKind::List | SettingKind::Switch) {
             let asked = asked.trim();
             let same = |known: &str| known.eq_ignore_ascii_case(asked);
@@ -174,7 +183,11 @@ impl Row {
 
     /// Itself with all there is to know to change it.
     fn told(&self) -> String {
-        let takes = if self.choices.is_empty() { self.setting.takes() } else { self.told_choices() };
+        let takes = match &self.agents {
+            Some(agents) => pick::takes(agents),
+            None if self.choices.is_empty() => self.setting.takes(),
+            None => self.told_choices(),
+        };
         let mut told = format!("- {} = {}\n  {}.", self.key(), self.told_value(), self.label);
         if !self.setting.about.is_empty() {
             told.push_str(&format!(" {}", self.setting.about));
@@ -355,8 +368,8 @@ fn schedule_host(settings: &HostSettings, computers: &[Computer], plugin: &Plugi
     Some(row)
 }
 
-fn plugins(plugins: &[PluginSummary]) -> impl Iterator<Item = Row> {
-    plugins.iter().flat_map(|plugin| {
+fn plugins(settings: &HostSettings) -> impl Iterator<Item = Row> {
+    settings.plugins.iter().flat_map(|plugin| {
         let one = |kind: &str, id: &str, of: &str, value: &str| {
             let mut row = row(&format!("{kind}{}:{id}", plugin.id), "", value)?;
             row.label = format!("{of}: {}", plugin.name);
@@ -365,13 +378,14 @@ fn plugins(plugins: &[PluginSummary]) -> impl Iterator<Item = Row> {
         let mut rows = vec![row(&format!("plugin-enabled:{}", plugin.id), &plugin.name, yes_no(plugin.enabled))];
         rows.extend(plugin.config_schema.iter().map(|field| {
             let value = plugin.config_values.get(&field.key).unwrap_or(&field.default_value);
-            let mut row = one("plugin-config:", &field.key, &field.label, &as_text(value))?;
+            let mut row = one("plugin-config:", &field.key, &field.label, &as_text(field.kind, value))?;
             let choice = |value: &str, name: &str| Choice { value: value.to_owned(), name: name.to_owned() };
             row.choices = match field.kind {
                 PluginConfigKind::Boolean => vec![choice("true", "on"), choice("false", "off")],
                 PluginConfigKind::Select => field.options.iter().map(|one| choice(&one.value, &one.name)).collect(),
-                PluginConfigKind::String | PluginConfigKind::Unknown => Vec::new(),
+                PluginConfigKind::String | PluginConfigKind::AgentModel | PluginConfigKind::Unknown => Vec::new(),
             };
+            row.agents = (field.kind == PluginConfigKind::AgentModel).then(|| ready(settings).cloned().collect());
             Some(row)
         }));
         let asks = plugin.tool_policies.iter().filter(|tool| tool.approval != PluginToolApproval::Always);
@@ -386,11 +400,24 @@ fn plugins(plugins: &[PluginSummary]) -> impl Iterator<Item = Row> {
     })
 }
 
-fn as_text(value: &Value) -> String {
+/// The value of a plugin's setting as text.
+fn as_text(kind: PluginConfigKind, value: &Value) -> String {
     match value {
         Value::Null => String::new(),
         Value::String(text) => text.clone(),
-        other => other.to_string(),
+        other => match PluginAgentModel::from_value(other).filter(|_| kind == PluginConfigKind::AgentModel) {
+            Some(picked) => pick::text(&picked),
+            None => other.to_string(),
+        },
+    }
+}
+
+/// `text` as the plugin takes it: [`as_text`] the other way.
+pub(super) fn as_value(kind: PluginConfigKind, text: &str) -> Value {
+    match kind {
+        PluginConfigKind::Boolean => Value::Bool(text == "true"),
+        PluginConfigKind::AgentModel => pick::read(text).to_value(),
+        PluginConfigKind::String | PluginConfigKind::Select | PluginConfigKind::Unknown => text.into(),
     }
 }
 
@@ -449,7 +476,7 @@ pub(super) fn of_computer(settings: &HostSettings, projects: &[Project], compute
         agent.choices = usual_agents(settings);
     }
     rows.extend(agents(settings));
-    rows.extend(plugins(&settings.plugins));
+    rows.extend(plugins(settings));
     rows.extend(settings.plugins.iter().filter_map(|plugin| schedule_host(settings, computers, plugin)));
     Rows(rows)
 }
@@ -467,11 +494,15 @@ fn instruction(piece: &Instruction) -> [Option<Row>; 3] {
     ]
 }
 
+/// The agents a session can be started with.
+fn ready(settings: &HostSettings) -> impl Iterator<Item = &AgentOffer> {
+    settings.agents.iter().filter(|agent| agent.found && !agent.disabled)
+}
+
 fn usual_agents(settings: &HostSettings) -> Vec<Choice> {
     let choice = |value: &str, name: &str| Choice { value: value.to_owned(), name: name.to_owned() };
-    let ready = settings.agents.iter().filter(|agent| agent.found && !agent.disabled);
     let mut choices = vec![choice(icebow_proto::AGENT_AUTO, "the first that is ready")];
-    choices.extend(ready.map(|agent| choice(&agent.id, &agent.name)));
+    choices.extend(ready(settings).map(|agent| choice(&agent.id, &agent.name)));
     if !settings.command.trim().is_empty() {
         choices.push(choice(icebow_proto::AGENT_CUSTOM, &settings.command));
     }
