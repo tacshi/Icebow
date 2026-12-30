@@ -770,7 +770,7 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
                 talking: None,
                 voice_level: None,
                 stop: None,
-                over: None,
+                over: Vec::new(),
                 has_files: None,
                 on_files: None,
                 on_choose_files: None,
@@ -932,13 +932,13 @@ fn mobile_composer_blur_covers_scope_and_hides_without_line_or_when_aside() -> R
                     talking: None,
                     voice_level: None,
                     stop: None,
-                    over: Some(
+                    over: vec![
                         view()
                             .test_id("mobile-attachment-chip")
                             .h(px(36.0))
                             .child(label("Attachment", Type::Meta))
                             .into_element(),
-                    ),
+                    ],
                     has_files: None,
                     on_files: None,
                     on_choose_files: None,
@@ -947,7 +947,7 @@ fn mobile_composer_blur_covers_scope_and_hides_without_line_or_when_aside() -> R
                     picture_at: None,
                     spell_check: None,
                 }
-                .build_capsule(None::<View>, Some(scope))
+                .build_capsule(None::<View>, Some(scope), None::<View>)
             },
         );
 
@@ -1282,7 +1282,7 @@ fn phone_capsule_foot_reduces_total_room_below_and_renders_nav_subtitle() -> Res
             talking: Some(signal(false)),
             voice_level: Some(signal(0.0)),
             stop: Some(crate::ui::Stop { going: Box::new(|| true), on_stop: Box::new(|| {}) }),
-            over: None,
+            over: Vec::new(),
             has_files: None,
             on_files: None,
             on_choose_files: None,
@@ -1291,7 +1291,7 @@ fn phone_capsule_foot_reduces_total_room_below_and_renders_nav_subtitle() -> Res
             picture_at: None,
             spell_check: None,
         }
-        .build_capsule(None::<View>, None::<View>);
+        .build_capsule(None::<View>, None::<View>, None::<View>);
         frame(
             Top::<View>::System,
             stack(page, None::<View>),

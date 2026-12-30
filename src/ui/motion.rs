@@ -1106,8 +1106,9 @@ pub fn tiles_close_up(tiles: ElementRef) {
     }
 }
 
-/// The Line gliding in the next change of layout, between the bottom of the pane and the middle
-/// of a home page, while what else that change moves moves at once.
+/// The Line gliding in the next change of layout—between the bottom of the pane and the middle
+/// of a home page, or as what runs under it on a phone opens, closes, or changes height—while
+/// what else that change moves moves at once.
 pub fn line_moves(line: ElementRef) {
     if !reduced() {
         line.animate_layout(GLIDE);

@@ -31,8 +31,8 @@ use crate::{
         OfferPin, PhoneComposerMenu, Place, ReplyNames, SessionContextPicker, SessionOffer, SessionPlace,
         SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Type, Variant, WherePicker, add_menu, afloat,
         afloat_surface, branch_mark, button, compact, context_nudge_reason, file_size, icon_of, ink, label,
-        merge_dictation, offer_list, offer_list_pinnable, place_mark, quota_subtitle_for, quoted, session_place_chip,
-        short_touch, small_icon_button, todos_card, where_chip, where_chip_group, worktree_check,
+        line_glider, merge_dictation, offer_list, offer_list_pinnable, place_mark, quota_subtitle_for, quoted,
+        session_place_chip, short_touch, small_icon_button, todos_card, where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
@@ -76,7 +76,7 @@ fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
         .child(place)
         .child(branching(desk));
     // What runs goes to a second line when it does not fit beside where the session runs, on a
-    // tablet as on a computer. On a phone it goes above the capsule: see `phone_running`.
+    // tablet as on a computer. On a phone it goes under the capsule: see `phone_running`.
     view()
         .test_id("line-scope")
         .flex_1()
@@ -100,9 +100,9 @@ fn phone_new_session_scope(desk: Desk, gh: github::Open) -> impl IntoElement {
         move || composing.get(),
         move || {
             view()
-                .flex_1()
                 .flex_row()
                 .min_w(px(0.0))
+                .px_1()
                 .overflow_hidden()
                 .items_center()
                 .gap(px(CHIP_GAP))
@@ -112,16 +112,29 @@ fn phone_new_session_scope(desk: Desk, gh: github::Open) -> impl IntoElement {
     )
 }
 
-/// Active PR, dev-server, or background-task chips tucked above the phone capsule only when
-/// present so open sessions without running tray items keep zero extra chrome.
+/// Active sidecar, dev-server, background-task, or pull-request chips tucked under the phone
+/// capsule only when present and the software keyboard is closed, gliding the Line when chips
+/// appear, disappear, or wrap while reading.
 fn phone_running(desk: Desk, gh: github::Open) -> impl IntoElement {
-    let open = computed(move || desk.current().open_session().map(|session| (desk.current(), session.id)));
-    dynamic(move || match open.get() {
-        Some((host, id)) => untracked(|| {
-            view().flex_row().flex_wrap().items_center().gap(px(CHIP_GAP)).child(tray::running(host, gh, id))
+    let glide = line_glider();
+    let open = computed(move || {
+        if keyboard_height().0 > 0.0 {
+            return None;
+        }
+        let host = desk.current();
+        let session = host.open_session()?;
+        Some((host, session.id))
+    });
+    dynamic(move || {
+        open.get().map(|(host, id)| {
+            untracked(|| {
+                tray::running_under_line(desk, host, gh, id, move || {
+                    if !untracked(|| keyboard_height().0 > 0.0) {
+                        glide();
+                    }
+                })
+            })
         })
-        .into_element(),
-        None => view().into_element(),
     })
 }
 
@@ -254,7 +267,7 @@ fn provider_apart(p: &ProviderOffer) -> Option<String> {
     }
 }
 
-fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
+fn goes_along(desk: Desk, field: LineField) -> [AnyElement; 4] {
     let known = |offered: &Offered| match offered {
         Offered::Provider(offer) => match &offer.preset_model {
             Some((val, _)) => format!("provider {}:{}", offer.agent.id, val),
@@ -388,9 +401,8 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
     };
     let pick_artifact = move |path: &SharedString| desk.open_offered_artifact(path);
     let (at, by) = (move || desk.offered(), move |step: isize| desk.step_offered(step));
-    view()
-        .gap_1p5()
-        .child(offer_list_pinnable(
+    [
+        offer_list_pinnable(
             l("app.sessions_composer.use"),
             commands,
             Choosing { at, by, field },
@@ -404,14 +416,18 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
                     desk.toggle_pinned_spell(name);
                 },
             },
-        ))
-        .child(offer_list(l("app.sessions_composer.artifacts"), artifacts, Choosing { at, by, field }, pick_artifact))
-        .child(offer_list(l("app.sessions_composer.point_at"), offers, Choosing { at, by, field }, pick))
-        .child(attached_row(
+        )
+        .into_element(),
+        offer_list(l("app.sessions_composer.artifacts"), artifacts, Choosing { at, by, field }, pick_artifact)
+            .into_element(),
+        offer_list(l("app.sessions_composer.point_at"), offers, Choosing { at, by, field }, pick).into_element(),
+        attached_row(
             move || desk.current(),
             move || desk.drafts().attached(),
             move |key| desk.take_off(&desk.to_line(), key),
-        ))
+        )
+        .into_element(),
+    ]
 }
 
 fn phone_folders_subtitle(desk: Desk) -> Option<SharedString> {
@@ -494,11 +510,17 @@ fn dock(desk: Desk) -> impl IntoElement {
     };
     let listed = computed(move || !todos().is_empty());
     let shown = computed(move || listed.get().then(|| open().map(|session| session.id)));
-    view().gap_1p5().pointer_events(PointerEvents::BoxNone).child(dynamic(move || {
+    dynamic(move || {
         shown.get().map(|_| {
-            untracked(|| view().gap_1p5().pointer_events(PointerEvents::BoxNone).child(todos_card(todos, true, true)))
+            untracked(|| {
+                view()
+                    .test_id("pinned-todos")
+                    .gap_1p5()
+                    .pointer_events(PointerEvents::BoxNone)
+                    .child(todos_card(todos, true, true))
+            })
         })
-    }))
+    })
 }
 
 fn use_command(desk: Desk, field: LineField, name: &str) {
@@ -671,9 +693,16 @@ fn sidecar_route_pill(desk: Desk) -> impl IntoElement {
 
 /// Dismissible inline offer bar above the Line when a resting session has high context
 /// utilization (>= 80%) or warning-level idle utilization (>= 70% and >= 100k tokens, idle >= 5 min).
-fn context_nudge_pill(desk: Desk, visible: Signal<bool>) -> impl IntoElement {
+fn context_nudge_pill(
+    desk: Desk,
+    visible: Signal<bool>,
+    hidden: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
     let dismissed: Signal<Option<(SessionId, u64)>> = signal(None);
     let nudge = computed(move || {
+        if hidden() {
+            return None;
+        }
         let host = desk.current();
         let session = host.open_session()?;
         let resting = matches!(session.state, SessionState::Done | SessionState::Stopped);
@@ -1495,25 +1524,37 @@ pub(super) fn bar(
                     }
                 }),
             }),
-            over: Some(
-                view()
-                    .gap_1()
-                    .child(send_to.list(send_now))
-                    .child(remote_voice_pill())
-                    .child(
-                        view()
-                            .style_when(tight_keyboard, |s| s.hidden())
-                            .child(context_nudge_pill(desk, nudge_visible)),
-                    )
-                    .child(sidecar_route_pill(desk))
-                    .child(team::team_draft_strip(desk))
-                    .child(editing(desk))
-                    .child(
-                        phone.then(|| view().style_when(tight_keyboard, |s| s.hidden()).child(phone_running(desk, gh))),
-                    )
-                    .child(goes_along(desk, field))
-                    .into_element(),
-            ),
+            over: if phone {
+                let mut items: Vec<AnyElement> = vec![
+                    send_to.list(send_now).into_element(),
+                    remote_voice_pill().into_element(),
+                    context_nudge_pill(desk, nudge_visible, tight_keyboard).into_element(),
+                    sidecar_route_pill(desk).into_element(),
+                    team::team_draft_strip(desk).into_element(),
+                    editing(desk).into_element(),
+                ];
+                items.extend(goes_along(desk, field));
+                items
+            } else {
+                // Keep the full-size desktop/tablet card's existing top spacing unchanged; only
+                // flatten empty wrappers for the phone capsule.
+                vec![
+                    view()
+                        .gap_1()
+                        .child(send_to.list(send_now))
+                        .child(remote_voice_pill())
+                        .child(view().style_when(tight_keyboard, |s| s.hidden()).child(context_nudge_pill(
+                            desk,
+                            nudge_visible,
+                            || false,
+                        )))
+                        .child(sidecar_route_pill(desk))
+                        .child(team::team_draft_strip(desk))
+                        .child(editing(desk))
+                        .child(view().gap_1p5().children(goes_along(desk, field)))
+                        .into_element(),
+                ]
+            },
             has_files: Some(Box::new(move || desk.drafts().has_attached())),
             on_files: Some(Box::new(move |given: Given| desk.attach_given(desk.to_line(), given))),
             on_choose_files: Some(Box::new(move || desk.choose_attachment(desk.to_line(), AttachKind::Files))),
@@ -1536,7 +1577,11 @@ pub(super) fn bar(
         let remote_files_open = signal(false);
         let remote_file_picker = remote_files(host, remote_files_open, move |items| desk.attach_remote(items));
         let composer_el = if phone {
-            built.build_capsule(Some(phone_menu(desk, remote_files_open)), Some(phone_new_session_scope(desk, gh)))
+            built.build_capsule(
+                Some(phone_menu(desk, remote_files_open)),
+                Some(phone_new_session_scope(desk, gh)),
+                Some(phone_running(desk, gh)),
+            )
         } else {
             let lead_controls = view()
                 .flex_row()
@@ -1579,3 +1624,6 @@ pub(super) fn bar(
         .child(line)
         .child(phone_dock)
 }
+
+#[cfg(test)]
+mod tests;
