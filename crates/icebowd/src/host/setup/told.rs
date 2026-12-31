@@ -114,11 +114,13 @@ const PIECES: [Piece; 10] = [
         "Icebow\u{2019}s tools",
         "`icebow` MCP tools cover sessions (`start_session`, `consult`), a team's `board`, paired computers, live UI \
          (`canvas_*`, `preview_*`), dev servers, schedules, Rex, GitHub, and Icebow's own `settings`. Look one up only \
-         when the request needs it. Don't poll, sleep in the foreground, or end idle: `watch_background` wakes you \
-         when a command or CI run ends, `watch_pull_request` when your PR fails CI or conflicts. `claim` the screen, a \
-         shared push, or the one simulator you're using (`simulator <UDID>`, not all simulators) only during use, then \
-         `release_claim`. If it's taken, use another device if RAM allows. If you need the screen and it is locked, \
-         call `ask_to_unlock`, not just say so: it reaches the person's phone.",
+         when the request needs it. When asked to start a new session or a new team for separate work, use \
+         `start_session` (`mode: \"standalone\"` or `\"new_team\"`) rather than taking over this session. Don't poll, \
+         sleep in the foreground, or end idle: `watch_background` wakes you when a command or CI run ends, \
+         `watch_pull_request` when your PR fails CI or conflicts. `claim` the screen, a shared push, or the one \
+         simulator you're using (`simulator <UDID>`, not all simulators) only during use, then `release_claim`. If \
+         it's taken, use another device if RAM allows. If you need the screen and it is locked, call `ask_to_unlock`, \
+         not just say so: it reaches the person's phone.",
         Goes::Tools,
     ),
     theirs(
@@ -532,6 +534,8 @@ mod tests {
                 && of("tools").icebows.contains("canvas_*")
                 && of("tools").icebows.contains("claim")
                 && of("tools").icebows.contains("release_claim")
+                && of("tools").icebows.contains("new_team")
+                && of("tools").icebows.contains("standalone")
         );
         assert!(of("tidying").deleted && !of("tools").deleted);
         assert!(

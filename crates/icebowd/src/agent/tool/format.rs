@@ -194,6 +194,17 @@ pub(super) fn told_with_steer(errand: &Errand, interrupted_by_user: bool) -> Str
              where {computer}'s sessions are listed.{session}{steer_note} {again}"
         ),
         ErrandState::Refused | ErrandState::Failed => says.clone(),
+        ErrandState::Done if errand.mode.is_detached() => {
+            let what = if errand.mode.is_new_team() { "a new team in session" } else { "new session" };
+            match &errand.session {
+                Some(id) => format!(
+                    "Started {what} {} on {computer}. It runs on its own and does not report back here; reference \
+                     `{}` so the person can open it.",
+                    id.0, id.0
+                ),
+                None => says.clone(),
+            }
+        }
         ErrandState::Done => {
             let said = errand.answer.as_deref().unwrap_or(says).trim();
             let mut all = format!("It is done, on {computer}.{session} Its agent said:\n\n{said}");

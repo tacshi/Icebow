@@ -20,6 +20,8 @@ impl Keeper {
         self.shared.compress.store(theirs.has(Feature::Deflate), Ordering::Relaxed);
         self.shared.light_errand.store(theirs.has(Feature::LightErrand), Ordering::Relaxed);
         self.shared.team_tasks.store(theirs.has(Feature::TeamTasks), Ordering::Relaxed);
+        self.shared.team_start.store(theirs.has(Feature::TeamStart), Ordering::Relaxed);
+        self.shared.detached_start.store(theirs.has(Feature::DetachedStart), Ordering::Relaxed);
         self.shared.said_once.store(theirs.has(Feature::SaidOnce), Ordering::Relaxed);
         self.shared.asks_apps.store(theirs.has(Feature::AppSettings), Ordering::Relaxed);
         emit(&self.hear, Update::ShowsScreen(theirs.has(Feature::Screen)));

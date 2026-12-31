@@ -682,9 +682,14 @@ impl Agent {
             said.split_once("delegate to ").and_then(|(_, rest)| rest.split_once(": ")).map(|(computer, request)| {
                 ("start_session".to_owned(), json!({ "computer": computer.trim(), "request": request.trim() }))
             });
-        // A request in a project can be followed by project context in a separate paragraph.
-        let instructions =
-            if asked.starts_with("use icebow.") { asked.split("\n\n").next().unwrap_or_default() } else { said };
+        // A request in a project or detached team can be wrapped by host context paragraphs.
+        let instructions = if asked.starts_with("use icebow.") {
+            asked.split("\n\n").next().unwrap_or_default()
+        } else if let Some(para) = asked.split("\n\n").find(|p| p.trim_start().starts_with("use icebow.")) {
+            para
+        } else {
+            said
+        };
         let used = instructions.lines().filter_map(|line| {
             let (_, rest) = line.split_once("use icebow.")?;
             let (tool, given) = rest.split_once(' ')?;
@@ -696,8 +701,8 @@ impl Agent {
         };
         if let Some((tool, given)) = errands.first().cloned() {
             self.errands = errands;
-            self.holds_on = said.contains("and hold on");
-            self.waits = !said.contains("without waiting");
+            self.holds_on = instructions.contains("and hold on") || said.contains("and hold on");
+            self.waits = !instructions.contains("without waiting") && !said.contains("without waiting");
             let title = format!("mcp__icebow__{tool}");
             let call = json!({ "toolCallId": "t-errand", "title": title, "kind": "other", "rawInput": given });
             let options = json!([

@@ -930,7 +930,8 @@ impl Connection {
             .with(Feature::SwitchMidTurn, true)
             .with(Feature::AppSettings, true)
             .with(Feature::SimulatorTools, true)
-            .with(Feature::MoveSessions, true);
+            .with(Feature::MoveSessions, true)
+            .with(Feature::DetachedStart, true);
         let hello_wait =
             tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
                 .await
@@ -1410,6 +1411,8 @@ impl Connection {
                 branching,
                 report,
                 task,
+                mode,
+                no_folders,
                 wait,
             } => {
                 let errands = errands_only()?;
@@ -1426,6 +1429,8 @@ impl Connection {
                     branching,
                     report,
                     task,
+                    mode,
+                    no_folders,
                     text,
                 };
                 let changes = host.listen();

@@ -19,6 +19,7 @@ fn errand(state: ErrandState, says: &str) -> Errand {
         says: says.into(),
         answer: None,
         files: Vec::new(),
+        mode: icebow_proto::StartMode::Teammate,
     }
 }
 
@@ -185,6 +186,25 @@ fn an_errand_not_over_says_how_to_go_on_waiting_and_one_that_is_says_what_came_o
     let steered = super::format::told_with_steer(&working, true);
     assert!(steered.contains("Paused waiting because the person sent a new message"), "{steered}");
     assert!(steered.contains(again), "{steered}");
+
+    let mut new_team = errand(ErrandState::Done, "Started a new team in w9 on The studio PC.");
+    new_team.mode = icebow_proto::StartMode::NewTeam;
+    new_team.session = Some(SessionId("w9".into()));
+    let said_team = told(&new_team);
+    assert!(
+        said_team.contains("Started a new team in session w9 on The studio PC.")
+            && said_team.contains("does not report back here")
+            && said_team.contains("`w9`"),
+        "{said_team}"
+    );
+    let mut standalone = errand(ErrandState::Done, "Started w10 on The studio PC.");
+    standalone.mode = icebow_proto::StartMode::Standalone;
+    standalone.session = Some(SessionId("w10".into()));
+    let said_solo = told(&standalone);
+    assert!(
+        said_solo.contains("Started new session w10 on The studio PC.") && said_solo.contains("`w10`"),
+        "{said_solo}"
+    );
 }
 
 #[test]
@@ -916,6 +936,11 @@ fn resource_aware_routing_schemas_and_fleet_summaries_surface_load_and_capabilit
     let by_name = |wanted: &str| listed_tools.as_array().unwrap().iter().find(|t| t["name"] == wanted).unwrap();
     assert_eq!(by_name(LIST)["inputSchema"]["properties"]["capability"]["type"], "string");
     assert_eq!(by_name(START)["inputSchema"]["properties"]["capability"]["type"], "string");
+    assert_eq!(
+        by_name(START)["inputSchema"]["properties"]["mode"]["enum"],
+        json!(["teammate", "standalone", "new_team"])
+    );
+    assert_eq!(by_name(START)["inputSchema"]["properties"]["worktree"]["enum"], json!(["share", "new", "trunk"]));
     assert!(by_name(START)["inputSchema"]["properties"]["agent"]["description"].as_str().unwrap().contains("auto"));
     assert!(by_name(START)["inputSchema"]["properties"]["computer"]["description"].as_str().unwrap().contains("auto"));
 

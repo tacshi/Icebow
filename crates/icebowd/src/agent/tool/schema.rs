@@ -60,61 +60,7 @@ pub(super) fn tools() -> Value {
                 }
             }
         },
-        {
-            "name": START,
-            "description": "Starts an independent session with its own agent: for parallel work, another computer or \
-                            folder, or another model. It sees none of this chat, so give full context, and ask it to \
-                            hand over files you need. May ask the person. Returns its reply, or an errand id for \
-                            wait_for_session after `seconds`.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "request": { "type": "string", "description": "Full task instructions." },
-                    "computer": {
-                        "type": "string",
-                        "description": "Name from list_computers, or \"auto\" for the best one online; omit for this computer."
-                    },
-                    "capability": {
-                        "type": "string",
-                        "description": "What the computer must have, e.g. \"cuda\", \"ios-sim\", \"docker\"; with computer \"auto\", picks one that has it."
-                    },
-                    "folders": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Absolute paths there, the first to work in. Omit for no project, or, with worktree \"new\" here, for this session's repositories."
-                    },
-                    "worktree": {
-                        "type": "string",
-                        "enum": ["share", "new"],
-                        "description": "\"share\" (default) works in `folders` directly; \"new\" in a fresh git worktree and branch from the current one."
-                    },
-                    "report": {
-                        "type": "boolean",
-                        "description": "Log on the team board, and wake you, when its turns end (default true)."
-                    },
-                    "task": {
-                        "type": "integer",
-                        "description": "Board task to hand over."
-                    },
-                    "agent": {
-                        "type": "string",
-                        "description": "Provider name/ID, or \"auto\" for a healthy one with quota left; omit for the default."
-                    },
-                    "model": {
-                        "type": "string",
-                        "description": "Model ID or name from list_agents; omit for the default."
-                    },
-                    "effort": { "type": "string", "description": "Effort level from list_agents." },
-                    "options": {
-                        "type": "object",
-                        "additionalProperties": { "type": "string" },
-                        "description": "Other option IDs and their values, from list_agents."
-                    },
-                    "seconds": seconds
-                },
-                "required": ["request"]
-            }
-        },
+        start_session_schema(&seconds),
         {
             "name": MESSAGE,
             "description": "Sends a message to another session: steers it if running, else starts its next turn. May \
@@ -648,13 +594,74 @@ fn sidecar_workspace_tools() -> Vec<Value> {
     ]
 }
 
+fn start_session_schema(seconds: &Value) -> Value {
+    json!({
+        "name": START,
+        "description": "Starts another session: a teammate in this team, or a separate session or new team. Sees none \
+                        of this chat; give full context and file paths. May ask the person. Teammates return their \
+                        reply (or errand id); standalone/new_team return once started.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "request": { "type": "string", "description": "Full task instructions." },
+                "mode": {
+                    "type": "string",
+                    "enum": ["teammate", "standalone", "new_team"],
+                    "description": "\"teammate\" (default) joins this team; \"standalone\" is a separate session; \"new_team\" leads a new team."
+                },
+                "computer": {
+                    "type": "string",
+                    "description": "list_computers name or \"auto\"; omit for here."
+                },
+                "capability": {
+                    "type": "string",
+                    "description": "Required capability, e.g. \"cuda\", \"ios-sim\", \"docker\"."
+                },
+                "folders": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Absolute paths there. Omit for this session's projects (standalone/new_team or worktree \"new\"/\"trunk\" here), else none; [] forces none."
+                },
+                "worktree": {
+                    "type": "string",
+                    "enum": ["share", "new", "trunk"],
+                    "description": "\"share\" uses `folders` directly (teammate default); \"new\" from current branch; \"trunk\" from trunk (detached default)."
+                },
+                "report": {
+                    "type": "boolean",
+                    "description": "Log and wake on turn end (default true; teammate only)."
+                },
+                "task": {
+                    "type": "integer",
+                    "description": "Team board task id (teammate only)."
+                },
+                "agent": {
+                    "type": "string",
+                    "description": "Provider name/ID or \"auto\"; omit for default."
+                },
+                "model": {
+                    "type": "string",
+                    "description": "Model from list_agents; omit for default."
+                },
+                "effort": { "type": "string", "description": "Effort from list_agents." },
+                "options": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" },
+                    "description": "Other list_agents option IDs/values."
+                },
+                "seconds": seconds
+            },
+            "required": ["request"]
+        }
+    })
+}
+
 fn board_schema() -> Value {
     json!({
         "name": BOARD,
-        "description": "The team board of this session and those started from it, on any computer. \"read\" gives \
-                        the tasks, posts and what each member is doing; \"post\" shares what teammates need: a decision, \
-                        a finding or a blocker; \"task\" adds a task, as before you split work, or changes one. \
-                        How each member's turn ended is logged by itself.",
+        "description": "The team board of this session's team (for a new team on separate work, use start_session \
+                        with mode \"new_team\"). \"read\" gives tasks, posts and member states; \"post\" shares \
+                        decisions, findings or blockers; \"task\" adds or updates a task. Ended turns log themselves.",
         "inputSchema": {
             "type": "object",
             "properties": {

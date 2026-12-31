@@ -34,6 +34,7 @@ const SESSION: &[&str] = &[
     "title_settled",
     "asked",
     "asked_by",
+    "started_by",
     "state",
     "says",
     "next",

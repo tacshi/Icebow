@@ -430,4 +430,51 @@ impl Host {
     pub(crate) fn cached_peer_info(&self, computer: &HostId) -> Option<devices::CachedPeerInfo> {
         self.pairing.cached_peer_info(computer)
     }
+
+    /// Current checkout folders of `session` (including any worktree checkouts it works in directly).
+    pub(crate) fn session_folders(&self, session: &SessionId) -> Vec<String> {
+        self.shared
+            .store()
+            .folders(session)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Canonical project metadata for each folder of `session`, resolving worktrees to their origin
+    /// project when indexed and synthesizing lightweight entries for ad-hoc folders.
+    pub(crate) fn session_projects(&self, session: &SessionId) -> Vec<icebow_proto::Project> {
+        let store = self.shared.store();
+        let Some(summary) = store.summary(session).ok().flatten() else { return Vec::new() };
+        let indexed = store.projects().unwrap_or_default();
+        summary
+            .project_paths
+            .into_iter()
+            .map(|path| {
+                let target = std::path::Path::new(&path);
+                if let Some(found) = indexed.iter().find(|p| crate::projects::matches_checkout(p.path.as_ref(), target))
+                {
+                    return found.clone();
+                }
+                let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
+                let repository = crate::files::is_repository(target);
+                icebow_proto::Project {
+                    id: icebow_proto::ProjectId(String::new()),
+                    name,
+                    path,
+                    repository,
+                    branch: None,
+                    github: false,
+                    github_repo: None,
+                    forge: None,
+                    forge_host: None,
+                    forge_repo: None,
+                    added_ms: 0,
+                    logo: None,
+                    managed: false,
+                }
+            })
+            .collect()
+    }
 }
