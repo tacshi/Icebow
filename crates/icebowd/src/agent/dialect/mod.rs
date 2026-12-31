@@ -1,6 +1,7 @@
 //! Isolates ACP capability detection and vendor-specific protocol/environment quirks away from
 //! the core JSON-RPC transport in [`super::acp`].
 
+pub(super) mod antigravity;
 pub(crate) mod memory;
 
 use std::{

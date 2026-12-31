@@ -96,6 +96,12 @@ impl Computer {
         self.asks(session, MoveAct::Begin { to: to.id(), agent: None, now, left_out: false })
     }
 
+    /// Whether the agent of `session` would still know it where it moves to.
+    fn remembers(&self, session: &SessionId) -> bool {
+        let look = self.asks(session, MoveAct::Look).unwrap();
+        serde_json::from_value::<MoveLook>(look).unwrap().remembers
+    }
+
     /// Adds the repository in `folder` and begins a session with `text` in a worktree of it.
     fn begins(&self, folder: &Path, text: &str) -> SessionId {
         self.begins_with(None, folder, text)
@@ -131,13 +137,16 @@ impl Computer {
     /// All that was said and done in `session`, once `wanted` is in it.
     #[track_caller]
     fn told(&self, session: &SessionId, wanted: &str) -> Vec<(By, String)> {
+        self.told_when(session, |text| text.contains(wanted))
+    }
+
+    #[track_caller]
+    fn told_when(&self, session: &SessionId, wanted: impl Fn(&str) -> bool) -> Vec<(By, String)> {
         let (reader, updates) = device(&self.home);
         connected(&updates);
         assert!(reader.watch(session));
         until(&updates, |update| match update {
-            Update::Steps { session: of, steps }
-                if of == session && steps.iter().any(|step| step.text.contains(wanted)) =>
-            {
+            Update::Steps { session: of, steps } if of == session && steps.iter().any(|step| wanted(&step.text)) => {
                 Some(steps.iter().map(|step| (step.by, step.text.clone())).collect())
             }
             _ => None,
@@ -393,11 +402,7 @@ fn an_agent_whose_memory_can_be_taken_along_still_knows_what_was_said() {
     }
     let session = mac.begins_with(Some("claude-here"), &there, "Note the ebb at 04:12");
     mac.when(&session, |known| known.state == SessionState::Done);
-    let remembers = |computer: &Computer| {
-        let look = computer.asks(&session, MoveAct::Look).unwrap();
-        serde_json::from_value::<MoveLook>(look).unwrap().remembers
-    };
-    assert!(remembers(&mac));
+    assert!(mac.remembers(&session));
     mac.moves(&session, &pc, false).unwrap();
     mac.moved(&session, MoveStage::Left);
     assert!(pc.device.send("What do you remember?", &[], Some(&session), None));
@@ -416,9 +421,92 @@ fn an_agent_whose_memory_can_be_taken_along_still_knows_what_was_said() {
     assert!(told.iter().any(|(_, text)| text.contains("What came before, oldest first")), "{told:?}");
 
     // An agent clears what is old by itself, and then a recap is all there is to go on from.
-    assert!(remembers(&pc));
+    assert!(pc.remembers(&session));
     std::fs::remove_dir_all(pc.home.join("claude")).unwrap();
-    assert!(!remembers(&pc));
+    assert!(!pc.remembers(&session));
+}
+
+/// Two computers like [`two`], and a session with Antigravity on the first that was told of the ebb.
+fn with_antigravity() -> (Computer, Computer, SessionId) {
+    let (mac, pc, there, here) = two(("Quill", "Quill"));
+    pc.adds(&here);
+    for computer in [&mac, &pc] {
+        // Antigravity is known by the name of its program.
+        let agy = computer.home.join(format!("agy{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(&scripted_agent()[0], &agy).unwrap();
+        let command = serde_json::json!([agy, "--antigravity", "--gemini-dir", computer.home.join("gemini")]);
+        let profiles = serde_json::json!({ "profiles": { "agy-here": { "command": command } } });
+        std::fs::write(computer.home.join("profiles.json"), profiles.to_string()).unwrap();
+    }
+    let session = mac.begins_with(Some("agy-here"), &there, "Note the ebb at 04:12");
+    mac.when(&session, |known| known.state == SessionState::Done);
+    assert!(mac.remembers(&session));
+    (mac, pc, session)
+}
+
+/// Asks Antigravity on `computer` for what it remembers: `all` of this, without being told it again.
+#[track_caller]
+fn knows(computer: &Computer, session: &SessionId, asked: &str, all: &[&str]) {
+    assert!(computer.device.send(asked, &[], Some(session), None));
+    let answers = |text: &str| text.contains("Remembered:") && text.contains(asked);
+    let told = computer.told_when(session, answers);
+    let whole = |(_, text): &(By, String)| answers(text) && all.iter().all(|said| text.contains(said));
+    assert!(told.iter().any(whole), "{told:?}");
+    assert!(!told.iter().any(|(_, text)| text.contains("What came before, oldest first")), "no recap: {told:?}");
+    computer.when(session, |known| known.state == SessionState::Done);
+}
+
+#[test]
+fn antigravity_still_knows_what_was_said_and_has_what_it_kept_there_and_back() {
+    let (mac, pc, session) = with_antigravity();
+    let kept = |computer: &Computer| computer.home.join("gemini").join("antigravity-cli");
+    let conversation = std::fs::read_dir(kept(&mac).join("conversations")).unwrap().flatten().next().unwrap();
+    let known_by = conversation.path().file_stem().unwrap().to_owned();
+    let brain = |computer: &Computer| kept(computer).join("brain").join(&known_by);
+    let output = Path::new(".system_generated").join("steps").join("1").join("output.txt");
+    std::fs::create_dir_all(brain(&mac).join(&output).parent().unwrap()).unwrap();
+    std::fs::write(brain(&mac).join(&output), "04:12").unwrap();
+    let huge = brain(&mac).join("huge.log");
+    std::fs::File::create(&huge).unwrap().set_len(129 * 1024 * 1024).unwrap();
+
+    mac.moves(&session, &pc, false).unwrap();
+    mac.moved(&session, MoveStage::Left);
+    assert_eq!(std::fs::read_to_string(brain(&pc).join(&output)).unwrap(), "04:12");
+    assert!(!brain(&pc).join("huge.log").exists());
+    assert!(pc.remembers(&session));
+    knows(&pc, &session, "What do you remember?", &["ebb at 04:12", "a file its agent kept, too large to bring"]);
+
+    // What was said and kept there is here again, beside what could not go along.
+    std::fs::write(brain(&pc).join(&output), "05:03").unwrap();
+    pc.moves(&session, &mac, false).unwrap();
+    pc.moved(&session, MoveStage::Left);
+    assert_eq!(std::fs::read_to_string(brain(&mac).join(&output)).unwrap(), "05:03");
+    assert!(huge.is_file(), "it is nowhere else");
+    knows(&mac, &session, "What do you remember now?", &["ebb at 04:12", "What do you remember?"]);
+}
+
+#[test]
+fn antigravity_goes_on_with_a_turn_that_was_stopped_and_from_a_recap_once_its_memory_is_gone() {
+    let (mac, pc, session) = with_antigravity();
+    assert!(mac.device.send("Work slowly on the flood", &[], Some(&session), None));
+    mac.told(&session, "Run sleep 600");
+    mac.moves(&session, &pc, true).unwrap();
+    mac.moved(&session, MoveStage::Left);
+    let told = pc.told(&session, "a session picked up again");
+    assert!(told.iter().any(|(_, text)| text == "Moved here from RockyMac"), "{told:?}");
+    pc.when(&session, |known| known.state == SessionState::Done);
+    knows(&pc, &session, "What do you remember?", &["ebb at 04:12", "slowly on the flood"]);
+
+    pc.moves(&session, &mac, false).unwrap();
+    pc.moved(&session, MoveStage::Left);
+    std::fs::remove_dir_all(mac.home.join("gemini")).unwrap();
+    assert!(!mac.remembers(&session));
+    assert!(mac.device.send("echo prompt: and now?", &[], Some(&session), None));
+    let told = mac.told(&session, "User request:\necho prompt: and now?");
+    let recap = |(_, text): &(By, String)| {
+        text.contains("What came before, oldest first") && text.contains("Note the ebb at 04:12")
+    };
+    assert!(told.iter().any(recap), "{told:?}");
 }
 
 #[test]

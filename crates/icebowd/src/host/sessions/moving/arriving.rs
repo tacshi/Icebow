@@ -12,10 +12,10 @@ use serde_json::Value;
 
 use super::{
     aside,
-    list::{ATTACHED, KEPT, List, MEMORY, PARCEL, Sent},
+    list::{ATTACHED, KEPT, List, PARCEL, Sent},
 };
 use crate::{
-    agent::{self, memory::Remembered},
+    agent::memory::{Memory, Remembered},
     attached,
     files::{
         self, Repath, Worktree,
@@ -153,7 +153,7 @@ impl Sessions {
     ) -> Result<MoveMet> {
         self.may_come(session)?;
         let choice = self.setup.pin(Some(agent))?;
-        let Some((name, command)) = self.setup.taking_by(&choice) else {
+        let Some((name, _)) = self.setup.taking_by(&choice) else {
             bail!("{agent} would not start on {}.", self.own_name())
         };
         let mut have = Vec::new();
@@ -175,7 +175,8 @@ impl Sessions {
             }
             have.push(found);
         }
-        let remembers = memory.is_some() && memory == agent::memory::kind(&command);
+        let own = self.setup.memory_by(&choice);
+        let remembers = memory.is_some() && memory == own.as_ref().map(Memory::kind);
         Ok(MoveMet { have, agent: name, remembers })
     }
 
@@ -402,11 +403,11 @@ impl Sessions {
         let works_in = ready.placed.first().map(|place| place.path.clone());
         let works_in = works_in.unwrap_or_else(|| self.shared.home().join("general"));
         std::fs::create_dir_all(&works_in).with_context(|| format!("could not make {}", works_in.display()))?;
-        let env = self.setup.effective_agent_env_by(&ready.agent.choice);
-        let done = agent::memory::unpack(&env, remembered, &works_in, &into.join(MEMORY), &ready.places);
+        let memory = self.setup.memory_by(&ready.agent.choice).context("Its agent would not start here.")?;
+        let done = memory.unpack(remembered, &works_in, into, &ready.places);
         let done = done.and_then(|()| put());
         if done.is_err() && ready.fresh {
-            agent::memory::forget(&env, remembered, &works_in);
+            memory.forget(remembered, &works_in);
         }
         done
     }

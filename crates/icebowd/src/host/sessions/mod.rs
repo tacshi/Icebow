@@ -1425,7 +1425,7 @@ impl Sessions {
                 let (text, files) = store.opening(session)?;
                 (recap::Opening { text, files }, store.conversation(session)?, store.before_waits(session)?)
             };
-            recap::told(self.shared.home(), Some(opening), conversation, now)
+            recap::told(self.shared.home(), Some(opening), conversation, now, &folders)
                 .map(|before| agent::Before { waits, ..before })
         } else {
             None

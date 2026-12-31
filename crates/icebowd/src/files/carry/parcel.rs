@@ -4,7 +4,7 @@
 use std::{
     collections::BTreeSet,
     fs::File,
-    io::{BufReader, BufWriter, Read, Write},
+    io::{BufReader, BufWriter, ErrorKind, Read, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -34,7 +34,6 @@ pub(crate) struct Parcel {
     files: Vec<(String, PathBuf)>,
     names: BTreeSet<String>,
     loose: u64,
-    too_large: Vec<String>,
 }
 
 impl Parcel {
@@ -47,25 +46,24 @@ impl Parcel {
         }
     }
 
-    /// Has `from` go along as `name` like [`Self::needs`], but for the files that are too large.
-    pub(crate) fn takes(&mut self, name: &str, from: &Path) {
+    /// Has `from` go along as `name` like [`Self::needs`], but for the files that are too large, which it
+    /// names.
+    #[must_use]
+    pub(crate) fn takes(&mut self, name: &str, from: &Path) -> Vec<String> {
+        let mut too_large = Vec::new();
         files_in(&format!("{LOOSE}/{name}"), from, &mut |name, from| {
             let bytes = from.metadata().map_or(0, |about| about.len());
             if self.names.contains(&name) {
                 return;
             }
             if bytes > MOST_FILE || self.loose + bytes > MOST_LOOSE {
-                self.too_large.push(from.file_name().unwrap_or_default().to_string_lossy().into_owned());
+                too_large.push(from.file_name().unwrap_or_default().to_string_lossy().into_owned());
                 return;
             }
             self.loose += bytes;
             self.put(name, from);
         });
-    }
-
-    /// The names of the files that were too large to come along.
-    pub(crate) fn too_large(&self) -> &[String] {
-        &self.too_large
+        too_large
     }
 
     fn put(&mut self, name: String, from: PathBuf) {
@@ -84,13 +82,25 @@ impl Parcel {
         header.set_mode(0o600);
         packing.append_data(&mut header, LIST, said.as_slice())?;
         for (name, from) in self.files {
-            packing
-                .append_path_with_name(&from, &name)
-                .with_context(|| format!("could not pack {}", from.display()))?;
+            let file = match File::open(&from) {
+                // One that need not come may be gone since it was found.
+                Err(why) if why.kind() == ErrorKind::NotFound && Path::new(&name).starts_with(LOOSE) => continue,
+                file => file.with_context(|| format!("could not pack {}", from.display()))?,
+            };
+            pack(&mut packing, &name, file).with_context(|| format!("could not pack {}", from.display()))?;
         }
         packing.into_inner()?.finish()?.flush()?;
         Ok(std::fs::metadata(to)?.len())
     }
+}
+
+/// Adds `file` as `name`, as long as it is now: something may write to it still, and all that comes after
+/// would be read from the wrong place.
+fn pack(packing: &mut tar::Builder<impl Write>, name: &str, file: File) -> std::io::Result<()> {
+    let about = file.metadata()?;
+    let mut header = tar::Header::new_gnu();
+    header.set_metadata(&about);
+    packing.append_data(&mut header, name, file.chain(std::io::repeat(0)).take(about.len()))
 }
 
 /// Names each file in `from`, or `from` itself, as it is called under `name`.
@@ -180,9 +190,13 @@ mod tests {
         std::fs::write(at.join("0.bundle"), "commits").unwrap();
         let mut parcel = Parcel::default();
         parcel.needs("git/0.bundle", &at.join("0.bundle"));
-        parcel.takes("handed", &at.join("handed"));
-        parcel.takes("handed", &at.join("nothing"));
-        assert!(parcel.too_large().is_empty());
+        assert!(parcel.takes("handed", &at.join("handed")).is_empty());
+        assert!(parcel.takes("handed", &at.join("nothing")).is_empty());
+        std::fs::write(at.join("brief.log"), "gone before it is packed").unwrap();
+        assert!(parcel.takes("brief.log", &at.join("brief.log")).is_empty());
+        std::fs::remove_file(at.join("brief.log")).unwrap();
+        File::create(at.join("huge.log")).unwrap().set_len(MOST_FILE + 1).unwrap();
+        assert_eq!(parcel.takes("huge", &at.join("huge.log")), ["huge.log"]);
         assert!(parcel.write(&at.join("parcel"), &"RockyMac").unwrap() > 0);
 
         let into = at.join("in");

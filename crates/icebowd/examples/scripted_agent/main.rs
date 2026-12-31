@@ -111,8 +111,15 @@ const EFFORT: &str = "--effort";
 const SIGN_IN_AT: &str = "--sign-in-at";
 /// Keeps what it remembers where Claude Code does: by the folder it works in, in `CLAUDE_CONFIG_DIR`.
 const CLAUDE: &str = "--claude-acp";
+/// Keeps what it remembers as Antigravity does: in a database for each session, in the folder that
+/// comes after.
+const GEMINI_DIR: &str = "--gemini-dir";
 
 fn kept(session: &str) -> std::path::PathBuf {
+    if let Some(gemini) = std::env::args().skip_while(|arg| arg != GEMINI_DIR).nth(1) {
+        let conversations = std::path::Path::new(&gemini).join("antigravity-cli").join("conversations");
+        return conversations.join(format!("{session}.db"));
+    }
     if std::env::args().any(|arg| arg == CLAUDE)
         && let (Some(claude), Ok(folder)) = (std::env::var_os("CLAUDE_CONFIG_DIR"), std::env::current_dir())
     {
@@ -123,14 +130,47 @@ fn kept(session: &str) -> std::path::PathBuf {
     std::env::temp_dir().join("icebow-scripted").join(format!("{session}.json"))
 }
 
+fn is_database(kept: &std::path::Path) -> bool {
+    kept.extension().is_some_and(|kind| kind == "db")
+}
+
+/// Does `work` with the database at `path`. It is never closed, so what was written last stays in the file
+/// beside it when the agent is stopped.
+fn with_database<T>(path: &std::path::Path, work: impl FnOnce(&rusqlite::Connection) -> T) -> T {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.pragma_update(None, "journal_mode", "wal").unwrap();
+    db.execute_batch("CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, words TEXT)").unwrap();
+    let done = work(&db);
+    std::mem::forget(db);
+    done
+}
+
 fn remembered(session: &str) -> Vec<String> {
-    std::fs::read(kept(session)).ok().and_then(|kept| serde_json::from_slice(&kept).ok()).unwrap_or_default()
+    let path = kept(session);
+    if !path.is_file() {
+        return Vec::new();
+    }
+    if is_database(&path) {
+        return with_database(&path, |db| {
+            let mut all = db.prepare("SELECT words FROM steps ORDER BY idx").unwrap();
+            all.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+        });
+    }
+    std::fs::read(path).ok().and_then(|kept| serde_json::from_slice(&kept).ok()).unwrap_or_default()
 }
 
 fn remember(session: &str, said: &[String]) {
     let path = kept(session);
     if let Some(folder) = path.parent() {
         let _ = std::fs::create_dir_all(folder);
+    }
+    if is_database(&path) {
+        return with_database(&path, |db| {
+            db.execute("DELETE FROM steps", []).unwrap();
+            for words in said {
+                db.execute("INSERT INTO steps (words) VALUES (?1)", [words]).unwrap();
+            }
+        });
     }
     let _ = std::fs::write(path, serde_json::to_vec(said).unwrap_or_default());
 }
@@ -1585,6 +1625,13 @@ test tides ... ok
                     self.says(&format!("**Switched.** Model {} from here on.", self.model));
                     answer(&prompt, json!({ "stopReason": "end_turn" }));
                 }
+            }
+            // As Antigravity does, which has nothing to go on from without its database.
+            Some("session/load" | "session/resume")
+                if params["sessionId"].as_str().map(kept).is_some_and(|kept| is_database(&kept) && !kept.is_file()) =>
+            {
+                let error = json!({ "code": -32603, "message": "conversation not found" });
+                send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
             }
             Some("session/resume")
                 if params["sessionId"].as_str().is_some_and(|session| session.starts_with("scripted-")) =>

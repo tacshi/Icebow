@@ -37,7 +37,7 @@ use super::{
     shared::{Change, Screen, Settings, Shared},
 };
 use crate::{
-    agent::{self, Account, AgentPrefs, Agents, routing, sdk_release},
+    agent::{self, Account, AgentPrefs, Agents, memory::Memory, routing, sdk_release},
     files::forge::ForgeConnectors,
     machine::{sleep::WakeLock, terminals::Terminals},
     store::Store,
@@ -472,6 +472,12 @@ impl Setup {
             env.extend(profile.env);
         }
         env
+    }
+
+    /// Where the agent of `choice` keeps what it remembers, if that can be taken to another computer.
+    pub(super) fn memory_by(&self, choice: &str) -> Option<Memory> {
+        let (_, command) = self.taking_by(choice)?;
+        Memory::of(&command, &self.effective_agent_env_by(choice))
     }
 
     pub(super) fn agent_env_for(&self, session: &SessionId) -> std::collections::BTreeMap<String, String> {
