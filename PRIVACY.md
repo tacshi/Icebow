@@ -35,12 +35,11 @@ relay of your own or Tailscale instead, and n0 is then not used.
 
 ## Notices on a phone
 
-While Icebow sleeps on your phone, your computer sends its notices through Icebow's push service
-(`push.icebow.dev`, on Cloudflare) to Apple or Google, who deliver them. What a notice says is encrypted on
-your computer and opened on your phone; none of them can read it. They see your phone's push token, and which
-session and computer a press opens, as ids. The service passes each notice on and keeps nothing of it;
-to stop floods it counts requests by address and token for a minute. `ICEBOW_PUSH=off` on a computer turns this
-off.
+While Icebow sleeps on your phone, your computer sends its notices (from sessions and plugins) through Icebow's push
+service (`push.icebow.dev`, on Cloudflare) to Apple or Google, who deliver them. What a notice says is encrypted on
+your computer and opened on your phone; none of them can read it. They see your phone's push token, and which computer
+and (when it opens one) which session a press opens, as ids. The service passes each notice on and keeps nothing of it;
+to stop floods it counts requests by address and token for a minute. `ICEBOW_PUSH=off` on a computer turns this off.
 
 ## Connectors and plugins
 

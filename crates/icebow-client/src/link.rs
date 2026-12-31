@@ -1,9 +1,9 @@
 use icebow_proto::{
     AppAct, Canvas, CanvasScope, CompactionStatus, CompactionTrigger, Computer, Device, DeviceId, GitHubKind,
     HandedFile, HostActivity, HostId, HostSettings, JobId, JobStatus, Opener, PasswordAsk, Permissions,
-    PluginAudioCommand, PluginCardAction, PluginCardBlock, PluginCardTone, PluginHapticCommand, PluginSourceItem,
-    PluginSummary, PluginUpdatePreview, Point, PreviewCommand, Project, ProjectId, SessionId, SessionSummary, Shell,
-    Simulator, SimulatorPicture, SpeechNews, TerminalId,
+    PluginAudioCommand, PluginCardAction, PluginCardBlock, PluginCardTone, PluginHapticCommand, PluginNoticeCommand,
+    PluginSourceItem, PluginSummary, PluginUpdatePreview, Point, PreviewCommand, Project, ProjectId, SessionId,
+    SessionSummary, Shell, Simulator, SimulatorPicture, SpeechNews, TerminalId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -342,6 +342,7 @@ pub enum Update {
         items: Vec<PluginSourceItem>,
     },
     PluginHaptic(PluginHapticCommand),
+    PluginNotice(PluginNoticeCommand),
     PluginAudio(PluginAudioCommand),
     /// What a plugin's recognizer made of the `dictation` this app asked for.
     Speech {

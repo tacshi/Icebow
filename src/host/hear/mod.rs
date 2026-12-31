@@ -364,6 +364,7 @@ impl Host {
                 self.source_items.set(Some((prefix, query, items)));
             }
             Update::PluginHaptic(command) => self.hear_plugin_haptic(command),
+            Update::PluginNotice(command) => self.notices.update(|pending| pending.push(command)),
             Update::PluginAudio(command) => self.sounds.update(|asked| asked.commands.push(command)),
             Update::Speech { dictation, news } => self.dictated.with(|now| {
                 if let Some((of, tell)) = now

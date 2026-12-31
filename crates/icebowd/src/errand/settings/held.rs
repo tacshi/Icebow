@@ -175,6 +175,7 @@ fn call(row: &Row, value: &str, settings: &HostSettings, projects: &[Project]) -
             Call::RemoveProject { project: project.id.clone() }
         }
         "plugin-enabled:" => Call::SetPluginEnabled { plugin: id, enabled: on, local_only: false },
+        "plugin-notices:" => Call::SetPluginNotices { plugin: id, enabled: on },
         "plugin-config:" => {
             let (plugin, key) = parts();
             let schema = settings.plugins.iter().find(|one| one.id == plugin).map(|one| &one.config_schema);

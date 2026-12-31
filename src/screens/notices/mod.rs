@@ -2,11 +2,11 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::OnceLock,
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use icebow_proto::{
-    HostId, SessionId, SessionState, SessionSummary,
+    HostId, PluginNoticeCommand, SessionId, SessionState, SessionSummary,
     notice::{self, News, Notice, Seen},
 };
 use nsh_core::{
@@ -72,7 +72,7 @@ impl Of {
 }
 
 /// What the person did with a notice: opened its session, answered its request, opened it to see
-/// its host's screen, or opened its host's Rex terminal inspector.
+/// its host's screen, opened its host's Rex terminal inspector, or just opened the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Heard {
     Open {
@@ -92,6 +92,14 @@ enum Heard {
     Rex {
         of: Of,
     },
+    Reveal,
+}
+
+type PluginNoticeTargets = HashMap<String, Option<(PathBuf, SessionId)>>;
+
+enum LocalNotice {
+    Show(Box<Notification>, Option<Answers>),
+    Close(String),
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows", target_os = "linux"))]
@@ -233,14 +241,23 @@ fn picture(notice: &Notification) -> Option<&[u8]> {
 }
 
 /// What the person did by pressing a notice NSH showed, or one of its buttons.
-fn pressed(press: &NotificationPress) -> Option<Heard> {
+fn pressed(press: &NotificationPress, plugin_targets: &Mutex<PluginNoticeTargets>) -> Option<Heard> {
     if let Some(answer) = &press.action {
         return answer_naming(answer);
     }
     if let Some((home, session)) = naming(&press.id) {
         return Some(Heard::Open { of: Of::Home(home), session });
     }
-    asking_naming(&press.id).map(|home| Heard::Look { of: Of::Home(home) })
+    if let Some(home) = asking_naming(&press.id) {
+        return Some(Heard::Look { of: Of::Home(home) });
+    }
+    if press.id.starts_with("plugin:") {
+        return match plugin_targets.lock().unwrap_or_else(|e| e.into_inner()).get(&press.id).cloned() {
+            Some(Some((home, session))) => Some(Heard::Open { of: Of::Home(home), session }),
+            Some(None) | None => Some(Heard::Reveal),
+        };
+    }
+    None
 }
 
 /// Where what the person does with notices comes in, and where to tell more of it.
@@ -283,6 +300,7 @@ fn act(desk: Desk, heard: Heard, reveal: impl Fn()) {
                 reveal();
             }
         }
+        Heard::Reveal => reveal(),
     }
 }
 
@@ -308,6 +326,10 @@ fn naming(id: &str) -> Option<(PathBuf, SessionId)> {
     Some((PathBuf::from(home), SessionId(session.to_owned())))
 }
 
+fn plugin_named(home: &std::path::Path, plugin: &str, id: &str) -> String {
+    format!("plugin:{plugin}:{}:{id}:{}", id.len(), home.display())
+}
+
 fn asking_named(home: &std::path::Path) -> String {
     format!("screen:{}", home.display())
 }
@@ -321,8 +343,12 @@ fn asking_notice(name: &str, home: &std::path::Path, at_computer: bool) -> Notif
     Notification::new(asking_named(home), words.title, words.body)
 }
 
-fn show(notice: Notification, answers: Option<Answers>, show_tx: &UnboundedSender<(Notification, Option<Answers>)>) {
-    drop(show_tx.send((notice, answers)));
+fn show(notice: Notification, answers: Option<Answers>, show_tx: &UnboundedSender<LocalNotice>) {
+    drop(show_tx.send(LocalNotice::Show(Box::new(notice), answers)));
+}
+
+fn close_local(id: String, show_tx: &UnboundedSender<LocalNotice>) {
+    drop(show_tx.send(LocalNotice::Close(id)));
 }
 
 /// Gives each host elsewhere the push token (APNs on iOS, FCM on Android) that reaches this
@@ -510,23 +536,30 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
     effect(move || {
         android::set_foreground(lifecycle() == Lifecycle::Active);
     });
-    // Deliver local notifications on a task owned by `watch` rather than inside an `effect`, so
-    // subsequent reactive updates cannot cancel an in-flight `show_notification`.
-    let (show_tx, mut show_rx) = tokio::sync::mpsc::unbounded_channel::<(Notification, Option<Answers>)>();
+    // Deliver and clear local notifications in FIFO order on a task owned by `watch` rather than
+    // inside an `effect`, so subsequent reactive updates cannot cancel an in-flight call.
+    let (show_tx, mut show_rx) = tokio::sync::mpsc::unbounded_channel::<LocalNotice>();
     spawn(async move {
-        while let Some((notice, answers)) = show_rx.recv().await {
-            if notification_permission().await == NotificationPermission::Default {
-                request_notification_permission().await;
-            }
-            let left = match answers {
-                Some(answers) => ask(notice, &answers),
-                None => Some(notice),
-            };
-            if let Some(notice) = left {
-                show_notification(notice).await;
+        while let Some(op) = show_rx.recv().await {
+            match op {
+                LocalNotice::Show(notice, answers) => {
+                    if notification_permission().await == NotificationPermission::Default {
+                        request_notification_permission().await;
+                    }
+                    let notice = *notice;
+                    let left = match answers {
+                        Some(answers) => ask(notice, &answers),
+                        None => Some(notice),
+                    };
+                    if let Some(notice) = left {
+                        show_notification(notice).await;
+                    }
+                }
+                LocalNotice::Close(id) => close_notification(id),
             }
         }
     });
+    let plugin_targets = Arc::new(Mutex::new(PluginNoticeTargets::new()));
     let host_ids = stored(HashMap::<PathBuf, u32>::new());
     let seen = stored(Seen::<(u32, SessionId)>::default());
     let missed = stored(0_u32);
@@ -690,6 +723,7 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
         });
     });
     let asked = stored(HashMap::<PathBuf, bool>::new());
+    let show_asking = show_tx.clone();
     effect(move || {
         let away = lifecycle() != Lifecycle::Active;
         for host in desk.hosts().into_iter().filter(|host| host.elsewhere()) {
@@ -698,7 +732,39 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
             if asking && !before && away && !untracked(|| host.pushes() || !prefs.notifications()) {
                 let name = untracked(|| host.host_name()).unwrap_or_else(|| "A computer".into());
                 let at_computer = untracked(|| host.asking_at_computer());
-                show(asking_notice(&name, &home, at_computer), None, &show_tx);
+                show(asking_notice(&name, &home, at_computer), None, &show_asking);
+            }
+        }
+    });
+    let show_plugins = show_tx;
+    let targets_watch = Arc::clone(&plugin_targets);
+    effect(move || {
+        let away = untracked(|| lifecycle() != Lifecycle::Active);
+        let notifying = untracked(|| prefs.notifications());
+        for host in desk.hosts() {
+            let commands = host.take_notices();
+            if commands.is_empty() {
+                continue;
+            }
+            let home = host.place().home().clone();
+            let pushed_instead = away && untracked(|| host.pushes());
+            for command in commands {
+                match command {
+                    PluginNoticeCommand::Post { plugin, id, title, body, session } => {
+                        let local_id = plugin_named(&home, &plugin, &id);
+                        let target = session.map(|sid| (home.clone(), sid));
+                        targets_watch.lock().unwrap_or_else(|e| e.into_inner()).insert(local_id.clone(), target);
+                        if notifying && !pushed_instead {
+                            show(Notification::new(local_id, title, body), None, &show_plugins);
+                        }
+                    }
+                    PluginNoticeCommand::Clear { plugin, id } => {
+                        let local_id = plugin_named(&home, &plugin, &id);
+                        targets_watch.lock().unwrap_or_else(|e| e.into_inner()).remove(&local_id);
+                        close_local(local_id, &show_plugins);
+                    }
+                    PluginNoticeCommand::Unknown => {}
+                }
             }
         }
     });
@@ -708,9 +774,10 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
             act(desk, heard, reveal);
         }
     });
+    let targets_press = Arc::clone(&plugin_targets);
     spawn(async move {
         loop {
-            if let Some(heard) = pressed(&next_notification_press().await) {
+            if let Some(heard) = pressed(&next_notification_press().await, &targets_press) {
                 drop(tell.send(heard));
             }
         }
@@ -757,13 +824,38 @@ mod tests {
         assert_eq!(answer_naming("session:w12:/Users/ada/.icebow"), None);
 
         // A notice's button answers; the notice itself opens its session, and never answers.
+        let targets = Mutex::new(PluginNoticeTargets::new());
         let id = named(&answers.home, &answers.session);
-        let button = |action: String| pressed(&NotificationPress::new(id.clone(), Some(action)));
+        let button = |action: String| pressed(&NotificationPress::new(id.clone(), Some(action)), &targets);
         assert_eq!(button(answers.named("allow_once")), Some(chosen("allow_once")));
         assert_eq!(button(wrong_token), None);
         let open = Heard::Open { of: Of::Home(answers.home.clone()), session: answers.session.clone() };
-        assert_eq!(pressed(&NotificationPress::new(id.clone(), None)), Some(open));
-        assert_eq!(pressed(&NotificationPress::new(answers.named("allow_once"), None)), None);
+        assert_eq!(pressed(&NotificationPress::new(id.clone(), None), &targets), Some(open));
+        assert_eq!(pressed(&NotificationPress::new(answers.named("allow_once"), None), &targets), None);
+    }
+
+    #[test]
+    fn plugin_notices_route_presses_to_session_or_app_and_update_on_replacement() {
+        let home = PathBuf::from("/Users/ada/.icebow/hosts/studio");
+        let id_a = plugin_named(&home, "linear", "eng-41");
+        let id_b = plugin_named(&home, "linear", "eng-42");
+        assert_ne!(id_a, id_b);
+        assert_eq!(naming(&id_a), None);
+        assert_eq!(asking_naming(&id_a), None);
+
+        let targets = Mutex::new(PluginNoticeTargets::new());
+        targets.lock().unwrap().insert(id_a.clone(), None);
+        assert_eq!(pressed(&NotificationPress::new(id_a.clone(), None), &targets), Some(Heard::Reveal));
+
+        // Replacing the same notice id with a session updates where pressing it opens.
+        targets.lock().unwrap().insert(id_a.clone(), Some((home.clone(), SessionId("w7".into()))));
+        assert_eq!(
+            pressed(&NotificationPress::new(id_a, None), &targets),
+            Some(Heard::Open { of: Of::Home(home), session: SessionId("w7".into()) })
+        );
+
+        // Unregistered plugin notice (e.g. after app restart) still brings the app to front.
+        assert_eq!(pressed(&NotificationPress::new(id_b, None), &targets), Some(Heard::Reveal));
     }
 
     #[test]

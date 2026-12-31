@@ -446,6 +446,9 @@ pub struct SyncedPlugin {
     pub tool_auto_allow: BTreeMap<String, SyncedConfigValue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, SyncedSecretMeta>,
+    /// LWW toggle for whether this plugin may send notices (`updated_ms == 0` means default on).
+    #[serde(default, skip_serializing_if = "is_default_synced_bool")]
+    pub notices: SyncedBool,
 }
 
 /// Portable cross-device LWW sync snapshot for user settings (instructions, non-secret
@@ -569,6 +572,11 @@ impl SyncedPlugin {
         }
     }
 
+    /// Effective Notices switch for this synced plugin (`true` until explicitly turned off).
+    pub fn notices_enabled(&self) -> bool {
+        if self.notices.updated_ms > 0 { self.notices.value } else { true }
+    }
+
     /// Normalizes `purged_ms` and prunes `config`/`secrets` entries at or before `purged_ms`
     /// (and any inert entries with `updated_ms == 0` or empty keys).
     pub fn normalize(&mut self) -> bool {
@@ -587,6 +595,10 @@ impl SyncedPlugin {
         let sec_before = self.secrets.len();
         self.secrets.retain(|k, v| !k.trim().is_empty() && v.updated_ms > cutoff);
         changed |= self.secrets.len() != sec_before;
+        if self.notices.updated_ms <= cutoff && !is_default_synced_bool(&self.notices) {
+            self.notices = SyncedBool::default();
+            changed = true;
+        }
         changed
     }
 
@@ -626,6 +638,12 @@ impl SyncedPlugin {
             |_, v| v.updated_ms > cutoff,
         );
         changed |= merge_lww_map(&mut self.secrets, &incoming.secrets, |v| v.updated_ms, |_, v| v.updated_ms > cutoff);
+        if incoming.notices.updated_ms > cutoff
+            && lww_wins(self.notices.updated_ms, &self.notices, incoming.notices.updated_ms, &incoming.notices)
+        {
+            self.notices = incoming.notices.clone();
+            changed = true;
+        }
         changed |= self.normalize();
         changed
     }
@@ -861,6 +879,7 @@ mod tests {
                 config: a_cfg,
                 tool_auto_allow: BTreeMap::new(),
                 secrets: BTreeMap::new(),
+                notices: SyncedBool { updated_ms: 500, value: false },
             },
         );
         // Inert untouched seeded entry (`updated_ms == 0`) must be pruned.
@@ -900,6 +919,7 @@ mod tests {
                 config: c_cfg,
                 tool_auto_allow: BTreeMap::new(),
                 secrets: c_sec,
+                notices: SyncedBool { updated_ms: 2_003, value: false },
             },
         );
         c.pinned_dock = SyncedStringList { updated_ms: 3_000, items: vec!["linear:board".into()] };
@@ -929,6 +949,9 @@ mod tests {
         assert_eq!(ab_c.plugins["linear"].description, "Issues");
         assert_eq!(ab_c.plugins["linear"].config["team_key"].value, serde_json::json!("ENG"));
         assert_eq!(ab_c.plugins["linear"].secrets["LINEAR_API_KEY"].secret_version, 2);
+        assert!(!ab_c.plugins["linear"].notices_enabled());
+        assert_eq!(ab_c.plugins["linear"].notices, SyncedBool { updated_ms: 2_003, value: false });
+        assert!(SyncedPlugin::default().notices_enabled());
         assert_eq!(ab_c.pinned_dock.items, vec!["linear:board"]);
         assert_eq!(ab_c.pinned_spells.items, vec!["review", "test"]);
         assert!(valid_pinned_spell("review"));

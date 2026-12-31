@@ -1,6 +1,8 @@
-//! Runtime RPC, tool, MCP App canvas, hook outbox, and interceptor dispatch for `PluginManager`.
+//! Runtime RPC, tool, MCP App canvas, hook outbox, interceptor, `/spell`, and `@source:` dispatch for
+//! `PluginManager`.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -11,8 +13,8 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use icebow_proto::{
-    CanvasDisplay, CanvasFocus, CanvasMcpApp, CanvasScope, MAX_CANVAS_HTML, MAX_CANVAS_MCP_PAYLOAD, PluginTier,
-    Request, SessionId, valid_canvas_slug,
+    CanvasDisplay, CanvasFocus, CanvasMcpApp, CanvasScope, MAX_CANVAS_HTML, MAX_CANVAS_MCP_PAYLOAD, PluginSourceItem,
+    PluginTier, Request, SessionId, valid_canvas_slug, valid_source_item_id,
 };
 use serde_json::{Value, json};
 
@@ -24,13 +26,18 @@ use super::super::{
         TURN_INTERCEPT_TIMEOUT, WORKTREE_SETUP_TIMEOUT, WORKTREE_TEARDOWN_TIMEOUT, parse_verdict,
     },
     manifest::McpTransport,
+    sources::{expand_spell_template, extract_source_refs, parse_leading_spell},
     triggers::{Schedules, now_unix_ms},
 };
 use super::{
+    actions::cut_utf8_bytes,
     calls::CallGuard,
     mcp_bridge::{self, McpBridgeProcess, McpToolUi, StreamableHttpMcpClient},
-    subprocess::{CALL_TIMEOUT, CanvasUpsert, HOOK_TIMEOUT, RpcCallError},
+    subprocess::{CALL_TIMEOUT, CanvasUpsert, HOOK_TIMEOUT, RpcCallError, sanitize_plugin_link},
 };
+
+const AUTOCOMPLETE_TIMEOUT: Duration = Duration::from_millis(1_200);
+const PREPARE_TURN_DEADLINE: Duration = Duration::from_millis(2_500);
 
 enum ActiveMcpClient {
     Stdio(Arc<McpBridgeProcess>),
@@ -831,6 +838,223 @@ impl PluginManager {
         } else {
             Some(allow_reason.map(PluginVerdict::Allow).unwrap_or(PluginVerdict::Ask))
         }
+    }
+
+    fn find_source_slot(&self, prefix_lc: &str) -> Option<Arc<PluginSlot>> {
+        self.slots
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .find(|s| {
+                s.enabled
+                    && s.manifest.tier == PluginTier::Subprocess
+                    && s.manifest.sources.iter().any(|src| src.prefix == prefix_lc)
+            })
+            .cloned()
+    }
+
+    fn parse_source_items(plugin_id: &str, prefix: &str, val: &Value) -> Vec<PluginSourceItem> {
+        let mut out = Vec::new();
+        if let Some(arr) = val["items"].as_array().or_else(|| val.as_array()) {
+            for raw in arr.iter().take(20) {
+                let Some(id) = raw["id"].as_str().map(str::trim).filter(|s| valid_source_item_id(s)) else {
+                    continue;
+                };
+                let Some(title) = raw["title"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                out.push(PluginSourceItem {
+                    plugin: plugin_id.to_owned(),
+                    prefix: prefix.to_owned(),
+                    id: id.to_owned(),
+                    title: title.chars().take(200).collect(),
+                    subtitle: raw["subtitle"].as_str().unwrap_or_default().trim().chars().take(200).collect(),
+                    url: raw["url"].as_str().unwrap_or_default().trim().chars().take(512).collect(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Non-throwing, non-breaker-tripping autocomplete query used by `Call::QueryPluginSource` so
+    /// fast composer typing never raises `Refused` toasts or trips the plugin's circuit breaker.
+    pub(crate) async fn query_source_autocomplete(
+        &self,
+        prefix: &str,
+        query: &str,
+        session: Option<&SessionId>,
+    ) -> Vec<PluginSourceItem> {
+        let prefix = prefix.trim().to_ascii_lowercase();
+        let Some(slot) = self.find_source_slot(&prefix) else {
+            return Vec::new();
+        };
+        if slot.scope.lock().unwrap_or_else(|p| p.into_inner()).is_breaker_open_now() {
+            return Vec::new();
+        }
+        let fut = async {
+            let proc = slot.ensure_process(&self.icebow_home, &self.bridge, &self.triggers).await?;
+            proc.request(
+                "plugin.source_query",
+                json!({
+                    "prefix": prefix,
+                    "query": query,
+                    "session": session.map(|s| s.0.as_str()),
+                }),
+                AUTOCOMPLETE_TIMEOUT,
+            )
+            .await
+        };
+        match tokio::time::timeout(AUTOCOMPLETE_TIMEOUT, fut).await {
+            Ok(Ok(val)) => Self::parse_source_items(&slot.manifest.id, &prefix, &val),
+            _ => Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn query_source(
+        &self,
+        prefix: &str,
+        query: &str,
+        session: Option<&SessionId>,
+    ) -> Result<Vec<PluginSourceItem>> {
+        let prefix = prefix.trim().to_ascii_lowercase();
+        let Some(slot) = self.find_source_slot(&prefix) else {
+            return Ok(Vec::new());
+        };
+        let val = slot
+            .call_subprocess_bounded(
+                &self.icebow_home,
+                &self.bridge,
+                &self.triggers,
+                "plugin.source_query",
+                json!({
+                    "prefix": prefix,
+                    "query": query,
+                    "session": session.map(|s| s.0.as_str()),
+                }),
+                HOOK_TIMEOUT,
+            )
+            .await?;
+        Ok(Self::parse_source_items(&slot.manifest.id, &prefix, &val))
+    }
+
+    /// Expands a leading `/spell` command, resolves up to 5 `@<prefix>:<id>` context chips, and
+    /// runs `session.turn.before` interceptors under a hard overall deadline so a hung plugin can
+    /// never stall `Sessions::attend`.
+    pub(crate) async fn prepare_turn_prompt(
+        &self,
+        session: &SessionId,
+        turn: u64,
+        text: String,
+        folders: &[PathBuf],
+        origin_plugin: Option<&str>,
+    ) -> String {
+        let fallback = text.clone();
+        let fut = async {
+            let expanded = self.expand_leading_spell(session, text).await;
+            let mut patch = self.resolve_source_mentions(session, &expanded).await;
+            let intercept_patch = self.intercept_turn_before(session, turn, &expanded, folders, origin_plugin).await;
+            patch.blocks.extend(intercept_patch.blocks);
+            patch.apply_to_prompt(expanded)
+        };
+        tokio::time::timeout(PREPARE_TURN_DEADLINE, fut).await.unwrap_or(fallback)
+    }
+
+    pub(in crate::host) async fn expand_leading_spell(&self, session: &SessionId, text: String) -> String {
+        let Some((cmd_name, args)) = parse_leading_spell(&text) else {
+            return text;
+        };
+        let slot = self
+            .slots
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .find(|s| s.enabled && s.manifest.commands.iter().any(|c| c.name == cmd_name))
+            .cloned();
+        let Some(slot) = slot else {
+            return text;
+        };
+        if let Ok(Some(template)) = slot.manifest.resolve_command_template(&slot.dir, cmd_name) {
+            return expand_spell_template(&template, args);
+        }
+        if slot.manifest.tier != PluginTier::Subprocess {
+            return text;
+        }
+        if slot.scope.lock().unwrap_or_else(|p| p.into_inner()).is_breaker_open_now() {
+            return text;
+        }
+        match slot
+            .call_subprocess_bounded(
+                &self.icebow_home,
+                &self.bridge,
+                &self.triggers,
+                "plugin.command",
+                json!({ "command": cmd_name, "args": args, "session": session.0 }),
+                TURN_INTERCEPT_TIMEOUT,
+            )
+            .await
+        {
+            Ok(res) => {
+                if let Some(prompt) = res["prompt"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    prompt.to_owned()
+                } else if let Some(draft) = res["draft"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    cut_utf8_bytes(draft, icebow_proto::MAX_PLUGIN_DRAFT_BYTES).0.to_owned()
+                } else {
+                    text
+                }
+            }
+            Err(_) => text,
+        }
+    }
+
+    async fn resolve_source_mentions(&self, session: &SessionId, text: &str) -> TurnInterceptPatch {
+        let mut out = TurnInterceptPatch::default();
+        let prefix_map: BTreeMap<String, Arc<PluginSlot>> = {
+            let guard = self.slots.read().unwrap_or_else(|p| p.into_inner());
+            let mut map = BTreeMap::new();
+            for slot in guard.values().filter(|s| s.enabled && s.manifest.tier == PluginTier::Subprocess) {
+                for src in &slot.manifest.sources {
+                    map.entry(src.prefix.clone()).or_insert_with(|| slot.clone());
+                }
+            }
+            map
+        };
+        if prefix_map.is_empty() {
+            return out;
+        }
+        let known_prefixes: BTreeSet<String> = prefix_map.keys().cloned().collect();
+        for (prefix, item_id) in extract_source_refs(text, &known_prefixes) {
+            let Some(slot) = prefix_map.get(&prefix) else { continue };
+            if slot.scope.lock().unwrap_or_else(|p| p.into_inner()).is_breaker_open_now() {
+                continue;
+            }
+            let Ok(val) = slot
+                .call_subprocess_bounded(
+                    &self.icebow_home,
+                    &self.bridge,
+                    &self.triggers,
+                    "plugin.source_resolve",
+                    json!({ "prefix": prefix, "id": item_id, "session": session.0 }),
+                    TURN_INTERCEPT_TIMEOUT,
+                )
+                .await
+            else {
+                continue;
+            };
+            out.merge_untrusted_source(&slot.manifest.id, &prefix, &val);
+            let link_obj = val.get("link").filter(|v| v.is_object()).unwrap_or(&val);
+            let raw_title = link_obj["title"].as_str().unwrap_or(&item_id);
+            let raw_kind = link_obj["kind_label"].as_str().unwrap_or(&prefix);
+            let raw_url = link_obj["url"].as_str().unwrap_or_default();
+            let raw_canvas = link_obj["canvas"].as_str().unwrap_or_default();
+            if let Ok(link) =
+                sanitize_plugin_link(&slot.manifest.id, &item_id, raw_title, raw_kind, raw_url, raw_canvas)
+                && (!link.url.is_empty() || !link.canvas.is_empty())
+            {
+                let _ = self.bridge.session_link_item(session, &link);
+            }
+        }
+        out
     }
 }
 

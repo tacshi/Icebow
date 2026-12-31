@@ -377,6 +377,9 @@ fn plugins(settings: &HostSettings) -> impl Iterator<Item = Row> {
             Some(row)
         };
         let mut rows = vec![row(&format!("plugin-enabled:{}", plugin.id), &plugin.name, yes_no(plugin.enabled))];
+        if plugin.inject.iter().any(|cap| cap == "notices") {
+            rows.push(row(&format!("plugin-notices:{}", plugin.id), &plugin.name, yes_no(plugin.notices_enabled)));
+        }
         rows.extend(plugin.config_schema.iter().map(|field| {
             let value = plugin.config_values.get(&field.key).unwrap_or(&field.default_value);
             let mut row = one("plugin-config:", &field.key, &field.label, &as_text(field.kind, value))?;
@@ -649,6 +652,7 @@ pub(super) mod tests {
         agents[0].options = vec![from_value(option).unwrap()];
         let plugin = json!({
             "id": "notes", "name": "Notes", "version": "1", "enabled": true,
+            "inject": ["notices"],
             "config_schema": [{ "key": "folder", "label": "Folder", "type": "string" }],
             "config_values": { "folder": "https://ada:hunter2@notes.example.com" },
             "secrets": [{ "key": "token", "label": "Token" }],
@@ -722,7 +726,7 @@ pub(super) mod tests {
             github_disabled => "github";
             bring_in_new => "bring_in_new";
             pinned_dock => "pinned_dock";
-            plugins => "plugin-enabled:", "plugin-config:", "plugin-tool-auto-allow:", "plugin-secret:";
+            plugins => "plugin-enabled:", "plugin-notices:", "plugin-config:", "plugin-tool-auto-allow:", "plugin-secret:";
             shared_config => "pinned_spells", "agent-words:", "plugin-schedule-host:";
             forge_connections => "connection:";
             connectors => "connection:";

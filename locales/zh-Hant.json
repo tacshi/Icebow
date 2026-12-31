@@ -4696,6 +4696,11 @@
       },
       "install_path_a11y": "外掛資料夾路徑或遠端 URL",
       "installed": "已安裝外掛",
+      "notices": {
+        "about": "在你的裝置與手機上顯示來自此外掛的通知。",
+        "title": "通知",
+        "toggle_a11y": "允許來自 %{name} 的通知"
+      },
       "open_stage": "開啟側邊面板",
       "open_stage_named": "開啟側邊面板：%{name}",
       "reads_files": "在 %{hosts} 上，此外掛能讀取你可以讀取的任何檔案，而不僅是你的專案。請僅在信任它時保留。",

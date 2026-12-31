@@ -4696,6 +4696,11 @@
       },
       "install_path_a11y": "플러그인 폴더 경로 또는 원격 URL",
       "installed": "설치된 플러그인",
+      "notices": {
+        "about": "이 플러그인의 알림을 기기와 휴대전화에 표시합니다.",
+        "title": "알림",
+        "toggle_a11y": "%{name}의 알림 허용"
+      },
       "open_stage": "측면 패널 열기",
       "open_stage_named": "측면 패널 열기: %{name}",
       "reads_files": "%{hosts}에서 이 플러그인은 프로젝트뿐 아니라 사용자가 읽을 수 있는 모든 파일을 읽을 수 있습니다. 신뢰하는 경우에만 유지하세요.",

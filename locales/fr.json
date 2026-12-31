@@ -4696,6 +4696,11 @@
       },
       "install_path_a11y": "Chemin du dossier ou URL distante de l’extension",
       "installed": "Extensions installées",
+      "notices": {
+        "about": "Afficher les avis de cette extension sur vos appareils et téléphones.",
+        "title": "Avis",
+        "toggle_a11y": "Autoriser les avis de %{name}"
+      },
       "open_stage": "Ouvrir le panneau latéral",
       "open_stage_named": "Ouvrir le panneau latéral : %{name}",
       "reads_files": "Sur %{hosts}, ce plugin peut lire tous les fichiers auxquels vous avez accès, pas seulement vos projets. Ne le gardez que si vous lui faites confiance.",

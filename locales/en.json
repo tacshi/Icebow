@@ -4696,6 +4696,11 @@
       },
       "install_path_a11y": "Plugin folder path or remote URL",
       "installed": "Installed plugins",
+      "notices": {
+        "about": "Show notices from this plugin on your devices and phones.",
+        "title": "Notices",
+        "toggle_a11y": "Allow notices from %{name}"
+      },
       "open_stage": "Open side panel",
       "open_stage_named": "Open side panel: %{name}",
       "reads_files": "On %{hosts}, this plugin can read any file you can, not only your projects. Keep it only if you trust it.",

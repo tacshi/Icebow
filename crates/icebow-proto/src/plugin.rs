@@ -922,6 +922,9 @@ pub struct PluginSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<PluginUpdateStatus>,
     pub enabled: bool,
+    /// Whether this plugin may send notices to devices and phones (`"inject": ["notices"]`).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub notices_enabled: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub running: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1049,6 +1052,14 @@ fn default_object_schema() -> Value {
 
 fn is_zero(value: &u64) -> bool {
     *value == 0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn valid_lower_slug(value: &str, max_len: usize) -> bool {
@@ -1619,6 +1630,28 @@ pub enum PluginHapticCommand {
     },
 }
 
+/// Live notice command broadcast from `icebowd` to connected apps over `icebow/2`
+/// (`"inject": ["notices"]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum PluginNoticeCommand {
+    Post {
+        plugin: String,
+        id: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<crate::SessionId>,
+    },
+    Clear {
+        plugin: String,
+        id: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
 /// Connected game controller metadata reported by `haptics.status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HapticControllerInfo {
@@ -1747,6 +1780,34 @@ mod tests {
         let decoded_conn: ConnectorAccountSummary =
             serde_json::from_str(&serde_json::to_string(&conn).unwrap()).unwrap();
         assert_eq!(decoded_conn, conn);
+
+        let notice_post = PluginNoticeCommand::Post {
+            plugin: "linear".into(),
+            id: "eng-41".into(),
+            title: "Linear \u{00b7} ENG-41".into(),
+            body: "Assigned to you.".into(),
+            session: Some(crate::SessionId("w4".into())),
+        };
+        let encoded_notice = serde_json::to_value(&notice_post).unwrap();
+        assert_eq!(encoded_notice["action"], "post");
+        assert_eq!(serde_json::from_value::<PluginNoticeCommand>(encoded_notice).unwrap(), notice_post);
+        let notice_clear = PluginNoticeCommand::Clear { plugin: "linear".into(), id: "eng-41".into() };
+        assert_eq!(
+            serde_json::from_value::<PluginNoticeCommand>(serde_json::to_value(&notice_clear).unwrap()).unwrap(),
+            notice_clear
+        );
+        assert_eq!(
+            serde_json::from_str::<PluginNoticeCommand>(r#"{"action":"snooze","id":"x"}"#).unwrap(),
+            PluginNoticeCommand::Unknown
+        );
+        let legacy_summary: PluginSummary = serde_json::from_value(serde_json::json!({
+            "id": "linear",
+            "name": "Linear",
+            "version": "1.0.0",
+            "enabled": true
+        }))
+        .unwrap();
+        assert!(legacy_summary.notices_enabled, "older host payloads default notices_enabled to true");
 
         let play_cmd = PluginHapticCommand::Play {
             plugin: "demo".into(),

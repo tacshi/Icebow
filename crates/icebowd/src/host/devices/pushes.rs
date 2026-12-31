@@ -18,7 +18,10 @@ use icebow_proto::{
     Bytes, DeviceId, Event, HostId, ProxySettings, PushKind, SessionId, SessionState, SessionSummary, THIS_COMPUTER,
     notice::{self, News, Notice, Opens, Seen},
 };
-use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+use ring::{
+    aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey},
+    hmac,
+};
 use rusqlite::params;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
@@ -369,21 +372,41 @@ impl Pushes {
                 Some(session) => Opens::Session { host, session, answers: None },
                 None => Opens::Rex { host },
             },
-            collapse_key,
+            collapse_key.map_or(Collapse::Default, |k| Collapse::Literal(k.to_owned())),
+        );
+    }
+
+    /// Pushes a plugin notice to phones, sealed as usual, with a per-phone HMAC-SHA256 collapse
+    /// key under the phone's push key so a second post with the same `id` replaces the first
+    /// without exposing the plugin or notice id to the push service, Apple, or Google.
+    pub(in crate::host) fn push_plugin_notice(
+        self: &Arc<Self>,
+        plugin: &str,
+        notice_id: &str,
+        notice: Notice,
+        session: Option<SessionId>,
+    ) {
+        self.tell_with_collapse(
+            notice,
+            move |host| match session {
+                Some(session) => Opens::Session { host, session, answers: None },
+                None => Opens::App { host },
+            },
+            Collapse::Plugin { plugin: plugin.to_owned(), notice_id: notice_id.to_owned() },
         );
     }
 
     /// Pushes `notice`, which opens what `opens` names of this host, to every phone that gave a
     /// token, sealed for each with its key.
     fn tell(self: &Arc<Self>, notice: Notice, opens: impl FnOnce(HostId) -> Opens) {
-        self.tell_with_collapse(notice, opens, None);
+        self.tell_with_collapse(notice, opens, Collapse::Default);
     }
 
     fn tell_with_collapse(
         self: &Arc<Self>,
         notice: Notice,
         opens: impl FnOnce(HostId) -> Opens,
-        custom_collapse: Option<&str>,
+        collapse_mode: Collapse,
     ) {
         let (Some(url), Some(client), Some(host)) =
             (self.service.clone(), self.http_client(), icebow_link::own_host(self.shared.home()))
@@ -401,16 +424,10 @@ impl Pushes {
             return;
         }
         let opens = opens(host);
-        let collapse = custom_collapse
-            .map(|k| {
-                let (h, _) = of(&opens);
-                let h_short: String = h.0.chars().take(16).collect();
-                format!("{k}@{h_short}").chars().take(64).collect::<String>()
-            })
-            .unwrap_or_else(|| collapse(&opens));
         let (pushes, bearer) = (self.clone(), self.token.clone());
         tokio::spawn(async move {
             for Phone { token, sandbox, key, kind } in phones {
+                let collapse = collapse_mode.for_phone(&opens, key.as_ref());
                 let wire = match kind {
                     PushKind::Apns => {
                         let payload = payload(&notice, &opens, key.as_ref());
@@ -495,6 +512,7 @@ fn aad_of(opens: &Opens) -> String {
         Opens::Session { host, session, .. } => format!("session:{}:{}", host.0, session.0),
         Opens::Screen { host } => format!("screen:{}", host.0),
         Opens::Rex { host } => format!("rex:{}", host.0),
+        Opens::App { host } => format!("app:{}", host.0),
     }
 }
 
@@ -559,6 +577,51 @@ fn seal(key: &[u8; 32], aad: &[u8], told: &Value) -> Option<String> {
     Some(Bytes([nonce.as_slice(), &sealed].concat()).base64())
 }
 
+/// How a pushed notice's collapse identifier is chosen for each phone.
+enum Collapse {
+    Default,
+    Literal(String),
+    Plugin { plugin: String, notice_id: String },
+}
+
+impl Collapse {
+    fn for_phone(&self, opens: &Opens, key: Option<&[u8; 32]>) -> String {
+        match self {
+            Self::Default => collapse(opens),
+            Self::Literal(custom) => {
+                let (host, _) = of(opens);
+                let h_short: String = host.0.chars().take(16).collect();
+                format!("{custom}@{h_short}").chars().take(64).collect()
+            }
+            Self::Plugin { plugin, notice_id } => plugin_collapse(plugin, notice_id, opens, key),
+        }
+    }
+}
+
+/// Computes an opaque, 64-byte hex collapse identifier for a plugin notice using HMAC-SHA256 keyed
+/// with the phone's push key. Without a key, falls back to the target's default collapse key so
+/// neither the plugin id nor the notice id is sent in the clear.
+fn plugin_collapse(plugin: &str, notice_id: &str, opens: &Opens, key: Option<&[u8; 32]>) -> String {
+    let Some(key) = key else {
+        return collapse(opens);
+    };
+    let (host, _) = of(opens);
+    let hmac_key = hmac::Key::new(hmac::HMAC_SHA256, key);
+    let mut ctx = hmac::Context::with_key(&hmac_key);
+    ctx.update(b"icebow-plugin-collapse-v1");
+    for part in [host.0.as_bytes(), plugin.as_bytes(), notice_id.as_bytes()] {
+        ctx.update(&(part.len() as u32).to_be_bytes());
+        ctx.update(part);
+    }
+    let tag = ctx.sign();
+    let mut hex = String::with_capacity(64);
+    for byte in tag.as_ref() {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
 /// What a later notice of the same session, or screen, of this host replaces this one by.
 fn collapse(opens: &Opens) -> String {
     let (host, of) = of(opens);
@@ -566,12 +629,13 @@ fn collapse(opens: &Opens) -> String {
     format!("{of}@{host}").chars().take(64).collect()
 }
 
-/// The host a push opens, and what of it: a session, its screen, or its Rex inspector.
+/// The host a push opens, and what of it: a session, its screen, its Rex inspector, or the app.
 fn of(opens: &Opens) -> (&HostId, &str) {
     match opens {
         Opens::Session { host, session, .. } => (host, session.0.as_str()),
         Opens::Screen { host } => (host, "screen"),
         Opens::Rex { host } => (host, "rex"),
+        Opens::App { host } => (host, "app"),
     }
 }
 
@@ -1362,6 +1426,199 @@ pub(in crate::host::devices) mod tests {
         assert!(pushed["payload"]["thread"].as_str().is_some_and(|t| t.starts_with("w7@")));
         assert!(!pushed["payload"].to_string().contains("Deployed"), "FCM payload must stay sealed");
         assert_eq!(opened(&KEY, &pushed["payload"])["body"], "Done \u{b7} Deployed it.");
+
+        drop(pushes);
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn plugin_collapse_is_keyed_opaque_bounded_and_leaves_existing_collapse_keys_unchanged() {
+        let host = HostId("0123456789abcdef0123456789abcdef".into());
+        let other_key = [99u8; 32];
+
+        // Existing session, screen, and Rex collapse keys remain byte-for-byte unchanged.
+        let session = Opens::Session { host: host.clone(), session: SessionId("w7".into()), answers: None };
+        let screen = Opens::Screen { host: host.clone() };
+        let rex = Opens::Rex { host: host.clone() };
+        let app = Opens::App { host: host.clone() };
+        assert_eq!(Collapse::Default.for_phone(&session, Some(&KEY)), "w7@0123456789abcdef");
+        assert_eq!(Collapse::Default.for_phone(&screen, Some(&KEY)), "screen@0123456789abcdef");
+        assert_eq!(Collapse::Default.for_phone(&rex, Some(&KEY)), "rex@0123456789abcdef");
+        assert_eq!(Collapse::Literal("rex-blk-1".into()).for_phone(&rex, Some(&KEY)), "rex-blk-1@0123456789abcdef");
+        let long_rex = "r".repeat(60);
+        assert_eq!(
+            Collapse::Literal(long_rex.clone()).for_phone(&rex, Some(&KEY)),
+            format!("{long_rex}@0123456789abcdef").chars().take(64).collect::<String>()
+        );
+
+        let is_valid = |k: &str| !k.is_empty() && k.len() <= 64 && k.bytes().all(|b| (0x20..=0x7e).contains(&b));
+        let k_app = plugin_collapse("linear", "eng-41", &app, Some(&KEY));
+        let k_same_with_session = plugin_collapse("linear", "eng-41", &session, Some(&KEY));
+        let k_other_id = plugin_collapse("linear", "eng-42", &app, Some(&KEY));
+        let k_other_plugin = plugin_collapse("jira", "eng-41", &app, Some(&KEY));
+        let k_other_phone = plugin_collapse("linear", "eng-41", &app, Some(&other_key));
+        let k_boundary_a = plugin_collapse("a:b", "c", &app, Some(&KEY));
+        let k_boundary_b = plugin_collapse("a", "b:c", &app, Some(&KEY));
+
+        assert_eq!(k_app, k_same_with_session, "same plugin + id produces the same key on the same phone");
+        assert_ne!(k_app, k_other_id, "another notice id gives another collapse key");
+        assert_ne!(k_app, k_other_plugin, "another plugin gives another collapse key");
+        assert_ne!(k_app, k_other_phone, "another phone key gives another collapse key");
+        assert_ne!(k_boundary_a, k_boundary_b, "length-prefixed MAC prevents delimiter ambiguity");
+
+        let shared_prefix = "a".repeat(80);
+        let k_long_a = plugin_collapse("linear", &format!("{shared_prefix}-1"), &app, Some(&KEY));
+        let k_long_b = plugin_collapse("linear", &format!("{shared_prefix}-2"), &app, Some(&KEY));
+        assert_ne!(k_long_a, k_long_b, "long ids differing only at the end must not collide");
+
+        for k in [&k_app, &k_other_id, &k_other_plugin, &k_other_phone, &k_long_a, &k_long_b] {
+            assert!(is_valid(k), "collapse key must be <= 64 printable ASCII bytes: {k}");
+            let lower = k.to_ascii_lowercase();
+            assert!(!lower.contains("linear") && !lower.contains("eng-41") && !lower.contains("jira"), "{k}");
+        }
+
+        // Unkeyed phone falls back to the target's default collapse key and still leaks nothing.
+        let unkeyed_app = plugin_collapse("linear", "eng-41", &app, None);
+        let unkeyed_session = plugin_collapse("linear", "eng-41", &session, None);
+        assert_eq!(unkeyed_app, "app@0123456789abcdef");
+        assert_eq!(unkeyed_session, "w7@0123456789abcdef");
+        assert!(is_valid(&unkeyed_app) && is_valid(&unkeyed_session));
+    }
+
+    #[tokio::test]
+    async fn plugin_notice_push_seals_app_and_session_targets_and_degrades_safely_on_older_phones() {
+        let home = std::env::temp_dir().join(format!("icebow-plugin-push-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = host(&home);
+        let (apns_a, apns_b, fcm_a, apns_unkeyed) = (
+            DeviceId("iphone-a".into()),
+            DeviceId("iphone-b".into()),
+            DeviceId("pixel-a".into()),
+            DeviceId("iphone-unkeyed".into()),
+        );
+        let devices = Devices::new(shared.clone());
+        devices.trust(&apns_a, "iPhone A").unwrap();
+        devices.trust(&apns_b, "iPhone B").unwrap();
+        devices.trust(&fcm_a, "Pixel A").unwrap();
+        devices.trust(&apns_unkeyed, "Old iPhone").unwrap();
+
+        let (url, mut heard) = service(false).await;
+        let pushes = Pushes::new(shared.clone(), Some(url));
+        let tok_a = "ab".repeat(32);
+        let tok_b = "cd".repeat(32);
+        let tok_unkeyed = "ef".repeat(32);
+        let tok_fcm = format!("cAbCdEf1234567890_-:APA91b{}", "xY9_z-0".repeat(16));
+        let key_a_hex = "2a".repeat(32);
+        let key_b_hex = "63".repeat(32);
+        assert!(pushes.keep(&apns_a, &tok_a, true, Some(&key_a_hex), PushKind::Apns).unwrap());
+        assert!(pushes.keep(&apns_b, &tok_b, true, Some(&key_b_hex), PushKind::Apns).unwrap());
+        assert!(pushes.keep(&fcm_a, &tok_fcm, false, Some(&key_a_hex), PushKind::Fcm).unwrap());
+        assert!(pushes.keep(&apns_unkeyed, &tok_unkeyed, true, None, PushKind::Apns).unwrap());
+
+        async fn recv_batch(heard: &mut mpsc::UnboundedReceiver<Value>) -> HashMap<String, Value> {
+            let mut by_token = HashMap::new();
+            for _ in 0..4 {
+                let msg = tokio::time::timeout(Duration::from_secs(3), heard.recv()).await.unwrap().unwrap();
+                let tok = msg["token"].as_str().unwrap().to_owned();
+                by_token.insert(tok, msg);
+            }
+            by_token
+        }
+        let assert_opaque = |batch: &HashMap<String, Value>, forbidden: &[&str]| {
+            for msg in batch.values() {
+                let collapse = msg["collapse"].as_str().expect("collapse present");
+                assert!(
+                    !collapse.is_empty()
+                        && collapse.len() <= 64
+                        && collapse.bytes().all(|b| (0x20..=0x7e).contains(&b)),
+                    "collapse must be <= 64 printable ASCII bytes: {collapse}"
+                );
+                let raw = msg.to_string().to_ascii_lowercase();
+                for word in forbidden {
+                    assert!(!raw.contains(&word.to_ascii_lowercase()), "wire JSON leaked `{word}`: {msg}");
+                }
+            }
+        };
+
+        let host_id = icebow_link::own_host(&home).unwrap();
+        let words = notice::plugin_notice("Linear", "ENG-41 was assigned to you", "Priority: High");
+        pushes.push_plugin_notice("linear", "eng-41", words, None);
+        let batch1 = recv_batch(&mut heard).await;
+        assert_opaque(&batch1, &["linear", "eng-41", "priority"]);
+
+        let msg_apns_a = &batch1[&tok_a];
+        let msg_apns_b = &batch1[&tok_b];
+        let msg_fcm_a = &batch1[&tok_fcm];
+        let msg_unkeyed = &batch1[&tok_unkeyed];
+
+        assert_eq!(Opens::read(&msg_apns_a["payload"]), Some(Opens::App { host: host_id.clone() }));
+        assert_eq!(msg_apns_a["payload"]["opens"].as_str(), Some("app"));
+        assert_eq!(msg_fcm_a["kind"].as_str(), Some("fcm"));
+        assert_eq!(Opens::read(&msg_fcm_a["payload"]), Some(Opens::App { host: host_id.clone() }));
+        assert_eq!(msg_apns_a["collapse"], msg_fcm_a["collapse"], "same key yields same collapse across transports");
+        assert_ne!(msg_apns_a["collapse"], msg_apns_b["collapse"], "different phone key yields different collapse");
+        assert_eq!(msg_unkeyed["collapse"].as_str(), Some(collapse(&Opens::App { host: host_id.clone() }).as_str()));
+        assert_eq!(msg_unkeyed["payload"].get("sealed"), None);
+
+        for payload in [&msg_apns_a["payload"], &msg_fcm_a["payload"]] {
+            let opened_app = opened(&KEY, payload);
+            assert_eq!(opened_app["title"], "Linear \u{00b7} ENG-41 was assigned to you");
+            assert_eq!(opened_app["body"], "Priority: High");
+        }
+
+        // Tampering with host fails `app:<host>` AAD authentication.
+        let mut tampered = msg_apns_a["payload"].clone();
+        tampered["host"] = json!("wrong-host");
+        assert!(try_open(&KEY, &tampered).is_none());
+
+        // Older phone (only recognizes session|screen|rex) and undeployed push service (strips
+        // `opens: "app"`) both fail closed to generic "Icebow / A session has news." and open app.
+        let legacy_aad = |p: &Value| -> Option<String> {
+            match (p["opens"].as_str(), p["host"].as_str(), p["session"].as_str()) {
+                (Some("session"), Some(h), Some(s)) => Some(format!("session:{h}:{s}")),
+                (Some("screen"), Some(h), _) => Some(format!("screen:{h}")),
+                (Some("rex"), Some(h), _) => Some(format!("rex:{h}")),
+                _ => None,
+            }
+        };
+        assert_eq!(legacy_aad(&msg_apns_a["payload"]), None, "older phone cannot derive AAD for opens=app");
+        assert_eq!(msg_apns_a["payload"]["aps"]["alert"], json!({ "title": SEALED[0], "body": SEALED[1] }));
+
+        let mut undeployed_service_output = msg_apns_a["payload"].clone();
+        undeployed_service_output.as_object_mut().unwrap().remove("opens");
+        assert_eq!(Opens::read(&undeployed_service_output), None, "undeployed service strips opens=app");
+        assert!(try_open(&KEY, &undeployed_service_output).is_none());
+
+        // Second post with same `id` and a `session` uses identical collapse key per keyed phone.
+        let updated = notice::plugin_notice("Linear", "ENG-41 updated", "Session ready");
+        pushes.push_plugin_notice("linear", "eng-41", updated, Some(SessionId("w9".into())));
+        let batch2 = recv_batch(&mut heard).await;
+        assert_opaque(&batch2, &["linear", "eng-41", "session ready"]);
+        assert_eq!(batch2[&tok_a]["collapse"], msg_apns_a["collapse"], "same id replaces on APNs");
+        assert_eq!(batch2[&tok_fcm]["collapse"], msg_fcm_a["collapse"], "same id replaces on FCM");
+        assert_eq!(batch2[&tok_b]["collapse"], msg_apns_b["collapse"], "same id replaces on second phone");
+        assert_eq!(
+            Opens::read(&batch2[&tok_a]["payload"]),
+            Some(Opens::Session { host: host_id.clone(), session: SessionId("w9".into()), answers: None })
+        );
+        assert_eq!(opened(&KEY, &batch2[&tok_a]["payload"])["title"], "Linear \u{00b7} ENG-41 updated");
+
+        // Another notice id and another plugin each produce distinct collapse keys on both transports.
+        let other_id_notice = notice::plugin_notice("Linear", "ENG-42 opened", "Details");
+        pushes.push_plugin_notice("linear", "eng-42", other_id_notice, None);
+        let batch3 = recv_batch(&mut heard).await;
+        assert_opaque(&batch3, &["linear", "eng-42", "details"]);
+        assert_ne!(batch3[&tok_a]["collapse"], msg_apns_a["collapse"]);
+        assert_ne!(batch3[&tok_fcm]["collapse"], msg_fcm_a["collapse"]);
+
+        let other_plugin_notice = notice::plugin_notice("Jira", "ENG-41 mirrored", "Details");
+        pushes.push_plugin_notice("jira", "eng-41", other_plugin_notice, None);
+        let batch4 = recv_batch(&mut heard).await;
+        assert_opaque(&batch4, &["jira", "eng-41", "details"]);
+        assert_ne!(batch4[&tok_a]["collapse"], msg_apns_a["collapse"]);
+        assert_ne!(batch4[&tok_fcm]["collapse"], msg_fcm_a["collapse"]);
 
         drop(pushes);
         drop(shared);

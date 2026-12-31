@@ -20,8 +20,8 @@ use tar::Archive;
 use super::super::{
     INSTALL_SEQ, PluginManager, PluginSlot, StagedUpdate, builtin,
     manifest::{
-        CachedUpdateCheck, FetchPolicy, MANIFEST_FILE, PluginManifest, PluginSource, hash_files, is_safe_relative,
-        sha256_bytes, valid_github_repo, validate_url_syntax,
+        CachedUpdateCheck, FetchPolicy, MANIFEST_FILE, NOTICES, PluginManifest, PluginSource, hash_files,
+        is_safe_relative, sha256_bytes, valid_github_repo, validate_url_syntax,
     },
     runtime::subprocess::PluginApprovalPrompt,
     sandbox::Unasked,
@@ -711,6 +711,9 @@ pub(in crate::host::plugins) fn compute_update_warnings(
     if next.interceptors.iter().any(|ic| ic == "worktree.setup" || ic == "agent.spawn.before") {
         warnings.push("Can inject `PLUGIN_*` env, instructions, and tool filters into spawned agents.".to_owned());
     }
+    if next.can(NOTICES) && !prev.can(NOTICES) {
+        warnings.push("Can send notices to your devices and phones (`notices`).".to_owned());
+    }
     if next.inject.iter().any(|c| c == "sessions.wake") {
         warnings.push("Can create or message sessions and post timeline cards (`sessions.wake`).".to_owned());
     }
@@ -911,7 +914,7 @@ impl PluginManager {
                 !r.installed_hash.is_empty() && hash_plugin_dir(&dst).ok().as_deref() == Some(r.installed_hash.as_str())
             });
             if unmodified {
-                if let Ok(manifest) = PluginManifest::load(&dst) {
+                if let Ok(manifest) = PluginManifest::load_installed(&dst) {
                     for canvas in &manifest.canvases {
                         let _ = self.bridge.canvas_close(&CanvasScope::Host, &id, &canvas.id);
                     }

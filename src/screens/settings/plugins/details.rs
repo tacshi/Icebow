@@ -38,6 +38,19 @@ use super::fleet::{
     update_host_for_plugin, write_synced_pinned_dock,
 };
 
+pub(super) fn plugin_notices_row(
+    show: impl Fn() -> bool + Copy + 'static,
+    name: impl Fn() -> String + Copy + 'static,
+    checked: impl Fn() -> bool + Copy + 'static,
+    on_toggle: impl Fn(bool) + Copy + 'static,
+) -> impl IntoElement {
+    when(show, move || {
+        let a11y = move || tr_args("settings.plugins.notices.toggle_a11y", &[("name", &name())]);
+        let control = toggle(a11y, checked, on_toggle);
+        setting(Tr("settings.plugins.notices.title"), Tr("settings.plugins.notices.about"), control, false)
+    })
+}
+
 pub(super) fn remove_plugin_button(
     plugin_id: &str,
     expanded: Signal<Option<String>>,
@@ -97,6 +110,21 @@ pub(super) fn plugin_details(
             plugin_trouble(runs && m.canonical.enabled, &m.canonical.scorecard)
         })
     });
+
+    let notices_row = {
+        let pid_notices = stored(pid.clone());
+        plugin_notices_row(
+            move || item.with(|m| m.any_installed && m.canonical.inject.iter().any(|cap| cap == "notices")),
+            move || item.with(|m| m.canonical.name.clone()),
+            move || item.with(|m| m.canonical.notices_enabled),
+            move |on| {
+                let m = item.get_untracked();
+                if let Some(host) = target_host_for_plugin(desk, &m) {
+                    host.command(Call::SetPluginNotices { plugin: pid_notices.get(), enabled: on });
+                }
+            },
+        )
+    };
 
     let computers_section = {
         let pid_hosts = stored(pid.clone());
@@ -1105,6 +1133,7 @@ pub(super) fn plugin_details(
         .child(computers_section)
         .child(update_panel)
         .child(trouble)
+        .child(notices_row)
         .child(schedules_row)
         .child(kept_schedules_section)
         .child(schedule_owner_row)
@@ -1176,6 +1205,46 @@ mod tests {
 
         let calls = removed_log.lock().unwrap().clone();
         assert_eq!(calls, vec!["ops-pulse".to_owned()], "Remove must fire RemovePlugin before owner disposal");
+        Ok(())
+    }
+
+    #[test]
+    fn plugin_notices_switch_renders_and_toggles_only_when_declared() -> Result<(), String> {
+        use std::sync::{Arc, Mutex};
+
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        static TOGGLED: Mutex<Option<Arc<Mutex<Vec<bool>>>>> = Mutex::new(None);
+        let log = Arc::new(Mutex::new(Vec::<bool>::new()));
+        *TOGGLED.lock().unwrap() = Some(log.clone());
+
+        #[component]
+        fn NoticesSwitchBench() -> impl IntoElement {
+            nsh_core::element::desktop::window().id("main").open(true).content(|| {
+                let enabled = signal(true);
+                let has_cap = signal(true);
+                let log = stored(TOGGLED.lock().unwrap().clone().unwrap());
+                view().child(plugin_notices_row(
+                    move || has_cap.get(),
+                    || "Linear".to_owned(),
+                    move || enabled.get(),
+                    move |on| {
+                        enabled.set(on);
+                        log.with(|l| l.lock().unwrap().push(on));
+                    },
+                ))
+            })
+        }
+
+        let config = EngineConfig::new(Root::of::<NoticesSwitchBench>());
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        let label = tr_args_string("settings.plugins.notices.toggle_a11y", &[("name", &"Linear")]);
+        app.wait_for(&format!("label:{label}"))?;
+        app.press(&format!("label:{label}"))?;
+        assert_eq!(*log.lock().unwrap(), vec![false]);
+        app.press(&format!("label:{label}"))?;
+        assert_eq!(*log.lock().unwrap(), vec![false, true]);
         Ok(())
     }
 }

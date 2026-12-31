@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use super::{
     apps::PreviewHub,
+    devices::Pushes,
     jobs::{Jobs, Schedules, StartRequest},
     plugins::{
         self, CanvasMutation, CanvasUpsert, HostBridge, HostConnectors, PluginManager, PluginSessionCreate,
@@ -36,6 +37,7 @@ pub(super) struct HostPluginBridge {
     plugins: std::sync::OnceLock<std::sync::Weak<PluginManager>>,
     sessions: std::sync::OnceLock<std::sync::Weak<Sessions>>,
     schedules: std::sync::OnceLock<std::sync::Weak<Schedules>>,
+    pushes: std::sync::OnceLock<std::sync::Weak<Pushes>>,
     speakers: std::sync::OnceLock<Speakers>,
     haptics: icebow_haptics::ControllerDispatcher,
 }
@@ -47,6 +49,10 @@ impl HostPluginBridge {
 
     pub(super) fn attach_schedules(&self, schedules: &Arc<Schedules>) {
         let _ = self.schedules.set(Arc::downgrade(schedules));
+    }
+
+    pub(super) fn attach_pushes(&self, pushes: &Arc<Pushes>) {
+        let _ = self.pushes.set(Arc::downgrade(pushes));
     }
 
     pub(super) fn attach_speakers(&self, speakers: Speakers) {
@@ -319,6 +325,18 @@ impl HostBridge for HostPluginBridge {
         speakers(session, device)
     }
 
+    fn push_plugin_notice(
+        &self,
+        plugin: &str,
+        notice_id: &str,
+        notice: icebow_proto::notice::Notice,
+        session: Option<SessionId>,
+    ) {
+        if let Some(pushes) = self.pushes.get().and_then(|w| w.upgrade()) {
+            pushes.push_plugin_notice(plugin, notice_id, notice, session);
+        }
+    }
+
     fn report_quota(&self, plugin: &str, agent_id: &str, quota: icebow_proto::AgentQuota) -> Result<()> {
         if let Some(mgr) = self.plugins.get().and_then(|w| w.upgrade()) {
             mgr.record_provider_quota(plugin, agent_id, quota)?;
@@ -420,6 +438,7 @@ pub(super) fn open_plugins_with_bridge(
         plugins: std::sync::OnceLock::new(),
         sessions: std::sync::OnceLock::new(),
         schedules: std::sync::OnceLock::new(),
+        pushes: std::sync::OnceLock::new(),
         speakers: std::sync::OnceLock::new(),
         haptics: icebow_haptics::ControllerDispatcher::default(),
     });

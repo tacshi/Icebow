@@ -140,12 +140,12 @@ public final class NoticePoster {
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         PendingIntent contentIntent = PendingIntent.getActivity(context, requestCode(effectiveTag), open, piFlags);
 
+        String bodyText = body != null ? body : "A session has news.";
         Notification.Builder builder = new Notification.Builder(context, CHANNEL_ID)
                 .setSmallIcon(smallIconRes(context))
                 .setContentTitle(title != null && !title.isEmpty() ? title : "Icebow")
-                .setContentText(body != null && !body.isEmpty() ? body : "A session has news.")
-                .setStyle(new Notification.BigTextStyle()
-                        .bigText(body != null && !body.isEmpty() ? body : "A session has news."))
+                .setContentText(bodyText)
+                .setStyle(new Notification.BigTextStyle().bigText(bodyText))
                 .setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_MESSAGE)
                 .setContentIntent(contentIntent);

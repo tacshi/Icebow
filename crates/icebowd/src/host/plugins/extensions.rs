@@ -23,7 +23,8 @@ use super::{
     CanvasUpsert, INSTALL_SEQ, PluginManager, PluginSlot,
     intercept::is_valid_manifest_env_key,
     manifest::{
-        DeclaredOpener, DeclaredProvider, MANIFEST_FILE, PluginManifest, PluginSource, SCHEDULES, is_safe_relative,
+        DeclaredOpener, DeclaredProvider, MANIFEST_FILE, NOTICES, PluginManifest, PluginSource, SCHEDULES,
+        is_safe_relative,
     },
     runtime::subprocess::PluginApprovalPrompt,
     sandbox::Unasked,
@@ -755,6 +756,9 @@ pub(crate) fn build_plugin_save_request(
             false => "It has no internet access.",
         };
         lines.push(format!("\u{26a0} Hears what you dictate, if you choose it as your speech recognizer. {online}"));
+    }
+    if m.can(NOTICES) {
+        lines.push("\u{26a0} Can send notices to your devices and phones (`notices`).".to_owned());
     }
     if m.inject.iter().any(|c| c == "sessions.wake") {
         lines.push("\u{26a0} `sessions.wake` can create or message sessions and post timeline cards.".to_owned());

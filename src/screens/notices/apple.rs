@@ -111,6 +111,7 @@ fn pressed_heard(user_info: &serde_json::Value) -> Option<Heard> {
         (Some(Opens::Session { host, session, .. }), _) => Some(Heard::Open { of: Of::Host(host), session }),
         (Some(Opens::Screen { host }), _) => Some(Heard::Look { of: Of::Host(host) }),
         (Some(Opens::Rex { host }), _) => Some(Heard::Rex { of: Of::Host(host) }),
+        (Some(Opens::App { .. }), _) => Some(Heard::Reveal),
         (None, Some(answers)) => Some(Heard::Open { of: Of::Home(answers.home), session: answers.session }),
         (None, None) => None,
     }
@@ -389,5 +390,6 @@ mod tests {
             pressed_heard(&json!({ "opens": "session", "host": "h1", "session": "w7", "aps": {} })),
             Some(Heard::Open { of: Of::Host(host), session: SessionId("w7".into()) })
         );
+        assert_eq!(pressed_heard(&json!({ "opens": "app", "host": "h1", "aps": {} })), Some(Heard::Reveal));
     }
 }

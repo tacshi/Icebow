@@ -4696,6 +4696,11 @@
       },
       "install_path_a11y": "Ruta de carpeta del complemento o URL remota",
       "installed": "Complementos instalados",
+      "notices": {
+        "about": "Muestra avisos de este complemento en tus dispositivos y teléfonos.",
+        "title": "Avisos",
+        "toggle_a11y": "Permitir avisos de %{name}"
+      },
       "open_stage": "Abrir panel lateral",
       "open_stage_named": "Abrir panel lateral: %{name}",
       "reads_files": "En %{hosts}, este plugin puede leer cualquier archivo que tú puedas leer, no solo tus proyectos. Consérvalo solo si confías en él.",

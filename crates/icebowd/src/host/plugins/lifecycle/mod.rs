@@ -11,7 +11,9 @@ use icebow_proto::{PluginSummary, PluginToolApproval};
 use serde_json::{Value, json};
 
 use super::{
-    HOOK_TIMEOUT, PluginManager, SlotBackend, manifest::PluginSource, runtime::dispatch::spawn_persistent_supervisor,
+    PluginManager, SlotBackend,
+    manifest::{NOTICES, PluginSource},
+    runtime::{dispatch::spawn_persistent_supervisor, subprocess::HOOK_TIMEOUT},
     scope,
 };
 
@@ -71,6 +73,48 @@ impl PluginManager {
             st.save(&self.plugins_root)?;
         }
         crate::agent::sync_plugin_tool_policies(&self.tools());
+        Ok(self.slot_summary(&slot))
+    }
+
+    pub(crate) fn set_notices_enabled(&self, id: &str, enabled: bool) -> Result<PluginSummary> {
+        self.set_notices_enabled_inner(id, enabled, None)
+    }
+
+    pub(super) fn set_notices_enabled_inner(
+        &self,
+        id: &str,
+        enabled: bool,
+        synced_ts: Option<u64>,
+    ) -> Result<PluginSummary> {
+        let slot = self.get_slot(id)?;
+        if !slot.manifest.can(NOTICES) {
+            bail!("Plugin `{}` does not declare `notices`.", slot.manifest.id);
+        }
+        self.notices.set_allowed(&slot.manifest.id, enabled);
+        let source = self.resolved_source(&slot);
+        let own_host_id = self.own_host_id();
+        {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            st.record_mut(&slot.manifest.id).notices_enabled = enabled;
+            match synced_ts {
+                Some(ts) => {
+                    st.record_mut(&slot.manifest.id).notices_updated_ms = ts;
+                }
+                None if sync::is_sync_owned(&source, st.record(&slot.manifest.id)) => {
+                    Self::record_local_notices_in(
+                        &mut st,
+                        &slot.manifest,
+                        &source,
+                        &slot.dir,
+                        own_host_id.as_deref(),
+                        slot.enabled,
+                        enabled,
+                    );
+                }
+                None => {}
+            }
+            st.save(&self.plugins_root)?;
+        }
         Ok(self.slot_summary(&slot))
     }
 
