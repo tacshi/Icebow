@@ -153,6 +153,8 @@ pub enum Frame {
     },
     /// Live haptic command emitted by an authorized plugin (`"inject": ["haptics"]`).
     PluginHaptic(PluginHapticCommand),
+    /// Live notice command emitted by an authorized plugin (`"inject": ["notices"]`).
+    PluginNotice(crate::PluginNoticeCommand),
     /// Has this one app play a plugin's sound, or stop it (`"inject": ["audio"]`).
     PluginAudio(crate::PluginAudioCommand),
     /// Tells this one app what a plugin's recognizer made of its `dictation` (`Call::StartSpeech`).

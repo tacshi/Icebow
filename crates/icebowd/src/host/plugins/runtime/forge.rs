@@ -140,7 +140,7 @@ pub(crate) fn enabled_plugin_forge_for_host(home: &Path, raw_host: &str) -> Opti
         if !dir.join(MANIFEST_FILE).is_file() {
             continue;
         }
-        let Ok(manifest) = PluginManifest::load(&dir) else { continue };
+        let Ok(manifest) = PluginManifest::load_installed(&dir) else { continue };
         if !state.is_enabled(&manifest.id) {
             continue;
         }

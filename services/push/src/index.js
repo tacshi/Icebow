@@ -264,14 +264,18 @@ function fault(notice) {
   return null;
 }
 
+/** Routing targets (`opens`) allowed through to mobile notice extensions. */
+const ALLOWED_OPENS = new Set(["session", "screen", "rex", "app"]);
+
+function isAllowedOpens(value) {
+  return typeof value === "string" && ALLOWED_OPENS.has(value);
+}
+
 function sanitizeFcmData(payload, collapse) {
   const hasSealed = typeof payload.sealed === "string" && payload.sealed.length > 0;
   const data = {};
   if (hasSealed) {
-    if (
-      typeof payload.opens === "string" &&
-      (payload.opens === "session" || payload.opens === "screen" || payload.opens === "rex")
-    ) {
+    if (isAllowedOpens(payload.opens)) {
       data.opens = payload.opens;
     }
     if (typeof payload.host === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.host)) {
@@ -305,10 +309,7 @@ function sanitizeOutgoingPayload(payload) {
   };
   const out = { aps };
   if (hasSealed) {
-    if (
-      typeof payload.opens === "string" &&
-      (payload.opens === "session" || payload.opens === "screen" || payload.opens === "rex")
-    ) {
+    if (isAllowedOpens(payload.opens)) {
       out.opens = payload.opens;
     }
     if (typeof payload.host === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.host)) {

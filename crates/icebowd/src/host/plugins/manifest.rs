@@ -35,8 +35,11 @@ use crate::{
 
 /// The `inject` capability to keep schedules among the person's own.
 pub(super) const SCHEDULES: &str = "schedules";
+/// The `inject` capability to post and clear notices on open apps and phones.
+pub(super) const NOTICES: &str = "notices";
 /// The `inject` capability to turn what the person dictates into text.
 pub(super) const SPEECH: &str = "speech";
+const REMOVED_MESH: &str = "mesh";
 pub(super) const MANIFEST_FILE: &str = "icebow-plugin.json";
 const STATE_FILE: &str = "state.json";
 
@@ -65,9 +68,8 @@ const KNOWN_CAPABILITIES: &[&str] = &[
     "sessions.wake",
     "jobs",
     "triggers",
-    "notices",
+    NOTICES,
     "providers",
-    "mesh",
     "storage",
     "secrets",
     SCHEDULES,
@@ -205,6 +207,11 @@ pub(super) struct PluginRecord {
     pub(super) tool_auto_allow_updated_ms: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) secrets: BTreeMap<String, StoredSecretSync>,
+    /// Whether this plugin may send notices (`"inject": ["notices"]`). Defaults to `true`.
+    #[serde(default = "default_true")]
+    pub(super) notices_enabled: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(super) notices_updated_ms: u64,
     /// Host-local enable/disable override (never synced into `SharedConfig`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) local_enabled_override: Option<bool>,
@@ -232,6 +239,8 @@ impl Default for PluginRecord {
             tool_auto_allow: BTreeMap::new(),
             tool_auto_allow_updated_ms: BTreeMap::new(),
             secrets: BTreeMap::new(),
+            notices_enabled: true,
+            notices_updated_ms: 0,
             local_enabled_override: None,
             synced_origin: false,
         }
@@ -284,6 +293,10 @@ impl PluginsState {
 
     pub(super) fn is_enabled(&self, id: &str) -> bool {
         self.plugins.get(id).is_none_or(|r| r.enabled)
+    }
+
+    pub(super) fn notices_enabled(&self, id: &str) -> bool {
+        self.plugins.get(id).is_none_or(|r| r.notices_enabled)
     }
 
     pub(super) fn set_enabled(&mut self, id: &str, enabled: bool) {
@@ -747,13 +760,25 @@ pub(super) struct ResolvedSeedCanvas {
 }
 
 impl PluginManifest {
+    /// Loads and strictly validates a manifest for a new install, update, or synced bundle.
+    /// Refuses removed capabilities such as `mesh`.
     pub(super) fn load(plugin_dir: &Path) -> Result<Self> {
+        Self::load_with(plugin_dir, false)
+    }
+
+    /// Loads an already-installed plugin from disk, still tolerating the removed `mesh` capability
+    /// so existing installs keep working with a warning in [`Self::deprecated_trouble`].
+    pub(super) fn load_installed(plugin_dir: &Path) -> Result<Self> {
+        Self::load_with(plugin_dir, true)
+    }
+
+    fn load_with(plugin_dir: &Path, allow_removed_mesh: bool) -> Result<Self> {
         let path = plugin_dir.join(MANIFEST_FILE);
         let raw = std::fs::read_to_string(&path)
             .with_context(|| format!("could not read plugin manifest {}", path.display()))?;
         let mut manifest: Self = serde_json::from_str(&raw)
             .with_context(|| format!("could not parse plugin manifest {}", path.display()))?;
-        manifest.validate(plugin_dir)?;
+        manifest.validate_with(plugin_dir, allow_removed_mesh)?;
         manifest.shipped_schedules = shipped(&manifest.id, &manifest.name, &manifest.scheduled_sessions, |file| {
             read_plugin_asset(plugin_dir, file)
         })?;
@@ -761,6 +786,14 @@ impl PluginManifest {
             manifest.resolved_skills = load_plugin_skills(&manifest.id, plugin_dir, skills_rel)?;
         }
         Ok(manifest)
+    }
+
+    /// Deprecation line surfaced in `PluginSummary.trouble` when an already-installed plugin lists
+    /// a removed capability.
+    pub(super) fn deprecated_trouble(&self) -> Option<&'static str> {
+        self.can(REMOVED_MESH).then_some(
+            "Requests removed capability `mesh`, which has no effect and is refused on new installs and updates.",
+        )
     }
 
     /// Whether the setting `key` is each computer's own, and so never synced.
@@ -783,7 +816,7 @@ impl PluginManifest {
         !self.schedules.is_empty() || self.can(SCHEDULES)
     }
 
-    fn validate(&self, plugin_dir: &Path) -> Result<()> {
+    fn validate_with(&self, plugin_dir: &Path, allow_removed_mesh: bool) -> Result<()> {
         if !valid_plugin_id(&self.id) {
             bail!(
                 "Plugin id `{}` is invalid (use 1..=40 lowercase letters, digits, `-`, or `_`, starting with a letter).",
@@ -794,6 +827,12 @@ impl PluginManifest {
             bail!("Plugin `{}` must have a non-empty `name`.", self.id);
         }
         for cap in &self.inject {
+            if cap == REMOVED_MESH {
+                if !allow_removed_mesh {
+                    bail!("Plugin `{}` requests removed capability `mesh`, which is no longer supported.", self.id);
+                }
+                continue;
+            }
             if !KNOWN_CAPABILITIES.contains(&cap.as_str()) {
                 bail!("Plugin `{}` requests unknown `inject` capability `{cap}`.", self.id);
             }
@@ -1686,6 +1725,16 @@ mod tests {
         )
         .unwrap();
         assert!(PluginManifest::load(&dir).is_err());
+
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            r#"{ "id": "legacy-mesh", "name": "Legacy Mesh", "inject": ["mesh"] }"#,
+        )
+        .unwrap();
+        let err = PluginManifest::load(&dir).unwrap_err().to_string();
+        assert!(err.contains("removed capability `mesh`"), "{err}");
+        let installed = PluginManifest::load_installed(&dir).unwrap();
+        assert!(installed.deprecated_trouble().is_some_and(|line| line.contains("mesh")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

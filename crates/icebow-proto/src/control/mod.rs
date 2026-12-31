@@ -1083,6 +1083,9 @@ pub enum Call {
     },
     #[serde(rename = "plugins.setToolAutoAllow")]
     SetPluginToolAutoAllow { plugin: String, tool: String, auto_allow: bool },
+    /// Turns notices from an installed plugin on or off on the host.
+    #[serde(rename = "plugins.setNotices")]
+    SetPluginNotices { plugin: String, enabled: bool },
     #[serde(rename = "plugins.setProjectConfig")]
     SetPluginProjectConfig {
         plugin: String,

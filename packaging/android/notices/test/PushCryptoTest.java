@@ -69,6 +69,7 @@ public final class PushCryptoTest {
         assertEquals("session:h1:w7", new String(PushCrypto.aad("session", "h1", "w7"), StandardCharsets.UTF_8));
         assertEquals("screen:h1", new String(PushCrypto.aad("screen", "h1", null), StandardCharsets.UTF_8));
         assertEquals("rex:h1", new String(PushCrypto.aad("rex", "h1", null), StandardCharsets.UTF_8));
+        assertEquals("app:h1", new String(PushCrypto.aad("app", "h1", null), StandardCharsets.UTF_8));
         assertTrue(PushCrypto.aad("session", "h1", "") == null, "session AAD requires session id");
 
         byte[] master = new byte[32];

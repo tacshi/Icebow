@@ -4696,6 +4696,11 @@
       },
       "install_path_a11y": "插件文件夹路径或远程 URL",
       "installed": "已安装插件",
+      "notices": {
+        "about": "在你的设备和手机上显示来自此插件的通知。",
+        "title": "通知",
+        "toggle_a11y": "允许来自 %{name} 的通知"
+      },
       "open_stage": "打开侧边面板",
       "open_stage_named": "打开侧边面板：%{name}",
       "reads_files": "在 %{hosts} 上，此插件能读取你可以读取的任何文件，而不仅是你的项目。请仅在信任它时保留。",

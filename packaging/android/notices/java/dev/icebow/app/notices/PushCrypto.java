@@ -21,7 +21,8 @@ import javax.crypto.spec.SecretKeySpec;
  * <ul>
  *   <li>Per-host sealing key: {@code HMAC-SHA256(masterKey, "icebow-push-host:" + host)}</li>
  *   <li>Sealed payload: {@code base64(nonce[12] || chacha20poly1305_ciphertext || tag[16])}
- *       authenticating AAD {@code "session:<host>:<session>"}, {@code "screen:<host>"}, or {@code "rex:<host>"}</li>
+ *       authenticating AAD {@code "session:<host>:<session>"}, {@code "screen:<host>"},
+ *       {@code "rex:<host>"}, or {@code "app:<host>"}</li>
  *   <li>Interactive action MAC: length-prefixed {@code HMAC-SHA256(masterKey, "icebow-push-verified-v2" ...)}</li>
  * </ul>
  *
@@ -77,6 +78,8 @@ public final class PushCrypto {
                 return ("screen:" + host).getBytes(StandardCharsets.UTF_8);
             case "rex":
                 return ("rex:" + host).getBytes(StandardCharsets.UTF_8);
+            case "app":
+                return ("app:" + host).getBytes(StandardCharsets.UTF_8);
             default:
                 return null;
         }

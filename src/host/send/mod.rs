@@ -1852,6 +1852,15 @@ impl Host {
         asked
     }
 
+    /// What this host's plugins had to post or clear as notices since this was last called.
+    pub(crate) fn take_notices(&self) -> Vec<PluginNoticeCommand> {
+        let pending = self.notices.get();
+        if !pending.is_empty() {
+            self.notices.set(Vec::new());
+        }
+        pending
+    }
+
     /// Says how far this device has come with the sound the host calls `play`.
     pub(crate) fn report_sound(&self, play: String, state: AudioState, error: String) {
         let _ = self.ask(Call::AudioHeard { play, state, error });

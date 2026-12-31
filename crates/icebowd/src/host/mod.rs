@@ -267,6 +267,7 @@ impl Host {
         let browsers = Browsers::new(shared.clone(), pairing.clone());
         let pushes = Pushes::new(shared.clone(), devices::push_service());
         rex.attach_pushes(&pushes);
+        plugin_bridge.attach_pushes(&pushes);
         let prompt_soon = Arc::new(Notify::new());
         rex.attach_prompt_soon(prompt_soon.clone());
         let asking = AtomicU8::new(screen::Asking::No.as_u8());
@@ -971,6 +972,11 @@ impl Host {
             }
             Call::SetPluginToolAutoAllow { plugin, tool, auto_allow } => {
                 let summary = self.plugins.set_tool_auto_allow(&plugin, &tool, auto_allow)?;
+                self.shared.tell(Change::Settings);
+                Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
+            }
+            Call::SetPluginNotices { plugin, enabled } => {
+                let summary = self.plugins.set_notices_enabled(&plugin, enabled)?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }

@@ -165,6 +165,7 @@ fn pressed_heard(extras: &serde_json::Value) -> Option<Heard> {
         Some(Opens::Session { host, session, .. }) => return Some(Heard::Open { of: Of::Host(host), session }),
         Some(Opens::Screen { host }) => return Some(Heard::Look { of: Of::Host(host) }),
         Some(Opens::Rex { host }) => return Some(Heard::Rex { of: Of::Host(host) }),
+        Some(Opens::App { .. }) => return Some(Heard::Reveal),
         None => {}
     }
     if extras.get("icebow_local_open").and_then(|v| v.as_str()) == Some("session") {

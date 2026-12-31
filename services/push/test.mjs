@@ -164,7 +164,7 @@ test("rotating APNS_KEY with identical PEM footer mints a fresh JWT immediately"
     );
   });
 
-test("opens: rex is preserved in the sanitized outgoing APNs payload", async () => {
+test("opens: rex and app are preserved while unknown opens targets are stripped in APNs and FCM", async () => {
   const rexTok = "11".repeat(32);
   const sent = apns(200);
   const rexPayload = {
@@ -181,6 +181,40 @@ test("opens: rex is preserved in the sanitized outgoing APNs payload", async () 
   const res = await service.fetch(req, env);
   assert.equal(res.status, 200);
   assert.equal(JSON.parse(sent[0].init.body).opens, "rex");
+
+  const appPayload = {
+    aps: { alert: { title: "Linear", body: "Assigned" } },
+    opens: "app",
+    host: "h1",
+    sealed: "c2VhbGVk",
+  };
+  const appRes = await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: { "cf-connecting-ip": "198.51.100.10" },
+      body: JSON.stringify({ token: rexTok, sandbox: true, payload: appPayload }),
+    }),
+    env,
+  );
+  assert.equal(appRes.status, 200);
+  assert.equal(JSON.parse(sent[1].init.body).opens, "app");
+
+  const unknownPayload = {
+    aps: { alert: { title: "Future", body: "Hi" } },
+    opens: "future_target",
+    host: "h1",
+    sealed: "c2VhbGVk",
+  };
+  const unknownRes = await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: { "cf-connecting-ip": "198.51.100.10" },
+      body: JSON.stringify({ token: rexTok, sandbox: true, payload: unknownPayload }),
+    }),
+    env,
+  );
+  assert.equal(unknownRes.status, 200);
+  assert.equal(JSON.parse(sent[2].init.body).opens, undefined);
 });
 
 test("403 JWT invalidation only clears matching provider-token failures without clobbering newer JWTs", async () => {
@@ -503,6 +537,44 @@ test("FCM notices mint a Google OAuth2 RS256 access token, sanitize data, and re
   );
   assert.equal(oauthCalls, 2, "refreshes OAuth2 access token after 401");
   assert.deepEqual(await res4.json(), { status: 200, gone: false });
+
+  // FCM preserves opens: "app" for plugin notices without a session, and drops unknown targets.
+  const opaqueCollapse = "a".repeat(64);
+  const fcmAppRes = await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: { "cf-connecting-ip": "198.51.100.80" },
+      body: JSON.stringify({
+        kind: "fcm",
+        token: fcmToken,
+        payload: { opens: "app", host: "h1", sealed: "c2VhbGVk" },
+        collapse: opaqueCollapse,
+      }),
+    }),
+    fcmEnv,
+  );
+  assert.equal(fcmAppRes.status, 200);
+  assert.deepEqual(JSON.parse(fcmCalls.at(-1).init.body).message.data, {
+    opens: "app",
+    host: "h1",
+    sealed: "c2VhbGVk",
+    collapse: opaqueCollapse,
+  });
+
+  const fcmUnknownRes = await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: { "cf-connecting-ip": "198.51.100.80" },
+      body: JSON.stringify({
+        kind: "fcm",
+        token: fcmToken,
+        payload: { opens: "future_target", host: "h1", sealed: "c2VhbGVk" },
+      }),
+    }),
+    fcmEnv,
+  );
+  assert.equal(fcmUnknownRes.status, 200);
+  assert.equal(JSON.parse(fcmCalls.at(-1).init.body).message.data.opens, undefined);
 
   // Unsealed interactive actions and bad FCM tokens are rejected before calling FCM.
   for (const bad of [

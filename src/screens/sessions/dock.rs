@@ -315,6 +315,7 @@ mod tests {
             installed_hash: String::new(),
             update: None,
             enabled,
+            notices_enabled: true,
             running: false,
             sandboxed: false,
             reads_user_files: false,

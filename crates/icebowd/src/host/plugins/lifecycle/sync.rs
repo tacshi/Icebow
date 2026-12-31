@@ -16,15 +16,15 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
     Bytes, MAX_PLUGIN_BUNDLE_BYTES, MAX_PLUGIN_BUNDLE_FILES, MAX_SYNCED_MCP_MANIFEST_BYTES, PluginBundle,
-    PluginSecretEntry, PluginSecretRef, PluginSummary, PluginSyncState, PluginTier, SyncedConfigValue, SyncedPlugin,
-    SyncedPluginSource, SyncedSecretMeta, valid_plugin_id,
+    PluginSecretEntry, PluginSecretRef, PluginSummary, PluginSyncState, PluginTier, SyncedBool, SyncedConfigValue,
+    SyncedPlugin, SyncedPluginSource, SyncedSecretMeta, valid_plugin_id,
 };
 use serde_json::Value;
 
 use super::super::{
     INSTALL_SEQ, PluginManager, PluginSlot, SlotBackend, builtin,
     manifest::{
-        FetchPolicy, MANIFEST_FILE, PluginManifest, PluginRecord, PluginSource, PluginsState, StoredSecretSync,
+        FetchPolicy, MANIFEST_FILE, NOTICES, PluginManifest, PluginRecord, PluginSource, PluginsState, StoredSecretSync,
     },
     triggers::now_unix_ms,
     updates::{hash_plugin_dir, is_ignored_plugin_entry},
@@ -441,6 +441,7 @@ impl PluginManager {
             entry.purged_ms = entry.purged_ms.max(ts);
             entry.config.clear();
             entry.secrets.clear();
+            entry.notices = SyncedBool::default();
         }
         entry.normalize();
     }
@@ -525,6 +526,32 @@ impl PluginManager {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(in crate::host::plugins) fn record_local_notices_in(
+        st: &mut PluginsState,
+        manifest: &PluginManifest,
+        source: &PluginSource,
+        plugin_dir: &Path,
+        own_host_id: Option<&str>,
+        enabled: bool,
+        notices_enabled: bool,
+    ) {
+        let id = &manifest.id;
+        let prev = st
+            .record(id)
+            .map_or(0, |r| r.notices_updated_ms)
+            .max(st.desired(id).map_or(0, |p| p.notices.updated_ms.max(p.purged_ms)));
+        let ts = bump_ms(prev);
+        if let Some(entry) = ensure_desired_entry(st, manifest, source, plugin_dir, own_host_id, enabled) {
+            let final_ts = ts.max(entry.purged_ms.saturating_add(1));
+            entry.notices = SyncedBool { updated_ms: final_ts, value: notices_enabled };
+            let rec_ts = entry.updated_ms;
+            let rec = st.record_mut(id);
+            rec.updated_ms = rec.updated_ms.max(rec_ts);
+            rec.notices_updated_ms = final_ts;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::host::plugins) fn record_local_secret_in(
         st: &mut PluginsState,
         manifest: &PluginManifest,
@@ -581,6 +608,7 @@ impl PluginManager {
             config: BTreeMap::new(),
             tool_auto_allow: BTreeMap::new(),
             secrets: BTreeMap::new(),
+            notices: SyncedBool::default(),
         };
     }
 
@@ -956,6 +984,16 @@ impl PluginManager {
             if self.set_tool_auto_allow_inner(id, tool, auto_allow, Some(scv.updated_ms)).is_ok() {
                 changed = true;
             }
+        }
+
+        // Sync per-plugin Notices toggle.
+        let local_notices_ts =
+            self.state.lock().unwrap_or_else(|p| p.into_inner()).record(id).map_or(0, |r| r.notices_updated_ms);
+        if desired.notices.updated_ms > local_notices_ts
+            && slot.manifest.can(NOTICES)
+            && self.set_notices_enabled_inner(id, desired.notices.value, Some(desired.notices.updated_ms)).is_ok()
+        {
+            changed = true;
         }
 
         // Claim single-host ownership when unset so synced schedules and persistent listeners

@@ -18,9 +18,9 @@ use icebow_proto::{
     Canvas, CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FileListing, FolderListing,
     ForgeCliStatus, ForgeRemote, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity, HostId,
     HostSettings, KeptFolder, ManagedProjectStatus, Opener, PasswordAsk, Patched, Permissions, PluginAudioCommand,
-    PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState,
-    SessionSummary, SettingNow, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode, SimulatorButton,
-    SpeechNews, TeamSnapshot, TeamTaskEdit,
+    PluginNoticeCommand, PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId,
+    SessionState, SessionSummary, SettingNow, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode,
+    SimulatorButton, SpeechNews, TeamSnapshot, TeamTaskEdit,
 };
 use nsh_core::{element::create_root, platform::Lifecycle, prelude::*, time::unix_ms};
 
@@ -595,6 +595,7 @@ pub(crate) struct Host {
     preview_commands: Signal<Vec<IncomingPreviewCommand>>,
     app_asks: Signal<Vec<(String, AppAct)>>,
     sounds: Signal<AskedSounds>,
+    notices: Signal<Vec<PluginNoticeCommand>>,
     /// The dictation this host makes out now, and who hears what comes of it.
     dictated: Stored<Option<(String, tokio::sync::mpsc::UnboundedSender<SpeechNews>)>>,
     source_items: Signal<Option<(String, String, Vec<PluginSourceItem>)>>,
@@ -750,6 +751,7 @@ impl Host {
                 preview_commands: signal(Vec::new()),
                 app_asks: signal(Vec::new()),
                 sounds: signal(AskedSounds::default()),
+                notices: signal(Vec::new()),
                 dictated: stored(None),
                 source_items: signal(None),
                 source_query_seq: signal(0),

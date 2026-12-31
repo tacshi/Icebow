@@ -1288,6 +1288,7 @@ impl Connection {
                 | Call::SetPluginEnabled { .. }
                 | Call::SetPluginConfig { .. }
                 | Call::SetPluginToolAutoAllow { .. }
+                | Call::SetPluginNotices { .. }
                 | Call::SetPluginProjectConfig { .. }
                 | Call::ExportPluginBundle { .. }
                 | Call::ImportPluginBundle { .. }
@@ -1872,6 +1873,11 @@ impl Connection {
             Change::PluginHaptic(command) => {
                 if self.shell.is_some() {
                     self.send(&Frame::PluginHaptic(command)).await?;
+                }
+            }
+            Change::PluginNotice(command) => {
+                if self.shell.is_some() {
+                    self.send(&Frame::PluginNotice(command)).await?;
                 }
             }
             Change::PluginAudio { connection, command } => {

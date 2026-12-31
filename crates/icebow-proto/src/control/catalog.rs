@@ -449,6 +449,9 @@ pub static SETTINGS: &[Setting] = &[
         .usual("")
         .guard(Free),
     computer("plugins", "plugin-enabled:", "Plugin on", SWITCH).about("Whether an installed plugin is on.").at_home(),
+    computer("plugins", "plugin-notices:", "Plugin notices", SWITCH)
+        .about("Whether a plugin may send notices to your devices and phones.")
+        .usual("true"),
     computer("plugins", "plugin-config:", "Plugin setting", text(PLUGIN_WORDS))
         .about("One of a plugin's own settings, by <plugin>:<setting>.")
         .at_home(),

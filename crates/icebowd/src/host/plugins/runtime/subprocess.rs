@@ -32,12 +32,14 @@ use tokio::{
 
 use super::super::{
     connectors::HostConnectors,
-    manifest::{PermissionsSpec, SCHEDULES, SPEECH},
+    manifest::{NOTICES, PermissionsSpec, SCHEDULES, SPEECH},
     sandbox::{self, SandboxPaths, SpawnConfig},
     scope::{EffectScope, MAX_CONCURRENT_PLUGIN_JOBS, PluginStorage},
     triggers::{ScheduleSpec, Schedules, min_interval_secs, now_unix_ms},
 };
-use super::{audio::PluginSounds, dictations::PluginSpeech, schedules::KeptSchedules, steps::PluginSteps};
+use super::{
+    audio::PluginSounds, dictations::PluginSpeech, notices::PluginNotices, schedules::KeptSchedules, steps::PluginSteps,
+};
 use crate::{
     host::schedule_words,
     machine::{terminals::job::Tree, vault::SecretVault},
@@ -480,6 +482,16 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         bail!("Sound is unavailable on this bridge.")
     }
 
+    /// Pushes a plugin notice to phones via `Pushes::tell_with_collapse`.
+    fn push_plugin_notice(
+        &self,
+        _plugin: &str,
+        _notice_id: &str,
+        _notice: icebow_proto::notice::Notice,
+        _session: Option<SessionId>,
+    ) {
+    }
+
     fn report_quota(&self, _plugin: &str, _agent_id: &str, _quota: AgentQuota) -> Result<()> {
         Ok(())
     }
@@ -534,6 +546,7 @@ pub(in crate::host::plugins) struct HostContext {
     pub(in crate::host::plugins) sounds: Arc<PluginSounds>,
     pub(in crate::host::plugins) speech: Arc<PluginSpeech>,
     pub(in crate::host::plugins) steps: Arc<PluginSteps>,
+    pub(in crate::host::plugins) notices: Arc<PluginNotices>,
     pub(in crate::host::plugins) pgids: PgidRegistry,
 }
 
@@ -948,6 +961,7 @@ fn required_capability(method: &str) -> Option<&'static str> {
         "dock.set_badge" => Some("dock"),
         "haptics.play" | "haptics.set_trigger" | "haptics.stop" | "haptics.status" => Some("haptics"),
         "audio.play" | "audio.stop" | "audio.status" => Some("audio"),
+        "notices.post" | "notices.clear" => Some(NOTICES),
         "speech.partial" | "speech.status" => Some(SPEECH),
         "auth.list_accounts" | "auth.get_token" => Some("auth"),
         "sessions.request_approval" => Some("approvals"),
@@ -1432,6 +1446,12 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
         "audio.play" | "audio.stop" | "audio.status" => {
             ctx.sounds.answer(method, params, |session, device| ctx.bridge.speaker(session, device))
         }
+        "notices.post" | "notices.clear" => ctx.notices.answer(
+            method,
+            params,
+            |sid| Ok(ctx.bridge.session_get(sid)?.is_some()),
+            |plugin, id, notice, session| ctx.bridge.push_plugin_notice(plugin, id, notice, session),
+        ),
         "speech.partial" | "speech.status" => ctx.speech.answer(method, params, || ctx.bridge.on_settings_changed()),
         "tools.register" => {
             let name = params["name"].as_str().context("`tools.register` requires `name`")?.trim();

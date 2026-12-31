@@ -1,6 +1,6 @@
 # Six More Plugin Abilities
 
-Status: 1, 2 and 4 implemented; 3, 5 and 6 design, not implemented. Speech recognition is in [`speech-plugins.md`](speech-plugins.md).
+Status: 1 to 4 implemented; 5 and 6 design, not implemented. Speech recognition is in [`speech-plugins.md`](speech-plugins.md).
 
 | | Ability | What it adds | Size |
 | --- | --- | --- | --- |
@@ -91,20 +91,27 @@ There is no call to set the message box from a plugin. A draft is only ever the 
 
 ## 3. Notices
 
-`notices` is an accepted capability with nothing behind it. It gets two calls:
+Status: implemented.
+
+`notices` provides two calls:
 
 - `notices.post { id, title, body?, session? }` → `{ shown, why? }`
 - `notices.clear { id }`
 
 **Where it shows.** The same places as a session's own news: open apps show it, and phones get it pushed. `audio.play`
 picks the one device the person last used, as a sound must play in one place. A notice sent only to the Mac would be
-missed by someone who has gone out.
+missed by someone who has gone out. `notices.clear` takes the notice away in open, connected apps; one already pushed to
+a sleeping phone stays until the person deals with it (no silent push path).
 
 **What it says.** The host writes the plugin's name first: "Linear · ENG-41 was assigned to you". A plugin can't look like
-Icebow or like another session. Pressing it opens `session`, or the app when there is none.
+Icebow or like another session. Pressing it opens `session` (which must exist on this host, else the call is refused), or
+the app when there is none.
 
-- **Pushes** go through `Pushes::tell_with_collapse`, sealed as today, with `plugin:<id>:<notice id>` as the collapse key,
-  so a second post with the same `id` replaces the first. `Opens` needs a variant that opens only the app.
+- **Pushes** go through `Pushes::tell_with_collapse`, sealed as today, with a collapse key derived per phone via
+  HMAC-SHA256 keyed with the phone's push key over the host, plugin id and notice id, so a second post with the same
+  `id` replaces the first without exposing the plugin or notice id to the push service, Apple or Google (a phone without
+  a push key falls back to the target's default collapse key). `Opens::App` opens only the app (`"opens": "app"`,
+  authenticated as `app:<host>`).
 - **Limits.** 3 a minute and 20 an hour per plugin. Title 80 characters, body 240. Past that, the call fails and says when
   to try again.
 - **Turning it off.** A **Notices** switch on the plugin's page. The app's own notification setting still applies. When
