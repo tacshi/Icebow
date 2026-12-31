@@ -566,29 +566,30 @@ pub(super) fn task_progress_bar(done: usize, review: usize, doing: usize, todo: 
         .child(rest)
 }
 
-fn member_tree_steps(member: &TeamMember) -> Vec<TreeStep> {
+/// Live finite background jobs for `member` (excluding long-lived `monitor` watches and `daemon`
+/// tasks, matching `icebow_proto::notice::has_background_tasks`).
+fn live_background_steps(member: &TeamMember) -> Vec<TreeStep> {
     const MAX_SHOWN: usize = 6;
-    if !member.tasks.is_empty() {
-        return member
-            .tasks
-            .iter()
-            .take(MAX_SHOWN)
-            .map(|task| {
-                let text = if task.name.trim().is_empty() { task.says.clone() } else { task.name.clone() };
-                let status = match task.state {
-                    TaskState::Running => TreeStepStatus::Running,
-                    TaskState::Failed => TreeStepStatus::Failed,
-                    TaskState::Completed | TaskState::Paused | TaskState::Stopped | TaskState::Unknown => {
-                        TreeStepStatus::Done
-                    }
-                };
-                TreeStep {
-                    kind: icebow_proto::StepSubagent::infer_step_kind(&text),
-                    text: SharedString::from(text),
-                    status,
-                }
+    member
+        .tasks
+        .iter()
+        .filter(|task| icebow_proto::notice::has_background_tasks(std::slice::from_ref(task)))
+        .filter_map(|task| {
+            let text = if task.name.trim().is_empty() { task.says.trim() } else { task.name.trim() };
+            (!text.is_empty()).then(|| TreeStep {
+                kind: icebow_proto::StepSubagent::infer_step_kind(text),
+                text: SharedString::from(text.to_owned()),
+                status: if task.state == TaskState::Running { TreeStepStatus::Running } else { TreeStepStatus::Done },
             })
-            .collect();
+        })
+        .take(MAX_SHOWN)
+        .collect()
+}
+
+fn member_tree_steps(member: &TeamMember) -> Vec<TreeStep> {
+    let live_tasks = live_background_steps(member);
+    if !live_tasks.is_empty() {
+        return live_tasks;
     }
     let line = member
         .request_title
@@ -814,7 +815,7 @@ fn render_unpaired_remote_member(
                 )
                 .child(label(latest, Type::Meta).text_pretty().text_color(crate::ui::paint::FOREGROUND))
                 .children({
-                    let steps = member_tree_steps(member);
+                    let steps = live_background_steps(member);
                     let tone = status::member_row_tone(member, team, false);
                     (!steps.is_empty()).then(|| step_rail_list(steps, tone))
                 })

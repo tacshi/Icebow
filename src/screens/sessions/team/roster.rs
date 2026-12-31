@@ -19,9 +19,9 @@ use crate::{
     keybindings::NavZone,
     screens::github,
     ui::{
-        INSTANT, Icon, Ink, NavFocusable, STRONG, Type, auto_collapse_hold, branch_status_mark, concise_outcome,
-        disclosure_chevron, fingers, format_elapsed_ms, icon, ink, inset_row_divider, inset_step_rail_list, label,
-        live_clock_ms, mono, pressable, quiet_panel_card, stage_scroll, stop_circle_button, touch_target, tree_divider,
+        INSTANT, Icon, Ink, NavFocusable, STRONG, Type, branch_status_mark, concise_outcome, disclosure_chevron,
+        fingers, format_elapsed_ms, icon, ink, inset_row_divider, inset_step_rail_list, label, live_clock_ms,
+        live_settled, mono, pressable, quiet_panel_card, stage_scroll, stop_circle_button, touch_target, tree_divider,
         tree_header_glyph,
     },
 };
@@ -204,8 +204,7 @@ fn team_roster_branch(
 
     let is_active = computed(move || status::member_is_display_active(&member()));
     let tone = computed(move || tasks_list.with(|t| status::member_row_tone_from(&member(), t, is_lead)));
-    let (holding_collapse, settled_live) = auto_collapse_hold(move || is_active.get());
-    let show_steps = move || is_active.get() || holding_collapse.get();
+    let settled_live = live_settled(move || is_active.get());
 
     let in_main = computed(move || panel.member_in_main(&member()));
     let shown_beside = move || in_main.get() == InMain::Beside;
@@ -367,32 +366,39 @@ fn team_roster_branch(
         .child(view().flex_shrink_0().pointer_events(PointerEvents::Auto).child(stop_btn))
         .child(view().pointer_events(PointerEvents::None).accessibility_elements_hidden(true).child(chevron));
 
+    let steps =
+        computed(move || if shown_beside() || !is_active.get() { Vec::new() } else { member_tree_steps(&member()) });
     let steps_list = when(
-        move || show_steps() && !member_tree_steps(&member()).is_empty(),
+        move || steps.with(|s| !s.is_empty()),
         move || {
             dynamic(move || {
                 let current_tone = tone.get();
-                let steps = member_tree_steps(&member());
+                let current_steps = steps.get();
                 untracked(move || {
                     view()
                         .pointer_events(PointerEvents::None)
                         .accessibility_elements_hidden(true)
-                        .child(inset_step_rail_list(steps, current_tone, MARK_SLOT_W, MARK_GAP))
+                        .child(inset_step_rail_list(current_steps, current_tone, MARK_SLOT_W, MARK_GAP))
                         .into_element()
                 })
             })
         },
     );
 
+    let outcome_text =
+        computed(
+            move || {
+                if shown_beside() || !steps.with(Vec::is_empty) { None } else { member_outcome_line(&member()) }
+            },
+        );
     let outcome = when(
-        move || !show_steps() && member_outcome_line(&member()).is_some(),
+        move || outcome_text.with(Option::is_some),
         move || {
             dynamic(move || {
-                let m = member();
-                let Some(text) = member_outcome_line(&m) else {
+                let Some(text) = outcome_text.get() else {
                     return view().into_element();
                 };
-                let is_failed = status::is_failed(status::effective_state(&m));
+                let is_failed = status::is_failed(status::effective_state(&member()));
                 view()
                     .pl(px(MARK_SLOT_W + MARK_GAP))
                     .pointer_events(PointerEvents::None)

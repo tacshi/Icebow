@@ -531,6 +531,10 @@ fn desktop_team_panel_shows_members_todos_board_and_remote_drill_down() {
     app.wait_for("text:Frontend panel needs your approval").unwrap();
     app.wait_for("text:Approve cargo test").unwrap();
     app.wait_for("text:Run headless UI tests").unwrap();
+    assert!(
+        app.screen().layout("text:Wire TeamSurface").unwrap().is_none(),
+        "completed background tasks should not show on the live step rail"
+    );
     app.wait_for("text:ROCKYPC").unwrap();
     app.wait_for("text:1 working · 1 needs you").unwrap();
     app.wait_for("text:@w-fe").unwrap();
@@ -542,6 +546,11 @@ fn desktop_team_panel_shows_members_todos_board_and_remote_drill_down() {
     // Drill into unpaired remote member -> graceful remote card -> jump to Board.
     app.press("id:team-member-w-gpu").unwrap();
     app.wait_for("id:team-member-remote-card").unwrap();
+    assert_eq!(
+        app.screen().count("text:Running GPU kernel").unwrap(),
+        1,
+        "remote card should show current activity once without repeating it as a step"
+    );
     app.press("id:team-member-open-board").unwrap();
     app.wait_for("id:team-board").unwrap();
     // Inline `@mention` chips render inside the post body instead of duplicating as header pills
@@ -779,9 +788,15 @@ fn lead_row_and_open_tasks_footer_stay_live_while_children_wait() {
     app.press("id:team-member-back").unwrap();
     app.wait_for("id:team-roster").unwrap();
 
-    // Once the Lead rests and all tasks are done, summary says All tasks done and footer clears.
+    // Once the Lead rests and all tasks are done, summary says All tasks done, footer clears,
+    // and the outcome line appears immediately without a 300ms blank transition gap.
     app.press("id:finish-all").unwrap();
     app.wait_for("text:All tasks done").unwrap();
+    assert!(
+        app.screen().layout("text:Verified on simulator.").unwrap().is_some(),
+        "outcome line should appear immediately when the member finishes without a blank hold gap"
+    );
+    assert!(app.screen().layout("text:Format, test, and clippy").unwrap().is_none());
     assert!(app.screen().layout("id:team-roster-open-tasks").unwrap().is_none());
     assert!(app.screen().layout("id:team-tab-tasks-live").unwrap().is_none());
 }
@@ -806,6 +821,65 @@ fn docked_team_panel_does_not_duplicate_the_member_open_in_main() {
         let (desk, host) = leading("no-dup", &["w-fe", "w-gpu"]);
         host.hear_for_test(Update::SupportsTeamTasks(true));
         host.hear_for_test(Update::Steps { session: SessionId("w-fe".into()), steps: Vec::new() });
+        let root_team = |is_root| {
+            Some(SessionTeam {
+                root: SessionId("w-root".into()),
+                root_host: None,
+                root_computer: None,
+                is_root,
+                working: 0,
+                waiting: 0,
+                needs_you: 0,
+                total_members: if is_root { 2 } else { 0 },
+                has_tasks: true,
+                planned: false,
+            })
+        };
+        host.hear_for_test(Update::Sessions(vec![
+            SessionSummary {
+                title: "Ship Team & Board".into(),
+                state: SessionState::Running,
+                settled: false,
+                turns: 3,
+                says: "Reviewing PR #876".into(),
+                tasks: vec![
+                    Task {
+                        id: "done-watch".into(),
+                        name: "Checks of pull request 876".into(),
+                        kind: "monitor".into(),
+                        state: TaskState::Completed,
+                        says: String::new(),
+                        since_ms: 10,
+                        ended_ms: 20,
+                        can_stop: false,
+                    },
+                    Task {
+                        id: "failed-lint".into(),
+                        name: "Lint the changed crates".into(),
+                        kind: "shell".into(),
+                        state: TaskState::Failed,
+                        says: String::new(),
+                        since_ms: 15,
+                        ended_ms: 25,
+                        can_stop: false,
+                    },
+                    Task {
+                        id: "live-watch".into(),
+                        name: "Checks of pull request 877".into(),
+                        kind: "monitor".into(),
+                        state: TaskState::Running,
+                        says: String::new(),
+                        since_ms: 30,
+                        ended_ms: 0,
+                        can_stop: true,
+                    },
+                ],
+                team: root_team(true),
+                ..gone(&SessionId("w-root".into()))
+            },
+            SessionSummary { turns: 1, team: root_team(false), ..gone(&SessionId("w-fe".into())) },
+            SessionSummary { turns: 1, team: root_team(false), ..gone(&SessionId("w-gpu".into())) },
+        ]));
         let mut snap = sample_snapshot();
         snap.tasks.push(icebow_proto::TeamTask {
             id: 1,
@@ -821,6 +895,21 @@ fn docked_team_panel_does_not_duplicate_the_member_open_in_main() {
         stage.open(SurfaceId::team());
         let open_fe = move || desk.open_on(&host, &SessionId("w-fe".into()));
         let open_root = move || desk.open_on(&host, &SessionId("w-root".into()));
+        let finish_root = move || {
+            host.hear_for_test(Update::Sessions(vec![
+                SessionSummary {
+                    title: "Ship Team & Board".into(),
+                    state: SessionState::Done,
+                    settled: false,
+                    turns: 3,
+                    says: "Merged PR #876.".into(),
+                    team: root_team(true),
+                    ..gone(&SessionId("w-root".into()))
+                },
+                SessionSummary { turns: 1, team: root_team(false), ..gone(&SessionId("w-fe".into())) },
+                SessionSummary { turns: 1, team: root_team(false), ..gone(&SessionId("w-gpu".into())) },
+            ]));
+        };
         let toggle_full = move || stage.toggle_full();
         nsh_core::element::desktop::window().id("main").open(true).content(move || {
             view()
@@ -830,6 +919,9 @@ fn docked_team_panel_does_not_duplicate_the_member_open_in_main() {
                         .flex_row()
                         .child(nsh_base::button().test_id("main-fe").on_press(open_fe).child(text("Main fe")))
                         .child(nsh_base::button().test_id("main-root").on_press(open_root).child(text("Main root")))
+                        .child(
+                            nsh_base::button().test_id("finish-root").on_press(finish_root).child(text("Finish root")),
+                        )
                         .child(nsh_base::button().test_id("toggle-full").on_press(toggle_full).child(text("Full"))),
                 )
                 .child(view().flex_1().flex_row().child(view().flex_1()).child(crate::screens::stage::docked(
@@ -846,19 +938,34 @@ fn docked_team_panel_does_not_duplicate_the_member_open_in_main() {
     config.environment.reduce_motion = true;
     let mut app = Headless::start(config).unwrap();
 
-    // While Main shows the lead, w-fe can be inspected in the docked Team panel.
+    // While Main shows the lead, its step rail is hidden (already live beside the panel),
+    // finished tasks stay hidden, and w-fe's live task shows on its card.
     app.wait_for("id:team-attention-w-fe").unwrap();
+    app.wait_for("text:Run headless UI tests").unwrap();
+    assert!(app.screen().layout("text:Reviewing PR #876").unwrap().is_none(), "lead open beside hides its step rail");
+    assert!(app.screen().layout("text:Checks of pull request 876").unwrap().is_none());
+    assert!(app.screen().layout("text:Lint the changed crates").unwrap().is_none());
+    assert!(app.screen().layout("text:Wire TeamSurface").unwrap().is_none());
     app.press("id:team-member-w-fe").unwrap();
     app.wait_for("id:team-member-feed").unwrap();
     app.wait_for("id:team-member-back").unwrap();
 
-    // Opening w-fe in Main clears the duplicate Team member feed and returns to the roster.
+    // Opening w-fe in Main clears the duplicate Team member feed, hides w-fe's step rail while
+    // it is beside, and surfaces the lead's live activity (without its stale finished tasks).
     app.press("id:main-fe").unwrap();
     app.wait_for("id:team-roster").unwrap();
     assert!(app.screen().layout("id:team-member-feed").unwrap().is_none(), "must not duplicate Main in Team");
     assert!(app.screen().layout("id:team-member-back").unwrap().is_none());
     assert!(app.screen().layout("id:team-attention-w-fe").unwrap().is_none(), "no redundant attention strip");
     app.wait_for("text:Viewing").unwrap();
+    app.wait_for("text:Reviewing PR #876").unwrap();
+    assert!(app.screen().layout("text:Run headless UI tests").unwrap().is_none(), "member beside hides its step rail");
+    assert!(app.screen().layout("text:Checks of pull request 876").unwrap().is_none());
+    assert!(
+        app.screen().layout("text:Checks of pull request 877").unwrap().is_none(),
+        "running monitor watch should not replace live activity"
+    );
+    assert!(app.screen().layout("text:Lint the changed crates").unwrap().is_none());
     assert!(app.screen().selected("id:team-member-w-fe").unwrap());
 
     // Pressing w-fe in the docked roster while w-fe is open in Main does not reopen a duplicate feed.
@@ -883,9 +990,25 @@ fn docked_team_panel_does_not_duplicate_the_member_open_in_main() {
     app.wait_for("id:team-roster").unwrap();
     assert!(app.screen().layout("id:team-member-feed").unwrap().is_none(), "exiting Full must not duplicate Main");
 
-    // Switching Main back to the lead lets w-fe be inspected in Team again.
+    // Switching Main back to the lead hides the lead's step rail again and lets w-fe be inspected.
     app.press("id:main-root").unwrap();
     app.wait_for("id:team-attention-w-fe").unwrap();
+    app.wait_for("text:Run headless UI tests").unwrap();
+    assert!(app.screen().layout("text:Reviewing PR #876").unwrap().is_none());
+
+    // Settling the lead while it is still open beside hides its outcome line too; switching Main
+    // to w-fe brings the lead's outcome back into view.
+    app.press("id:finish-root").unwrap();
+    assert!(
+        app.screen().layout("text:Merged PR #876.").unwrap().is_none(),
+        "member open beside hides its outcome line"
+    );
+    app.press("id:main-fe").unwrap();
+    app.wait_for("text:Merged PR #876.").unwrap();
+    app.press("id:main-root").unwrap();
+    app.wait_for("id:team-attention-w-fe").unwrap();
+    assert!(app.screen().layout("text:Merged PR #876.").unwrap().is_none());
+
     app.press("id:team-member-w-fe").unwrap();
     app.wait_for("id:team-member-feed").unwrap();
 }
@@ -1687,4 +1810,52 @@ fn long_member_title_keeps_agent_and_handle_on_one_metadata_line() {
             && stop.origin.x.0 + stop.size.width.0 <= card.origin.x.0 + card.size.width.0 + 0.5,
         "stop button must stay enclosed within the member card"
     );
+}
+
+#[test]
+fn member_tree_steps_filters_finished_tasks_and_falls_back_to_activity() {
+    let task = |id: &str, name: &str, kind: &str, state: TaskState| Task {
+        id: id.into(),
+        name: name.into(),
+        kind: kind.into(),
+        state,
+        says: String::new(),
+        since_ms: 0,
+        ended_ms: 0,
+        can_stop: false,
+    };
+
+    let mut member = sample_snapshot().members.remove(0);
+    member.state = TeamMemberState::Working;
+    member.request_title = None;
+    member.activity = "Run cargo clippy".into();
+
+    // Finished tasks and long-lived watches/daemons do not hide current live activity.
+    member.tasks = vec![
+        task("t1", "Run the proxy tests", "shell", TaskState::Completed),
+        task("t2", "Lint the changed crates", "shell", TaskState::Failed),
+        task("t3", "Stopped build", "shell", TaskState::Stopped),
+        task("t4", "Checks of pull request 877", "monitor", TaskState::Running),
+        task("t5", "Local dev server", "daemon", TaskState::Running),
+    ];
+    assert!(live_background_steps(&member).is_empty());
+    let steps = member_tree_steps(&member);
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].text.as_ref(), "Run cargo clippy");
+    assert_eq!(steps[0].status, TreeStepStatus::Running);
+
+    // Finite live tasks (Running / Paused) take precedence while finished/watch siblings are ignored.
+    member.tasks.push(task("t6", "cargo test -p icebow", "shell", TaskState::Running));
+    member.tasks.push(task("t7", "Paused indexer", "shell", TaskState::Paused));
+    let steps = member_tree_steps(&member);
+    let summary: Vec<(&str, TreeStepStatus)> = steps.iter().map(|s| (s.text.as_ref(), s.status)).collect();
+    assert_eq!(
+        summary,
+        vec![("cargo test -p icebow", TreeStepStatus::Running), ("Paused indexer", TreeStepStatus::Done)]
+    );
+
+    // Resting member with only finished tasks or watches produces no steps.
+    member.state = TeamMemberState::Waiting;
+    member.tasks.retain(|t| !icebow_proto::notice::has_background_tasks(std::slice::from_ref(t)));
+    assert!(member_tree_steps(&member).is_empty());
 }
