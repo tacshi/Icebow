@@ -19,10 +19,11 @@ use serde_json::Value;
 use super::{
     aside,
     copies::{LeftAs, LeftPlace},
-    list::{ATTACHED, KEPT, List, MEMORY, PARCEL, Sent},
+    list::{ATTACHED, KEPT, List, PARCEL, Sent},
 };
 use crate::{
-    agent, attached,
+    agent::{self, memory::Memory},
+    attached,
     files::{
         self,
         carry::{self, parcel::Parcel},
@@ -259,13 +260,11 @@ impl Sessions {
         self.setup.started_by(&choice).or_else(by_name).unwrap_or(choice)
     }
 
-    /// The memory the agent of `session` still has of it, by its kind, with the name it goes by there.
-    fn memory_of(&self, session: &SessionId) -> Option<(&'static str, String)> {
-        let (_, command) = self.setup.taking_for(session)?;
+    /// The memory the agent of `session` still has of it, with the name it goes by there.
+    fn memory_of(&self, session: &SessionId) -> Option<(Memory, String)> {
         let known_by = self.store().agent_session(session).ok().flatten()?;
-        let kind = agent::memory::kind(&command)?;
-        let env = self.setup.effective_agent_env_by(&self.setup.choice_for(session));
-        agent::memory::remembers(&env, &known_by).then_some((kind, known_by))
+        let memory = self.setup.memory_by(&self.setup.choice_for(session))?;
+        memory.remembers(&known_by).then_some((memory, known_by))
     }
 
     async fn places_to_send(self: &Arc<Self>, session: &SessionId) -> Result<Vec<Place>> {
@@ -302,7 +301,7 @@ impl Sessions {
             repos: places.iter().map(|place| place.repo.clone()).collect(),
             fetch,
             agent: asked.agent.clone(),
-            memory: memory.map(|(kind, _)| kind.to_owned()),
+            memory: memory.map(|(memory, _)| memory.kind().to_owned()),
         };
         let met = self.ask_there(session, asked, act, if fetch { FETCHES } else { MEETS }).await?;
         let met: MoveMet = serde_json::from_value(met).context("The other computer did not say how it can go on.")?;
@@ -491,28 +490,32 @@ impl Sessions {
         }
         packed.keep_turns_of(&places.iter().map(|place| place.position).collect());
 
-        let remembered = match self.memory_of(session).filter(|_| met.remembers) {
-            Some((_, known_by)) => {
-                let env = self.setup.effective_agent_env_by(&self.setup.choice_for(session));
-                agent::memory::pack(&env, &known_by, &out.join(MEMORY))?
-            }
-            None => None,
-        };
-        if remembered.is_some() {
-            parcel.needs(MEMORY, &out.join(MEMORY));
-        }
+        let mut too_large = Vec::new();
         for kept in KEPT {
-            parcel.takes(kept, &home.join(kept).join(&session.0));
+            too_large.append(&mut parcel.takes(kept, &home.join(kept).join(&session.0)));
         }
-        self.pack_pictures(session, &mut packed, &mut parcel)?;
+        too_large.append(&mut self.pack_pictures(session, &mut packed, &mut parcel)?);
         let folders: Vec<&Path> = places.iter().map(|place| place.path.as_path()).collect();
         left_behind.append(&mut files_to_say(home, &mut packed, &folders)?);
         let said = serde_json::to_string(&packed)?;
         for id in attached::ids_in(&said) {
             let folder = attached::folder(home).join(id);
-            parcel.takes(&format!("{ATTACHED}/{id}"), &folder);
+            too_large.append(&mut parcel.takes(&format!("{ATTACHED}/{id}"), &folder));
         }
-        left_behind.extend_from_slice(parcel.too_large());
+        left_behind.append(&mut too_large);
+        // After the person's own files, which come first where there is no room for all.
+        let packed_memory = match self.memory_of(session).filter(|_| met.remembers) {
+            Some((memory, known_by)) => memory.pack(&known_by, &out, &mut parcel)?,
+            None => None,
+        };
+        let remembered = packed_memory.map(|(remembered, stay)| {
+            match stay.len() {
+                0 => {}
+                1 => left_behind.push("a file its agent kept, too large to bring".to_owned()),
+                stay => left_behind.push(format!("{stay} files its agent kept, too large to bring")),
+            }
+            remembered
+        });
 
         let list = List {
             computer: self.own_name(),
@@ -531,14 +534,16 @@ impl Sessions {
         Ok(Packed { file, bytes, left })
     }
 
-    /// Has the pictures that a session it was forked from keeps go along as the session's own.
+    /// Has the pictures that a session it was forked from keeps go along as the session's own, and names
+    /// those too large for that.
     fn pack_pictures(
         &self,
         session: &SessionId,
         packed: &mut crate::store::PackedSession,
         parcel: &mut Parcel,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         let home = self.shared.home();
+        let mut too_large = Vec::new();
         let mut own = |file: &mut HandedFile| -> bool {
             let Some(owner) = file.at.strip_prefix("shown-").map(|id| SessionId(id.to_owned())) else { return false };
             if owner == *session || !attached::valid_session(&owner) {
@@ -547,7 +552,7 @@ impl Sessions {
             let from = home.join("shown").join(&owner.0).join(&file.name);
             file.name = format!("{}-{}", owner.0, file.name);
             file.at = "shown".to_owned();
-            parcel.takes(&format!("shown/{}", file.name), &from);
+            too_large.append(&mut parcel.takes(&format!("shown/{}", file.name), &from));
             true
         };
         packed.change_items(|item| match item {
@@ -562,7 +567,8 @@ impl Sessions {
                 is_other
             }
             _ => false,
-        })
+        })?;
+        Ok(too_large)
     }
 
     /// Sends the parcel `file`, and gives what the other computer has it by. `asked` has that from the

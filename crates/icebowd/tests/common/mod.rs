@@ -15,6 +15,7 @@ use icebowd::{Config, Running};
 /// the same; a test that passes waits no longer than it must.
 pub const SOON: Duration = Duration::from_secs(90);
 
+#[track_caller]
 pub fn eventually<T>(found: impl Fn() -> Option<T>) -> T {
     let until = std::time::Instant::now() + SOON;
     loop {

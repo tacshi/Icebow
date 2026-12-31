@@ -11,8 +11,6 @@ pub(super) const PARCEL: &str = "session.parcel";
 pub(super) const KEPT: [&str; 3] = ["handed", "received", "shown"];
 /// The files said with a message, each in a folder of its own.
 pub(super) const ATTACHED: &str = "attached";
-/// What its agent remembers.
-pub(super) const MEMORY: &str = "memory";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct List {

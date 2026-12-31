@@ -2,6 +2,7 @@
 //! tracking, and post-compaction token-delta backfilling.
 
 pub(super) mod recap;
+mod work;
 
 use std::sync::{Arc, atomic::Ordering};
 

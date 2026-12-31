@@ -74,8 +74,17 @@ impl Repath {
         self
     }
 
+    /// `text`, as the file called `name` holds it, with each folder it names as it is here.
+    pub(crate) fn file(&self, name: &str, text: &str) -> String {
+        match name.rsplit_once('.') {
+            Some((_, "jsonl")) => text.split('\n').map(|line| self.line(line)).collect::<Vec<_>>().join("\n"),
+            Some((_, "json")) => self.line(text),
+            _ => self.text(text),
+        }
+    }
+
     /// `text` with each folder it names as it is here.
-    pub(crate) fn text(&self, text: &str) -> String {
+    fn text(&self, text: &str) -> String {
         let find = |pair: &Pair, from: usize| text[from..].find(&pair.from).map(|at| from + at);
         let mut next: Vec<Option<usize>> = self.pairs.iter().map(|pair| find(pair, 0)).collect();
         let (mut out, mut done) = (String::with_capacity(text.len()), 0);
@@ -231,5 +240,16 @@ mod tests {
         assert_eq!(changed, json!({ "cwd": WINDOWS, "n": 1.5, "files": { a: [b] } }));
         assert_eq!(there.line("{ \"kept\":  1 }"), "{ \"kept\":  1 }");
         assert_eq!(there.line("not json, /code/tides/a"), format!("not json, {WINDOWS}\\a"));
+    }
+
+    #[test]
+    fn a_file_changes_by_what_it_holds_and_keeps_its_lines() {
+        let there = Repath::default().folder("/code/tides", WINDOWS);
+        let line = json!({ "cwd": WINDOWS }).to_string();
+        let lines = "{\"cwd\":\"/code/tides\"}\n{\"cwd\":\"/code/tides\"}\n";
+        assert_eq!(there.file("s-1.jsonl", lines), format!("{line}\n{line}\n"));
+        assert_eq!(there.file("s-1.jsonl", lines.trim_end()), format!("{line}\n{line}"));
+        assert_eq!(there.file("1.json", "{\"cwd\":\"/code/tides\"}"), line);
+        assert_eq!(there.file("t.txt", "in /code/tides\n"), format!("in {WINDOWS}\n"));
     }
 }
