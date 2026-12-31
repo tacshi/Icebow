@@ -2,6 +2,7 @@ pub(in crate::ui) mod badges;
 pub(in crate::ui) mod choices;
 pub(in crate::ui) mod fields;
 pub(in crate::ui) mod instructions;
+pub(crate) mod onboarding;
 pub(in crate::ui) mod projects;
 pub(in crate::ui) mod rows;
 

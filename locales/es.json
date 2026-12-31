@@ -4878,6 +4878,8 @@
       "import_folder_meta": "%{by} · última %{ago}",
       "import_folders_group": "Carpetas",
       "import_found": "%{sessions} sesiones en %{folders} carpetas, de Claude Code y Codex. Icebow las copia y puedes continuar cada una aquí con el mismo agente.",
+      "import_found_one": "1 sesión en 1 carpeta. Icebow la copia para que puedas continuar con el mismo agente.",
+      "import_found_one_folder": "%{sessions} sesiones en 1 carpeta. Icebow las copia para que puedas continuar con el mismo agente.",
       "import_keep_about": "Las sesiones iniciadas fuera de Icebow se importan cuando quedan inactivas.",
       "import_keep_title": "Seguir importando nuevas",
       "import_looking": "Buscando sesiones de Claude Code y Codex…",
@@ -4947,7 +4949,7 @@
     "title": "Ajustes",
     "welcome": {
       "agents": {
-        "about": "Icebow usa primero tus agentes instalados globalmente en %{host}, o instala su propia copia con un toque. Inicia sesión en cada uno como lo harías en una terminal y ajusta los orígenes de instalación cuando quieras en Ajustes.",
+        "about": "Usa un agente ya instalado en %{host} o instala uno de la lista. Después, inicia sesión.",
         "install_claude_continue": "Instalar Claude Code y continuar",
         "start_with_it": "Iniciar nuevas sesiones con este",
         "title": "Tus agentes",
@@ -4963,23 +4965,24 @@
         "title": "Continúa donde lo dejaste"
       },
       "permissions": {
-        "about": "Puedes cambiarlo todo más tarde en Ajustes. Si omites un permiso, un agente te lo pedirá, aquí o en tu teléfono, la primera vez que lo necesite.",
+        "about": "Si dejas un permiso desactivado, los agentes te lo pedirán la primera vez que lo necesiten.",
         "title": "Elige qué pueden hacer los agentes"
       },
       "phone": {
-        "about": "Consigue Icebow para tu teléfono en icebow.dev/download y vincúlalo con este equipo: ve tus sesiones desde cualquier lugar y te avisa cuando alguna te necesita.",
+        "about": "Vincula tu teléfono para seguir las sesiones y responder a las solicitudes desde cualquier lugar.",
+        "download": "Escanea para descargar Icebow",
         "title": "Llévalo contigo"
       },
       "projects": {
-        "about": "Añade las carpetas en las que trabajarán tus agentes. Cada una será un proyecto en el que iniciar sesiones.",
+        "about": "Añade una carpeta por cada proyecto en el que quieras trabajar.",
         "title": "¿En qué estás trabajando?"
       },
       "role": {
         "about": "Puedes cambiar esto en cualquier momento en Ajustes › General.",
         "here": "En este equipo",
-        "here_about": "Los agentes se ejecutan aquí. Tu teléfono y otros equipos pueden verlos y guiarlos.",
+        "here_about": "Ejecuta agentes aquí y contrólalos desde tu teléfono u otro equipo.",
         "there": "En otro equipo",
-        "there_about": "Este equipo solo se conecta a él, como tu teléfono. Aquí no se ejecuta nada.",
+        "there_about": "Vincula el equipo donde se ejecutan tus agentes para gestionar sus sesiones desde aquí.",
         "title": "¿Dónde trabajarán tus agentes?"
       },
       "step_of": "%{step} de %{total}"

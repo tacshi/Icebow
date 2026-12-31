@@ -4878,6 +4878,8 @@
       "import_folder_meta": "%{by} · 마지막 %{ago}",
       "import_folders_group": "폴더",
       "import_found": "Claude Code와 Codex의 폴더 %{folders}개에서 세션 %{sessions}개를 찾았습니다. Icebow가 이를 복사하며, 각 세션을 같은 에이전트로 여기서 이어서 진행할 수 있습니다.",
+      "import_found_one": "Claude Code와 Codex의 폴더 1개에서 세션 1개를 찾았습니다. Icebow가 이를 복사하며, 각 세션을 같은 에이전트로 여기서 이어서 진행할 수 있습니다.",
+      "import_found_one_folder": "Claude Code와 Codex의 폴더 1개에서 세션 %{sessions}개를 찾았습니다. Icebow가 이를 복사하며, 각 세션을 같은 에이전트로 여기서 이어서 진행할 수 있습니다.",
       "import_keep_about": "Icebow 외부에서 시작한 세션이 유휴 상태가 되면 자동으로 가져옵니다.",
       "import_keep_title": "새 세션 계속 가져오기",
       "import_looking": "Claude Code와 Codex의 세션을 찾는 중…",
@@ -4947,7 +4949,7 @@
     "title": "설정",
     "welcome": {
       "agents": {
-        "about": "Icebow는 %{host}에 전역 설치된 에이전트를 먼저 사용하거나, 탭 한 번으로 자체 사본을 설치합니다. 터미널에서 하던 것처럼 각 에이전트에 로그인하면 되며, 설정에서 언제든지 설치 소스를 변경할 수 있습니다.",
+        "about": "%{host}에 이미 설치된 에이전트를 사용하거나 목록에서 설치한 다음 로그인하세요.",
         "install_claude_continue": "Claude Code 설치하고 계속",
         "start_with_it": "이 에이전트로 새 세션 시작",
         "title": "내 에이전트",
@@ -4963,23 +4965,24 @@
         "title": "하던 작업 이어서 하기"
       },
       "permissions": {
-        "about": "모두 나중에 설정에서 바꿀 수 있습니다. 권한을 건너뛰면 에이전트가 처음 필요할 때 여기나 휴대폰에서 묻습니다.",
+        "about": "권한을 꺼 두면 에이전트가 처음 해당 권한이 필요할 때 요청합니다.",
         "title": "에이전트가 할 수 있는 일 선택"
       },
       "phone": {
-        "about": "icebow.dev/download에서 휴대폰에 Icebow를 설치하고 이 컴퓨터와 페어링하세요. 어디서나 세션을 확인할 수 있고, 확인이 필요할 때 알림을 받을 수 있습니다.",
+        "about": "휴대폰을 페어링하면 어디서든 세션을 확인하고 요청에 응답할 수 있습니다.",
+        "download": "스캔하여 Icebow 다운로드",
         "title": "어디서나 함께 사용하기"
       },
       "projects": {
-        "about": "에이전트가 작업할 폴더를 추가하세요. 각 폴더는 세션을 시작할 수 있는 프로젝트가 됩니다.",
+        "about": "작업할 프로젝트마다 폴더를 하나씩 추가하세요.",
         "title": "어떤 작업을 하고 있나요?"
       },
       "role": {
         "about": "설정 › 일반에서 언제든지 변경할 수 있습니다.",
         "here": "이 컴퓨터에서",
-        "here_about": "에이전트가 여기서 실행됩니다. 휴대폰과 다른 컴퓨터에서 세션을 보고 제어할 수 있습니다.",
+        "here_about": "여기서 에이전트를 실행하고 휴대폰이나 다른 컴퓨터에서 제어하세요.",
         "there": "다른 컴퓨터에서",
-        "there_about": "이 컴퓨터는 휴대폰처럼 원격 연결에만 사용됩니다. 여기서는 아무것도 실행되지 않습니다.",
+        "there_about": "에이전트가 실행 중인 컴퓨터와 페어링해 여기서 세션을 관리하세요.",
         "title": "에이전트가 어디에서 작업할까요?"
       },
       "step_of": "%{total} 중 %{step}"

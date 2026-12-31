@@ -607,7 +607,7 @@ struct Chosen {
     github_repo: Option<String>,
     stage_split: Option<f32>,
     tray_icon: bool,
-    local_host: Option<bool>,
+    local_host: Option<LocalHost>,
     remote_editor: Option<RemoteEditor>,
     custom_editor_name: String,
     custom_editor_uri: String,
@@ -725,8 +725,9 @@ impl Chosen {
                 }
                 (TRAY, "off" | "false" | "0") => chosen.tray_icon = false,
                 (TRAY, "on" | "true" | "1") => chosen.tray_icon = true,
-                (LOCAL_HOST, "off" | "false" | "0") => chosen.local_host = Some(false),
-                (LOCAL_HOST, "on" | "true" | "1") => chosen.local_host = Some(true),
+                (LOCAL_HOST, "ask") => chosen.local_host = Some(LocalHost::Ask),
+                (LOCAL_HOST, "off" | "false" | "0") => chosen.local_host = Some(LocalHost::Off),
+                (LOCAL_HOST, "on" | "true" | "1") => chosen.local_host = Some(LocalHost::On),
                 (REMOTE_EDITOR, editor) => chosen.remote_editor = RemoteEditor::from_key(editor),
                 (REMOTE_EDITOR_NAME, name) => chosen.custom_editor_name = name.to_owned(),
                 (REMOTE_EDITOR_URI, uri) => chosen.custom_editor_uri = uri.to_owned(),
@@ -859,8 +860,13 @@ impl Chosen {
         if !self.tray_icon {
             out.push_str(&format!("{TRAY}=off\n"));
         }
-        if let Some(on) = self.local_host {
-            out.push_str(&format!("{LOCAL_HOST}={}\n", if on { "on" } else { "off" }));
+        if let Some(mode) = self.local_host {
+            let value = match mode {
+                LocalHost::Ask => "ask",
+                LocalHost::On => "on",
+                LocalHost::Off => "off",
+            };
+            out.push_str(&format!("{LOCAL_HOST}={value}\n"));
         }
         if let Some(editor) = self.remote_editor {
             out.push_str(&format!("{REMOTE_EDITOR}={}\n", editor.key()));
@@ -1010,7 +1016,11 @@ impl Prefs {
     }
 
     pub(crate) fn start_with(folder: PathBuf, isolated: bool) -> Self {
-        let chosen = Chosen::read(&folder);
+        let mut chosen = Chosen::read(&folder);
+        // Saving the seen version creates prefs, which otherwise identifies a legacy local install.
+        if resolve_local_host(&folder, chosen.local_host) == LocalHost::Ask {
+            chosen.local_host = Some(LocalHost::Ask);
+        }
         set_color_scheme(chosen.look);
         i18n::apply_language(chosen.language, isolated);
         set_font_scale(chosen.text_size.scale());
@@ -1177,7 +1187,7 @@ impl Prefs {
     }
 
     pub(crate) fn set_local_host(&self, on: bool) {
-        self.keep(|chosen| chosen.local_host = Some(on));
+        self.keep(|chosen| chosen.local_host = Some(if on { LocalHost::On } else { LocalHost::Off }));
     }
 
     pub(crate) fn remote_editor(&self) -> Option<RemoteEditor> {
@@ -1458,17 +1468,13 @@ pub(crate) fn quota_strip_hideable() -> bool {
     is_desktop() || idiom() == nsh_core::platform::Idiom::Pad || regular()
 }
 
-fn resolve_local_host(folder: &Path, explicit: Option<bool>) -> LocalHost {
+fn resolve_local_host(folder: &Path, explicit: Option<LocalHost>) -> LocalHost {
     if cfg!(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))
         || std::env::var_os("ICEBOW_REMOTE").is_some()
     {
         return LocalHost::Off;
     }
-    match explicit {
-        Some(true) => LocalHost::On,
-        Some(false) => LocalHost::Off,
-        None => infer_local_host(folder),
-    }
+    explicit.unwrap_or_else(|| infer_local_host(folder))
 }
 
 fn infer_local_host(folder: &Path) -> LocalHost {
@@ -1530,7 +1536,7 @@ mod tests {
                     github_repo: Some("github.com/ada/icebow".into()),
                     stage_split: Some(0.62),
                     tray_icon: false,
-                    local_host: Some(false),
+                    local_host: Some(LocalHost::Off),
                     remote_editor: Some(RemoteEditor::Zed),
                     custom_editor_name: "VSCodium".to_owned(),
                     custom_editor_uri: "vscodium://vscode-remote/ssh-remote+{host}{path}{line}".to_owned(),

@@ -4878,6 +4878,8 @@
       "import_folder_meta": "%{by} · 最近活动 %{ago}",
       "import_folders_group": "文件夹",
       "import_found": "在 %{folders} 个文件夹中找到 %{sessions} 个来自 Claude Code 和 Codex 的会话。Icebow 会复制这些会话，你可以在这里使用同一智能体继续处理。",
+      "import_found_one": "在 1 个文件夹中找到 1 个来自 Claude Code 和 Codex 的会话。Icebow 会复制这些会话，你可以在这里使用同一智能体继续处理。",
+      "import_found_one_folder": "在 1 个文件夹中找到 %{sessions} 个来自 Claude Code 和 Codex 的会话。Icebow 会复制这些会话，你可以在这里使用同一智能体继续处理。",
       "import_keep_about": "在 Icebow 之外发起的会话在空闲后会自动导入。",
       "import_keep_title": "持续导入新会话",
       "import_looking": "正在查找来自 Claude Code 和 Codex 的会话…",
@@ -4947,7 +4949,7 @@
     "title": "设置",
     "welcome": {
       "agents": {
-        "about": "Icebow 会优先使用你在 %{host} 上全局安装的智能体，也可一键安装托管副本。按终端中的方式登录即可，随时可在“设置”中调整安装来源。",
+        "about": "使用 %{host} 上已有的智能体，或从下方列表中安装，然后登录。",
         "install_claude_continue": "安装 Claude Code 并继续",
         "start_with_it": "用它开始新会话",
         "title": "你的智能体",
@@ -4963,23 +4965,24 @@
         "title": "从上次离开的地方继续"
       },
       "permissions": {
-        "about": "以后都可以在设置中更改。如果先跳过某项权限，智能体首次需要它时会在本机或手机上向你请求。",
+        "about": "保持权限关闭，智能体首次需要时会向你申请。",
         "title": "选择智能体可以做什么"
       },
       "phone": {
-        "about": "从 icebow.dev/download 在手机上安装 Icebow，并与此电脑配对：随时随地查看会话，并在需要你处理时收到提醒。",
+        "about": "配对手机后，随时随地查看会话并回应请求。",
+        "download": "扫码下载 Icebow",
         "title": "随身携带"
       },
       "projects": {
-        "about": "添加智能体要在其中工作的文件夹。每个文件夹都会成为一个项目，你可以在里面开始会话。",
+        "about": "为每个要处理的项目添加一个文件夹。",
         "title": "你在做什么项目？"
       },
       "role": {
         "about": "你可以随时在“设置 › 通用”中更改。",
         "here": "在此电脑上",
-        "here_about": "智能体在本机运行。你的手机和其他电脑可以远程查看并操控它们。",
+        "here_about": "在本机运行智能体，也可以用手机或其他电脑远程操控。",
         "there": "在另一台电脑上",
-        "there_about": "此电脑仅作为客户端连接过去，就像手机一样，本机不运行智能体。",
+        "there_about": "与运行智能体的电脑配对，在这里管理那台电脑上的会话。",
         "title": "你的智能体将在哪里运行？"
       },
       "step_of": "第 %{step} / %{total} 步"
