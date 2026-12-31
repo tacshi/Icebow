@@ -37,7 +37,7 @@ use super::super::{
     scope::{EffectScope, MAX_CONCURRENT_PLUGIN_JOBS, PluginStorage},
     triggers::{ScheduleSpec, Schedules, min_interval_secs, now_unix_ms},
 };
-use super::{audio::PluginSounds, dictations::PluginSpeech, schedules::KeptSchedules};
+use super::{audio::PluginSounds, dictations::PluginSpeech, schedules::KeptSchedules, steps::PluginSteps};
 use crate::{
     host::schedule_words,
     machine::{terminals::job::Tree, vault::SecretVault},
@@ -533,6 +533,7 @@ pub(in crate::host::plugins) struct HostContext {
     pub(in crate::host::plugins) kept: KeptSchedules,
     pub(in crate::host::plugins) sounds: Arc<PluginSounds>,
     pub(in crate::host::plugins) speech: Arc<PluginSpeech>,
+    pub(in crate::host::plugins) steps: Arc<PluginSteps>,
     pub(in crate::host::plugins) pgids: PgidRegistry,
 }
 
@@ -554,10 +555,19 @@ impl ToProcess {
         self.0.send(Line { text: format!("{message}\n"), written: None }).is_ok()
     }
 
+    /// Queues `message` to be written, returning a signal that fires once the process has taken it.
+    fn queue(&self, message: &Value) -> Option<oneshot::Receiver<()>> {
+        let (written, done) = oneshot::channel();
+        self.0.send(Line { text: format!("{message}\n"), written: Some(written) }).ok()?;
+        Some(done)
+    }
+
     /// Whether it was written, which takes until the process has room for it.
     async fn write(&self, message: &Value) -> bool {
-        let (written, done) = oneshot::channel();
-        self.0.send(Line { text: format!("{message}\n"), written: Some(written) }).is_ok() && done.await.is_ok()
+        match self.queue(message) {
+            Some(done) => done.await.is_ok(),
+            None => false,
+        }
     }
 }
 
@@ -573,6 +583,7 @@ pub(in crate::host::plugins) struct PluginProcess {
     tree: Arc<Option<Tree>>,
     sandboxed: bool,
     alive: Arc<AtomicBool>,
+    stop_tx: tokio::sync::watch::Sender<bool>,
     exited: tokio::sync::watch::Receiver<bool>,
     next_id: AtomicU64,
     stdin: ToProcess,
@@ -624,6 +635,7 @@ impl PluginProcess {
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<Line>();
         let to_process = ToProcess(stdin_tx);
         let alive = Arc::new(AtomicBool::new(true));
+        let (stop_tx, stopped) = tokio::sync::watch::channel(false);
         let (exit_tx, exited) = tokio::sync::watch::channel(false);
         let pending: Arc<PendingMap> = Arc::new(Mutex::new(HashMap::new()));
 
@@ -665,10 +677,38 @@ impl PluginProcess {
         let (host_req_tx, mut host_req_rx) = mpsc::channel::<Value>(HOST_REQ_QUEUE_CAP);
         let worker_ctx = ctx.clone();
         let worker_reply_tx = to_process.clone();
+        let follow_bridge = ctx.bridge.clone();
+        let follow_tx = to_process.clone();
+        let worker_follows = ctx.steps.attach(
+            Arc::new(move |sid, turn| follow_bridge.session_steps(sid, turn)),
+            Arc::new(move |sid, turn| {
+                follow_tx.queue(&notification("plugin.steps", &json!({ "session": sid.0, "turn": turn })))
+            }),
+            stopped,
+        );
         tokio::spawn(async move {
             while let Some(frame) = host_req_rx.recv().await {
                 let method = frame["method"].as_str().unwrap_or_default();
-                if is_async_host_method(method) {
+                if matches!(method, "sessions.follow" | "sessions.unfollow") {
+                    match check_host_request(&worker_ctx, &frame) {
+                        CheckedRequest::Allowed { id, method, params } => {
+                            let tx = worker_reply_tx.clone();
+                            worker_follows
+                                .answer(method, params, move |outcome| {
+                                    let reply = match outcome {
+                                        Ok(result) => rpc_ok(id, result),
+                                        Err(why) => rpc_err(id, -32000, format!("{why:#}")),
+                                    };
+                                    tx.send(&reply);
+                                })
+                                .await;
+                        }
+                        CheckedRequest::Reply(err) => {
+                            worker_reply_tx.send(&err);
+                        }
+                        CheckedRequest::Ignore => {}
+                    }
+                } else if is_async_host_method(method) {
                     let c = worker_ctx.clone();
                     let tx = worker_reply_tx.clone();
                     tokio::spawn(async move {
@@ -687,6 +727,7 @@ impl PluginProcess {
         });
 
         let read_alive = alive.clone();
+        let read_stop_tx = stop_tx.clone();
         let read_pending = pending.clone();
         let reply_tx = to_process.clone();
         let read_tree = tree.clone();
@@ -744,6 +785,7 @@ impl PluginProcess {
                     Ok(None) | Err(_) => break,
                 }
             }
+            let _ = read_stop_tx.send(true);
             read_alive.store(false, Ordering::SeqCst);
             let how = child_handle.exit_note().await;
             if let Some(t) = read_tree.as_ref() {
@@ -775,6 +817,7 @@ impl PluginProcess {
             tree,
             sandboxed,
             alive,
+            stop_tx,
             exited,
             next_id: AtomicU64::new(1),
             stdin: to_process,
@@ -865,6 +908,7 @@ impl PluginProcess {
     }
 
     pub(in crate::host::plugins) fn terminate(&self) {
+        let _ = self.stop_tx.send(true);
         self.alive.store(false, Ordering::SeqCst);
         unregister_pgid(&self.pgids, self.child_pid);
         if let Some(tree) = self.tree.as_ref() {
@@ -883,6 +927,7 @@ impl PluginProcess {
 
 impl Drop for PluginProcess {
     fn drop(&mut self) {
+        let _ = self.stop_tx.send(true);
         unregister_pgid(&self.pgids, self.child_pid);
         if self.alive.swap(false, Ordering::SeqCst)
             && let Some(tree) = self.tree.as_ref()
@@ -911,6 +956,8 @@ fn required_capability(method: &str) -> Option<&'static str> {
         | "sessions.get"
         | "sessions.last_reply"
         | "sessions.steps"
+        | "sessions.follow"
+        | "sessions.unfollow"
         | "projects.list"
         | "agents.list" => Some("sessions.read"),
         "sessions.post_card"
@@ -929,21 +976,37 @@ fn required_capability(method: &str) -> Option<&'static str> {
     }
 }
 
-pub(in crate::host::plugins) async fn handle_host_request_async(ctx: &HostContext, frame: &Value) -> Option<Value> {
-    let id = frame.get("id").cloned()?;
+enum CheckedRequest<'a> {
+    Allowed { id: Value, method: &'a str, params: &'a Value },
+    Reply(Value),
+    Ignore,
+}
+
+fn check_host_request<'a>(ctx: &HostContext, frame: &'a Value) -> CheckedRequest<'a> {
+    let Some(id) = frame.get("id").cloned() else {
+        return CheckedRequest::Ignore;
+    };
     let method = frame["method"].as_str().unwrap_or_default();
     let params = frame.get("params").unwrap_or(&Value::Null);
-
     let Some(cap) = required_capability(method) else {
-        return Some(rpc_err(id, -32601, format!("Unknown Icebow host method `{method}`.")));
+        return CheckedRequest::Reply(rpc_err(id, -32601, format!("Unknown Icebow host method `{method}`.")));
     };
     if !cap.is_empty() && !ctx.inject.contains(cap) {
-        return Some(rpc_err(
+        return CheckedRequest::Reply(rpc_err(
             id,
             -32001,
             format!("Capability `{cap}` is not declared in `inject` for plugin `{}`.", ctx.plugin_id),
         ));
     }
+    CheckedRequest::Allowed { id, method, params }
+}
+
+pub(in crate::host::plugins) async fn handle_host_request_async(ctx: &HostContext, frame: &Value) -> Option<Value> {
+    let (id, method, params) = match check_host_request(ctx, frame) {
+        CheckedRequest::Allowed { id, method, params } => (id, method, params),
+        CheckedRequest::Reply(err) => return Some(err),
+        CheckedRequest::Ignore => return None,
+    };
 
     let outcome = match method {
         "auth.get_token" => dispatch_auth_get_token(ctx, params).await,
@@ -954,7 +1017,7 @@ pub(in crate::host::plugins) async fn handle_host_request_async(ctx: &HostContex
         _ => dispatch_host_method(ctx, method, params),
     };
     match outcome {
-        Ok(result) => Some(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
+        Ok(result) => Some(rpc_ok(id, result)),
         Err(why) => Some(rpc_err(id, -32000, format!("{why:#}"))),
     }
 }
@@ -1173,25 +1236,20 @@ async fn dispatch_jobs_stop(ctx: &HostContext, params: &Value) -> Result<Value> 
 }
 
 pub(in crate::host::plugins) fn handle_host_request(ctx: &HostContext, frame: &Value) -> Option<Value> {
-    let id = frame.get("id").cloned()?;
-    let method = frame["method"].as_str().unwrap_or_default();
-    let params = frame.get("params").unwrap_or(&Value::Null);
-
-    let Some(cap) = required_capability(method) else {
-        return Some(rpc_err(id, -32601, format!("Unknown Icebow host method `{method}`.")));
+    let (id, method, params) = match check_host_request(ctx, frame) {
+        CheckedRequest::Allowed { id, method, params } => (id, method, params),
+        CheckedRequest::Reply(err) => return Some(err),
+        CheckedRequest::Ignore => return None,
     };
-    if !cap.is_empty() && !ctx.inject.contains(cap) {
-        return Some(rpc_err(
-            id,
-            -32001,
-            format!("Capability `{cap}` is not declared in `inject` for plugin `{}`.", ctx.plugin_id),
-        ));
-    }
 
     match dispatch_host_method(ctx, method, params) {
-        Ok(result) => Some(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
+        Ok(result) => Some(rpc_ok(id, result)),
         Err(why) => Some(rpc_err(id, -32000, format!("{why:#}"))),
     }
+}
+
+fn rpc_ok(id: Value, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
 fn rpc_err(id: Value, code: i32, message: String) -> Value {

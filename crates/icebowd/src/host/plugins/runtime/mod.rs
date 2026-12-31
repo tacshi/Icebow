@@ -8,4 +8,5 @@ pub(super) mod mcp_bridge;
 pub(super) mod node;
 pub(super) mod schedules;
 pub(super) mod speech;
+pub(super) mod steps;
 pub(super) mod subprocess;

@@ -84,6 +84,7 @@ use self::{
         mcp_bridge::{McpBridgeProcess, StreamableHttpMcpClient},
         node::NodeRuntime,
         schedules::KeptSchedules,
+        steps::{PluginSteps, Steps},
         subprocess::{
             self, CALL_TIMEOUT, DeclaredToolPolicy, HOOK_TIMEOUT, HostContext, PgidRegistry, PluginProcess,
             RpcCallError, is_plugin_peer, sanitize_plugin_link,
@@ -147,6 +148,7 @@ struct PluginSlot {
     book: ScheduleBook,
     sounds: Arc<PluginSounds>,
     speech: Arc<PluginSpeech>,
+    steps: Arc<PluginSteps>,
     pgids: PgidRegistry,
     node: Arc<NodeRuntime>,
     backend: Arc<tokio::sync::Mutex<SlotBackend>>,
@@ -326,6 +328,7 @@ impl PluginSlot {
             kept: KeptSchedules::new(&self.manifest.id, &self.manifest.name, self.book.clone()),
             sounds: self.sounds.clone(),
             speech: self.speech.clone(),
+            steps: self.steps.clone(),
             pgids: self.pgids.clone(),
         })
     }
@@ -562,6 +565,7 @@ impl PluginSlot {
     async fn stop_process(&self) {
         self.decommissioned.store(true, Ordering::SeqCst);
         self.decommissioned_notify.notify_waiters();
+        self.steps.close();
         drop(self.stop_and_hold_backend().await);
     }
 
@@ -633,6 +637,7 @@ pub(crate) struct PluginManager {
     book: ScheduleBook,
     sounds: Arc<Sounds>,
     dictations: Arc<Dictations>,
+    steps: Arc<Steps>,
     state: Mutex<PluginsState>,
     slots: RwLock<BTreeMap<String, Arc<PluginSlot>>>,
     lifecycle_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -687,7 +692,8 @@ impl PluginManager {
             triggers: Arc::new(Schedules::new(shared.clone())),
             book: ScheduleBook::new(shared.clone()),
             sounds: Arc::new(Sounds::new(shared.clone())),
-            dictations: Arc::new(Dictations::new(shared)),
+            dictations: Arc::new(Dictations::new(shared.clone())),
+            steps: Arc::new(Steps::new(shared)),
             state: Mutex::new(state),
             slots: RwLock::new(BTreeMap::new()),
             lifecycle_locks: Mutex::new(HashMap::new()),
@@ -866,6 +872,7 @@ impl PluginManager {
         let folder = storage.dir().to_path_buf();
         let sounds = Arc::new(PluginSounds::new(&manifest.id, &manifest.name, folder, self.sounds.clone()));
         let speech = Arc::new(PluginSpeech::new(&manifest.id, &manifest.recognizers, self.dictations.clone()));
+        let steps = Arc::new(PluginSteps::new(&manifest.id, self.steps.clone()));
         let slot = Arc::new(PluginSlot {
             dir: dir.to_path_buf(),
             manifest,
@@ -882,6 +889,7 @@ impl PluginManager {
             book: self.book.clone(),
             sounds,
             speech,
+            steps,
             pgids: self.pgids.clone(),
             node: self.node.clone(),
             backend: Arc::new(tokio::sync::Mutex::new(SlotBackend::None)),
@@ -973,6 +981,7 @@ impl PluginManager {
                 let _ = self.bridge.haptics_stop(&plugin_id, target);
             }
             old.sounds.close();
+            old.steps.close();
             self.stop_plugin_jobs(old_jobs);
         }
         if !fresh.enabled {
@@ -1050,6 +1059,7 @@ impl PluginManager {
             let _ = self.bridge.haptics_stop(&slot.manifest.id, target);
         }
         slot.sounds.close();
+        slot.steps.close();
         self.quotas.clear_plugin(&slot.manifest.id);
         self.stop_plugin_jobs(unwound.running_jobs);
         crate::agent::sync_plugin_tool_policies(&self.tools());
@@ -1548,6 +1558,12 @@ impl PluginManager {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(session.clone(), LatestOrigin { turn, by: normalized.map(|plugin| (plugin, meta)) });
+        self.steps.changed(session);
+    }
+
+    #[cfg(test)]
+    pub(in crate::host::plugins) fn steps_changed(&self, session: &SessionId) {
+        self.steps.changed(session);
     }
 
     /// The `(origin_plugin, origin_meta)` of `turn`, once it began. A turn counts as running a
@@ -1961,6 +1977,7 @@ impl Drop for PluginManager {
             for slot in slots.values() {
                 slot.decommissioned.store(true, Ordering::SeqCst);
                 slot.decommissioned_notify.notify_waiters();
+                slot.steps.close();
                 if let Ok(mut guard) = slot.backend.try_lock() {
                     match std::mem::take(&mut *guard) {
                         SlotBackend::None => {}

@@ -1710,7 +1710,10 @@ async fn discord_shows_the_steps_of_its_own_turns_in_one_message_until_the_reply
             "origin_plugin": by, "origin_meta": by.map(|_| json!({ "channelId": "777", "isThread": true })),
         })
     };
-    let stands = |now: Value| bridge.session_turns.lock().unwrap().entry(session.clone()).or_default().push(now);
+    let stands = |now: Value| {
+        bridge.session_turns.lock().unwrap().entry(session.clone()).or_default().push(now);
+        mgr.steps_changed(&session);
+    };
     let looks = async |more: usize| {
         let asked = || bridge.steps_asked.load(std::sync::atomic::Ordering::SeqCst);
         let until = asked() + more;
@@ -1735,7 +1738,11 @@ async fn discord_shows_the_steps_of_its_own_turns_in_one_message_until_the_reply
     stands(turn(1, "running", None, &[("Typed in the app", "running")]));
     mgr.set_config("discord", "allowed_user_ids", json!("111")).await.unwrap();
     mgr.set_config("discord", "listen_enabled", json!(true)).await.unwrap();
-    looks(3).await;
+    looks(1).await;
+    // Live steps does not poll while nothing changes.
+    let asked_once = bridge.steps_asked.load(std::sync::atomic::Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert_eq!(bridge.steps_asked.load(std::sync::atomic::Ordering::SeqCst), asked_once, "must follow, not poll");
     assert_eq!(bridge.wakes.lock().unwrap()[0].1, session.0);
     assert_eq!(discord_messages(&seen, "777"), vec![], "what others began in the session is not shown");
 
@@ -1805,4 +1812,161 @@ async fn discord_shows_the_steps_of_its_own_turns_in_one_message_until_the_reply
 
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+async fn run_discord_follow_fallback(
+    name: &str,
+    follow_error: Value,
+    fold_after_post: bool,
+) -> (bool, usize, bool, bool, Vec<(String, String)>) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let tmp = std::env::temp_dir().join(format!("icebow-discord-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let dir = tmp.join("discord");
+    builtin::stage("discord", &dir).unwrap();
+
+    let messages = "/channels/777/messages";
+    let routes: Vec<ScriptedRoute> = vec![
+        ("POST".into(), "/channels/555/messages/901/threads".into(), 200, json!({ "id": "777" }).to_string()),
+        ("POST".into(), "/channels/777/typing".into(), 200, "{}".into()),
+        ("PATCH".into(), format!("{messages}/m1"), 200, "{}".into()),
+    ];
+    let ids = vec![("POST".into(), messages.into(), 200, json!({ "id": "m1" }).to_string())];
+    let seen = SeenRequests::default();
+    let api_base = spawn_scripted_http(Arc::new(Mutex::new(ids.into())), routes, seen.clone()).await;
+
+    let ws_url = spawn_mock_ws(move |mut ws| async move {
+        let hello = json!({ "op": 10, "d": { "heartbeat_interval": 60_000 } });
+        let ready = json!({ "op": 0, "s": 1, "t": "READY", "d": { "session_id": "s1", "user": { "id": "999" } } });
+        let _ = ws.send(Message::Text(hello.to_string().into())).await;
+        let _ = ws.next().await;
+        let _ = ws.send(Message::Text(ready.to_string().into())).await;
+        let msg = json!({
+            "op": 0, "s": 2, "t": "MESSAGE_CREATE",
+            "d": {
+                "id": "901", "guild_id": "100", "channel_id": "555", "content": "<@999> fallback",
+                "author": { "id": "111", "username": "rocky", "bot": false }, "mentions": [{ "id": "999" }]
+            }
+        });
+        let _ = ws.send(Message::Text(msg.to_string().into())).await;
+        while ws.next().await.is_some() {}
+    })
+    .await;
+
+    let mut child = tokio::process::Command::new("node")
+        .arg("server.mjs")
+        .current_dir(&dir)
+        .env("DISCORD_API_URL", &api_base)
+        .env("DISCORD_GATEWAY_URL", &ws_url)
+        .env("DISCORD_DEBOUNCE_MS", "20")
+        .env("DISCORD_PACE_MS", "0")
+        .env("DISCORD_STEPS_MS", "60")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let init = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "plugin.initialize",
+        "params": {
+            "protocol": "icebow-plugin/1", "pluginId": "discord", "owns_host": true,
+            "config": { "listen_enabled": true, "allowed_user_ids": "111", "show_steps": true, "create_threads": true },
+        },
+    });
+    stdin.write_all(format!("{init}\n").as_bytes()).await.unwrap();
+    stdin.flush().await.unwrap();
+
+    let (mut saw_follow, mut saw_unfollow, mut saw_steps, mut saw_posted) = (false, false, 0usize, false);
+    let mut line = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
+        let msgs = discord_messages(&seen, "777");
+        if msgs.iter().any(|(_, text)| text.contains("Polled step")) {
+            saw_posted = true;
+            if !fold_after_post {
+                break;
+            }
+        }
+        if fold_after_post && saw_posted && msgs.iter().any(|(_, text)| text.starts_with("-# Stopped after ")) {
+            break;
+        }
+        line.clear();
+        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(200), stdout.read_line(&mut line)).await else {
+            continue;
+        };
+        if n == 0 {
+            break;
+        }
+        let frame: Value = serde_json::from_str(line.trim()).unwrap();
+        let Some(method) = frame["method"].as_str() else { continue };
+        let id = frame["id"].clone();
+        let reply = match method {
+            "storage.get" => json!({ "jsonrpc": "2.0", "id": id, "result": { "value": null } }),
+            "storage.set" => json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true } }),
+            "auth.get_token" => {
+                json!({ "jsonrpc": "2.0", "id": id, "result": { "access_token": "bot-secret", "credential": "api_key" } })
+            }
+            "sessions.create" => json!({ "jsonrpc": "2.0", "id": id, "result": { "session": "w100" } }),
+            "sessions.follow" => {
+                saw_follow = true;
+                json!({ "jsonrpc": "2.0", "id": id, "error": follow_error })
+            }
+            "sessions.unfollow" => {
+                saw_unfollow = true;
+                json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+            }
+            "sessions.steps" => {
+                saw_steps += 1;
+                let state = if fold_after_post && saw_posted { "stopped" } else { "running" };
+                json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "result": { "turn": {
+                        "number": 1, "state": state, "since_ms": 1_700_000_000_000_u64, "busy": null, "total": 1,
+                        "steps": [{ "text": "Polled step", "status": "running" }],
+                        "origin_plugin": "discord", "origin_meta": { "channelId": "777", "isThread": true },
+                    } }
+                })
+            }
+            _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+        };
+        stdin.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+        stdin.flush().await.unwrap();
+    }
+
+    let _ = child.kill().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+    (saw_follow, saw_steps, saw_unfollow, saw_posted, discord_messages(&seen, "777"))
+}
+
+#[tokio::test]
+async fn discord_falls_back_to_polling_on_an_older_host_without_sessions_follow() {
+    let err = json!({ "code": -32601, "message": "Unknown Icebow host method `sessions.follow`." });
+    let (saw_follow, saw_steps, saw_unfollow, saw_posted, posted) =
+        run_discord_follow_fallback("fallback-32601", err, false).await;
+    assert!(saw_follow, "Discord must try `sessions.follow` first");
+    assert!(saw_steps >= 1, "Discord must fall back to polling `sessions.steps` after -32601");
+    assert!(!saw_unfollow, "must not unfollow when follow failed");
+    assert!(saw_posted, "expected polled step message: {posted:?}");
+}
+
+#[tokio::test]
+async fn discord_falls_back_to_polling_when_follow_is_refused() {
+    let err =
+        json!({ "code": -32000, "message": "Plugin `discord` is already following 32 sessions. Unfollow one first." });
+    let (saw_follow, saw_steps, saw_unfollow, saw_posted, final_msgs) =
+        run_discord_follow_fallback("fallback-32000", err, true).await;
+    assert!(saw_follow, "Discord must try `sessions.follow` first");
+    assert!(saw_steps >= 2, "Discord must keep polling after -32000 until the turn ends");
+    assert!(!saw_unfollow, "must not unfollow when follow was refused");
+    assert!(saw_posted, "expected polled step message before folding: {final_msgs:?}");
+    assert!(
+        final_msgs.iter().any(|(_, text)| text.starts_with("-# Stopped after ") && text.ends_with(" \u{b7} 1 step")),
+        "expected polled steps to fold when the turn ends: {final_msgs:?}"
+    );
 }

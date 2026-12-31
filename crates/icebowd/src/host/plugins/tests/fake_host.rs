@@ -31,13 +31,13 @@ pub(super) struct RecordedModelSwitch {
 }
 
 #[derive(Default)]
-pub(super) struct FakeBridge {
+pub(in crate::host::plugins) struct FakeBridge {
     pub(super) canvases: Mutex<HashMap<(CanvasScope, String, String), Canvas>>,
     pub(super) session_origins: Mutex<HashMap<SessionId, (String, Option<Value>)>>,
     pub(super) session_last_replies: Mutex<HashMap<SessionId, Value>>,
     /// What `sessions.steps` tells of each session's turns, the latest last, and how often it was asked.
-    pub(super) session_turns: Mutex<HashMap<SessionId, Vec<Value>>>,
-    pub(super) steps_asked: std::sync::atomic::AtomicUsize,
+    pub(in crate::host::plugins) session_turns: Mutex<HashMap<SessionId, Vec<Value>>>,
+    pub(in crate::host::plugins) steps_asked: std::sync::atomic::AtomicUsize,
     pub(super) question_replies: Mutex<Vec<(String, String, String)>>,
     pub(super) answer_questions: Mutex<bool>,
     pub(super) created_folders: Mutex<HashMap<SessionId, Vec<String>>>,

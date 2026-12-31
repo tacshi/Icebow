@@ -29,8 +29,10 @@ const CHUNK_PACE_MS = Math.max(0, Number(process.env.DISCORD_PACE_MS ?? 250) || 
 const TYPING_INTERVAL_MS = 8000;
 const TYPING_MAX_MS = 5 * 60 * 1000;
 const STEPS_INTERVAL_MS = Math.max(20, Number(process.env.DISCORD_STEPS_MS ?? 2500) || 2500);
-/** How many looks in a row must find a session at rest: it is, for a moment, between two turns. */
+/** How many looks in a row must find a session at rest on an older host that polls. */
 const STEPS_REST_LOOKS = 2;
+/** How long to wait before folding/unfollowing a quiet end, or drawing turn N+1 before turn N's reply. */
+const STEPS_SETTLE_MS = Math.min(3000, Math.max(500, STEPS_INTERVAL_MS * STEPS_REST_LOOKS));
 const STEPS_SHOWN = 8;
 const STEP_CHARS = 100;
 const SUPPRESS_EMBEDS = 1 << 2;
@@ -60,9 +62,12 @@ const enqueueFlush = createKeyedQueue();
 const enqueueSend = createKeyedQueue((channelId, err) => {
   process.stderr.write(`Discord outbound send failed for channel ${channelId}: ${err?.message || err}\n`);
 });
+const enqueueSteps = createKeyedQueue();
 const typingTimers = new Map();
 /** The sessions whose steps are followed, by id. */
 const watches = new Map();
+/** Whether this host supports `sessions.follow`; cleared on -32601 to fall back to polling. */
+let canFollow = true;
 
 const gw = {
   ws: null,
@@ -187,6 +192,11 @@ function stopTyping(sessionId, channelId = '') {
   typingTimers.delete(sessionId);
 }
 
+function stopAllTyping() {
+  for (const { timer } of typingTimers.values()) clearInterval(timer);
+  typingTimers.clear();
+}
+
 function messageBody(content, replyToId = '') {
   const body = { content, allowed_mentions: { parse: [] } };
   if (replyToId) body.message_reference = { message_id: replyToId, fail_if_not_exists: false };
@@ -268,17 +278,107 @@ function showWorking(sessionId, channelId) {
   watchSteps(sessionId);
 }
 
+function clearWatchTimers(watch) {
+  if (watch.timer) {
+    clearTimeout(watch.timer);
+    watch.timer = null;
+  }
+  if (watch.restTimer) {
+    clearTimeout(watch.restTimer);
+    watch.restTimer = null;
+  }
+  if (watch.pendingTimer) {
+    clearTimeout(watch.pendingTimer);
+    watch.pendingTimer = null;
+  }
+}
+
+function clearRest(watch) {
+  if (watch.restTimer) {
+    clearTimeout(watch.restTimer);
+    watch.restTimer = null;
+  }
+  watch.rested = 0;
+  watch.stopped = false;
+}
+
+function clearPending(watch) {
+  if (watch.pendingTimer) {
+    clearTimeout(watch.pendingTimer);
+    watch.pendingTimer = null;
+  }
+  watch.pending = null;
+  watch.late = 0;
+}
+
+function stopWatch(sessionId, { remove = false, unfollow = true } = {}) {
+  const watch = watches.get(sessionId);
+  if (watch) {
+    clearWatchTimers(watch);
+    watches.delete(sessionId);
+    if (unfollow && watch.following) {
+      void hostCall('sessions.unfollow', { session: sessionId }).catch(() => {});
+    }
+  }
+  if (remove) {
+    const posted = stepsMessage(sessionId);
+    if (posted) void removeSteps(sessionId, posted.channelId);
+  }
+}
+
+async function stopAllSteps({ remove = false } = {}) {
+  await bridge.ensureLoaded();
+  const sessionIds = new Set([
+    ...watches.keys(),
+    ...(remove ? Object.keys(bridge.bindings.bySession).filter((id) => Boolean(stepsMessage(id))) : []),
+  ]);
+  for (const sessionId of sessionIds) {
+    stopWatch(sessionId, { remove });
+  }
+}
+
+function finishWatch(sessionId, watch) {
+  if (watches.get(sessionId) !== watch) return;
+  stopTyping(sessionId);
+  stopWatch(sessionId);
+  const left = stepsMessage(sessionId);
+  if (left) {
+    void foldSteps(sessionId, left.channelId, {
+      finished: !watch.stopped,
+      total: watch.finalTotals.get(left.turn),
+    });
+  }
+}
+
+function flushPending(sessionId, watch, forced = false) {
+  if (watches.get(sessionId) !== watch) return;
+  const pending = watch.pending;
+  clearPending(watch);
+  if (pending) {
+    void enqueueSteps(sessionId, () => applySteps(sessionId, watch, pending, { live: true, forced }));
+  }
+}
+
 /** Follows the steps of `sessionId` until it rests. */
 function watchSteps(sessionId) {
+  if (!config.show_steps || !config.listen_enabled || !ownsHost) {
+    const posted = stepsMessage(sessionId);
+    if (posted) void removeSteps(sessionId, posted.channelId);
+    return;
+  }
   const known = watches.get(sessionId);
   if (known) {
-    known.rested = 0;
+    clearRest(known);
     return;
   }
   // Turns by number: `turn` is the last seen here, `ended` the last known to be over, `answered` the
   // last whose answer is on its way to Discord, and `hidden` one whose steps cannot be shown.
   const watch = {
     timer: null,
+    restTimer: null,
+    pendingTimer: null,
+    pending: null,
+    following: false,
     rested: 0,
     stopped: false,
     turn: stepsMessage(sessionId)?.turn || 0,
@@ -287,42 +387,80 @@ function watchSteps(sessionId) {
     hidden: 0,
     late: 0,
     drawn: '',
+    finalTotals: new Map(),
   };
   watches.set(sessionId, watch);
-  const look = async () => {
-    try {
-      await followSteps(sessionId, watch);
-    } catch {
-      watch.rested += 1;
-    }
-    if (watches.get(sessionId) !== watch) return;
-    if (watch.rested < STEPS_REST_LOOKS) {
-      watch.timer = setTimeout(look, STEPS_INTERVAL_MS);
-      return;
-    }
-    watches.delete(sessionId);
-    const left = stepsMessage(sessionId);
-    if (left) void foldSteps(sessionId, left.channelId, { finished: !watch.stopped });
-  };
-  watch.timer = setTimeout(look, STEPS_INTERVAL_MS);
+  if (canFollow) void beginFollow(sessionId, watch);
+  else schedulePoll(sessionId, watch);
 }
 
-async function followSteps(sessionId, watch) {
+async function beginFollow(sessionId, watch) {
+  let res;
+  try {
+    res = await hostCall('sessions.follow', { session: sessionId });
+  } catch (err) {
+    if (watches.get(sessionId) !== watch) return;
+    if (err?.code === -32601) canFollow = false;
+    if (!watch.timer) schedulePoll(sessionId, watch);
+    return;
+  }
+  if (watches.get(sessionId) !== watch) {
+    void hostCall('sessions.unfollow', { session: sessionId }).catch(() => {});
+    return;
+  }
+  if (watch.timer) {
+    clearTimeout(watch.timer);
+    watch.timer = null;
+  }
+  watch.following = true;
+  void enqueueSteps(sessionId, () => applySteps(sessionId, watch, res?.turn, { live: true }));
+}
+
+function schedulePoll(sessionId, watch) {
+  if (watches.get(sessionId) !== watch) return;
+  watch.timer = setTimeout(async () => {
+    watch.timer = null;
+    if (watches.get(sessionId) !== watch) return;
+    let turn = null;
+    let failed = false;
+    try {
+      ({ turn } = await hostCall('sessions.steps', { session: sessionId }));
+    } catch {
+      failed = true;
+    }
+    if (watches.get(sessionId) !== watch) return;
+    if (failed) {
+      watch.rested += 1;
+    } else {
+      await enqueueSteps(sessionId, () => applySteps(sessionId, watch, turn, { live: false }));
+    }
+    if (watches.get(sessionId) !== watch) return;
+    if (watch.rested < STEPS_REST_LOOKS) schedulePoll(sessionId, watch);
+    else finishWatch(sessionId, watch);
+  }, STEPS_INTERVAL_MS);
+}
+
+async function applySteps(sessionId, watch, turn, { live, forced = false } = {}) {
+  if (watches.get(sessionId) !== watch) return;
   const posted = stepsMessage(sessionId);
   if (!config.show_steps || !config.listen_enabled || !ownsHost) {
-    if (posted) await removeSteps(sessionId, posted.channelId);
-    watch.rested = STEPS_REST_LOOKS;
+    stopWatch(sessionId, { remove: true });
     return;
   }
-  const { turn } = await hostCall('sessions.steps', { session: sessionId });
   if (turn?.state !== 'running' && turn?.state !== 'waiting') {
-    watch.rested += 1;
+    clearPending(watch);
+    if (turn?.number) watch.finalTotals.set(turn.number, Number(turn.total) || 0);
     watch.stopped = turn?.state === 'stopped';
-    // One that stops before its first step may never say that its turn ended.
-    if (watch.rested >= STEPS_REST_LOOKS) stopTyping(sessionId);
+    if (live) {
+      if (!watch.restTimer) {
+        watch.restTimer = setTimeout(() => finishWatch(sessionId, watch), STEPS_SETTLE_MS);
+      }
+    } else {
+      watch.rested += 1;
+    }
     return;
   }
-  watch.rested = 0;
+  clearRest(watch);
   if (turn.state === 'waiting') {
     if (posted) await removeSteps(sessionId, posted.channelId);
     return;
@@ -336,14 +474,28 @@ async function followSteps(sessionId, watch) {
   if (watch.turn !== turn.number) {
     // A message that waited begins its turn before the end of the last is heard of here. That one's
     // answer goes above these steps, unless it does not come.
-    if (watch.answered < watch.turn && watch.late < STEPS_REST_LOOKS) {
-      watch.late += 1;
-      return;
+    if (watch.answered < watch.turn && !forced) {
+      if (live) {
+        watch.pending = turn;
+        if (!watch.pendingTimer) {
+          watch.pendingTimer = setTimeout(() => flushPending(sessionId, watch, true), STEPS_SETTLE_MS);
+        }
+        return;
+      }
+      if (watch.late < STEPS_REST_LOOKS) {
+        watch.late += 1;
+        return;
+      }
     }
+    clearPending(watch);
     watch.turn = turn.number;
-    watch.late = 0;
   }
-  if (posted && posted.turn !== turn.number) await foldSteps(sessionId, posted.channelId, { turn: posted.turn });
+  if (posted && posted.turn !== turn.number) {
+    await foldSteps(sessionId, posted.channelId, {
+      turn: posted.turn,
+      total: watch.finalTotals.get(posted.turn),
+    });
+  }
   if (!stepsMessage(sessionId) || text !== watch.drawn) await drawSteps(sessionId, watch, turn, target, text);
   if (stepsMessage(sessionId)) stopTyping(sessionId, channelId);
 }
@@ -400,15 +552,19 @@ function removeSteps(sessionId, channelId) {
  * Folds the steps of `sessionId` in `channelId` into a line that says how long they took: those of
  * `turn`, or of whichever turn they are. Takes them out instead once they are not to be shown.
  */
-function foldSteps(sessionId, channelId, { turn = 0, finished = true } = {}) {
+function foldSteps(sessionId, channelId, { turn = 0, finished = true, total = null } = {}) {
   if (!config.show_steps) return removeSteps(sessionId, channelId);
   return enqueueSend(channelId, async () => {
     const posted = stepsMessage(sessionId);
     if (posted?.channelId !== channelId || (turn && posted.turn !== turn)) return;
     try {
       const took = lasted(Date.now() - posted.sinceMs);
-      const over = await hostCall('sessions.steps', { session: sessionId, turn: posted.turn }).catch(() => null);
-      const line = `-# ${finished ? 'Worked for' : 'Stopped after'} ${took}${countSteps(over?.turn?.total)}`;
+      let count = typeof total === 'number' ? total : null;
+      if (count === null) {
+        const over = await hostCall('sessions.steps', { session: sessionId, turn: posted.turn }).catch(() => null);
+        count = over?.turn?.total;
+      }
+      const line = `-# ${finished ? 'Worked for' : 'Stopped after'} ${took}${countSteps(count)}`;
       const auth = await requireAuth(true);
       const path = `/channels/${channelId}/messages/${posted.messageId}`;
       await discordRequest(auth, 'PATCH', path, messageBody(line), { retryRateLimit: true });
@@ -424,7 +580,10 @@ async function resumeSteps() {
   if (!config.listen_enabled || !ownsHost) return;
   await bridge.ensureLoaded();
   for (const sessionId of Object.keys(bridge.bindings.bySession)) {
-    if (stepsMessage(sessionId)) watchSteps(sessionId);
+    const posted = stepsMessage(sessionId);
+    if (!posted) continue;
+    if (!config.show_steps) void removeSteps(sessionId, posted.channelId);
+    else watchSteps(sessionId);
   }
 }
 
@@ -979,8 +1138,15 @@ async function handleHook({ seq, event, session, payload }) {
     const reply = await resolveTurnReplyText(session, payload);
     // Acknowledge hook immediately; send chunks asynchronously with rate-limit backoff.
     void postToChannel(targetChannelId, reply, replyTo);
-    void foldSteps(session, targetChannelId, { turn, finished: payload?.finished !== false });
-    if (watch) watch.answered = Math.max(watch.answered, turn);
+    void foldSteps(session, targetChannelId, {
+      turn,
+      finished: payload?.finished !== false,
+      total: watch?.finalTotals.get(turn),
+    });
+    if (watch) {
+      watch.answered = Math.max(watch.answered, turn);
+      flushPending(session, watch);
+    }
   } else if (event === 'session.asked') {
     stopTyping(session, targetChannelId);
     const items = Array.isArray(payload?.question_items) ? payload.question_items : [];
@@ -996,6 +1162,11 @@ async function handleHook({ seq, event, session, payload }) {
     // Its steps make way for what it asks, and come back below that once it goes on.
     void removeSteps(session, targetChannelId);
     void postToChannel(targetChannelId, notice, replyTo);
+    const watch = watches.get(session);
+    if (watch && config.show_steps) {
+      watch.drawn = '';
+      if (watch.following) void beginFollow(session, watch);
+    }
   }
   return { ok: true };
 }
@@ -1052,9 +1223,8 @@ async function handleTool(tool, args = {}) {
 
 function cleanup() {
   closeGateway(false);
-  for (const { timer } of typingTimers.values()) clearInterval(timer);
-  typingTimers.clear();
-  for (const { timer } of watches.values()) clearTimeout(timer);
+  stopAllTyping();
+  for (const watch of watches.values()) clearWatchTimers(watch);
   watches.clear();
   for (const entry of debounceQueues.values()) clearTimeout(entry.timer);
   debounceQueues.clear();
@@ -1083,9 +1253,16 @@ serve(
         gw.warnedAuth = false;
         if (!config.listen_enabled || !ownsHost) {
           closeGateway(true);
-        } else if (!wasEnabled || !gw.ws) {
-          gw.pausedForAuth = false;
-          setImmediate(reconcileGateway);
+          stopAllTyping();
+          setImmediate(() => void stopAllSteps({ remove: true }));
+        } else {
+          if (!config.show_steps) {
+            setImmediate(() => void stopAllSteps({ remove: true }));
+          }
+          if (!wasEnabled || !gw.ws) {
+            gw.pausedForAuth = false;
+            setImmediate(reconcileGateway);
+          }
         }
       }
       return { ok: true };
@@ -1093,6 +1270,12 @@ serve(
     host_changed: (params) => {
       if (typeof params?.owns_host === 'boolean') {
         ownsHost = params.owns_host;
+        if (!ownsHost) {
+          stopAllTyping();
+          setImmediate(() => void stopAllSteps({ remove: true }));
+        } else if (config.listen_enabled) {
+          setImmediate(() => void resumeSteps());
+        }
         setImmediate(reconcileGateway);
       }
       return { ok: true };
@@ -1104,6 +1287,16 @@ serve(
       closeGateway(true);
       setImmediate(reconcileGateway);
       return { ok: true };
+    },
+    steps: ({ session, turn }) => {
+      const sessionId = String(session || '').trim();
+      const watch = sessionId ? watches.get(sessionId) : null;
+      if (!watch) return;
+      if (watch.timer) {
+        clearTimeout(watch.timer);
+        watch.timer = null;
+      }
+      void enqueueSteps(sessionId, () => applySteps(sessionId, watch, turn, { live: true }));
     },
     hook: (params) => handleHook(params),
     tool_call: ({ tool, arguments: args }) => handleTool(tool, args),

@@ -138,11 +138,13 @@ impl HostBridge for HostPluginBridge {
         let origin = self.plugins.get().and_then(|w| w.upgrade()).and_then(|mgr| mgr.turn_origin(session, turn));
         let (origin_plugin, origin_meta) = origin.unzip();
         let latest = turn == summary.turns;
+        let state = if latest { summary.state } else { SessionState::Done };
+        let active = matches!(state, SessionState::Running | SessionState::Waiting);
         Ok(Some(json!({
             "number": turn,
-            "state": if latest { summary.state } else { SessionState::Done },
+            "state": state,
             "since_ms": latest.then_some(summary.since_ms),
-            "busy": busy.filter(|_| latest),
+            "busy": busy.filter(|_| active),
             "total": total,
             "steps": steps,
             "origin_plugin": origin_plugin,

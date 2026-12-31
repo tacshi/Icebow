@@ -1,6 +1,6 @@
 # Six More Plugin Abilities
 
-Status: 1 and 2 implemented; 3–6 design, not implemented. Speech recognition is in [`speech-plugins.md`](speech-plugins.md).
+Status: 1, 2 and 4 implemented; 3, 5 and 6 design, not implemented. Speech recognition is in [`speech-plugins.md`](speech-plugins.md).
 
 | | Ability | What it adds | Size |
 | --- | --- | --- | --- |
@@ -116,7 +116,10 @@ lists it still loads, with a line in its `trouble`.
 
 ## 4. Live steps
 
-`sessions.steps` has to be asked again and again. The Discord plugin asks every 2.5 seconds for each session it follows.
+Status: implemented.
+
+`sessions.steps` had to be asked again and again. Live steps push changes to a plugin as they happen, and the Discord
+plugin uses them in place of polling (falling back to polling on older hosts).
 
 - `sessions.follow { session }` → `{ turn }`, the same answer as `sessions.steps`
 - `plugin.steps { session, turn }`, a notification, each time that answer changes
