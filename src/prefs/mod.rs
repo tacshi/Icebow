@@ -4,7 +4,7 @@ pub(crate) mod i18n;
 pub(crate) mod keybindings;
 mod palette;
 pub(crate) use backdrop::{BACKDROP_TYPES, Backdrop, NoBackdrop, chosen_backdrop};
-pub(crate) use fonts::{Fonts, LatinFont, chosen_fonts};
+pub(crate) use fonts::{Fonts, LatinFont, chosen_fonts, clean_family};
 pub(crate) use palette::{Palette, chosen_palette};
 
 use std::{
@@ -28,6 +28,9 @@ const LANGUAGE: &str = "language";
 const TEXT_SIZE: &str = "text_size";
 const SYSTEM_ACCENT: &str = "system_accent";
 const PALETTE: &str = "palette";
+const FONT_LATIN: &str = "font_latin";
+const FONT_CJK: &str = "font_cjk";
+const FONT_MONO: &str = "font_mono";
 const BACKDROP: &str = "backdrop";
 const PIN: &str = "pin";
 const STAGE_WIDTH: &str = "stage_width";
@@ -688,6 +691,9 @@ impl Chosen {
                 (SYSTEM_ACCENT, "on" | "true" | "1") => chosen.system_accent = true,
                 (SYSTEM_ACCENT, "off" | "false" | "0") => chosen.system_accent = false,
                 (PALETTE, palette) => chosen.palette = Palette::from_key(palette).unwrap_or_default(),
+                (FONT_LATIN, font) => chosen.fonts.latin = LatinFont::from_key(font),
+                (FONT_CJK, font) => chosen.fonts.cjk = clean_family(font),
+                (FONT_MONO, font) => chosen.fonts.mono = clean_family(font),
                 (BACKDROP, line) => chosen.backdrop = Backdrop::read(folder, line),
                 (PIN, pair) => {
                     if let Some((agent, model)) = pair.split_once('\t')
@@ -824,6 +830,16 @@ impl Chosen {
         }
         if self.palette != Palette::default() {
             out.push_str(&format!("{PALETTE}={}\n", self.palette.key()));
+        }
+        let fonts = self.fonts.clone().cleaned();
+        if fonts.latin != LatinFont::Own {
+            out.push_str(&format!("{FONT_LATIN}={}\n", fonts.latin.key()));
+        }
+        if let Some(cjk) = &fonts.cjk {
+            out.push_str(&format!("{FONT_CJK}={cjk}\n"));
+        }
+        if let Some(mono) = &fonts.mono {
+            out.push_str(&format!("{FONT_MONO}={mono}\n"));
         }
         if let Some(line) = self.backdrop.as_ref().and_then(Backdrop::line) {
             out.push_str(&format!("{BACKDROP}={line}\n"));
@@ -1068,6 +1084,7 @@ impl Prefs {
     }
 
     pub(crate) fn set_fonts(&self, fonts: Fonts) {
+        let fonts = fonts.cleaned();
         fonts::publish(fonts.clone());
         self.keep(|chosen| chosen.fonts = fonts);
     }
@@ -1502,6 +1519,11 @@ mod tests {
                     text_size: TextSize::Large,
                     system_accent: true,
                     palette: Palette::default(),
+                    fonts: Fonts {
+                        latin: LatinFont::Family("Inter".into()),
+                        cjk: Some("PingFang SC".into()),
+                        mono: Some("Menlo".into()),
+                    },
                     backdrop: None,
                     pinned,
                     stage_width: Some(460.0),
@@ -1578,6 +1600,7 @@ mod tests {
                 text_size: TextSize::System,
                 system_accent: false,
                 palette: Palette::default(),
+                fonts: Fonts::default(),
                 backdrop: None,
                 pinned: Vec::new(),
                 stage_width: None,
@@ -1770,6 +1793,69 @@ mod tests {
         assert_eq!(Chosen::read(&folder).language, AppLanguage::ZhHant);
         std::fs::write(folder.join("prefs"), "language=unknown\n").unwrap();
         assert_eq!(Chosen::read(&folder).language, AppLanguage::System);
+
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn fonts_round_trip() {
+        let folder = std::env::temp_dir().join(format!("icebow-prefs-fonts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+
+        assert_eq!(LatinFont::Own.key(), "");
+        assert_eq!(LatinFont::SameAsCjk.key(), "cjk");
+        assert_eq!(LatinFont::Family("Inter".into()).key(), "Inter");
+        assert_eq!(LatinFont::from_key(""), LatinFont::Own);
+        assert_eq!(LatinFont::from_key("   \n\t "), LatinFont::Own);
+        assert_eq!(LatinFont::from_key("cjk"), LatinFont::SameAsCjk);
+        assert_eq!(LatinFont::from_key(" Inter "), LatinFont::Family("Inter".into()));
+
+        // Default leaves font lines out of the file.
+        Chosen::default().write(&folder);
+        let raw = std::fs::read_to_string(folder.join("prefs")).unwrap();
+        assert!(!raw.contains("font_latin="));
+        assert!(!raw.contains("font_cjk="));
+        assert!(!raw.contains("font_mono="));
+        assert_eq!(Chosen::read(&folder).fonts, Fonts::default());
+
+        for fonts in [
+            Fonts { latin: LatinFont::Family("Inter".into()), cjk: None, mono: None },
+            Fonts { latin: LatinFont::Own, cjk: Some("PingFang SC".into()), mono: None },
+            Fonts { latin: LatinFont::Own, cjk: None, mono: Some("Fira Code".into()) },
+            Fonts {
+                latin: LatinFont::Family("ACME, Inc".into()),
+                cjk: Some("Hiragino Sans".into()),
+                mono: Some("Sarasa Mono SC".into()),
+            },
+            Fonts { latin: LatinFont::SameAsCjk, cjk: Some("Songti SC".into()), mono: None },
+            Fonts { latin: LatinFont::SameAsCjk, cjk: None, mono: Some("Menlo".into()) },
+        ] {
+            let entry = Chosen { fonts: fonts.clone(), ..Chosen::default() };
+            entry.write(&folder);
+            assert_eq!(Chosen::read(&folder).fonts, fonts);
+        }
+
+        // Control characters and line breaks never reach the file, and empty names become default.
+        let dirty = Chosen {
+            fonts: Fonts {
+                latin: LatinFont::Family("Inter\nfont_cjk=bad\r\x07".into()),
+                cjk: Some(" \t\n ".into()),
+                mono: Some("Men\x00lo\n".into()),
+            },
+            ..Chosen::default()
+        };
+        dirty.write(&folder);
+        let raw = std::fs::read_to_string(folder.join("prefs")).unwrap();
+        assert!(!raw.lines().any(|line| line.starts_with("font_cjk=")), "empty CJK omitted: {raw}");
+        assert!(raw.lines().all(|line| !line.chars().any(char::is_control)));
+        assert_eq!(
+            Chosen::read(&folder).fonts,
+            Fonts { latin: LatinFont::Family("Interfont_cjk=bad".into()), cjk: None, mono: Some("Menlo".into()) }
+        );
+
+        // Empty values in the file read back as the defaults.
+        std::fs::write(folder.join("prefs"), "font_latin=\nfont_cjk=   \nfont_mono=\n").unwrap();
+        assert_eq!(Chosen::read(&folder).fonts, Fonts::default());
 
         let _ = std::fs::remove_dir_all(&folder);
     }

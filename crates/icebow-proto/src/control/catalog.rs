@@ -499,6 +499,15 @@ pub static SETTINGS: &[Setting] = &[
     device("appearance", "icon", "App icon", line(40)).usual("glacier"),
     device("appearance", "text_size", "Text size", choice(&["system", "compact", "default", "large", "larger"]))
         .usual("system"),
+    device("appearance", "font_latin", "Latin font", line(80))
+        .about("An installed font family's name for Latin letters. Empty is Icebow's own, and cjk follows the CJK font.")
+        .usual(""),
+    device("appearance", "font_cjk", "CJK font", line(80))
+        .about("An installed font family's name for Chinese, Japanese and Korean. Empty is the system's.")
+        .usual(""),
+    device("appearance", "font_mono", "Code and terminal font", line(80))
+        .about("An installed fixed-width font family's name for code and the terminal. Empty is Icebow's own.")
+        .usual(""),
     device("appearance", "terminal_cursor_blink", "Blink terminal cursor", SWITCH).usual("true"),
     device("appearance", "terminal_cmd_key", "Command key in terminal bar", SWITCH)
         .about("Shows a \u{2318} key in the terminal bar on phones.")
