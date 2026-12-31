@@ -581,7 +581,7 @@ pub(in crate::host::plugins) fn build_macos_sbpl(
 
     // 1. Always block Keychain CLI, LaunchServices / AppleEvents / launchctl sandbox escapes,
     //    and SecurityServer / secd / LocalAuthentication / pasteboard Mach services.
-    rules.push_str("(deny appleevent-send)\n");
+    rules.push_str("(deny appleevent-send)\n(deny lsopen)\n");
     rules.push_str(
         "(deny process-exec\n  \
            (literal \"/usr/bin/security\")\n  \
@@ -609,8 +609,15 @@ pub(in crate::host::plugins) fn build_macos_sbpl(
 
     // 2. Network isolation when `permissions.network` is blocked, and unconditional local AF_UNIX socket block
     //    (allowing only `/var/run/mDNSResponder` for DNS resolution when network is permitted).
+    //    `network*` covers only the plugin's own connections: macOS services such as `nsurlsessiond` and
+    //    `dnssd.service` download and look up names for whoever asks. So without network, no service may
+    //    be asked but the one that tells a program who its user is (`os.userInfo()`, `getpwuid`).
     if !permissions.network.is_allowed() {
-        rules.push_str("(deny network*)\n");
+        rules.push_str(
+            "(deny network*)\n\
+             (deny mach-lookup)\n\
+             (allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))\n",
+        );
     } else {
         rules.push_str("(deny network-outbound (remote unix-socket))\n");
         rules.push_str(
@@ -1326,6 +1333,73 @@ mod tests {
             .unwrap();
         assert!(!denied_sock.status.success(), "sandboxed plugin must be refused when connecting to icebowd.sock");
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A denied `network*` alone leaves macOS's own services, some of which look up names or
+    /// download on behalf of whoever asks.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_without_network_leaves_no_macos_service_to_reach_it_through() {
+        unsafe extern "C" {
+            fn sandbox_check(pid: libc::pid_t, operation: *const libc::c_char, filter: libc::c_int, ...)
+            -> libc::c_int;
+        }
+        const NO_FILTER: libc::c_int = 0;
+        const GLOBAL_NAME: libc::c_int = 2;
+
+        if !macos_seatbelt_available() {
+            return;
+        }
+        let tmp = std::env::temp_dir().join(format!("icebow-sbx-services-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let paths = SandboxPaths { icebow_home: &tmp, plugin_dir: &tmp, data_dir: &tmp, workspace_roots: &[] };
+
+        for (network, online) in [(NetworkPermission::Blocked, false), (NetworkPermission::Unrestricted, true)] {
+            let perms = PermissionsSpec { network, filesystem: "none".into(), secrets: Vec::new(), auth: Vec::new() };
+            let profile = build_macos_sbpl(&perms, &paths, None);
+            let run = |program: &str, arg: &str| {
+                let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
+                command.args(["-p", &profile, program, arg]);
+                command
+            };
+
+            let mut child = run("/bin/sleep", "30").spawn().unwrap();
+            let pid = child.id() as libc::pid_t;
+            let refuses =
+                |operation: &std::ffi::CStr| unsafe { sandbox_check(pid, operation.as_ptr(), NO_FILTER) == 1 };
+            let refuses_service = |name: &std::ffi::CStr| unsafe {
+                sandbox_check(pid, c"mach-lookup".as_ptr(), GLOBAL_NAME, name.as_ptr()) == 1
+            };
+            // The profile holds only once `sandbox-exec` has become the program.
+            let applied = (0..500).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                refuses(c"appleevent-send")
+            });
+            let opens = !refuses(c"lsopen");
+            let keychain = !refuses_service(c"com.apple.SecurityServer");
+            let accounts = !refuses_service(c"com.apple.system.opendirectoryd.libinfo");
+            let reached = [
+                c"com.apple.dnssd.service",
+                c"com.apple.nsurlsessiond",
+                c"com.apple.trustd",
+                c"com.apple.trustd.agent",
+                c"com.apple.WebKit.Networking",
+            ]
+            .map(|name| (name, !refuses_service(name)));
+            let _ = child.kill();
+            let _ = child.wait();
+
+            assert!(applied, "the profile was never applied");
+            assert!(!opens, "online={online}: may open links in other apps");
+            assert!(!keychain, "online={online}: reaches the Keychain");
+            assert!(accounts, "online={online}: cannot look up who the user is");
+            for (name, reached) in reached {
+                assert_eq!(reached, online, "online={online}: {name:?}");
+            }
+            let who = run("/usr/bin/id", "-un").output().unwrap();
+            assert!(who.status.success() && !who.stdout.is_empty(), "online={online}: {who:?}");
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
