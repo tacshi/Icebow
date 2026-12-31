@@ -14,12 +14,14 @@ use serde_json::{Value, json};
 
 use super::{Doing, Runner, compact::CompactKind, wire};
 use crate::agent::{
-    Did,
-    always::{self, Allowed},
+    Did, HostCommand, Reviewed, Start,
+    always::{self, Allowed, Grant},
     form, guardian, shape, tool,
 };
 
 const MAX_TRACKED_TOOL_CALLS: usize = 256;
+/// The shell the host runs commands in for an agent, as far as reading them goes.
+const HOST_SHELL: always::Shell = if cfg!(windows) { always::Shell::PowerShell } else { always::Shell::Posix };
 
 /// Remembers recent in-flight `tool_call` / `tool_call_update` payloads by `toolCallId`, which is a
 /// call's own only in the session it is made in (a subagent's, or none for the agent's), so that a
@@ -277,10 +279,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let enriched = self.tool_calls.enrich(asks_in, params);
         let params = enriched.as_ref();
         let shell = self.session.as_ref().map_or(always::Shell::Posix, |session| session.wire.dialect().shell());
-        let mut roots = self.start.folders.clone();
-        roots.push(self.start.outbox.clone());
-        roots.push(self.start.inbox.clone());
-        roots.push(self.start.attached.clone());
+        let roots = self.roots();
         if self.start.read_only {
             match guardian::review_read_only_for(params, &roots, shell) {
                 guardian::Verdict::Allow(summary) => {
@@ -448,6 +447,49 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.refresh_implicit_settle();
         (self.did)(self.last, Did::Asked(request));
         Ok(())
+    }
+
+    /// The folders the agent may work in unasked: the session's, and those its files come and go by.
+    fn roots(&self) -> Vec<PathBuf> {
+        let Start { folders, outbox, inbox, attached, .. } = &self.start;
+        folders.iter().chain([outbox, inbox, attached]).cloned().collect()
+    }
+
+    /// What holds for a command Icebow is to run for the agent. While it plans, or only reads, the
+    /// person is asked about each; while it may do anything unasked, about none. Neither what they
+    /// allowed nor their reviewer has a say in what is always asked about, as a deletion.
+    pub(super) async fn review_command(&self, command: &HostCommand) -> Reviewed {
+        if self.start.read_only || shape::planning(&self.options).is_some() {
+            return Reviewed::Asks(None);
+        }
+        if shape::unrestricted_mode(&self.options) {
+            return Reviewed::Runs;
+        }
+        let (line, guardian) = (command.line.as_str(), self.start.guardian);
+        // Its own folder goes first, as the one its relative paths start from.
+        let roots = [vec![command.folder.clone()], self.roots()].concat();
+        // The request the agent would make to run it itself.
+        let asked = json!({ "toolCall": { "kind": "execute", "title": line, "rawInput": { "command": line } } });
+        let shared_workspace_busy =
+            self.start.workspace_conflict.as_ref().is_some_and(|check| check.0(&self.start.folders));
+        if cfg!(windows) && guardian::is_misread_on_windows(line, command.serves)
+            || shared_workspace_busy && guardian::is_workspace_mutating_for(&asked, &roots, HOST_SHELL)
+            || guardian::is_hard_gated_or_disallowed_for(&asked, &roots, HOST_SHELL)
+        {
+            return Reviewed::Asks(None);
+        }
+        let safe_server = guardian && command.serves && guardian::is_safe_dev_server_command(line, &roots);
+        if safe_server || self.allowed.lets_for(&asked, true, HOST_SHELL, &roots) {
+            return Reviewed::Runs;
+        }
+        if guardian {
+            match guardian::review_for(&asked, &roots, self.start.classifier.as_ref(), HOST_SHELL).await {
+                guardian::Verdict::Allow(_) => return Reviewed::Runs,
+                guardian::Verdict::Deny(reason) => return Reviewed::Refused(reason),
+                guardian::Verdict::Ask => {}
+            }
+        }
+        Reviewed::Asks(Grant::of(line, HOST_SHELL))
     }
 
     /// Puts the questions the agent asks as a form to the person; a form Icebow cannot show is

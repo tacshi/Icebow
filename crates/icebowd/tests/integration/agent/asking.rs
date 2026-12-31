@@ -434,3 +434,71 @@ fn a_request_goes_with_a_stop_and_with_the_host() {
     assert!(after[0].says.starts_with("Interrupted"), "{}", after[0].says);
     assert_eq!(after[0].request, None);
 }
+
+#[test]
+fn an_always_to_a_background_watch_holds_for_later_watches_and_dev_servers_but_not_for_risky_commands() {
+    let (home, _host, device, updates, storefront) = bench("always-watch");
+    device.send("Say hello", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+
+    let watch = |command: &str| {
+        let call = Call::WatchBackground {
+            session: session.clone(),
+            name: String::new(),
+            kind: "command".into(),
+            run_id: None,
+            workflow: None,
+            branch: None,
+            repo: None,
+            command: Some(command.into()),
+            cwd: None,
+            on_done: None,
+            wake_on_done: false,
+            timeout_seconds: None,
+            stop: false,
+            task: None,
+        };
+        let home = home.clone();
+        std::thread::spawn(move || icebow_client::ask_once(&home, call).map_err(|why| why.to_string()))
+    };
+
+    let first = watch("touch first.txt");
+    let request = asked(&updates, &session);
+    let offered: Vec<_> = request.choices.iter().map(|choice| (choice.name.as_str(), choice.kind)).collect();
+    let always = "Start watch, and let it run touch commands without asking, for the rest of this session";
+    assert_eq!(
+        offered,
+        [
+            ("Start watch", ChoiceKind::AllowOnce),
+            (always, ChoiceKind::AllowAlways),
+            ("Decline", ChoiceKind::RejectOnce)
+        ]
+    );
+    assert!(device.choose(&session, &request.id, &request.choices[1].id));
+    assert_eq!(first.join().unwrap().unwrap()["status"], "running");
+
+    assert_eq!(watch("touch second.txt").join().unwrap().unwrap()["status"], "running", "it is not asked about again");
+    let serve = Call::StartDevServer {
+        session: session.clone(),
+        command: "touch third.txt".into(),
+        name: None,
+        folder: None,
+        port: None,
+        ready_pattern: None,
+        wait: 5,
+    };
+    let served = icebow_client::ask_once(&home, serve).unwrap();
+    assert!(served["terminal_id"].is_string(), "{served}");
+
+    let risky = watch("rm -rf first.txt");
+    let request = asked(&updates, &session);
+    assert_eq!(request.choices.len(), 2, "a deletion is asked about each time: {:?}", request.choices);
+    assert!(device.choose(&session, &request.id, "reject"));
+    let why = risky.join().unwrap().unwrap_err();
+    assert!(why.contains("The person declined to start `rm -rf first.txt`"), "{why}");
+
+    let made = |name: &str| home.join("code/storefront").join(name).exists();
+    common::eventually(|| (made("second.txt") && made("third.txt")).then_some(()));
+    assert!(made("first.txt"), "what was declined did not run");
+}

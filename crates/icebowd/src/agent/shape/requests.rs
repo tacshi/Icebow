@@ -179,6 +179,16 @@ pub(in crate::agent) fn auto_edits_mode(options: &[AgentOption]) -> bool {
     matches!(flat(&modes.current).as_str(), "auto" | "acceptedits")
 }
 
+/// Whether the agent's mode option is set to the one in which it does anything without asking:
+/// Claude's `bypassPermissions`, or Codex's `agent-full-access` (`full-access` before).
+pub(in crate::agent) fn unrestricted_mode(options: &[AgentOption]) -> bool {
+    let flat = |value: &str| value.to_lowercase().replace(['-', '_', ' '], "");
+    let modes = options.iter().find(|option| option.id == "mode" || flat(&option.category) == "mode");
+    modes.is_some_and(|modes| {
+        matches!(flat(&modes.current).as_str(), "bypasspermissions" | "agentfullaccess" | "fullaccess")
+    })
+}
+
 /// A plan the agent wrote for the person to approve and asked about only in words, put to them as
 /// an agent that asks would put it: each yes leaves planning for one of the agent's other modes,
 /// auto mode first, which the choice's id names; no keeps it planning.

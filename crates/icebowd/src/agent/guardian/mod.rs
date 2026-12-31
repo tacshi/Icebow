@@ -700,21 +700,34 @@ pub(super) fn is_hard_gated_or_disallowed_for(params: &Value, allowed_roots: &[P
     line_escapes_or_hard_gates(&parsed, &roots)
 }
 
-fn has_windows_cmd_metachar_hazard(line: &str) -> bool {
-    // `cmd.exe /C` treats single quotes as literal characters (not quoting `&`, `|`, `>`), expands
-    // `%VAR%` and `!VAR!`, and treats `^` as an escape character.
-    line.chars().any(|c| matches!(c, '\'' | '%' | '^' | '!'))
+/// Whether a line Icebow itself runs on Windows may do other than its words, read as PowerShell, tell.
+/// A watch runs in `cmd`, which quotes with `"` alone, expands `%VAR%` and `!VAR!`, escapes with `^`,
+/// ends at a line break, and does not part commands at `;`. A dev server (`serves`) runs in
+/// PowerShell, which takes typographic quotes for quotes too, and hands what was quoted on to `.cmd`
+/// programs, as `npm`, without its quotes, for `cmd` to read again.
+pub(super) fn is_misread_on_windows(line: &str, serves: bool) -> bool {
+    let mut quoted = false;
+    line.chars().any(|c| match c {
+        '\'' | '%' | '^' | '!' | '`' | '$' | '\n' | '\r' | '\u{2018}'..='\u{201f}' => true,
+        '"' => {
+            quoted = !quoted;
+            false
+        }
+        '&' | '|' | '<' | '>' => quoted,
+        ';' => !serves,
+        _ => false,
+    })
 }
 
 /// Checks whether a `start_dev_server` command string is a deterministic safe workspace dev-server
 /// invocation when Guardian is enabled (no subshells, redirections, `UNTOLD` wrappers, hard-gated
 /// commands, or out-of-workspace paths).
-pub(crate) fn is_safe_dev_server_command(line: &str, allowed_roots: &[PathBuf]) -> bool {
+pub(super) fn is_safe_dev_server_command(line: &str, allowed_roots: &[PathBuf]) -> bool {
     is_safe_dev_server_command_for(line, allowed_roots, cfg!(windows))
 }
 
 pub(super) fn is_safe_dev_server_command_for(line: &str, allowed_roots: &[PathBuf], windows_cmd: bool) -> bool {
-    if windows_cmd && has_windows_cmd_metachar_hazard(line) {
+    if windows_cmd && is_misread_on_windows(line, true) {
         return false;
     }
     let shell = if windows_cmd { always::Shell::PowerShell } else { always::Shell::Posix };
@@ -744,21 +757,6 @@ pub(super) fn is_safe_dev_server_command_for(line: &str, allowed_roots: &[PathBu
         }
     }
     has_substantive
-}
-
-/// Checks whether a background watch command string is deterministically safe within `allowed_roots`
-/// when Guardian is enabled (no hard-gated programs, subshells, redirections, or out-of-workspace paths).
-pub(crate) fn is_safe_watch_command(line: &str, allowed_roots: &[PathBuf]) -> bool {
-    is_safe_watch_command_for(line, allowed_roots, cfg!(windows))
-}
-
-pub(super) fn is_safe_watch_command_for(line: &str, allowed_roots: &[PathBuf], windows_cmd: bool) -> bool {
-    if windows_cmd && has_windows_cmd_metachar_hazard(line) {
-        return false;
-    }
-    let shell = if windows_cmd { always::Shell::PowerShell } else { always::Shell::Posix };
-    let params = json!({ "toolCall": { "kind": "execute", "rawInput": { "command": line } } });
-    matches!(classify_for(&params, allowed_roots, shell), Classification::Safe(_))
 }
 
 fn is_safe_dev_server_entry(command: &[String], effective_cwd: Option<&Path>, roots: &[PathBuf]) -> bool {

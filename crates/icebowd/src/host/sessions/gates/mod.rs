@@ -1,7 +1,10 @@
 //! Session approval prompts, plans, and plugin hook interceptors.
 
 mod approvals;
+mod commands;
 mod plugin_hooks;
+
+pub(in crate::host::sessions) use commands::{Started, ToRun};
 
 use serde_json::Value;
 

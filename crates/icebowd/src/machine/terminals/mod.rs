@@ -443,16 +443,7 @@ impl Terminals {
         ready_pattern: Option<String>,
         wait_secs: u64,
     ) -> Result<DevServerStarted> {
-        let command = command.trim().to_owned();
-        if command.is_empty() {
-            return Err(anyhow!("Dev server command cannot be empty."));
-        }
         let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
-        if let Some(p) = port
-            && p < 1024
-        {
-            return Err(anyhow!("Dev server port must be 1024 or higher (got {p})."));
-        }
         let ready_pattern = ready_pattern.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
 
         // If this session already has a dev server with the same name, replace it cleanly.

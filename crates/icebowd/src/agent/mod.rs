@@ -21,9 +21,10 @@ use std::{
 };
 
 use icebow_proto::{AgentCommand, AgentOption, CompactMode, CompactionStatus, CompactionTrigger, Point, Request};
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 pub(crate) use acp::{Probed, TerminalLogin, is_agent_peer_pid};
+pub(crate) use always::Grant;
 pub(crate) use browser::Browser;
 pub(crate) use catalog::{
     Account, AgentPrefs, Agents, Login, QuotaOutcome, command_line, own_login, pins_release, routing, sdk_release,
@@ -31,17 +32,14 @@ pub(crate) use catalog::{
 pub use catalog::{KnownAgent, Listing, profiles};
 pub(crate) use desktop::Desktop;
 pub(crate) use dialect::{Dialect, memory};
-pub(crate) use guardian::{
-    AmbiguousClassifier, ClassifierFuture, PluginClassifier, Verdict as GuardianVerdict, is_safe_dev_server_command,
-    is_safe_watch_command,
-};
+pub(crate) use guardian::{AmbiguousClassifier, ClassifierFuture, PluginClassifier, Verdict as GuardianVerdict};
 pub(crate) use out::Out;
 pub(crate) use shape::{ALLOW_WHILE_PLANNING, DirectivePiece, UsageReport, cap_step_output, opening, split_directives};
 pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;
 pub(crate) use tool::{
     ANON_CALL_PREFIX, FORGE_TOOLS, GITHUB_TOOLS, READ_PLUGIN_SKILL, REMOTE_JOB_TOOLS, REX_TOOLS, SIDECAR_ONLY_TOOLS,
-    format_elapsed, load_now, sync_plugin_tool_policies,
+    format_elapsed, load_now, sync_plugin_tool_policies, told_dev_server_started,
 };
 
 /// How long an agent told to stop has to end its turn by itself.
@@ -315,6 +313,10 @@ pub(crate) enum Ask {
         answers: Vec<icebow_proto::QuestionAnswer>,
     },
     StopTask(String),
+    /// Whether a command Icebow is to run for the agent runs without a word from the person.
+    Review(HostCommand, ReviewTo),
+    /// The person let the agent run more without asking, on a card of Icebow's own.
+    Allow(Grant),
     Rewind {
         turn: u64,
         operation: u64,
@@ -333,6 +335,52 @@ pub(crate) enum Ask {
         call: String,
         busy: String,
     },
+}
+
+/// A command Icebow runs itself for an agent, as a background watch or a dev server. The agent only
+/// calls a tool of Icebow's then, which it need not ask about, so its runner is asked instead what
+/// holds for the command: the same as for one the agent would run in a shell of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HostCommand {
+    pub line: String,
+    /// Where it runs, which is inside the session's workspace.
+    pub folder: PathBuf,
+    /// Whether it is a dev server, which may be run where the same line in a shell is asked about.
+    pub serves: bool,
+}
+
+/// What holds for a [`HostCommand`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Reviewed {
+    /// It runs without a word from the person.
+    Runs,
+    /// The person's reviewer turned it down, for this reason.
+    Refused(String),
+    /// The person is asked, and may allow this from then on, when there is something to allow.
+    Asks(Option<Grant>),
+}
+
+/// Where a runner's word on a [`HostCommand`] goes.
+#[derive(Debug, Clone)]
+pub(crate) struct ReviewTo(UnboundedSender<Reviewed>);
+
+impl PartialEq for ReviewTo {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same_channel(&other.0)
+    }
+}
+
+impl Eq for ReviewTo {}
+
+impl ReviewTo {
+    pub(crate) fn new() -> (Self, UnboundedReceiver<Reviewed>) {
+        let (to, said) = unbounded_channel();
+        (Self(to), said)
+    }
+
+    pub(crate) fn say(&self, reviewed: Reviewed) {
+        let _ = self.0.send(reviewed);
+    }
 }
 
 /// Structured compaction lifecycle update emitted by an ACP agent or host-driven handoff.

@@ -71,7 +71,11 @@ pub(super) fn listed_terminals(shells: &[Shell]) -> String {
     format!("Open terminals on this computer:\n{}\n\nRead one with read_terminal.", lines.join("\n"))
 }
 
-pub(super) fn told_dev_server_started(answer: &Value) -> String {
+pub(crate) fn told_dev_server_started(answer: &Value) -> String {
+    // It has not started: the person is still to allow it.
+    if let Some(told) = answer["told"].as_str() {
+        return told.to_owned();
+    }
     let id = answer["terminal_id"].as_str().unwrap_or("?");
     let name = answer["name"].as_str().unwrap_or("Dev server");
     let status = answer["status"].as_str().unwrap_or("starting");

@@ -1805,6 +1805,15 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 self.reply(&request, |pending| pending.form.as_ref().and_then(|form| form.filled(&answers))).await
             }
             Ask::StopTask(task) => self.stop_task(&task).await,
+            Ask::Review(command, to) => {
+                to.say(self.review_command(&command).await);
+                Ok(())
+            }
+            Ask::Allow(grant) => {
+                let allowed = self.allowed.grant(grant);
+                (self.did)(self.last, Did::Allowed(allowed));
+                Ok(())
+            }
         }
     }
 

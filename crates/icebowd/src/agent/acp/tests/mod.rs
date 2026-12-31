@@ -1,3 +1,4 @@
+mod hosted;
 mod v2;
 
 use super::{

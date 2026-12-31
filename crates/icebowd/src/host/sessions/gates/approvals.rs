@@ -66,12 +66,6 @@ impl Sessions {
         Ok(())
     }
 
-    pub(in crate::host::sessions) fn is_session_planning(&self, session: &SessionId) -> bool {
-        let agent = self.setup.taking_for(session).map(|(name, _)| name).unwrap_or_default();
-        let Ok(chosen) = self.chosen(session, &agent) else { return false };
-        chosen.iter().any(|(id, val)| id.eq_ignore_ascii_case("mode") && val.to_ascii_lowercase().contains("plan"))
-    }
-
     pub(in crate::host) async fn ensure_preview_eval_approved(
         self: &Arc<Self>,
         session: &SessionId,
