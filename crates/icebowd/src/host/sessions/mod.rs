@@ -39,6 +39,7 @@ use icebow_proto::{
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
+use self::attend::Seats;
 use self::gates::TurnOrigin;
 use self::rewind::{FileLocks, Rewinds};
 use super::{
@@ -48,7 +49,7 @@ use super::{
     plugins::PluginManager,
     results::Results,
     setup::Setup,
-    shared::{Awaited, Change, OneEach, Returns, SaidOnce, Screen, Shared},
+    shared::{Awaited, Busy, Change, OneEach, Returns, SaidOnce, Screen, Shared},
 };
 use crate::{
     agent::{self, Ask, Start},
@@ -185,40 +186,16 @@ impl Drop for AgentExitGuard {
     }
 }
 
-#[derive(Default)]
-struct Busy {
-    told: Option<String>,
-    job: Option<String>,
-    tools: Vec<(Option<String>, String)>,
+/// A wait for a command on another computer, shown as what the session is busy with until dropped.
+pub(crate) struct ShownWait<'a> {
+    sessions: &'a Sessions,
+    session: SessionId,
+    label: String,
 }
 
-impl Busy {
-    fn shown(&self) -> Option<String> {
-        self.job.clone().or_else(|| self.tools.last().map(|(_, t)| t.clone())).or_else(|| self.told.clone())
-    }
-
-    pub(super) fn has_tool(&self) -> bool {
-        self.job.is_some() || !self.tools.is_empty()
-    }
-
-    fn set_tool(&mut self, text: Option<String>, call: Option<String>) {
-        match text {
-            Some(text) => {
-                match call.as_ref().and_then(|id| self.tools.iter_mut().find(|(c, _)| c.as_ref() == Some(id))) {
-                    Some((_, kept)) => *kept = text,
-                    None => self.tools.push((call, text)),
-                }
-            }
-            None => {
-                let pos = match &call {
-                    Some(id) => self.tools.iter().rposition(|(c, _)| c.as_ref() == Some(id)),
-                    None => self.tools.iter().rposition(|(c, _)| c.is_none()).or(self.tools.len().checked_sub(1)),
-                };
-                if let Some(pos) = pos {
-                    self.tools.remove(pos);
-                }
-            }
-        }
+impl Drop for ShownWait<'_> {
+    fn drop(&mut self) {
+        self.sessions.busy(&self.session, |busy| busy.waited_for(&self.label));
     }
 }
 
@@ -236,7 +213,7 @@ pub(super) struct Sessions {
     stage: Stage,
     live: Mutex<HashMap<SessionId, Live>>,
     /// Also those let go, which are no longer in `live`, until their processes are gone.
-    seats: attend::Seats,
+    seats: Seats,
     starts: AtomicU64,
     pace: Duration,
     tool: Option<Program>,
@@ -313,7 +290,7 @@ impl Sessions {
             plugins,
             activity,
             live: Mutex::new(HashMap::new()),
-            seats: attend::Seats::default(),
+            seats: Seats::default(),
             starts: AtomicU64::new(0),
             pace,
             tool,
@@ -1496,7 +1473,7 @@ impl Sessions {
         let leaving = seat.is_taken().then(|| LEAVING.to_owned());
         let initial_busy = prepare.as_ref().map(PrepareSpec::initial_busy).or(leaving);
         let busy = match &initial_busy {
-            Some(text) => Busy { told: Some(text.clone()), ..Busy::default() },
+            Some(text) => Busy::telling(text),
             None => Busy::default(),
         };
         let agent_name = agent.clone();
@@ -1537,7 +1514,7 @@ impl Sessions {
                 if host.live().get(&session).is_none_or(|live| live.id != id) {
                     return;
                 }
-                host.busy(&session, |busy| drop(busy.told.take_if(|told| *told == LEAVING)));
+                host.busy(&session, |busy| busy.untell(LEAVING));
                 let mut start = start;
                 let ready = match prepare {
                     Some(spec) => host.prepare_apart(&session, spec, &mut start).await,
@@ -1570,7 +1547,7 @@ impl Sessions {
             self.clear_worktrees(session);
             return false;
         }
-        self.busy(session, |busy| busy.told = None);
+        self.busy(session, |busy| busy.tell(None));
         true
     }
 
@@ -1680,12 +1657,7 @@ impl Sessions {
     }
 
     fn busy(&self, session: &SessionId, change: impl FnOnce(&mut Busy)) {
-        let told = self.live().get_mut(session).and_then(|live| {
-            let before = live.busy.shown();
-            change(&mut live.busy);
-            let after = live.busy.shown();
-            (after != before).then_some(after)
-        });
+        let told = self.live().get_mut(session).and_then(|live| live.busy.change(change));
         if let Some(text) = told {
             self.tell(Change::Busy { session: session.clone(), text });
         }
@@ -1703,6 +1675,15 @@ impl Sessions {
 
     pub(super) fn busy_now(&self, session: &SessionId) -> Option<String> {
         self.live().get(session).and_then(|live| live.busy.shown())
+    }
+
+    pub(super) fn busy_since(&self, session: &SessionId) -> Option<u64> {
+        self.live().get(session).and_then(|live| live.busy.since())
+    }
+
+    pub(super) fn shows_wait(&self, session: &SessionId, label: &str) -> ShownWait<'_> {
+        self.busy(session, |busy| busy.wait_for(label));
+        ShownWait { sessions: self, session: session.clone(), label: label.to_owned() }
     }
 
     fn mark(&self, session: &SessionId, of: u64, point: &Point) -> Result<()> {
@@ -1875,12 +1856,7 @@ impl Sessions {
     }
 
     pub(super) fn set_job_busy(&self, session: &SessionId, text: Option<String>) {
-        self.busy(session, |busy| {
-            busy.job = text.clone();
-            if text.is_none() {
-                busy.told = None;
-            }
-        });
+        self.busy(session, |busy| busy.set_job(text));
     }
 
     pub(super) fn record_spawned(&self, session: &SessionId, item: Item) {

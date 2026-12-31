@@ -1497,6 +1497,16 @@ async fn stop_then_resume_and_followup_carry_unanswered_steered_questions() {
     );
     sessions.tool_busy(&session, None, Some("call-job-1".into()));
 
+    // 8. While its agent waits for a command elsewhere, a session shows that command, not the tool.
+    sessions.tool_busy(&session, Some("Managing remote command\u{2026}".into()), Some("call-job-2".into()));
+    let wait = host.shows_wait(&session, "Check speech on Windows");
+    assert_eq!(sessions.busy_now(&session).as_deref(), Some("Check speech on Windows"));
+    assert!(sessions.busy_since(&session).is_some_and(|since| since > 0));
+    drop(wait);
+    assert_eq!(sessions.busy_now(&session).as_deref(), Some("Managing remote command\u{2026}"));
+    sessions.tool_busy(&session, None, Some("call-job-2".into()));
+    assert_eq!(sessions.busy_since(&session), None);
+
     drop(host);
     let _ = std::fs::remove_dir_all(home);
 }

@@ -3681,7 +3681,8 @@
         "worked": "已處理",
         "worked_for": "處理耗時 %{took}",
         "working": "處理中",
-        "working_ellipsis": "處理中…"
+        "working_ellipsis": "處理中…",
+        "working_for": "處理中，已用 %{took}"
       }
     },
     "updates": {

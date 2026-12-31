@@ -8,7 +8,7 @@ use icebow_proto::{
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use super::{Awaited, CallerAnswer, Host, Screen, Settings, Setup, devices};
+use super::{Awaited, CallerAnswer, Host, Screen, Settings, Setup, devices, sessions::ShownWait};
 
 /// What the settings agents changed are kept under, to be undone, and how many changes are.
 const SETTINGS_CHANGE: &str = "settings-change:";
@@ -128,6 +128,12 @@ impl Host {
 
     pub(crate) fn set_job_busy(&self, session: &SessionId, text: Option<String>) {
         self.sessions.set_job_busy(session, text);
+    }
+
+    /// Shows that the agent of `session` waits for the command its timeline calls `label`, until
+    /// what this returns is dropped.
+    pub(crate) fn shows_wait(&self, session: &SessionId, label: &str) -> ShownWait<'_> {
+        self.sessions.shows_wait(session, label)
     }
 
     pub(crate) fn record_spawned(&self, session: &SessionId, item: icebow_proto::Item) {

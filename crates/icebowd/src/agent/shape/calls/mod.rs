@@ -2,6 +2,7 @@
 //! verbs, line-change counts, diff previews, ANSI-stripped capped output, and exit codes.
 
 mod format;
+mod timing;
 
 use icebow_proto::{StepDetail, StepFile, StepKind, StepStatus, StepSubagent, StepTool};
 use serde_json::Value;
@@ -19,6 +20,7 @@ use self::format::{
 pub(in crate::agent) use self::format::{call_title, is_mcp_call, mcp_tool_identity};
 #[cfg(test)]
 use self::format::{format_diff_preview, line_changes, strip_ansi};
+pub(in crate::agent) use self::timing::StepTimes;
 use super::{
     STEP, line,
     subagent::{SubagentClose, TaskStopKind},
@@ -993,6 +995,8 @@ fn call_detail(call: &Call) -> Option<StepDetail> {
         subagent,
         prompt: None,
         tool: step_tool,
+        started_ms: None,
+        finished_ms: None,
     };
     let had_detail = call.last_emitted.as_ref().is_some_and(|(_, prev)| prev.is_some());
     if !had_detail

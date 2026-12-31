@@ -1468,6 +1468,7 @@ impl Errands {
         };
         let entry = Arc::new(job::JobEntry {
             session,
+            label: job::job_label(&asked),
             now: watch::channel(first).0,
             cancel: Notify::new(),
             cancelled: std::sync::atomic::AtomicBool::new(false),
@@ -1481,13 +1482,15 @@ impl Errands {
         Ok(id)
     }
 
+    /// How job `id` stands once it is over, or after `wait` seconds, and whether the person cut the
+    /// wait short. `waits` is the host of the session whose agent waits: the session shows
+    /// what it waits for meanwhile, and a message from the person ends the wait.
     pub(crate) async fn job_standing(
         &self,
         id: &str,
         wait: u64,
         caller: Option<&SessionId>,
-        changes: Option<broadcast::Receiver<Change>>,
-        has_pending_steer: impl FnOnce(&SessionId) -> bool,
+        waits: Option<&Host>,
     ) -> Result<(RemoteJob, bool)> {
         let entry = self
             .jobs
@@ -1501,7 +1504,9 @@ impl Errands {
         {
             bail!("Remote job {id} belongs to another session.");
         }
-        let pending = has_pending_steer(&entry.session);
+        let _shown = waits.map(|host| host.shows_wait(&entry.session, &entry.label));
+        let changes = waits.map(Host::listen);
+        let pending = waits.is_some_and(|host| host.has_pending_user_steer(&entry.session));
         Ok(job::wait_for(entry, wait, changes, pending).await)
     }
 

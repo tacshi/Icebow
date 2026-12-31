@@ -817,7 +817,7 @@ impl Sessions {
                 None,
                 Some(cancel_rx),
                 move |text| {
-                    host_cb.busy(&session_cb, |busy| busy.told = Some(text.clone()));
+                    host_cb.busy(&session_cb, |busy| busy.tell(Some(text.clone())));
                     host_cb.tell(Change::Busy { session: session_cb.clone(), text: Some(text) });
                 },
             )
@@ -875,7 +875,7 @@ impl Sessions {
             record_interrupted(last_remote.as_ref());
             return None;
         }
-        self.busy(session, |busy| busy.told = Some(PREPARING.into()));
+        self.busy(session, |busy| busy.tell(Some(PREPARING.into())));
         self.tell(Change::Busy { session: session.clone(), text: Some(PREPARING.into()) });
 
         let (host, apart) = (self.clone(), session.clone());

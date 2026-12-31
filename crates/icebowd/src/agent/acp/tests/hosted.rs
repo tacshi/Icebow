@@ -26,6 +26,7 @@ fn runner(guardian: bool) -> (Runner<impl Fn(u64, Did)>, Told) {
         move |_turn: u64, did: Did| emitted.lock().unwrap().push(did)
     };
     let runner = Runner {
+        step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
             folders: vec![PathBuf::from(WORKSPACE)],

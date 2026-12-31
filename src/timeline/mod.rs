@@ -436,6 +436,8 @@ pub(crate) struct Work {
     pub to_ms: u64,
     pub stands: Stands,
     pub busy: Option<SharedString>,
+    /// When it began to be `busy` with that, if its host says.
+    pub busy_since_ms: Option<u64>,
     /// Whether this stretch stays open by default (e.g. split mid-turn by a new message or
     /// holding still-running async subagents).
     pub keep_open: bool,
@@ -653,6 +655,8 @@ pub(crate) struct Now {
     pub since_ms: u64,
     pub saying: Option<String>,
     pub busy: Option<String>,
+    /// When it began to be `busy` with that, if its host says.
+    pub busy_since_ms: Option<u64>,
     pub attached: Option<Attached>,
     pub pending_first: Option<PendingFirstAttachments>,
     pub attached_count: u32,
@@ -752,6 +756,16 @@ impl Work {
             Entry::Step { detail: Some(detail), .. } => Some((at, detail.clone())),
             _ => None,
         }
+    }
+
+    /// How long it has been at what it is [`doing`](Self::doing), by `now_ms`: the time of the step
+    /// that names, not of the whole stretch.
+    pub(crate) fn doing_took_ms(&self, now_ms: u64) -> Option<u64> {
+        if self.stands != Stands::Live {
+            return None;
+        }
+        let of_step = self.doing_detail().and_then(|(_, detail)| detail.took_ms(now_ms));
+        of_step.or_else(|| self.busy_since_ms.map(|since| now_ms.saturating_sub(since)))
     }
 
     fn going(&self) -> Option<SharedString> {
@@ -986,6 +1000,11 @@ pub(crate) fn brief(now_ms: f64, then_ms: u64) -> String {
     }
 }
 
+/// How long one step took. Most take no time worth counting, which `0s` would tell wrongly.
+pub(crate) fn step_lasted(ms: u64) -> String {
+    if ms < 1000 { "<1s".to_owned() } else { lasted(ms) }
+}
+
 pub(crate) fn lasted(ms: u64) -> String {
     let seconds = ms / 1000;
     match seconds {
@@ -1039,6 +1058,7 @@ impl Building {
             to_ms: at,
             stands,
             busy: None,
+            busy_since_ms: None,
             keep_open: false,
             subagents_live: false,
         }));
@@ -1123,6 +1143,10 @@ impl Building {
                 && prev_d.tool == next_d.tool
             {
                 *times += 1;
+                if let (Some(from), Some(took), Some(more)) = (prev_d.started_ms, prev_d.took_ms(0), next_d.took_ms(0))
+                {
+                    prev_d.finished_ms = Some(from + took + more);
+                }
                 prev_d.output = next_d.output.clone();
                 prev_d.cut = next_d.cut;
                 return;
@@ -1497,6 +1521,7 @@ fn finish_building(built: &mut Building, now: Now) {
                 to_ms: 0,
                 stands: Stands::Live,
                 busy: busy.map(Into::into),
+                busy_since_ms: now.busy_since_ms,
                 keep_open: true,
                 subagents_live: true,
             }));

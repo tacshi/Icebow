@@ -340,7 +340,7 @@ impl Keeper {
                 }
             }
             Frame::Saying { session, text } => emit(&self.hear, Update::Saying { session, text }),
-            Frame::Busy { session, text } => emit(&self.hear, Update::Busy { session, text }),
+            Frame::Busy { session, text, since_ms } => emit(&self.hear, Update::Busy { session, text, since_ms }),
             Frame::Res { id, answer } => self.answered(id, answer),
             Frame::Settings(settings) => emit(&self.hear, Update::Settings(settings)),
             Frame::Reach { reach } => self.moved(&reach),

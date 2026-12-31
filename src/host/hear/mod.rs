@@ -288,7 +288,7 @@ impl Host {
             }
             Update::Printed(printed) => self.hear_printed(printed),
             Update::Saying { session, text } => self.hear_saying(session, text),
-            Update::Busy { session, text } => self.hear_busy(session, text),
+            Update::Busy { session, text, since_ms } => self.hear_busy(session, text, since_ms),
             Update::Started(session) => self.hear_started(session),
             Update::Sent { .. } | Update::Delivery { .. } => {}
             Update::Taken(said) => self.hear_taken(said),
@@ -881,13 +881,14 @@ impl Host {
         }
     }
 
-    fn hear_busy(&self, session: SessionId, text: Option<String>) {
+    fn hear_busy(&self, session: SessionId, text: Option<String>, since_ms: Option<u64>) {
         match text {
             Some(text) => {
                 let sig = self.fleeting_signal(&session);
-                if sig.with_untracked(|now| now.busy.as_deref() != Some(text.as_str())) {
+                if sig.with_untracked(|now| now.busy.as_deref() != Some(text.as_str()) || now.busy_since_ms != since_ms)
+                {
                     batch(|| {
-                        sig.update(|now| now.busy = Some(text));
+                        sig.update(|now| (now.busy, now.busy_since_ms) = (Some(text), since_ms));
                         self.bump_timeline_rev(&session);
                     });
                 }
@@ -897,7 +898,7 @@ impl Host {
                     && sig.with_untracked(|now| now.busy.is_some())
                 {
                     batch(|| {
-                        sig.update(|now| now.busy = None);
+                        sig.update(|now| (now.busy, now.busy_since_ms) = (None, None));
                         self.bump_timeline_rev(&session);
                     });
                 }

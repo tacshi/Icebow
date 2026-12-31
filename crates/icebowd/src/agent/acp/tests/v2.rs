@@ -12,6 +12,7 @@ async fn acp_v2_prompt_waits_for_idle_state_update_and_handles_cancel_request() 
     let words = crate::agent::Words::default();
     let speaking = Speaking::new(words.clone(), None);
     let mut runner = Runner {
+        step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
             folders: Vec::new(),
@@ -173,6 +174,7 @@ async fn acp_v2_steered_prompt_ignores_stale_idle_before_ack_and_merges_pre_turn
     let words = crate::agent::Words::default();
     let speaking = Speaking::new(words.clone(), None);
     let mut runner = Runner {
+        step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
             folders: Vec::new(),
@@ -304,6 +306,7 @@ async fn acp_v2_quota_error_notice_before_idle_end_turn_emits_out_with_reset_tim
     };
     let words = crate::agent::Words::default();
     let mut runner = Runner {
+        step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
             folders: Vec::new(),
@@ -611,6 +614,7 @@ async fn main_thread_long_foreground_sleep_is_interrupted_and_continues_with_use
     };
     let words = crate::agent::Words::default();
     let mut runner = Runner {
+        step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
             folders: Vec::new(),
@@ -818,6 +822,7 @@ async fn pre_sleep_accepted_steers_and_background_subagents_survive_sleep_interr
         };
         let retelling = Retelling::new(dialect, &start, "sess-sleep-steer", std::path::Path::new("/tmp"));
         let runner = Runner {
+            step_times: Arc::default(),
             command: Vec::new(),
             start,
             did: record,

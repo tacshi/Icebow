@@ -3681,7 +3681,8 @@
         "worked": "作業完了",
         "worked_for": "作業時間 %{took}",
         "working": "作業中",
-        "working_ellipsis": "作業中…"
+        "working_ellipsis": "作業中…",
+        "working_for": "作業中 %{took}"
       }
     },
     "updates": {

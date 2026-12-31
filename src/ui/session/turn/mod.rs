@@ -971,6 +971,7 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
                             to_ms: 0,
                             stands: Stands::Done,
                             busy: None,
+                            busy_since_ms: None,
                             keep_open: false,
                             subagents_live: false,
                         },
@@ -1330,6 +1331,7 @@ mod tests {
                     to_ms: 5_000,
                     stands: Stands::Done,
                     busy: None,
+                    busy_since_ms: None,
                     keep_open,
                     subagents_live,
                 }),
@@ -1340,6 +1342,7 @@ mod tests {
                     to_ms: 0,
                     stands: Stands::Live,
                     busy: Some("Working\u{2026}".into()),
+                    busy_since_ms: None,
                     keep_open: true,
                     subagents_live: true,
                 }),
@@ -1404,18 +1407,28 @@ mod tests {
             }
         }
 
+        fn checked_step() -> Entry {
+            Entry::Step {
+                text: "Check iOS library build".into(),
+                times: 1,
+                detail: Some(StepDetail {
+                    started_ms: Some(1_000),
+                    finished_ms: Some(63_000),
+                    ..StepDetail::default()
+                }),
+            }
+        }
+
         fn blocks_before_note() -> Rc<Vec<Block>> {
             Rc::new(vec![
                 Block::Said(Said { text: "Run the settings tests".into(), ..Said::default() }),
                 Block::Work(Work {
-                    entries: vec![
-                        Entry::Step { text: "Check iOS library build".into(), times: 1, detail: None },
-                        running_step(),
-                    ],
+                    entries: vec![checked_step(), running_step()],
                     from_ms: 1_000,
                     to_ms: 0,
                     stands: Stands::Live,
                     busy: None,
+                    busy_since_ms: None,
                     keep_open: true,
                     subagents_live: true,
                 }),
@@ -1427,7 +1440,7 @@ mod tests {
                 Block::Said(Said { text: "Run the settings tests".into(), ..Said::default() }),
                 Block::Work(Work {
                     entries: vec![
-                        Entry::Step { text: "Check iOS library build".into(), times: 1, detail: None },
+                        checked_step(),
                         running_step(),
                         Entry::Note("Waiting for the targeted ui::settings::tests headless run to finish now.".into()),
                     ],
@@ -1435,6 +1448,7 @@ mod tests {
                     to_ms: 0,
                     stands: Stands::Live,
                     busy: Some("Run settings UI headless tests".into()),
+                    busy_since_ms: None,
                     keep_open: true,
                     subagents_live: true,
                 }),
@@ -1470,6 +1484,9 @@ mod tests {
         app.press("text:Run settings UI headless tests")?;
         app.wait_for("text:$ cargo test --lib ui::settings::tests")?;
         assert_eq!(app.screen().count("text:$ cargo test --lib ui::settings::tests")?, 1);
+
+        // A finished step tells the time it took itself.
+        assert_eq!(app.screen().count("text:1m 2s")?, 1);
 
         // Mid-turn prose arrives and `busy` points back to the still-running step:
         // the step row above the prose stays expanded while the bottom "Waiting on …" row starts collapsed.

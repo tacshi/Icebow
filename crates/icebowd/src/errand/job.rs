@@ -3,7 +3,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -25,9 +25,13 @@ use crate::{
     agent::cap_step_output,
     files::bundle,
     host::{Change, Host, wait_user_steer},
+    machine::time::now_ms,
 };
 
-const POLL_WAIT: u64 = 30;
+const POLL_WAIT: u64 = 10;
+/// How much of the end of what a command printed its step shows, and a waiting agent reads, while
+/// it runs. Each change is kept in the timeline, so this stays small.
+const LIVE_TAIL: usize = 2 * 1024;
 const SUMMARY_MAX_CHARS: usize = 96;
 const COMMAND_LABEL_MAX_CHARS: usize = 68;
 
@@ -162,8 +166,21 @@ pub(crate) fn summarize_command(command: &str, shell: JobShell) -> String {
     if has_more && !compact.ends_with('\u{2026}') { format!("{compact}\u{2026}") } else { compact }
 }
 
+/// The last whole lines of what a running command printed.
+fn latest(tail: &str) -> (String, bool) {
+    let (text, cut) = cap_step_output(tail);
+    let from = text.ceil_char_boundary(text.len().saturating_sub(LIVE_TAIL));
+    if from == 0 {
+        return (text, cut);
+    }
+    let from = text[from..].find('\n').map_or(from, |end| from + end + 1);
+    (text[from..].to_owned(), true)
+}
+
 pub(super) struct JobEntry {
     pub session: SessionId,
+    /// What its step in the timeline says it does.
+    pub label: String,
     pub now: watch::Sender<RemoteJob>,
     pub cancel: Notify,
     pub cancelled: AtomicBool,
@@ -421,17 +438,18 @@ async fn poll_until_done(
                 () = &mut poll_timeout => bail!("{computer} did not answer while running the job."),
             }
         };
-        entry.now.send_modify(|r| {
-            r.tail = status.tail.clone();
-            r.cut = status.cut;
-            r.exit_code = status.exit_code;
-        });
         if matches!(status.state, JobState::Done | JobState::Failed | JobState::Stopped) {
             return Ok(status);
         }
-        if !status.tail.trim().is_empty() && status.tail != last_tail {
-            last_tail.clone_from(&status.tail);
-            on_tail(&status.tail, status.cut);
+        let (tail, cut) = latest(&status.tail);
+        let cut = cut || status.cut;
+        if !tail.trim().is_empty() && tail != last_tail {
+            last_tail.clone_from(&tail);
+            on_tail(&tail, cut);
+            entry.now.send_modify(|r| {
+                r.tail = tail;
+                r.cut = cut;
+            });
         }
     }
 }
@@ -467,7 +485,8 @@ async fn fetch_job_files(host: &Host, session: &SessionId, reached: &mut Reached
 pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, computer: String, asked: AskedJob) {
     let job_errand_id = entry.now.borrow().id.clone();
     let step_id = format!("job-{job_errand_id}");
-    let label = job_label(&asked);
+    let label = entry.label.clone();
+    let started_ms = AtomicU64::new(0);
     let make_detail = |status: StepStatus, output: Option<String>, cut: bool, exit_code: Option<i32>| StepDetail {
         id: step_id.clone(),
         status,
@@ -482,6 +501,8 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
         subagent: None,
         prompt: None,
         tool: None,
+        started_ms: Some(started_ms.load(Ordering::Relaxed)).filter(|ms| *ms > 0),
+        finished_ms: (status != StepStatus::Running).then(now_ms),
     };
     let mut step_emitted = false;
     let fail = |why: anyhow::Error, emitted: bool| {
@@ -552,6 +573,7 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
         return fail(anyhow!("The job was stopped."), step_emitted);
     }
 
+    started_ms.store(now_ms(), Ordering::Relaxed);
     host.step_detail(&entry.session, &label, Some(make_detail(StepStatus::Running, None, false, None)), false);
     step_emitted = true;
     host.set_job_busy(&entry.session, None);
@@ -582,11 +604,8 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
 
     let mut reached = Reached { computer: &computer, there: &there, job: &remote_job, updates: &mut updates };
     let status = match poll_until_done(&host, &entry, &mut reached, &mut here, |tail, cut| {
-        let (capped, was_cut) = cap_step_output(tail);
-        if !capped.is_empty() {
-            let detail = make_detail(StepStatus::Running, Some(capped), cut || was_cut, None);
-            host.step_detail(&entry.session, &label, Some(detail), true);
-        }
+        let detail = make_detail(StepStatus::Running, Some(tail.to_owned()), cut, None);
+        host.step_detail(&entry.session, &label, Some(detail), true);
     })
     .await
     {
@@ -763,6 +782,15 @@ mod tests {
         assert_eq!(summarize_command("cargo test -p icebowd", JobShell::Default), "Run cargo test -p icebowd");
     }
 
+    #[test]
+    fn a_running_commands_output_is_cut_to_its_last_whole_lines() {
+        assert_eq!(latest("Compiling icebow\n"), ("Compiling icebow".to_owned(), false));
+        let long: String = (0..1_000).map(|n| format!("Compiling crate-{n:04}\n")).collect();
+        let (tail, cut) = latest(&long);
+        assert!(cut && tail.len() <= LIVE_TAIL, "{} bytes", tail.len());
+        assert!(tail.starts_with("Compiling crate-") && tail.ends_with("Compiling crate-0999"), "{tail}");
+    }
+
     #[tokio::test]
     async fn wait_for_yields_immediately_when_the_person_steers_the_session() {
         let session = SessionId("w-steer-job".into());
@@ -778,6 +806,7 @@ mod tests {
             files: Vec::new(),
         };
         let entry = Arc::new(JobEntry {
+            label: "Run cargo test".into(),
             session: session.clone(),
             now: watch::channel(initial).0,
             cancel: Notify::new(),
@@ -813,6 +842,7 @@ mod tests {
             files: Vec::new(),
         };
         let entry = Arc::new(JobEntry {
+            label: "Run cargo test".into(),
             session,
             now: watch::channel(initial).0,
             cancel: Notify::new(),

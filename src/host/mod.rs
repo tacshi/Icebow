@@ -318,6 +318,8 @@ fn awake_on_return(host: Host, client: Stored<Client>, ended: Signal<bool>) {
 pub(super) struct Fleeting {
     saying: Option<String>,
     busy: Option<String>,
+    /// When it began to be `busy`, if its host says.
+    busy_since_ms: Option<u64>,
 }
 
 const STARTING_ID: &str = "__starting__";

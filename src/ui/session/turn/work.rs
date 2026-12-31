@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     i18n::{tr, tr_args, tr_args_string, tr_string},
-    timeline::{Entry, Folds, Going, Picture, Stands, StepKey, Viewed, Work, lasted},
+    timeline::{Entry, Folds, Going, Picture, Stands, StepKey, Viewed, Work, lasted, step_lasted},
     ui::{
         button::{NavFocusable, focus_ring},
         icons::{Icon, icon_of},
@@ -349,11 +349,20 @@ fn summed(stretch: &Work) -> SharedString {
 
 /// What came of all of `stretches`, one after the other, in a line. `None` when there are none.
 pub(super) fn summed_up(stretches: &[&Work]) -> Option<SharedString> {
+    summed_by(stretches, None)
+}
+
+/// As [`summed_up`], and by `now_ms` how long the last of them has gone on, if it still does.
+fn summed_by(stretches: &[&Work], now_ms: Option<u64>) -> Option<SharedString> {
     let last = stretches.last()?;
     let timed = |work: &&Work| (work.from_ms > 0 && work.to_ms >= work.from_ms).then(|| work.to_ms - work.from_ms);
     let took = stretches.iter().filter_map(timed).reduce(|all, one| all + one).map(lasted);
+    let so_far = now_ms.filter(|_| last.from_ms > 0).map(|now| lasted(now.saturating_sub(last.from_ms)));
     let head = match (last.stands, took) {
-        (Stands::Live, _) => tr_string("sessions.turn.work.working"),
+        (Stands::Live, _) => match so_far {
+            Some(took) => tr_args_string("sessions.turn.work.working_for", &[("took", &took)]),
+            None => tr_string("sessions.turn.work.working"),
+        },
         (Stands::Stopped, Some(took)) => tr_args_string("sessions.turn.work.stopped_after", &[("took", &took)]),
         (Stands::Stopped, None) => tr_string("tray.status.stopped"),
         (Stands::Done, Some(took)) => tr_args_string("sessions.turn.work.worked_for", &[("took", &took)]),
@@ -414,6 +423,15 @@ fn head(
     let failed = computed(move || failed_steps(&stretch()));
     let failures = move || tr_args("sessions.turn.work.failed_count", &[("count", &failed.get())]);
     let folds = move || stretch().steps() > 0;
+    let words = |says: Reactive<SharedString>| {
+        label(says, Type::Step)
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .number_of_lines(1)
+            .tabular_nums()
+            .text_color(crate::ui::paint::MUTED_FG)
+    };
+    let live = move || stretch().stands == Stands::Live;
     let on_fold = Rc::new(on_fold);
     let on_fold_nav = Rc::clone(&on_fold);
     nsh_base::button()
@@ -458,12 +476,12 @@ fn head(
                 })),
         )
         .child(
-            label(says, Type::Step)
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
-                .number_of_lines(1)
-                .tabular_nums()
-                .text_color(crate::ui::paint::MUTED_FG),
+            when(live, move || {
+                let now = clock();
+                let so_far = move || summed_by(&[&stretch()], Some(now.get() as u64)).unwrap_or_default();
+                words(so_far.into_reactive())
+            })
+            .otherwise(move || words(says.into_reactive())),
         )
         .child(when(
             move || failed.get() > 0,
@@ -480,8 +498,8 @@ fn live_line_height() -> f32 {
 fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: Unfolded) -> View {
     let now = clock();
     let took = move || {
-        let from = stretch().from_ms;
-        if from == 0 { SharedString::default() } else { lasted((now.get() as u64).saturating_sub(from)).into() }
+        let took = stretch().doing_took_ms(now.get() as u64);
+        took.map(|ms| SharedString::from(step_lasted(ms))).unwrap_or_default()
     };
     let doing = move || stretch().doing().unwrap_or_else(|| tr("sessions.turn.work.working_ellipsis"));
     let detail = move || stretch().doing_detail().map(|(_, detail)| detail);
@@ -568,7 +586,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
             )
             .child(diff_badges(doing))
             .child(when(
-                move || stretch().from_ms != 0,
+                move || !took().is_empty(),
                 move || label(took, Type::Meta).tabular_nums().text_color(crate::ui::paint::MUTED_FG),
             ))
             .child(
@@ -595,7 +613,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
             )
             .child(diff_badges(doing))
             .child(when(
-                move || stretch().from_ms != 0,
+                move || !took().is_empty(),
                 move || label(took, Type::Meta).tabular_nums().text_color(crate::ui::paint::MUTED_FG),
             ))
     });
@@ -679,6 +697,7 @@ pub(super) mod tests {
             to_ms,
             stands,
             busy: None,
+            busy_since_ms: None,
             keep_open: stands == Stands::Live,
             subagents_live: stands == Stands::Live,
         }
@@ -689,7 +708,9 @@ pub(super) mod tests {
         assert_eq!(summed(&work(Stands::Done, 1_000, 193_000, 24)), "Worked for 3m 12s \u{00b7} 24 steps");
         assert_eq!(summed(&work(Stands::Stopped, 1_000, 13_000, 1)), "Stopped after 12s \u{00b7} 1 step");
         assert_eq!(summed(&work(Stands::Done, 0, 13_000, 0)), "Worked");
-        assert_eq!(summed(&work(Stands::Live, 1_000, 0, 2)), "Working \u{00b7} 2 steps");
+        let live = work(Stands::Live, 1_000, 0, 2);
+        assert_eq!(summed(&live), "Working \u{00b7} 2 steps");
+        assert_eq!(summed_by(&[&live], Some(1_196_000)).unwrap(), "Working for 19m 55s \u{00b7} 2 steps");
     }
 
     #[test]
@@ -710,6 +731,7 @@ pub(super) mod tests {
             to_ms: 0,
             stands: Stands::Done,
             busy: None,
+            busy_since_ms: None,
             keep_open: false,
             subagents_live: false,
         };
@@ -743,6 +765,7 @@ pub(super) mod tests {
             to_ms: 0,
             stands: Stands::Done,
             busy: None,
+            busy_since_ms: None,
             keep_open: false,
             subagents_live: false,
         };

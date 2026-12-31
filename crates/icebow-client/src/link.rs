@@ -177,6 +177,8 @@ pub enum Update {
     Busy {
         session: SessionId,
         text: Option<String>,
+        /// When it began to be busy with `text`. `None` from a host that does not say.
+        since_ms: Option<u64>,
     },
     Started(SessionId),
     Delivery {

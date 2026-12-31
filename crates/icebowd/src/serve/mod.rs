@@ -737,11 +737,11 @@ pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Term
                             timeout_secs,
                         };
                         let job_id = errands.ask_job_from_rex(&host, session.as_ref(), asked)?;
-                        let (job, _) = errands.job_standing(&job_id, wait_secs, None, None, |_| false).await?;
+                        let (job, _) = errands.job_standing(&job_id, wait_secs, None, None).await?;
                         Ok(json!({ "remote_job": job }))
                     }
                     crate::host::RexJobRequest::Wait { job, wait_secs } => {
-                        let (standing, _) = errands.job_standing(&job, wait_secs, None, None, |_| false).await?;
+                        let (standing, _) = errands.job_standing(&job, wait_secs, None, None).await?;
                         Ok(json!({ "remote_job": standing }))
                     }
                     crate::host::RexJobRequest::Stop { job } => {
@@ -1514,11 +1514,8 @@ impl Connection {
                 let errands = errands_only()?;
                 host.reject_if_read_only_role(&session, "run_on_computer")?;
                 let asked = AskedJob { computer, command, summary, folder, shell, sync, artifacts, timeout_secs };
-                let changes = host.listen();
                 let job = errands.ask_job(&host, &session, asked)?;
-                let (standing, interrupted) = errands
-                    .job_standing(&job, wait, Some(&session), Some(changes), |sid| host.has_pending_user_steer(sid))
-                    .await?;
+                let (standing, interrupted) = errands.job_standing(&job, wait, Some(&session), Some(&host)).await?;
                 let mut answer = json!({ "remote_job": standing });
                 if interrupted {
                     answer["interrupted_by_user"] = json!(true);
@@ -1526,10 +1523,8 @@ impl Connection {
                 Ok(answer)
             }
             Call::AwaitRemoteJob { job, wait, session } => {
-                let changes = host.listen();
-                let (standing, interrupted) = errands_only()?
-                    .job_standing(&job, wait, session.as_ref(), Some(changes), |sid| host.has_pending_user_steer(sid))
-                    .await?;
+                let (standing, interrupted) =
+                    errands_only()?.job_standing(&job, wait, session.as_ref(), Some(&host)).await?;
                 let mut answer = json!({ "remote_job": standing });
                 if interrupted {
                     answer["interrupted_by_user"] = json!(true);
@@ -1642,8 +1637,12 @@ impl Connection {
                 self.host.look_handed(&session);
                 let mut batch = Vec::new();
                 let last = self.replay_into(&session, cursor, &mut batch).await?;
-                self.takes
-                    .encode(&Frame::Busy { session: session.clone(), text: self.host.busy(&session) }, &mut batch)?;
+                let busy = Frame::Busy {
+                    session: session.clone(),
+                    text: self.host.busy(&session),
+                    since_ms: self.host.busy_since(&session),
+                };
+                self.takes.encode(&busy, &mut batch)?;
                 if let Ok(canvases) = self.host.canvases_for(Some(&session)) {
                     for canvas in canvases {
                         self.takes.encode(&Frame::Canvas { canvas: Box::new(canvas) }, &mut batch)?;
@@ -1811,7 +1810,8 @@ impl Connection {
             }
             Change::Busy { session, text } => {
                 if self.watching.contains(&session) {
-                    self.send(&Frame::Busy { session, text }).await?;
+                    let since_ms = text.as_ref().and_then(|_| self.host.busy_since(&session));
+                    self.send(&Frame::Busy { session, text, since_ms }).await?;
                 }
             }
             Change::Asking(_) | Change::PasswordAsk => {

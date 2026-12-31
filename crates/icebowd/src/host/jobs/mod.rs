@@ -35,6 +35,8 @@ pub(super) use schedules::Schedules;
 
 const MAX_TAIL: usize = 64 * 1024;
 const MAX_LOG_BYTES: usize = 16 * 1024 * 1024;
+/// How often what a running command prints is told to whoever asks how it stands.
+const LIVE_TAIL_EVERY: Duration = Duration::from_secs(1);
 const DEFAULT_TIMEOUT_SECS: u64 = 1800;
 const MAX_TIMEOUT_SECS: u64 = 14_400;
 const MAX_WAIT_SECS: u64 = 600;
@@ -789,14 +791,29 @@ async fn run_job(
     drop(tx);
 
     let log_path = job_dir.join("output.log");
-    let log_handle = tokio::spawn({
-        let log_path = log_path.clone();
+    let mut log_handle = tokio::spawn({
+        let (log_path, entry) = (log_path.clone(), entry.clone());
         async move {
             let mut file = tokio::fs::File::create(&log_path).await.ok();
             let mut written: usize = 0;
             let mut tail = Vec::<u8>::new();
             let mut cut = false;
-            while let Some(chunk) = rx.recv().await {
+            let mut untold = false;
+            let mut tells = tokio::time::interval(LIVE_TAIL_EVERY);
+            tells.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                let chunk = tokio::select! {
+                    chunk = rx.recv() => chunk,
+                    _ = tells.tick(), if untold => {
+                        untold = false;
+                        entry.now.send_modify(|s| {
+                            s.tail = String::from_utf8_lossy(&tail).into_owned();
+                            s.cut = cut;
+                        });
+                        continue;
+                    }
+                };
+                let Some(chunk) = chunk else { break };
                 if let Some(f) = file.as_mut()
                     && written < MAX_LOG_BYTES
                 {
@@ -805,6 +822,7 @@ async fn run_job(
                     written += room;
                 }
                 append_tail(&mut tail, &chunk, &mut cut);
+                untold = true;
             }
             if let Some(mut f) = file {
                 let _ = f.flush().await;
@@ -850,9 +868,13 @@ async fn run_job(
             reader.abort();
         }
     }
-    let (tail, cut) = match tokio::time::timeout(Duration::from_secs(2), log_handle).await {
+    let (tail, cut) = match tokio::time::timeout(Duration::from_secs(2), &mut log_handle).await {
         Ok(Ok(pair)) => pair,
-        _ => (String::new(), false),
+        _ => {
+            log_handle.abort();
+            let told = entry.now.borrow();
+            (told.tail.clone(), told.cut)
+        }
     };
 
     // Collect matched artifacts (and output.log only when tail output was truncated) into out_dir.
@@ -1125,6 +1147,42 @@ mod tests {
         assert!(validate_glob("/etc/passwd").is_err());
         assert!(validate_glob("C:\\Windows\\System32").is_err());
         assert!(validate_glob("").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_running_job_tells_what_it_printed_so_far() {
+        let dir = std::env::temp_dir().join(format!("icebow-jobs-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let jobs = Jobs::new(Shared::open(&dir).unwrap());
+        let command = if cfg!(windows) {
+            "Write-Output 'phase one'; Start-Sleep -Seconds 60"
+        } else {
+            "echo 'phase one'; sleep 60"
+        };
+        let id = jobs
+            .start(StartRequest {
+                command: command.into(),
+                folder: None,
+                shell: JobShell::Default,
+                sync: JobSync::None,
+                env: BTreeMap::new(),
+                artifacts: Vec::new(),
+                timeout_secs: 60,
+            })
+            .await
+            .unwrap();
+        let mut now = jobs.entries.lock().unwrap().get(&id).unwrap().now.subscribe();
+        let told = tokio::time::timeout(Duration::from_secs(30), now.wait_for(|s| s.tail.contains("phase one")))
+            .await
+            .expect("the output shows while the command runs")
+            .unwrap()
+            .state;
+        assert_eq!(told, JobState::Running);
+        let stopped = jobs.stop(&id).await.unwrap();
+        assert_eq!(stopped.state, JobState::Stopped);
+        assert!(stopped.tail.contains("phase one"), "tail: {:?}", stopped.tail);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

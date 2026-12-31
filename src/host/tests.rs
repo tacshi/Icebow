@@ -1338,7 +1338,9 @@ fn a_session_that_stops_or_goes_is_heard_by_what_looks_it_up_again() -> Result<(
         let hear = move |state| host.hear_for_test(Update::Sessions(vec![session_summary("w1", state, 1, None)]));
         let busy = {
             let id = id.clone();
-            move |doing: &str| host.fleeting_signal(&id).set(Fleeting { busy: Some(doing.to_owned()), saying: None })
+            move |doing: &str| {
+                host.fleeting_signal(&id).set(Fleeting { busy: Some(doing.to_owned()), ..Fleeting::default() })
+            }
         };
         hear(SessionState::Running);
         busy("Making its worktree");
