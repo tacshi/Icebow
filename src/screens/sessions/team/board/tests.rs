@@ -444,3 +444,123 @@ fn jump_reveals_post_repeatedly_and_never_replays_after_remount() {
     app.wait_for("id:team-roster").unwrap();
     app.wait_for("text:beside:false flashed:Some(22)").unwrap();
 }
+
+#[test]
+fn lead_post_uses_provider_icon_and_updates_when_lead_session_loads() {
+    use std::sync::{Arc, Mutex};
+
+    #[component]
+    fn LeadIconHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-team-board-lead-icon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        host.hear_for_test(Update::Link(Link::Connected));
+        let mut snap = sample_snapshot();
+        snap.posts = vec![BoardPost {
+            seq: 1,
+            author: "w-root".into(),
+            author_title: "Plugin system audio support".into(),
+            mentions: Vec::new(),
+            body: "Speech recognition is committed.".into(),
+            at_ms: 1_000,
+        }];
+        let snap = stored(snap);
+        let load_lead = move || {
+            let mut lead = gone(&SessionId("w-root".into()));
+            lead.agent = "Antigravity".into();
+            host.hear_for_test(Update::Sessions(vec![lead]));
+        };
+        let switch_lead = move || {
+            let mut lead = gone(&SessionId("w-root".into()));
+            lead.agent = "Claude Code".into();
+            host.hear_for_test(Update::Sessions(vec![lead]));
+        };
+        let board = Board {
+            panel: Panel {
+                desk,
+                root_host: host,
+                focused: signal(None),
+                presentation: computed(|| Presentation::Docked),
+            },
+            stage: desk.stage(),
+            draft: signal(String::new()),
+            filter: signal(BoardFilter::All),
+            expanded: signal(BTreeSet::new()),
+            long_posts: signal(BTreeSet::new()),
+            reveal_post: signal(None),
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .flex_1()
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(nsh_base::button().test_id("load-lead").on_press(load_lead).child(text("LoadLead")))
+                        .child(
+                            nsh_base::button().test_id("switch-lead").on_press(switch_lead).child(text("SwitchLead")),
+                        ),
+                )
+                .child(board.show(move || snap.get()))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<LeadIconHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = ViewportSize::new(Points(460.0), Points(640.0));
+    let mut app = Headless::start(config).unwrap();
+
+    let seen_drawings: Arc<Mutex<Vec<Arc<nsh_core::canvas::Drawing>>>> = Arc::default();
+    let recorded = Arc::clone(&seen_drawings);
+    app.observe(move |_, batch| {
+        let mut out = recorded.lock().unwrap();
+        for item in &batch.items {
+            if let nsh_core::MountItem::Canvas { drawing, .. } = item {
+                out.push(Arc::clone(drawing));
+            }
+        }
+    });
+
+    app.wait_for("id:team-board-post-1").unwrap();
+    app.wait(Duration::from_millis(30)).unwrap();
+    let has_radial_gradient = |drawings: &[Arc<nsh_core::canvas::Drawing>]| {
+        drawings.iter().any(|d| {
+            d.ops.iter().any(|op| {
+                matches!(
+                    op,
+                    nsh_core::canvas::CanvasOp::FillStyle(nsh_core::canvas::Paint::Gradient(g))
+                        if matches!(g.shape, nsh_core::canvas::GradientShape::Radial { .. })
+                )
+            })
+        })
+    };
+    let claude_fill = nsh_core::Color::from(rgb(0xD97757));
+    let has_claude_fill = |drawings: &[Arc<nsh_core::canvas::Drawing>]| {
+        drawings.iter().any(|d| {
+            d.ops.iter().any(|op| {
+                matches!(op, nsh_core::canvas::CanvasOp::FillStyle(nsh_core::canvas::Paint::Color(c)) if *c == claude_fill)
+            })
+        })
+    };
+    {
+        let drawings = seen_drawings.lock().unwrap();
+        assert!(!drawings.is_empty(), "board should mount vector icon drawings");
+        assert!(!has_radial_gradient(&drawings), "Antigravity icon should not render before lead session loads");
+        assert!(!has_claude_fill(&drawings), "Claude icon should not render before lead session switches");
+    }
+
+    // Loading the lead session updates the Lead post emblem reactively to Antigravity.
+    app.press("id:load-lead").unwrap();
+    app.wait_until("lead post renders Antigravity icon", Duration::from_secs(2), |_| {
+        has_radial_gradient(&seen_drawings.lock().unwrap())
+    })
+    .unwrap();
+
+    // Switching the lead session's provider updates the emblem to Claude.
+    app.press("id:switch-lead").unwrap();
+    app.wait_until("lead post renders Claude icon", Duration::from_secs(2), |_| {
+        has_claude_fill(&seen_drawings.lock().unwrap())
+    })
+    .unwrap();
+}
