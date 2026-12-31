@@ -3,13 +3,14 @@
 use std::rc::Rc;
 
 use icebow_proto::{SessionId, TeamTaskEdit};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{BOARD_COLUMN, tasks};
+use super::{BOARD_COLUMN, PillTone, pill_chip, tasks};
 use crate::{
     desk::{Desk, TeamDraft},
     host::Host,
-    i18n::Tr,
+    i18n::{Tr, tr, tr_args},
     keybindings::NavZone,
     screens::sessions::composer::team::{add_team_model, change_team_model, team_provider_choices, team_rows},
     ui::{
@@ -89,7 +90,12 @@ pub(super) fn render_team_setup(
         move || draft.with(|d| !d.members.is_empty()),
         move || {
             view()
+                .p_2()
                 .gap_1p5()
+                .rounded(crate::ui::paint::CORNER_SM)
+                .bg(|| theme().muted.opacity(0.42))
+                .border_1()
+                .border_color(|| theme().border.opacity(0.8))
                 .child(team_member_rows(
                     NavZone::Stage,
                     rows_memo,
@@ -102,34 +108,103 @@ pub(super) fn render_team_setup(
         },
     );
 
-    let card = view()
-        .p_4()
+    let header = view()
+        .flex_row()
+        .items_start()
         .gap_3()
-        .rounded(crate::ui::paint::CORNER_MD)
+        .child(
+            view()
+                .size(px(34.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(px(9.5))
+                .bg(crate::ui::paint::LIVE_WASH)
+                .text_color(crate::ui::paint::LIVE)
+                .accessibility_elements_hidden(true)
+                .child(icon(Icon::People, 18.0)),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap_1()
+                .child(label(Tr("app.sessions_team.make_this_session_a_team"), Type::Title).font_weight(STRONG))
+                .child(
+                    label(Tr("app.sessions_team.make_this_session_a_team_about"), Type::Meta)
+                        .text_pretty()
+                        .text_color(crate::ui::paint::MUTED_FG),
+                ),
+        );
+
+    let picked_summary = dynamic(move || {
+        let count = draft.with(|d| d.members.len());
+        if count == 0 {
+            return untracked(|| {
+                label(Tr("app.line_team.auto_lead_plans_and_picks"), Type::Micro)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .number_of_lines(1)
+                    .text_color(crate::ui::paint::MUTED_FG)
+                    .into_element()
+            });
+        }
+        let count_text = if count == 1 {
+            tr("app.line_team.one_model")
+        } else {
+            tr_args("app.line_team.n_models", &[("n", &count)])
+        };
+        untracked(move || {
+            view()
+                .flex_row()
+                .flex_1()
+                .min_w(px(0.0))
+                .items_center()
+                .gap_2()
+                .child(pill_chip(count_text, PillTone::Live))
+                .child(
+                    label(Tr("app.line_team.lead_can_start_several_of_each"), Type::Micro)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .number_of_lines(1)
+                        .text_color(crate::ui::paint::MUTED_FG),
+                )
+                .into_element()
+        })
+    });
+
+    let footer = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px_4()
+        .py_2p5()
+        .border_t(px(0.5))
+        .border_color(|| theme().border.opacity(0.8))
+        .bg(|| theme().muted.opacity(0.28))
+        .child(picked_summary)
+        .child(promote_team_button(move || draft.with(|d| d.members.len()), start_team));
+
+    let card = view()
+        .rounded(crate::ui::paint::CORNER_LG)
         .bg(crate::ui::paint::CARD)
         .border_1()
         .border_color(crate::ui::paint::BORDER)
+        .shadow_sm()
+        .overflow_hidden()
         .child(
             view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(view().text_color(crate::ui::paint::LIVE).child(icon(Icon::People, 16.0)))
-                .child(label(Tr("app.sessions_team.make_this_session_a_team"), Type::Step).font_weight(STRONG)),
+                .p_4()
+                .gap_3p5()
+                .child(header)
+                .child(when(
+                    move || providers_memo.with(|p| !p.is_empty()),
+                    move || view().flex_row().flex_wrap().gap_1p5().child(pick_chips()),
+                ))
+                .child(configured_rows),
         )
-        .child(
-            label(Tr("app.sessions_team.make_this_session_a_team_about"), Type::Meta)
-                .text_pretty()
-                .text_color(crate::ui::paint::MUTED_FG),
-        )
-        .child(when(
-            move || providers_memo.with(|p| !p.is_empty()),
-            move || view().flex_row().flex_wrap().gap_1p5().child(pick_chips()),
-        ))
-        .child(configured_rows)
-        .child(
-            view().flex_row().pt_1().child(promote_team_button(move || draft.with(|d| d.members.len()), start_team)),
-        );
+        .child(footer);
 
     let task_entry = when(has_tasks, move || {
         view()
@@ -141,7 +216,8 @@ pub(super) fn render_team_setup(
                 view()
                     .w_full()
                     .max_w(px(BOARD_COLUMN))
-                    .p_2p5()
+                    .px_3p5()
+                    .py_2p5()
                     .child(tasks::TASK_ENTRY.field(task_draft, add_first_task)),
             )
     });
@@ -151,8 +227,9 @@ pub(super) fn render_team_setup(
         .min_h(px(0.0))
         .test_id("team-setup-panel")
         .child(
-            stage_scroll()
-                .child(view().p_3().items_center().child(view().w_full().max_w(px(BOARD_COLUMN)).child(card))),
+            stage_scroll().child(
+                view().px_3p5().py_3().items_center().child(view().w_full().max_w(px(BOARD_COLUMN)).child(card)),
+            ),
         )
         .child(task_entry)
         .into_element()

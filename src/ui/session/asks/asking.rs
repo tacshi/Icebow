@@ -175,12 +175,12 @@ fn option_row(
         .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
         .border_color(crate::ui::paint::BORDER)
-        .bg(crate::ui::paint::CARD)
+        .bg(|| theme().muted.opacity(0.32))
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
         .hover(|s| s.bg(crate::ui::paint::MUTED))
-        .style_when(picked, |s| s.border_color(crate::ui::paint::PRIMARY))
+        .style_when(picked, |s| s.bg(crate::ui::paint::CARD).border_color(crate::ui::paint::PRIMARY))
         .style_when(focused_opt, |s| {
             s.bg(|| tokens::ink(tokens::Ink::Selection)).border_color(|| tokens::ink(tokens::Ink::Live))
         })
@@ -241,7 +241,7 @@ fn own_words(question: &Question, answers: Answers) -> impl IntoElement + use<> 
         .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
         .border_color(crate::ui::paint::BORDER)
-        .bg(crate::ui::paint::CARD)
+        .bg(crate::ui::paint::BACKGROUND)
         .text_size(px(if room::fingers() { 16.0 } else { 14.0 }))
 }
 

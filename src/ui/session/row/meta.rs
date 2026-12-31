@@ -14,7 +14,7 @@ use crate::ui::{
     icons::{Icon, emblem_of, icon, icon_of},
     motion, room,
     status::{crisp_ring, session_badge_with_plugin},
-    text::{STRONG, Type, label},
+    text::{STRONG, Type, label, mono},
     tokens::{self, Ink},
 };
 
@@ -143,24 +143,26 @@ pub(in crate::ui::session) fn top_line(
     };
     let glyph = session_badge_with_plugin(folders, lead_emblem, state, surface);
     let project = label(move || face.with(lead_line), small)
+        .font_weight(FontWeight::MEDIUM)
         .number_of_lines(1_u32)
         .flex_shrink(room::GIVES_WAY)
-        .min_w(px(PROJECT_LEAST));
-    let id = label(move || face.with(|face| face.id.clone()), small)
+        .min_w(px(PROJECT_LEAST))
+        .text_color(|| theme().foreground.opacity(0.72));
+    let id = mono(move || face.with(|face| face.id.clone()), Type::Micro)
         .flex_shrink_0()
         .tabular_nums()
         .number_of_lines(1_u32)
-        .text_color(crate::ui::paint::MUTED_FG);
+        .text_color(|| theme().muted_foreground.opacity(0.84));
     let from_id = move || face.with(|face| face.from.as_ref().map(|origin| origin.id.clone()));
     let origin = when(
         move || from_id().is_some(),
         move || {
-            label(move || format!("\u{2190} {}", from_id().unwrap_or_default()), small)
+            mono(move || format!("\u{2190} {}", from_id().unwrap_or_default()), Type::Micro)
                 .flex_shrink(ORIGIN_GIVES)
                 .min_w(px(0.0))
                 .tabular_nums()
                 .number_of_lines(1_u32)
-                .text_color(crate::ui::paint::MUTED_FG)
+                .text_color(|| theme().muted_foreground.opacity(0.78))
         },
     );
     let copy_btn = copy_key.map(|key| copy_id_button(key, face, height));
@@ -283,7 +285,7 @@ pub(in crate::ui::session) fn top_line(
         .flex_row()
         .h(px(height))
         .items_center()
-        .gap_1p5()
+        .gap(px(5.0))
         .text_color(crate::ui::paint::MUTED_FG)
         .child(view().flex_shrink_0().mr_0p5().child(glyph))
         .child(project)
@@ -292,6 +294,16 @@ pub(in crate::ui::session) fn top_line(
         .child(copy_btn)
         .child(trail)
         .child(hint)
+}
+
+/// Horizontal space (`width + trailing gap`) occupied by [`agent_stack`] on Line 3, used to anchor
+/// a sibling fold button cleanly to the left of the provider icon stack without nesting buttons.
+pub(super) fn agent_stack_trail_width(agents: &[SharedString]) -> f32 {
+    match agent_icons(agents).len() {
+        0 => 0.0,
+        1 => 14.0 + 6.0,
+        n => AGENT_CHIP + (n - 1) as f32 * (AGENT_CHIP + AGENT_CHIP_OVERLAP) + 6.0,
+    }
 }
 
 /// At most this many distinct provider icons are stacked on a session row.
@@ -461,9 +473,15 @@ fn schedule_segment(
 /// Third line for sidebar `SessionRow`: always rendered with the session's computer (muted for
 /// the local machine, slightly stronger contrast for remote hosts), any plugin origin (for
 /// project-bound plugin sessions), schedule origin (for project-bound or plugin-owned schedules),
-/// custom worktree branch, and active resource claim on the left, and its provider icon stack on
-/// the right.
-pub(in crate::ui::session) fn row_meta(key: &str, face: Memo<Face>, size: Type, height: f32) -> View {
+/// custom worktree branch, and active resource claim on the left, and any inline team/thread
+/// disclosure pill plus provider icon stack on the right.
+pub(in crate::ui::session) fn row_meta(
+    key: &str,
+    face: Memo<Face>,
+    size: Type,
+    height: f32,
+    fold_pill: Option<AnyElement>,
+) -> View {
     let computer = move || face.with(|face| face.computer.clone());
     let remote = move || face.with(|face| face.remote);
     let moves = move || face.with(|face| face.moves_to.is_some());
@@ -515,7 +533,7 @@ pub(in crate::ui::session) fn row_meta(key: &str, face: Memo<Face>, size: Type, 
                 .child(sep)
                 .child(icon(Icon::Branch, 11.0).flex_shrink_0())
                 .child(
-                    label(move || branch().unwrap_or_default(), size)
+                    mono(move || branch().unwrap_or_default(), Type::Micro)
                         .number_of_lines(1_u32)
                         .flex_shrink(1.0)
                         .min_w(px(0.0)),
@@ -541,15 +559,16 @@ pub(in crate::ui::session) fn row_meta(key: &str, face: Memo<Face>, size: Type, 
         let id = agents_id.get();
         untracked(|| agent_stack(&icons).map(|stack| stack.test_id(&id)))
     });
+    let right = view().flex_row().flex_shrink_0().items_center().gap_1p5().child(fold_pill).child(by);
     view()
-        .mt_1()
+        .mt(px(3.0))
         .h(px(height))
         .flex_row()
         .items_center()
-        .gap_2()
+        .gap_1p5()
         .text_color(crate::ui::paint::MUTED_FG)
         .child(left)
-        .child(by)
+        .child(right)
 }
 
 /// Where a session runs: its computer, any project-bound plugin or schedule origin, custom

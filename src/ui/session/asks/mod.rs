@@ -9,10 +9,11 @@ use nsh_core::{element::IntoChild, prelude::*};
 use crate::{
     i18n::{l, tr, tr_args},
     ui::{
-        button::{NavFocusable, focus_ring, small_icon_button},
-        icons::{Icon, icon_of},
+        button::{NavFocusable, focus_ring, small_icon_button_sized},
+        icons::{Icon, icon, icon_of},
         motion,
         text::{STRONG, Type, code_tile, label},
+        tokens::{self, Ink},
     },
 };
 
@@ -37,7 +38,12 @@ pub fn request_card<M>(
         .gap_2()
         .child(when(
             move || !has_command.get().is_empty(),
-            move || code_tile(command.clone()).bg(crate::ui::paint::CARD),
+            move || {
+                code_tile(command.clone())
+                    .bg(|| theme().muted.opacity(0.55))
+                    .border_1()
+                    .border_color(|| theme().border.opacity(0.78))
+            },
         ))
         .child(has_details.then(|| request_details(details)));
     asking_card(title, body, place, choices, means)
@@ -61,9 +67,9 @@ pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
                 .py_1p5()
                 .min_h(px(if room::fingers() { room::touch_target() } else { 28.0 }))
                 .rounded(crate::ui::paint::CORNER_SM)
-                .bg(crate::ui::paint::CARD)
+                .bg(|| theme().muted.opacity(0.42))
                 .border_1()
-                .border_color(|| theme().border.opacity(0.75))
+                .border_color(|| theme().border.opacity(0.72))
                 .text_color(crate::ui::paint::FOREGROUND)
                 .transition_all()
                 .duration(motion::INSTANT)
@@ -109,9 +115,9 @@ pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
                 move || {
                     view()
                         .rounded(crate::ui::paint::CORNER_SM)
-                        .bg(crate::ui::paint::CARD)
+                        .bg(crate::ui::paint::BACKGROUND)
                         .border_1()
-                        .border_color(|| theme().border.opacity(0.6))
+                        .border_color(|| theme().border.opacity(0.68))
                         .px_3()
                         .py_2p5()
                         .child(
@@ -128,6 +134,47 @@ pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
     view().gap_1p5().children(items)
 }
 
+#[derive(Clone, Copy)]
+enum CardTone {
+    /// Blocking agent approval, plan review, errand launch, or questions.
+    Attention,
+    /// Optional non-blocking Icebow suggestion (e.g., watch CI, open PR).
+    Offer,
+}
+
+impl CardTone {
+    fn border(self) -> AdaptiveColor {
+        match self {
+            Self::Attention => tokens::ink(Ink::Attention).opacity(0.45),
+            Self::Offer => tokens::ink(Ink::Live).opacity(0.30),
+        }
+    }
+
+    fn header_bg(self) -> AdaptiveColor {
+        match self {
+            Self::Attention => tokens::ink(Ink::AttentionWash).opacity(0.52),
+            Self::Offer => tokens::ink(Ink::LiveWash).opacity(0.38),
+        }
+    }
+
+    fn emblem(self) -> View {
+        let (glyph, bg, fg): (Icon, tokens::ColorFn, tokens::ColorFn) = match self {
+            Self::Attention => (Icon::Shield, crate::ui::paint::ATTENTION_WASH, crate::ui::paint::ATTENTION_TEXT),
+            Self::Offer => (Icon::Lightbulb, crate::ui::paint::LIVE_WASH, crate::ui::paint::LIVE),
+        };
+        view()
+            .size(px(22.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .bg(bg)
+            .text_color(fg)
+            .accessibility_elements_hidden(true)
+            .child(icon(glyph, 13.0))
+    }
+}
+
 /// What the agent asks, about `what` it shows: its plan, or its questions.
 pub fn asking_card<W, M>(
     title: impl IntoReactive<SharedString>,
@@ -136,11 +183,11 @@ pub fn asking_card<W, M>(
     choices: impl IntoChild<M>,
     means: Vec<SharedString>,
 ) -> View {
-    card(label(title, Type::Body).font_weight(STRONG), what, place, choices, means)
+    card(CardTone::Attention, title, None, what, place, choices, means)
 }
 
-/// What Icebow itself offers, like watching the CI of a push: a request card with a cross in its
-/// corner, so the person can ignore it and leave things as they are.
+/// What Icebow itself offers, like watching the CI of a push: a suggestion card with a quiet teal
+/// header and an in-flow dismiss button so the person can ignore it and leave things as they are.
 pub fn offer_card<M>(
     title: impl IntoReactive<SharedString>,
     command: impl IntoReactive<SharedString>,
@@ -148,56 +195,96 @@ pub fn offer_card<M>(
     choices: impl IntoChild<M>,
     on_ignore: impl Fn() + 'static,
 ) -> View {
-    let title = label(title, Type::Body).font_weight(STRONG).pr(px(room::small()));
     let on_ignore = Rc::new(on_ignore);
     let on_ignore_nav = Rc::clone(&on_ignore);
+    let close_side = if room::fingers() { room::small() } else { 24.0 };
     let ignore = crate::ui::button::bindable(
         crate::keybindings::ActionId::CardReject,
-        small_icon_button(Icon::Close, l("common.ignore")).on_press(move || on_ignore()).nav_focus_in_scope(
-            10,
-            90,
-            false,
-            move || {
+        small_icon_button_sized(Icon::Close, close_side, l("common.ignore"))
+            .on_press(move || on_ignore())
+            .nav_focus_in_scope(10, 90, false, move || {
                 on_ignore_nav();
                 true
-            },
-        ),
+            }),
     );
-    let ignore = view().absolute().top_2().right_2().child(ignore);
     let command = command.into_reactive();
     let has_command = command.clone();
-    let what =
-        when(move || !has_command.get().is_empty(), move || code_tile(command.clone()).bg(crate::ui::paint::CARD));
-    card(title, what, place, choices, Vec::new()).relative().child(ignore)
+    let what = when(
+        move || !has_command.get().is_empty(),
+        move || {
+            code_tile(command.clone())
+                .bg(|| theme().muted.opacity(0.55))
+                .border_1()
+                .border_color(|| theme().border.opacity(0.78))
+        },
+    );
+    card(CardTone::Offer, title, Some(ignore), what, place, choices, Vec::new())
 }
 
 fn card<W, M>(
-    title: impl IntoElement,
+    tone: CardTone,
+    title: impl IntoReactive<SharedString>,
+    trailing: Option<AnyElement>,
     what: impl IntoChild<W>,
     place: impl IntoReactive<SharedString>,
     choices: impl IntoChild<M>,
     means: Vec<SharedString>,
 ) -> View {
     let arrives = motion().entering(motion::request_arrives());
+    let header = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2p5()
+        .px_3p5()
+        .py_2p5()
+        .bg(move || tone.header_bg())
+        .border_b(px(0.5))
+        .border_color(|| theme().border.opacity(0.68))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_1()
+                .min_w_0()
+                .child(tone.emblem())
+                .child(label(title, Type::Body).font_weight(STRONG).text_pretty().flex_1().min_w_0()),
+        )
+        .child(trailing);
+
+    let place = place.into_reactive();
+    let has_place = place.clone();
+    let body = view().px_3p5().py_3().gap_2p5().child(what).child(when(
+        move || !has_place.get().is_empty(),
+        move || label(place.clone(), Type::Meta).text_pretty().text_color(crate::ui::paint::MUTED_FG),
+    ));
+
     let choices = view().gap_2().style_when(|| !room::compact(), |s| s.flex_row().flex_wrap()).child(choices);
     let means = (!means.is_empty()).then(|| {
         let lines =
             means.into_iter().map(|line| label(line, Type::Meta).text_pretty().text_color(crate::ui::paint::MUTED_FG));
         view().gap_1().children(lines)
     });
-    let place = place.into_reactive();
-    let has_place = place.clone();
+    let footer = view()
+        .px_3p5()
+        .py_2p5()
+        .gap_2()
+        .border_t(px(0.5))
+        .border_color(|| theme().border.opacity(0.68))
+        .bg(|| theme().muted.opacity(0.28))
+        .child(choices)
+        .child(means);
+
     view()
         .bind_motion(&arrives)
-        .p_3p5()
-        .gap_3()
         .rounded(crate::ui::paint::CORNER_LG)
-        .bg(crate::ui::paint::ATTENTION_WASH)
-        .child(title)
-        .child(what)
-        .child(when(
-            move || !has_place.get().is_empty(),
-            move || label(place.clone(), Type::Meta).text_color(crate::ui::paint::MUTED_FG),
-        ))
-        .child(view().gap_2().child(choices).child(means))
+        .overflow_hidden()
+        .bg(crate::ui::paint::CARD)
+        .border_1()
+        .border_color(move || tone.border())
+        .shadow_sm()
+        .child(header)
+        .child(body)
+        .child(footer)
 }

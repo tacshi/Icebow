@@ -14,7 +14,7 @@ use icebow_proto::{BoardPost, HostId, SessionId, TeamMember, TeamSnapshot, parse
 use nsh_base::theme;
 use nsh_core::{FadingEdge, prelude::*};
 
-use super::{BOARD_COLUMN, FocusedMember, Panel, member_display_name, unread_team};
+use super::{BOARD_COLUMN, FocusedMember, Panel, PillTone, member_display_name, pill_chip, unread_team};
 use crate::{
     i18n::{Tr, tr, tr_args, tr_args_string},
     keybindings::{NavZone, PaneActive},
@@ -191,7 +191,7 @@ impl<'a> PostAuthor<'a> {
     }
 }
 
-/// Shared 22×22 rounded emblem for Board post authors.
+/// Shared 24×24 rounded emblem for Board post authors.
 fn author_emblem(glyph: Icon, size: f32, bg: fn() -> AdaptiveColor, fg: fn() -> AdaptiveColor) -> View {
     author_emblem_of(move || glyph, size, bg, fg)
 }
@@ -203,8 +203,8 @@ fn author_emblem_of(
     fg: fn() -> AdaptiveColor,
 ) -> View {
     view()
-        .size(px(22.0))
-        .rounded(px(6.0))
+        .size(px(24.0))
+        .rounded(crate::ui::paint::CORNER_SM)
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -285,9 +285,9 @@ impl Board {
                 view()
                     .mx_3p5()
                     .mt_2()
-                    .px_3()
-                    .py_2()
-                    .rounded(crate::ui::paint::CORNER_SM)
+                    .px_3p5()
+                    .py_2p5()
+                    .rounded(crate::ui::paint::CORNER_MD)
                     .bg(crate::ui::paint::ATTENTION_WASH)
                     .border_1()
                     .border_color(|| ink(Ink::Attention).opacity(0.35))
@@ -662,57 +662,55 @@ impl Board {
                 .into_element(),
         };
 
-        let lead_tag = is_lead.then(|| {
-            view().flex_shrink_0().px_1p5().py(px(1.0)).rounded(px(4.0)).bg(crate::ui::paint::LIVE_WASH).child(
-                label(Tr("app.sessions_team.lead"), Type::Micro).font_weight(STRONG).text_color(crate::ui::paint::LIVE),
-            )
-        });
+        let lead_tag = is_lead.then(|| pill_chip(tr("app.sessions_team.lead"), PillTone::Live));
 
         let handle_tag = (!is_user).then(|| {
             mono(format!("@{}", post.author), Type::Micro)
                 .number_of_lines(1)
                 .flex_shrink_0()
                 .text_color(crate::ui::paint::MUTED_FG)
+                .opacity(0.84)
         });
 
         let author_parent = author.parent_member(&root, &members);
-        let routing_row = (!post.mentions.is_empty()).then(|| {
-            let pills: Vec<AnyElement> =
-                post.mentions
-                    .iter()
-                    .map(|m| {
-                        let (resolved, member_target, is_neutral) = resolve_mention(m, author_parent, &root, &members);
-                        let pill = view()
-                            .flex_shrink_0()
-                            .px_1p5()
-                            .py(px(1.0))
-                            .rounded(px(5.0))
-                            .bg(move || if is_neutral { theme().muted } else { ink(Ink::LiveWash) })
-                            .child(label(resolved.clone(), Type::Micro).font_weight(FontWeight::MEDIUM).text_color(
-                                move || if is_neutral { theme().muted_foreground } else { ink(Ink::Live) },
-                            ));
-                        if let Some(member) = member_target {
-                            let target = member.focused();
-                            pressable()
-                                .rounded(px(5.0))
-                                .when(!is_desktop(), |b| b.hit_slop(link_slop))
-                                .accessibility_label(move || Some(resolved.clone()))
-                                .on_press(move || self.panel.open(target.clone()))
-                                .child(pill)
-                                .into_element()
-                        } else {
-                            pill.into_element()
-                        }
-                    })
-                    .collect();
+        let mention_pills: Vec<AnyElement> = post
+            .mentions
+            .iter()
+            .map(|m| {
+                let (resolved, member_target, is_neutral) = resolve_mention(m, author_parent, &root, &members);
+                let pill = pill_chip(resolved.clone(), if is_neutral { PillTone::Neutral } else { PillTone::Live });
+                if let Some(member) = member_target {
+                    let target = member.focused();
+                    pressable()
+                        .rounded(px(5.0))
+                        .when(!is_desktop(), |b| b.hit_slop(link_slop))
+                        .accessibility_label(move || Some(resolved.clone()))
+                        .on_press(move || self.panel.open(target.clone()))
+                        .child(pill)
+                        .into_element()
+                } else {
+                    pill.into_element()
+                }
+            })
+            .collect();
+        let has_mentions = !mention_pills.is_empty();
+        let show_meta_subline = is_lead || !is_user || has_mentions;
+        let meta_subline = show_meta_subline.then(|| {
             view()
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .gap_1()
-                .pt(px(2.0))
-                .child(view().text_color(crate::ui::paint::MUTED_FG).opacity(0.65).child(icon(Icon::ArrowRight, 11.0)))
-                .children(pills)
+                .gap_1p5()
+                .child(lead_tag)
+                .child(handle_tag)
+                .child(has_mentions.then(|| {
+                    view()
+                        .text_color(crate::ui::paint::MUTED_FG)
+                        .opacity(0.6)
+                        .accessibility_elements_hidden(true)
+                        .child(icon(Icon::ArrowRight, 11.0))
+                }))
+                .children(mention_pills)
         });
 
         let clock = ctx.clock;
@@ -733,7 +731,7 @@ impl Board {
                 if is_long() {
                     s.pb_2p5().border_b(px(0.5)).border_color(|| theme().border.opacity(0.65))
                 } else {
-                    s.pb_1()
+                    s.pb_1p5()
                 }
             })
             .child(mark)
@@ -741,25 +739,18 @@ impl Board {
                 view()
                     .flex_1()
                     .min_w(px(0.0))
+                    .gap_1()
                     .child(
-                        view()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_1p5()
-                            .child(author_el)
-                            .child(lead_tag)
-                            .child(handle_tag),
+                        view().flex_row().items_center().justify_between().gap_2().child(author_el).child(
+                            view().flex_row().items_center().gap_1p5().flex_shrink_0().child(time_el).child(
+                                mono(format!("#{seq}"), Type::Micro)
+                                    .tabular_nums()
+                                    .text_color(crate::ui::paint::MUTED_FG)
+                                    .opacity(0.65),
+                            ),
+                        ),
                     )
-                    .child(routing_row),
-            )
-            .child(
-                view().flex_row().items_center().gap_1p5().flex_shrink_0().pt(px(1.0)).child(time_el).child(
-                    mono(format!("#{seq}"), Type::Micro)
-                        .tabular_nums()
-                        .text_color(crate::ui::paint::MUTED_FG)
-                        .opacity(0.65),
-                ),
+                    .child(meta_subline),
             );
 
         let body_text = SharedString::from(post.body);
@@ -906,7 +897,7 @@ impl Board {
 
         let card = view()
             .element_ref(&row_ref)
-            .rounded(crate::ui::paint::CORNER_MD)
+            .rounded(crate::ui::paint::CORNER_LG)
             .bg(card_bg)
             .border_1()
             .border_color(move || {
@@ -977,7 +968,7 @@ impl Board {
             .element_ref(&row_ref)
             .px_3p5()
             .py_2p5()
-            .rounded(crate::ui::paint::CORNER_MD)
+            .rounded(crate::ui::paint::CORNER_LG)
             .bg(crate::ui::paint::ATTENTION_WASH)
             .border_1()
             .border_color(move || {

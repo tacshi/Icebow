@@ -9,7 +9,7 @@ use nsh_core::{
 };
 
 use super::{
-    icons::{Emblem, Icon, ProviderLogo, character, icon, icon_of, logo_tile},
+    icons::{Emblem, Icon, ProviderLogo, character, icon, icon_of, icon_of_sized, logo_tile},
     motion,
     text::{STRONG, Type, label, mono},
     tokens::{self, Corner, Ink, TILE},
@@ -946,6 +946,54 @@ pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + '
     small_button(name, Placement::Bottom).child(icon(glyph, 16.0))
 }
 
+/// Compact circular Stop control with a solid rounded stop glyph, subtle resting frame, and
+/// destructive hover/active tint. Keeps full platform touch targets via `hit_slop`.
+pub fn stop_circle_button(
+    name: impl Fn() -> SharedString + Copy + 'static,
+    on_selection: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    stop_circle_button_inner(stored(Rc::new(name)), stored(Rc::new(on_selection)))
+}
+
+fn stop_circle_button_inner(
+    name: Stored<Rc<dyn Fn() -> SharedString>>,
+    on_selection: Stored<Rc<dyn Fn() -> bool>>,
+) -> ButtonElement {
+    let name = move || name.get()();
+    let on_selection = move || on_selection.get()();
+    let scale = motion::press_scale(true);
+    let side = if room::fingers() { 28.0 } else { 24.0 };
+    nsh_base::button()
+        .size(px(side))
+        .hit_slop(square_hit_slop(side))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(|| theme().border.opacity(0.9))
+        .bg(move || if on_selection() { theme().card.opacity(0.82) } else { theme().muted.opacity(0.85) })
+        .text_color(crate::ui::paint::MUTED_FG)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| {
+            s.bg(crate::ui::paint::DANGER_WASH)
+                .border_color(|| theme().destructive.opacity(0.38))
+                .text_color(crate::ui::paint::DESTRUCTIVE)
+        })
+        .active(move |s| {
+            s.bg(|| theme().destructive.opacity(0.18))
+                .border_color(|| theme().destructive.opacity(0.5))
+                .text_color(crate::ui::paint::DESTRUCTIVE)
+                .scale(scale)
+        })
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(name()))
+        .child(hint_on(name, Placement::Bottom))
+        .child(icon(Icon::StopFilled, if room::fingers() { 14.0 } else { 13.0 }))
+}
+
 /// Compact icon button with an explicit square visual size (`side`), preserving the platform
 /// touch target via `hit_slop`. Useful inside bordered inputs and concentric pill containers.
 pub fn small_icon_button_sized(
@@ -1448,6 +1496,15 @@ fn commit_glyph() -> f32 {
     if room::fingers() { 22.0 } else { 16.0 }
 }
 
+fn commit_glyph_for(glyph: Icon) -> f32 {
+    match (glyph, room::fingers()) {
+        (Icon::StopFilled, true) => 20.0,
+        (Icon::StopFilled, false) => 14.5,
+        (_, true) => 22.0,
+        (_, false) => 16.0,
+    }
+}
+
 /// Total outer height of the floating bottom tools [`capsule`] and [`capsule_button`]:
 /// `52pt` on iOS (`44pt` control + `8pt` glass padding), `56dp` on Android 13+ with native
 /// glass (`48dp` control + `8dp` padding), and `58dp` on older Android (`48dp` control + `8dp`
@@ -1495,7 +1552,7 @@ pub fn commit_icon_button<S: Into<SharedString>>(
         .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
         .active(move |s| s.bg(|| tokens::ink(Ink::PrimaryHover)).opacity(0.88).scale(scale))
         .disabled_style(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::MUTED_FG))
-        .child(icon_of(glyph, commit_glyph()))
+        .child(icon_of_sized(glyph, commit_glyph_for))
 }
 
 /// Circular primary action button inset concentrically inside a single-line `rounded_full()`
@@ -1553,7 +1610,7 @@ pub fn capsule_commit_icon_button(
         .text_color(crate::ui::paint::PRIMARY_FG)
         .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
         .disabled_style(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::MUTED_FG))
-        .child(icon_of(glyph, 18.0))
+        .child(icon_of_sized(glyph, |glyph| if glyph == Icon::StopFilled { 16.5 } else { 18.0 }))
 }
 
 /// A secondary round action button beside [`commit_icon_button`] in the Line (such as Talk while

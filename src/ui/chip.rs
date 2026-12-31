@@ -10,7 +10,7 @@ use super::{
     icons::{Icon, character, icon, icon_of},
     motion,
     status::{blinking_terminal, crisp_ring, radar_beacon},
-    text::{STRONG, Type, label},
+    text::{STRONG, Type, label, mono},
     tokens::{self, Ink},
     widgets::{effort::effort_bars, github::GitHubTone},
 };
@@ -43,6 +43,25 @@ fn one_line(says: impl Fn() -> SharedString + Copy + 'static) -> Text {
     label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0))
 }
 
+fn scope_one_line(says: impl Fn() -> SharedString + Copy + 'static) -> Text {
+    label(says, Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0))
+}
+
+fn scope_mono_line(says: impl Fn() -> SharedString + Copy + 'static) -> Text {
+    mono(says, Type::Meta).number_of_lines(1).tabular_nums().flex_shrink(1.0).min_w(px(0.0))
+}
+
+/// Quiet vertical hairline separating groups in the bottom composer context strip.
+pub fn scope_divider() -> View {
+    view()
+        .w(px(1.0))
+        .h(px(11.0))
+        .mx(px(2.0))
+        .flex_shrink_0()
+        .bg(|| theme().border.opacity(0.85))
+        .accessibility_elements_hidden(true)
+}
+
 const BRANCH_MOST: f32 = 168.0;
 /// The least a branch gives way to: its glyph and the first letters of its name, never the glyph
 /// alone.
@@ -63,7 +82,10 @@ fn place_named(
         .items_center()
         .gap_1p5()
         .child(
-            one_line(move || on(computer(), chosen(&names()))).flex_shrink(1.0).min_w(px(0.0)).max_w(px(BRANCH_MOST)),
+            scope_one_line(move || on(computer(), chosen(&names())))
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .max_w(px(BRANCH_MOST)),
         )
         .child(branch_inline(branch))
 }
@@ -79,7 +101,7 @@ fn branch_inline(branch: impl Fn() -> Option<SharedString> + Copy + 'static) -> 
                 .items_center()
                 .gap_1()
                 .child(icon(Icon::Branch, 12.0).flex_shrink_0())
-                .child(one_line(move || branch().unwrap_or_default()).max_w(px(BRANCH_MOST)))
+                .child(scope_mono_line(move || branch().unwrap_or_default()).max_w(px(BRANCH_MOST)))
         },
     )
 }
@@ -93,12 +115,12 @@ pub fn machine_chip(
 ) -> ButtonElement {
     let spoken = move || tr_args("app.ui_chip.machine_name", &[("name", &name())]);
     let dot = view()
-        .size(px(7.0))
+        .size(px(6.5))
         .flex_shrink_0()
         .rounded_full()
         .bg(move || if here() { tokens::ink(Ink::Live) } else { theme().muted_foreground.opacity(0.45) });
     let body = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1p5().child(dot).child(
-        label(name, Type::Step)
+        label(name, Type::Meta)
             .font_weight(STRONG)
             .number_of_lines(1)
             .flex_shrink(1.0)
@@ -106,7 +128,7 @@ pub fn machine_chip(
             .max_w(px(176.0))
             .text_color(move || if here() { theme().foreground } else { theme().muted_foreground }),
     );
-    menu_chip(None, body, spoken)
+    scope_menu_chip(None, body, spoken)
         .test_id("machine-chip")
         .active(|s| s.bg(|| theme().border.opacity(0.65)))
         .selected(open)
@@ -119,34 +141,37 @@ pub fn computer_chip(
     open: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
     let spoken = move || tr_args("app.moving.on_name_move_it", &[("name", &name())]);
-    menu_chip(Some(icon(Icon::Computer, 13.0).into_element()), one_line(name).max_w(px(BRANCH_MOST)), spoken)
-        .test_id("computer-chip")
-        .active(|s| s.bg(|| theme().border.opacity(0.65)))
-        .selected(open)
-        .style_when(open, |s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+    scope_menu_chip(
+        Some(icon(Icon::Computer, 13.0).into_element()),
+        scope_one_line(name).max_w(px(BRANCH_MOST)),
+        spoken,
+    )
+    .test_id("computer-chip")
+    .active(|s| s.bg(|| theme().border.opacity(0.65)))
+    .selected(open)
+    .style_when(open, |s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
 }
 
 /// [`computer_chip`] for a session that cannot move, or is `moving`: what it says opens nothing.
 pub fn computer_mark(says: impl Fn() -> SharedString + Copy + 'static, moving: bool) -> View {
-    let phone = !is_desktop() && !room::panes();
     let lead = match moving {
         true => crisp_ring(Ink::Live, 13.0).into_element(),
         false => icon(Icon::Computer, 13.0).into_element(),
     };
     view()
         .test_id("computer-mark")
-        .h(px(if phone { tray_chip_height() } else { room::small() }))
+        .h(px(tray_chip_height()))
         .flex_row()
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .items_center()
         .gap_1p5()
-        .px_2()
+        .px_1p5()
         .text_color(crate::ui::paint::MUTED_FG)
         .accessible(true)
         .label(says)
         .child(view().flex_shrink_0().child(lead))
-        .child(one_line(says).max_w(px(WHERE_MOST)))
+        .child(scope_one_line(says).max_w(px(WHERE_MOST)))
 }
 
 pub fn where_chip(
@@ -160,16 +185,15 @@ pub fn where_chip(
     };
     let none = computed(move || names().is_empty());
     // The character's hands and bench leave it a margin that a glyph does not have.
-    let lead = dynamic(move || if none.get() { character(18.0) } else { icon(Icon::Folder, 14.0) }.into_element());
-    menu_chip(Some(lead.into_element()), place_named(computer, names, branch), spoken).max_w(px(WHERE_MOST))
+    let lead = dynamic(move || if none.get() { character(16.0) } else { icon(Icon::Folder, 13.0) }.into_element());
+    scope_menu_chip(Some(lead.into_element()), place_named(computer, names, branch), spoken).max_w(px(WHERE_MOST))
 }
 
 /// Clears the chosen folders inside `where_chip_group` in one tap so the next session runs without a project.
 fn clear_where_chip() -> ButtonElement {
     let touch = !is_desktop();
-    let phone = touch && !room::panes();
-    let height = if phone { tray_chip_height() } else { room::small() };
-    let width = if phone { height } else { height - 4.0 };
+    let height = tray_chip_height();
+    let width = if touch { height } else { height - 2.0 };
     let v_slop = if touch { ((room::touch_target() - height) / 2.0).max(0.0) } else { 0.0 };
     let h_slop = if touch { ((room::touch_target() - width) / 2.0).max(0.0) } else { 0.0 };
     nsh_base::button()
@@ -191,7 +215,7 @@ fn clear_where_chip() -> ButtonElement {
         .focus_visible(focus_ring)
         .accessibility_label(tr("app.ui_chip.switch_to_no_project"))
         .child(hint_on(tr("app.ui_chip.switch_to_no_project"), Placement::Top))
-        .child(icon(Icon::Close, 12.0))
+        .child(icon(Icon::Close, 11.5))
 }
 
 /// Pairs `where_chip`'s trigger with an inline clear button when folders are chosen, staying
@@ -207,7 +231,7 @@ pub fn where_chip_group<T: IntoElement>(
             .flex_row()
             .flex_shrink_0()
             .items_center()
-            .child(view().w(px(1.0)).h(px(14.0)).flex_shrink_0().bg(|| theme().border.opacity(0.75)))
+            .child(view().w(px(1.0)).h(px(11.0)).flex_shrink_0().bg(|| theme().border.opacity(0.75)))
             .child(clear_where_chip().on_press(on_clear).nav_focus_scoped(NavZone::Session, 2, 25, false, move || {
                 on_clear();
                 true
@@ -229,7 +253,7 @@ pub fn branch_chip(
     says: impl Fn() -> SharedString + Copy + 'static,
     spoken: impl Fn() -> SharedString + 'static,
 ) -> ButtonElement {
-    menu_chip(Some(icon(Icon::Branch, 14.0).into_element()), one_line(says).max_w(px(BRANCH_MOST)), spoken)
+    scope_menu_chip(Some(icon(Icon::Branch, 12.0).into_element()), scope_one_line(says).max_w(px(BRANCH_MOST)), spoken)
 }
 
 /// Visual state of the pull-request chip under the Line, aligned with GitHub's icons and tones.
@@ -345,9 +369,9 @@ pub fn pull_request_chip(
             view()
                 .flex_shrink_0()
                 .text_color(move || status().glyph_fg())
-                .child(icon_of(move || status().glyph(), 14.0)),
+                .child(icon_of(move || status().glyph(), 13.0)),
         )
-        .child(one_line(says))
+        .child(scope_one_line(says).tabular_nums())
 }
 
 /// Visual tone for the compact sidecar shortcut chip under the Line.
@@ -459,7 +483,7 @@ pub fn sidecar_chip(
         .accessibility_label(move || Some(spoken()))
         .child(indicator)
         .child(glyph)
-        .child(one_line(says));
+        .child(scope_mono_line(says));
     if is_desktop() {
         chip = chip.child(
             hint_with_detail(says, detail, Placement::Top, Some("sidecar-chip-tooltip"))
@@ -622,6 +646,37 @@ const AGENT_MOST: f32 = 340.0;
 const ROLE_AGENT_MOST: f32 = 260.0;
 const WHERE_MOST: f32 = 360.0;
 
+/// Compact menu chip sized for the bottom composer context strip (`24px` desktop, `28px` mobile
+/// with full platform touch targets via `hit_slop`).
+fn scope_menu_chip<D>(
+    lead: Option<AnyElement>,
+    body: impl IntoChild<D>,
+    spoken: impl Fn() -> SharedString + 'static,
+) -> ButtonElement {
+    let height = tray_chip_height();
+    nsh_base::button()
+        .h(px(height))
+        .hit_slop(tray_chip_hit_slop(height))
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1()
+        .pl_1p5()
+        .pr_1p5()
+        .rounded(crate::ui::paint::CORNER_SM)
+        .text_color(crate::ui::paint::MUTED_FG)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(spoken()))
+        .child(lead.map(|lead| view().flex_shrink_0().child(lead)))
+        .child(body)
+        .child(view().flex_shrink_0().opacity(0.75).child(icon(Icon::ChevronDown, 11.0)))
+}
+
 /// A chip that opens a menu: its glyph, what it says, and a chevron.
 fn menu_chip<D>(
     lead: Option<AnyElement>,
@@ -657,8 +712,7 @@ pub fn worktree_check(
     checked: impl Fn() -> bool + Copy + 'static,
     on_change: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
-    let phone = !is_desktop() && !room::panes();
-    let height = if phone { tray_chip_height() } else { room::small() };
+    let height = tray_chip_height();
     let on_change = Rc::new(on_change);
     let on_nav = Rc::clone(&on_change);
     nsh_base::checkbox()
@@ -669,13 +723,12 @@ pub fn worktree_check(
             true
         })
         .h(px(height))
-        .when(phone, |c| c.hit_slop(tray_chip_hit_slop(height)))
+        .hit_slop(tray_chip_hit_slop(height))
         .flex_row()
         .flex_shrink_0()
         .items_center()
         .gap_1p5()
-        .pl_2()
-        .pr_2()
+        .px_1p5()
         .rounded(crate::ui::paint::CORNER_SM)
         .text_color(crate::ui::paint::MUTED_FG)
         .transition_all()
@@ -685,7 +738,7 @@ pub fn worktree_check(
         .focus_visible(focus_ring)
         .accessibility_hint(|| Some(tr("app.ui_chip.works_on_a_branch_in_a_folder_of_its_own")))
         .indicator_style(|s| {
-            s.size(px(14.0))
+            s.size(px(13.0))
                 .items_center()
                 .justify_center()
                 .rounded(px(3.0))
@@ -693,8 +746,8 @@ pub fn worktree_check(
                 .border_color(crate::ui::paint::MUTED_FG)
                 .checked(|s| s.bg(crate::ui::paint::PRIMARY).border_color(crate::ui::paint::PRIMARY))
         })
-        .indicator(when(checked, || view().text_color(crate::ui::paint::PRIMARY_FG).child(icon(Icon::Check, 10.0))))
-        .child(label(Tr("app.ui_chip.worktree"), Type::Step).number_of_lines(1))
+        .indicator(when(checked, || view().text_color(crate::ui::paint::PRIMARY_FG).child(icon(Icon::Check, 9.5))))
+        .child(label(Tr("app.ui_chip.worktree"), Type::Meta).number_of_lines(1))
 }
 
 /// A labelled checkbox with a comfortable touch target, matching Icebow's subtle option controls.
@@ -823,13 +876,12 @@ pub fn place_mark(
 ) -> View {
     let says = move || place_mark_spoken(computer(), &names(), branch());
     view()
-        .h(px(room::small()))
+        .h(px(tray_chip_height()))
         .flex_row()
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .items_center()
-        .pl_2()
-        .pr_1p5()
+        .px_1p5()
         .rounded(crate::ui::paint::CORNER_SM)
         .text_color(crate::ui::paint::MUTED_FG)
         .accessible(true)
@@ -846,8 +898,7 @@ pub fn session_place_chip(
     names: impl Fn() -> Vec<SharedString> + Copy + 'static,
     open: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
-    let phone = !is_desktop() && !room::panes();
-    let height = if phone { tray_chip_height() } else { room::small() };
+    let height = tray_chip_height();
     let scale = motion::press_scale(false);
     let says = move || {
         tr_args("app.ui_chip.name_add_or_remove_folders", &[("name", &place_mark_spoken(computer(), &names(), None))])
@@ -855,14 +906,13 @@ pub fn session_place_chip(
     nsh_base::button()
         .test_id("session-place-chip")
         .h(px(height))
-        .when(phone, |b| b.hit_slop(tray_chip_hit_slop(height)))
+        .hit_slop(tray_chip_hit_slop(height))
         .flex_row()
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .items_center()
         .gap_1()
-        .pl_2()
-        .pr_1p5()
+        .px_1p5()
         .rounded(crate::ui::paint::CORNER_SM)
         .text_color(crate::ui::paint::MUTED_FG)
         .transition_all()
@@ -875,7 +925,10 @@ pub fn session_place_chip(
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(says()))
         .child(
-            one_line(move || on(computer(), chosen(&names()))).flex_shrink(1.0).min_w(px(0.0)).max_w(px(BRANCH_MOST)),
+            scope_one_line(move || on(computer(), chosen(&names())))
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .max_w(px(BRANCH_MOST)),
         )
         .child(view().flex_shrink_0().opacity(0.75).child(icon(Icon::ChevronDown, 11.0)))
 }
@@ -883,8 +936,7 @@ pub fn session_place_chip(
 /// Quiet, non-interactive git branch label placed beside [`session_place_chip`] so the branch stays
 /// visible without extending the folder picker's clickable target.
 pub fn branch_mark(branch: impl Fn() -> Option<SharedString> + Copy + 'static) -> impl IntoElement {
-    let phone = !is_desktop() && !room::panes();
-    let height = if phone { tray_chip_height() } else { room::small() };
+    let height = tray_chip_height();
     when(
         move || branch().is_some(),
         move || {
@@ -896,11 +948,12 @@ pub fn branch_mark(branch: impl Fn() -> Option<SharedString> + Copy + 'static) -
                 .min_w(px(BRANCH_LEAST))
                 .items_center()
                 .gap_1()
-                .text_color(crate::ui::paint::MUTED_FG)
+                .px_1p5()
+                .text_color(|| theme().muted_foreground.opacity(0.84))
                 .accessible(true)
                 .label(move || tr_args("app.ui_chip.branch_name", &[("name", &branch().unwrap_or_default())]))
                 .child(icon(Icon::Branch, 12.0).flex_shrink_0())
-                .child(one_line(move || branch().unwrap_or_default()).max_w(px(BRANCH_MOST)))
+                .child(scope_mono_line(move || branch().unwrap_or_default()).max_w(px(BRANCH_MOST)))
         },
     )
 }
@@ -1103,6 +1156,60 @@ mod tests {
                         size.width.0
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn scope_chips_share_compact_height_across_desktop_and_mobile() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn ScopeStripHarness() -> impl IntoElement {
+            let body = move || {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_0p5()
+                    .child(computer_mark(|| "This Mac".into(), false))
+                    .child(scope_divider())
+                    .child(session_place_chip(|| None, || vec!["Icebow".into()], || false))
+                    .child(scope_divider())
+                    .child(branch_mark(|| Some("w-txhw8x".into())))
+                    .child(scope_divider())
+                    .child(
+                        sidecar_chip(
+                            || "Antigravity".into(),
+                            || "@agy".into(),
+                            || "Ready".into(),
+                            || SidecarChipTone::Quiet,
+                            || false,
+                        )
+                        .test_id("scope-sidecar"),
+                    )
+            };
+            if is_desktop() {
+                nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+            } else {
+                body().into_element()
+            }
+        }
+
+        for (os, width, expected_h) in [(Os::MacOs, 900.0, 24.0), (Os::Ios, 390.0, 28.0)] {
+            let mut config = EngineConfig::new(Root::of::<ScopeStripHarness>());
+            config.environment.os = os;
+            config.viewport = nsh_core::Size::new(Points(width), Points(600.0));
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("id:computer-mark").unwrap();
+            for id in ["id:computer-mark", "id:session-place-chip", "id:session-branch-mark", "id:scope-sidecar"] {
+                let bounds = app.screen().layout(id).unwrap().unwrap().bounds;
+                assert!(
+                    (bounds.size.height.0 - expected_h).abs() < 0.5,
+                    "{os:?}@{width} {id} height should be {expected_h}, got {}",
+                    bounds.size.height.0
+                );
             }
         }
     }

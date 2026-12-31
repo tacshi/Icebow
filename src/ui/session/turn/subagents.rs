@@ -19,14 +19,15 @@ use crate::{
     timeline::StepKey,
     ui::{
         button::{NavFocusable, focus_ring},
-        icons::{Icon, icon_of},
+        icons::{Icon, icon, icon_of},
         motion,
         session::parallel_tree::{
-            ROW_LINE, TreeStep, TreeStepStatus, TreeTone, branch_status_mark, concise_outcome, disclosure_chevron,
-            format_elapsed_ms, live_clock_ms, live_settled, quiet_tree_card, step_icon_for, step_rail_list,
-            tree_divider, tree_header_glyph, tree_row_divider,
+            MARK_W, ROW_LINE, TreeStep, TreeStepStatus, TreeTone, branch_status_mark, concise_outcome,
+            disclosure_chevron, format_elapsed_ms, inset_step_rail_list, live_clock_ms, live_settled, quiet_panel_card,
+            step_icon_for, tree_divider,
         },
         text::{STRONG, Type, label},
+        tokens::{self, Ink},
     },
 };
 
@@ -423,9 +424,18 @@ fn row_subtitle(subtitle: Memo<Option<RowSubtitle>>) -> impl IntoElement {
     )
 }
 
+fn tone_pill_colors(tone: TreeTone) -> (AdaptiveColor, AdaptiveColor) {
+    match tone {
+        TreeTone::Running => (tokens::ink(Ink::LiveWash), tokens::ink(Ink::Live)),
+        TreeTone::Done => (tokens::ink(Ink::SuccessWash), tokens::ink(Ink::Success)),
+        TreeTone::Failed => (tokens::ink(Ink::DangerWash), theme().destructive),
+        TreeTone::Attention => (tokens::ink(Ink::AttentionWash), tokens::ink(Ink::AttentionText)),
+        TreeTone::QuietDone | TreeTone::Idle => (theme().muted, theme().muted_foreground),
+    }
+}
+
 fn subagent_row(
     run: ReadSignal<SubagentRun>,
-    at: ReadSignal<usize>,
     is_single: impl Fn() -> bool + Copy + 'static,
     live: impl Fn() -> bool + Copy + 'static,
     clock: Signal<f64>,
@@ -435,6 +445,7 @@ fn subagent_row(
     let key = move || run.with(|r| r.key.clone());
     let expanded = move || is_open(&key());
     let expandable = move || run.with(SubagentRun::is_expandable);
+    let is_expanded = move || expandable() && expanded();
     let status = move || run.with(|r| r.status);
     let role = move || run.with(|r| r.role.clone());
     let tone = move || run.with(|r| r.tone(live()));
@@ -526,13 +537,14 @@ fn subagent_row(
         .flex_row()
         .items_start()
         .gap_2()
-        .px_3()
-        .py(px(if room::fingers() { 10.0 } else { 8.0 }))
+        .px_2()
+        .py(px(7.0))
         .min_h(px(if room::fingers() { room::touch_target() } else { 36.0 }))
+        .rounded(crate::ui::paint::CORNER_SM)
         .transition_colors()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted.opacity(0.45)))
+        .hover(|s| s.bg(|| theme().muted.opacity(0.5)))
         .active(|s| s.bg(|| theme().muted.opacity(0.75)))
         .focus_visible(focus_ring)
         .disabled(move || !expandable())
@@ -580,22 +592,31 @@ fn subagent_row(
                             })
                     },
                 ))
-                .child(when(expandable, move || disclosure_chevron(expanded))),
+                .child(when(expandable, move || {
+                    view()
+                        .size(px(20.0))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.0))
+                        .child(disclosure_chevron(expanded))
+                })),
         );
 
     let steps_list = when(
-        move || expandable() && expanded() && !run.with(|r| r.expanded_steps(live()).is_empty()),
+        move || is_expanded() && !run.with(|r| r.expanded_steps(live()).is_empty()),
         move || {
             dynamic(move || {
                 let current_tone = tone();
                 let steps = run.with(|r| r.expanded_steps(live()));
-                untracked(move || step_rail_list(steps, current_tone))
+                untracked(move || {
+                    view().px_2().pt_0p5().pb_2().child(inset_step_rail_list(steps, current_tone, MARK_W, 8.0))
+                })
             })
         },
     );
 
     let details = when(
-        move || expandable() && expanded() && run.with(|r| r.brief.is_some() || r.result.is_some()),
+        move || is_expanded() && run.with(|r| r.brief.is_some() || r.result.is_some()),
         move || {
             let arrives = motion().entering(motion::line_arrives());
             let brief = move || run.with(|r| r.brief.clone());
@@ -609,9 +630,20 @@ fn subagent_row(
                     view()
                         .gap_1()
                         .child(
-                            label(Tr("sessions.turn.subagents.brief"), Type::Micro)
-                                .font_weight(STRONG)
-                                .text_color(crate::ui::paint::MUTED_FG),
+                            view().flex_row().items_center().child(
+                                view()
+                                    .px_1p5()
+                                    .h(px(17.0))
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.0))
+                                    .bg(crate::ui::paint::MUTED)
+                                    .child(
+                                        label(Tr("sessions.turn.subagents.brief"), Type::Micro)
+                                            .font_weight(STRONG)
+                                            .text_color(crate::ui::paint::MUTED_FG),
+                                    ),
+                            ),
                         )
                         .child(
                             scroll()
@@ -624,7 +656,7 @@ fn subagent_row(
 
             let divider = when(
                 move || brief().is_some() && result().is_some(),
-                || view().h(px(0.5)).bg(|| theme().border.opacity(0.7)),
+                || view().h(px(0.5)).bg(|| theme().border.opacity(0.75)),
             );
 
             let result_block = when(
@@ -644,15 +676,30 @@ fn subagent_row(
                                         .items_center()
                                         .gap_1p5()
                                         .child(
-                                            label(Tr("sessions.turn.subagents.result"), Type::Micro)
-                                                .font_weight(STRONG)
-                                                .style_with(move |s| {
+                                            view()
+                                                .px_1p5()
+                                                .h(px(17.0))
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded(px(4.0))
+                                                .bg(move || {
                                                     if is_failed() {
-                                                        s.text_color(crate::ui::paint::DESTRUCTIVE)
+                                                        tokens::ink(Ink::DangerWash)
                                                     } else {
-                                                        s.text_color(crate::ui::paint::SUCCESS)
+                                                        tokens::ink(Ink::SuccessWash)
                                                     }
-                                                }),
+                                                })
+                                                .child(
+                                                    label(Tr("sessions.turn.subagents.result"), Type::Micro)
+                                                        .font_weight(STRONG)
+                                                        .style_with(move |s| {
+                                                            if is_failed() {
+                                                                s.text_color(crate::ui::paint::DESTRUCTIVE)
+                                                            } else {
+                                                                s.text_color(crate::ui::paint::SUCCESS)
+                                                            }
+                                                        }),
+                                                ),
                                         )
                                         .child(when(is_cut, || {
                                             label(Tr("sessions.turn.subagents.truncated"), Type::Micro)
@@ -672,23 +719,32 @@ fn subagent_row(
 
             view()
                 .bind_motion(&arrives)
-                .ml(px(36.0))
-                .mr_3()
-                .mb_2p5()
-                .mt_0p5()
+                .ml(px(32.0))
+                .mr_2()
+                .mb_2()
                 .p_2p5()
                 .gap_2()
                 .rounded(crate::ui::paint::CORNER_SM)
-                .bg(|| theme().muted.opacity(0.45))
+                .bg(crate::ui::paint::CARD)
                 .border_1()
-                .border_color(|| theme().border.opacity(0.6))
+                .border_color(|| theme().border.opacity(0.8))
                 .child(brief_block)
                 .child(divider)
                 .child(result_block)
         },
     );
 
-    view().child(when(move || at.get() > 0, tree_row_divider)).child(header_btn).child(steps_list).child(details)
+    view()
+        .rounded(crate::ui::paint::CORNER_SM)
+        .border_1()
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .bg(move || if is_expanded() { theme().muted.opacity(0.36) } else { theme().card.opacity(0.0) })
+        .border_color(move || if is_expanded() { theme().border.opacity(0.75) } else { theme().border.opacity(0.0) })
+        .child(header_btn)
+        .child(steps_list)
+        .child(details)
 }
 
 /// Collapsible inline unified quiet card grouping one or more consecutive delegated subagent
@@ -721,6 +777,36 @@ pub(super) fn subagents_card(
             let toggle = move || {
                 open.update(|v| *v = !*v);
             };
+            let emblem = view()
+                .size(px(22.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.5))
+                .transition_colors()
+                .duration(motion::BASE)
+                .bg(move || tone_pill_colors(summary_tone()).0)
+                .text_color(move || tone_pill_colors(summary_tone()).1)
+                .accessibility_elements_hidden(true)
+                .child(icon(Icon::Subagents, 13.5));
+            let status_pill = view()
+                .px_1p5()
+                .h(px(19.0))
+                .flex_shrink_1()
+                .min_w(px(0.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(5.5))
+                .transition_colors()
+                .duration(motion::BASE)
+                .bg(move || tone_pill_colors(summary_tone()).0)
+                .child(
+                    label(summary_text, Type::Micro)
+                        .font_weight(STRONG)
+                        .tabular_nums()
+                        .number_of_lines(1)
+                        .text_color(move || tone_pill_colors(summary_tone()).1),
+                );
             nsh_base::button()
                 .w_full()
                 .flex_row()
@@ -728,7 +814,7 @@ pub(super) fn subagents_card(
                 .gap_2()
                 .px_3()
                 .py_2()
-                .min_h(px(if room::fingers() { room::touch_target() } else { 36.0 }))
+                .min_h(px(if room::fingers() { room::touch_target() } else { 38.0 }))
                 .transition_colors()
                 .duration(motion::INSTANT)
                 .ease_out()
@@ -749,23 +835,16 @@ pub(super) fn subagents_card(
                     toggle();
                     true
                 })
-                .child(tree_header_glyph(Icon::Subagents, summary_tone))
+                .child(emblem)
                 .child(
                     label(heading, Type::Step)
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(STRONG)
                         .number_of_lines(1)
                         .flex_shrink_0()
                         .text_color(crate::ui::paint::FOREGROUND),
                 )
-                .child(
-                    label(move || SharedString::from(format!("\u{00b7} {}", summary_text())), Type::Micro)
-                        .number_of_lines(1)
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .transition_colors()
-                        .duration(motion::BASE)
-                        .text_color(move || summary_tone().summary_color()),
-                )
+                .child(status_pill)
+                .child(view().flex_1().min_w(px(4.0)))
                 .child(
                     view()
                         .flex_row()
@@ -780,7 +859,14 @@ pub(super) fn subagents_card(
                                     .text_color(crate::ui::paint::MUTED_FG)
                             },
                         ))
-                        .child(disclosure_chevron(move || open.get())),
+                        .child(
+                            view()
+                                .size(px(20.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(6.0))
+                                .child(disclosure_chevron(move || open.get())),
+                        ),
                 )
         },
     );
@@ -788,15 +874,15 @@ pub(super) fn subagents_card(
     let rows = when(
         move || is_single() || open.get(),
         move || {
-            view().child(when(move || !is_single(), tree_divider)).child(each(
+            view().child(when(move || !is_single(), tree_divider)).child(view().p_1p5().gap_1().child(each(
                 runs,
                 |r: &SubagentRun| r.key.clone(),
-                move |run, at| subagent_row(run, at, is_single, live, clock, is_open, on_toggle_key),
-            ))
+                move |run, _| subagent_row(run, is_single, live, clock, is_open, on_toggle_key),
+            )))
         },
     );
 
-    quiet_tree_card(any_running, view().child(cluster_head).child(rows)).test_id("subagents-card")
+    quiet_panel_card(any_running, view().child(cluster_head).child(rows)).shadow_sm().test_id("subagents-card")
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ use crate::ui::{
     icons::{Icon, data_url, icon, icon_of},
     layout::dialog_frame_with,
     motion,
-    text::{STRONG, Type, label},
+    text::{STRONG, Type, label, mono},
     tokens::{self, Corner, Ink},
 };
 
@@ -35,23 +35,23 @@ const EXPANDED_MAX_H_DESKTOP: f32 = 440.0;
 /// Maximum visual slots per collapsed row in the sidebar quota strip (dual concentric rings fit
 /// up to four providers cleanly on one line).
 const MAX_ROW_SLOTS: usize = 4;
-/// Diameter of a collapsed strip ring, which with the head's padding sets the strip's height.
-const RING: f32 = 28.0;
-/// Line height of the two stacked readings beside a ring, so that together they are no taller than it.
+/// Diameter of a collapsed strip ring.
+const RING: f32 = 26.0;
+/// Line height of the two stacked readings beside a 2-provider ring, matching `RING` height.
 const RING_LINE_H: f32 = RING / 2.0;
-/// Color stops (remaining %, (r, g, b)) for the continuous green -> red bar ramp on light themes.
+/// Color stops (remaining %, (r, g, b)) for the calm botanical green -> red ramp on light themes.
 const RAMP_LIGHT: [(u8, (u8, u8, u8)); 4] = [
-    (0, (0xC4, 0x2B, 0x1E)),   // red
-    (25, (0xDF, 0x5E, 0x14)),  // orange
-    (55, (0xD9, 0x9B, 0x00)),  // amber
-    (100, (0x1E, 0x9E, 0x52)), // green
+    (0, (0xB4, 0x28, 0x1E)),   // destructive red
+    (25, (0xD0, 0x64, 0x2A)),  // terracotta orange
+    (55, (0xC8, 0x92, 0x1F)),  // muted ochre-amber
+    (100, (0x1E, 0x7F, 0x62)), // botanical sage-teal
 ];
-/// Color stops (remaining %, (r, g, b)) for the continuous green -> red bar ramp on dark themes.
+/// Color stops (remaining %, (r, g, b)) for the calm botanical green -> red ramp on dark themes.
 const RAMP_DARK: [(u8, (u8, u8, u8)); 4] = [
-    (0, (0xFF, 0x64, 0x5C)),   // red
-    (25, (0xFB, 0x92, 0x3C)),  // orange
-    (55, (0xF2, 0xC9, 0x4C)),  // amber
-    (100, (0x3E, 0xCF, 0x7A)), // green
+    (0, (0xFF, 0x7B, 0x72)),   // coral red
+    (25, (0xF0, 0x8E, 0x54)),  // warm orange
+    (55, (0xE8, 0xBF, 0x52)),  // soft amber
+    (100, (0x4E, 0xC4, 0x9E)), // botanical teal
 ];
 
 fn sample_ramp(pct: u8, stops: &[(u8, (u8, u8, u8))]) -> u32 {
@@ -76,7 +76,7 @@ fn progress_color(remaining_pct: u8, spent: bool) -> AdaptiveColor {
 }
 
 /// Thickness of quota progress bars.
-const BAR_H: f32 = 3.0;
+const BAR_H: f32 = 4.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuotaTone {
@@ -254,11 +254,9 @@ fn reset_phrase(now_ms: f64, resets_at_ms: u64) -> (String, String) {
 pub fn quota_meter(remaining_pct: u8, spent: bool, width: Option<f32>) -> View {
     let tone = QuotaTone::of_window(remaining_pct, spent);
     let share = if spent { 0.0_f32 } else { (f32::from(remaining_pct) / 100.0).clamp(0.0, 1.0) };
-    let track = view()
-        .h(px(BAR_H))
-        .rounded_full()
-        .overflow_hidden()
-        .bg(move || if tone == QuotaTone::Spent { theme().destructive.opacity(0.22) } else { theme().muted });
+    let track = view().h(px(BAR_H)).rounded_full().overflow_hidden().bg(move || {
+        if tone == QuotaTone::Spent { theme().destructive.opacity(0.20) } else { theme().foreground.opacity(0.095) }
+    });
     let track = match width {
         Some(w) => track.w(px(w)).flex_shrink_0(),
         None => track.w_full(),
@@ -837,10 +835,10 @@ fn svg_circle(cx: f32, r: f32, stroke_width: f32, ink: AdaptiveColor, extra: &st
 
 fn svg_ring_layer(cx: f32, r: f32, stroke_width: f32, arc: Option<RingArc>) -> String {
     match arc {
-        None => svg_circle(cx, r, stroke_width, theme().muted.opacity(0.65), r#" stroke-dasharray="3 3""#),
+        None => svg_circle(cx, r, stroke_width, theme().foreground.opacity(0.16), r#" stroke-dasharray="3 3""#),
         Some(arc) => {
             let pct = if arc.spent { 0 } else { arc.remaining_pct.min(100) };
-            let track_ink = if pct == 0 { theme().destructive.opacity(0.22) } else { theme().muted };
+            let track_ink = if pct == 0 { theme().destructive.opacity(0.20) } else { theme().foreground.opacity(0.10) };
             let mut out = svg_circle(cx, r, stroke_width, track_ink, "");
             if pct > 0 {
                 let c = 2.0 * std::f32::consts::PI * r;
@@ -862,7 +860,7 @@ fn svg_ring_layer(cx: f32, r: f32, stroke_width: f32, arc: Option<RingArc>) -> S
 fn provider_ring(glyph: Icon, outer: Option<RingArc>, inner: Option<RingArc>, meter_id: &str) -> View {
     let drawn = move || {
         let cx = RING / 2.0;
-        let (s1, s2, gap) = (2.6, 2.2, 1.2);
+        let (s1, s2, gap) = (2.2, 1.8, 1.2);
         let r1 = (RING - s1) / 2.0;
         let r2 = r1 - s1 / 2.0 - gap - s2 / 2.0;
         let mut body = svg_ring_layer(cx, r1, s1, outer);
@@ -1000,13 +998,15 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool) -> View {
             .child(meta);
     }
 
-    let pct_label = label(primary_text, Type::Micro)
-        .font_weight(STRONG)
-        .tabular_nums()
-        .number_of_lines(1)
-        .text_color(move || primary_tone.text_color());
-    // Sized from its content, so that a longer reading takes room from its neighbours' slack.
-    view().flex_auto().flex_row().items_center().justify_center().gap_1().child(ring).child(pct_label)
+    let pct_color = move || match primary_tone {
+        QuotaTone::Healthy => theme().foreground.opacity(0.88),
+        other => other.text_color(),
+    };
+    let pct_label =
+        label(primary_text, Type::Micro).font_weight(STRONG).tabular_nums().number_of_lines(1).text_color(pct_color);
+    // Equal-width vertical gauge column: concentric ring above its centered reading so 3–4
+    // providers stay legible and 1:1 paired even in a narrow 240pt sidebar.
+    view().flex_1().min_w(px(0.0)).items_center().justify_center().gap(px(3.0)).child(ring).child(pct_label)
 }
 
 /// An agent's name as spoken, with its computer where two rows share the name.
@@ -1150,10 +1150,21 @@ fn quota_sections(
                                 .number_of_lines(1),
                         )
                         .child(entry.host.as_ref().map(|host| {
-                            label(host.clone(), Type::Micro)
+                            view()
                                 .flex_shrink_0()
-                                .number_of_lines(1)
-                                .text_color(crate::ui::paint::MUTED_FG)
+                                .px_1()
+                                .h(px(16.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(crate::ui::paint::BORDER)
+                                .bg(crate::ui::paint::MUTED)
+                                .child(
+                                    mono(host.clone(), Type::Micro)
+                                        .number_of_lines(1)
+                                        .text_color(crate::ui::paint::MUTED_FG),
+                                )
                         }));
                     let body = match &entry.quota {
                         Some(quota) => quota_rows(quota, now, false, None),
@@ -1242,13 +1253,15 @@ pub fn quota_strip(
             open.update(|shown| *shown = !*shown);
         };
         let scale = motion::press_scale(false);
+        let multi_gauges = move || entries().len() >= 3;
         let head = nsh_base::button()
             .flex_row()
             .items_center()
             .gap_1p5()
             .px_2p5()
-            .py_1p5()
-            .min_h(px(if room::fingers() { room::touch_target() } else { 36.0 }))
+            .py(px(7.0))
+            .min_h(px(if room::fingers() { room::touch_target() } else { 38.0 }))
+            .style_when(multi_gauges, |s| s.px_2().py(px(7.0)))
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
@@ -1277,13 +1290,22 @@ pub fn quota_strip(
                                     if single { glance_cell(&list[i], true) } else { ring_cell(&list[i], pair_layout) }
                                 })
                                 .collect();
-                            view().w_full().flex_row().items_center().gap_1().child(cells)
+                            view().w_full().flex_row().items_center().gap_0p5().child(cells)
                         })
                         .collect();
                     view().w_full().gap_2().child(rows)
                 })
             })))
-            .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon_of(chevron, 14.0)));
+            .child(
+                view()
+                    .size(px(18.0))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.0))
+                    .text_color(crate::ui::paint::MUTED_FG)
+                    .child(icon_of(chevron, 13.0)),
+            );
 
         let body = when(
             move || open.get(),
@@ -1291,39 +1313,62 @@ pub fn quota_strip(
                 let sections = quota_sections(entries, now_ms, false);
                 let updated_text = move || updated_phrase(&entries(), now_ms());
                 let refresh = refresh_button(crate::keybindings::NavZone::Sidebar, checking, on_refresh);
-                let foot = view()
+                let exp_head = view()
                     .flex_row()
                     .items_center()
                     .justify_between()
                     .gap_2()
                     .px_2p5()
                     .py_1()
-                    .border_t(px(1.0))
-                    .border_color(crate::ui::paint::BORDER)
-                    .child(label(updated_text, Type::Micro).text_color(crate::ui::paint::MUTED_FG))
+                    .border_b(px(1.0))
+                    .border_color(|| theme().border.opacity(0.75))
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                label(Tr("widgets.quota.title"), Type::Micro)
+                                    .font_weight(STRONG)
+                                    .flex_shrink_0()
+                                    .text_color(crate::ui::paint::FOREGROUND),
+                            )
+                            .child(when(
+                                move || !updated_text().is_empty(),
+                                move || {
+                                    label(updated_text, Type::Micro)
+                                        .flex_shrink_1()
+                                        .min_w(px(0.0))
+                                        .number_of_lines(1)
+                                        .text_color(crate::ui::paint::MUTED_FG)
+                                },
+                            )),
+                    )
                     .child(refresh);
                 view()
-                    .border_t(px(1.0))
-                    .border_color(crate::ui::paint::BORDER)
+                    .when(upward, |v| v.border_b(px(1.0)).border_color(crate::ui::paint::BORDER))
+                    .when(!upward, |v| v.border_t(px(1.0)).border_color(crate::ui::paint::BORDER))
+                    .child(exp_head)
                     .child(
                         scroll()
                             .max_h(px(if upward { EXPANDED_MAX_H_DESKTOP } else { EXPANDED_MAX_H_COMPACT }))
                             .label(Tr("app.widgets_quota.agent_quota_details"))
                             .child(view().px_2p5().py_2p5().child(sections)),
                     )
-                    .child(foot)
             },
         );
 
-        view()
-            .rounded(crate::ui::paint::CORNER_MD)
+        let card = view()
+            .rounded(px(12.0))
             .border_1()
-            .border_color(crate::ui::paint::BORDER)
-            .bg(crate::ui::paint::CARD)
+            .border_color(|| theme().foreground.opacity(0.095))
+            .bg(|| theme().card.opacity(0.92))
+            .shadow_sm()
             .overflow_hidden()
-            .test_id("quota-strip")
-            .child(head)
-            .child(body)
+            .test_id("quota-strip");
+        if upward { card.child(body).child(head) } else { card.child(head).child(body) }
     })
 }
 

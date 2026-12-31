@@ -726,14 +726,43 @@ fn lead_row_and_open_tasks_footer_stay_live_while_children_wait() {
     app.wait_for("text:Viewing").unwrap();
     app.wait_for("text:#2 Doing").unwrap();
     app.wait_for("text:#1 Done").unwrap();
-    // A task chip shares the line under the title with the agent, or with how the work came out.
-    for (chip, beside) in [("text:#2 Doing", "text:Claude Code"), ("text:#1 Done", "text:Task complete on w-fe.")] {
-        let [chip, beside] = [chip, beside].map(|at| app.screen().layout(at).unwrap().unwrap().bounds);
-        let middle = |y: f32, height: f32| y + height / 2.0;
-        let apart = middle(chip.origin.y.0, chip.size.height.0) - middle(beside.origin.y.0, beside.size.height.0);
-        assert!(apart.abs() < 1.5, "the chip and its line are {apart} apart");
-        assert!(chip.origin.x.0 + chip.size.width.0 < beside.origin.x.0);
+    // Metadata stays on one unified line under the title (task chip + provider + @handle),
+    // while a settled member's outcome takeaway sits cleanly below on the same text spine.
+    let middle = |b: nsh_engine::Bounds<Points>| b.origin.y.0 + b.size.height.0 / 2.0;
+    for (left_q, right_q) in
+        [("text:#2 Doing", "text:Claude Code"), ("text:#1 Done", "text:Codex · o3"), ("text:Codex · o3", "text:@w-fe")]
+    {
+        let [left_b, right_b] = [left_q, right_q].map(|at| app.screen().layout(at).unwrap().unwrap().bounds);
+        let apart = middle(left_b) - middle(right_b);
+        assert!(apart.abs() < 2.0, "{left_q} and {right_q} must share one line (diff {apart})");
+        assert!(left_b.origin.x.0 + left_b.size.width.0 < right_b.origin.x.0, "{left_q} precedes {right_q}");
     }
+    let fe_title = app.screen().layout("text:Frontend panel").unwrap().unwrap().bounds;
+    let done_chip = app.screen().layout("text:#1 Done").unwrap().unwrap().bounds;
+    let outcome = app.screen().layout("text:Task complete on w-fe.").unwrap().unwrap().bounds;
+    assert!(outcome.origin.y.0 > done_chip.origin.y.0, "outcome sits beneath the metadata line");
+    assert!(
+        (outcome.origin.x.0 - fe_title.origin.x.0).abs() < 0.5,
+        "outcome ({}) aligns to the title spine ({})",
+        outcome.origin.x.0,
+        fe_title.origin.x.0
+    );
+
+    // The selected Lead member surface wraps both the Stop button and its live step rail inside
+    // one concentric inset container rather than clipping before Stop or above the step rail.
+    let lead_card = app.screen().layout("id:team-member-card-lead").unwrap().unwrap().bounds;
+    let lead_stop = app.screen().layout("id:team-stop-lead").unwrap().unwrap().bounds;
+    let lead_step = app.screen().layout("text:Format, test, and clippy").unwrap().unwrap().bounds;
+    assert!(
+        lead_stop.origin.x.0 >= lead_card.origin.x.0
+            && lead_stop.origin.x.0 + lead_stop.size.width.0 <= lead_card.origin.x.0 + lead_card.size.width.0 + 0.5,
+        "Stop button must sit inside the selected member card"
+    );
+    assert!(
+        lead_step.origin.y.0 >= lead_card.origin.y.0
+            && lead_step.origin.y.0 + lead_step.size.height.0 <= lead_card.origin.y.0 + lead_card.size.height.0 + 0.5,
+        "Live step rail must sit inside the selected member card"
+    );
     app.wait_for("id:team-tab-tasks-live").unwrap();
     app.wait_for("id:team-roster-open-tasks").unwrap();
 
@@ -1585,4 +1614,77 @@ fn phone_floating_team_strip_fits_narrow_viewport_with_focus_and_touch_controls(
     app.wait_for("text:Auto — lead plans tasks and picks models").unwrap();
     app.press("id:team-strip-close").unwrap();
     assert!(app.screen().layout("id:team-draft-strip").unwrap().is_none());
+}
+
+#[test]
+fn long_member_title_keeps_agent_and_handle_on_one_metadata_line() {
+    use icebow_proto::{TeamTask, TeamTaskStatus};
+
+    #[component]
+    fn LongTitleHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-team-long-title-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        let mut snap = sample_snapshot();
+        snap.members = vec![TeamMember {
+            session: SessionId("w-jg2pta".into()),
+            parent: Some(SessionId("w-root".into())),
+            title: "Investigate Icebow named servers open questions".into(),
+            host: None,
+            computer: String::new(),
+            agent_id: "agy".into(),
+            agent_name: "agy".into(),
+            model: None,
+            effort: None,
+            branch: Some("w-jg2pta".into()),
+            state: TeamMemberState::Working,
+            activity: "Inspect plugins directory and Node version".into(),
+            request_title: None,
+            tasks: Vec::new(),
+            created_ms: 100,
+            updated_ms: 900,
+        }];
+        snap.tasks = vec![TeamTask {
+            id: 2,
+            title: "Named servers".into(),
+            status: TeamTaskStatus::Doing,
+            owner: Some(SessionId("w-jg2pta".into())),
+            ..TeamTask::default()
+        }];
+        let snap = stored(snap);
+        let tab = signal(TeamTab::Members);
+        let focused = signal(None);
+        let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view().flex_1().child(render_team_roster(docked(desk, host, focused), gh, move || snap.get(), tab))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<LongTitleHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = ViewportSize::new(Points(460.0), Points(720.0));
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for("text:#2 Doing").unwrap();
+    app.wait_for("text:agy").unwrap();
+    app.wait_for("text:@w-jg2pta").unwrap();
+
+    let middle = |b: nsh_engine::Bounds<Points>| b.origin.y.0 + b.size.height.0 / 2.0;
+    let [chip, agent, handle] =
+        ["text:#2 Doing", "text:agy", "text:@w-jg2pta"].map(|q| app.screen().layout(q).unwrap().expect(q).bounds);
+    assert!(
+        (middle(chip) - middle(agent)).abs() < 2.0 && (middle(agent) - middle(handle)).abs() < 2.0,
+        "task chip, agent, and @handle must share one single metadata line: chip={chip:?} agent={agent:?} handle={handle:?}"
+    );
+    assert!(chip.origin.x.0 + chip.size.width.0 < agent.origin.x.0);
+    assert!(agent.origin.x.0 + agent.size.width.0 < handle.origin.x.0);
+
+    let card = app.screen().layout("id:team-member-card-w-jg2pta").unwrap().unwrap().bounds;
+    let stop = app.screen().layout("id:team-stop-w-jg2pta").unwrap().unwrap().bounds;
+    assert!(
+        stop.origin.x.0 >= card.origin.x.0
+            && stop.origin.x.0 + stop.size.width.0 <= card.origin.x.0 + card.size.width.0 + 0.5,
+        "stop button must stay enclosed within the member card"
+    );
 }

@@ -216,7 +216,7 @@ fn choice_chip(
     spoken: SharedString,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let min_h = if room::fingers() { room::small() } else { 28.0 };
+    let min_h = if room::fingers() { room::small() } else { 26.0 };
     let on_press = Rc::new(on_press);
     let on_press_nav = Rc::clone(&on_press);
     nsh_base::button()
@@ -227,14 +227,16 @@ fn choice_chip(
         .py_1()
         .min_h(px(min_h))
         .rounded(crate::ui::paint::CORNER_SM)
-        .bg(move || if selected() { theme().accent } else { theme().muted.opacity(0.45) })
-        .text_color(move || if selected() { theme().accent_foreground } else { theme().muted_foreground })
+        .border_1()
+        .border_color(move || if selected() { tokens::ink(Ink::Live).opacity(0.34) } else { theme().border })
+        .bg(move || if selected() { tokens::ink(Ink::LiveWash) } else { theme().card })
+        .text_color(move || if selected() { tokens::ink(Ink::Live) } else { theme().muted_foreground })
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
         .hover(move |s| {
-            s.bg(move || if selected() { theme().accent } else { theme().muted })
-                .text_color(crate::ui::paint::FOREGROUND)
+            s.bg(move || if selected() { tokens::ink(Ink::LiveWash) } else { theme().muted })
+                .text_color(move || if selected() { tokens::ink(Ink::Live) } else { theme().foreground })
         })
         .selected(selected)
         .focus_visible(focus_ring)
@@ -353,9 +355,9 @@ fn picker_panel(selection: ErrandSelection) -> View {
 
     view()
         .rounded(crate::ui::paint::CORNER_MD)
-        .bg(crate::ui::paint::CARD)
+        .bg(|| theme().muted.opacity(0.38))
         .border_1()
-        .border_color(|| theme().border.opacity(0.8))
+        .border_color(|| theme().border.opacity(0.78))
         .p_2p5()
         .gap_2()
         .child(providers_section)
@@ -373,11 +375,16 @@ pub fn errand_request_body(selection: ErrandSelection, prompt: SharedString, det
         Some((text, low)) => view()
             .px_2()
             .py_0p5()
-            .rounded(crate::ui::paint::CORNER_SM)
-            .bg(move || if low { tokens::ink(Ink::AttentionWash) } else { theme().muted })
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(
+                move || if low { tokens::ink(Ink::Attention).opacity(0.35) } else { theme().border.opacity(0.75) },
+            )
+            .bg(move || if low { tokens::ink(Ink::AttentionWash) } else { theme().card })
             .child(
                 label(move || text.clone(), Type::Micro)
                     .font_weight(STRONG)
+                    .tabular_nums()
                     .text_color(move || if low { tokens::ink(Ink::AttentionText) } else { theme().muted_foreground }),
             )
             .into_element(),
@@ -390,13 +397,15 @@ pub fn errand_request_body(selection: ErrandSelection, prompt: SharedString, det
         .items_center()
         .justify_between()
         .gap_2()
-        .px_3()
+        .px_2p5()
         .py_1p5()
         .min_h(px(min_h))
         .rounded(crate::ui::paint::CORNER_MD)
-        .bg(crate::ui::paint::CARD)
+        .bg(|| theme().muted.opacity(0.42))
         .border_1()
-        .border_color(move || if open.get() { theme().ring.opacity(0.65) } else { theme().border })
+        .border_color(
+            move || if open.get() { tokens::ink(Ink::Live).opacity(0.55) } else { theme().border.opacity(0.82) },
+        )
         .text_color(crate::ui::paint::FOREGROUND)
         .transition_all()
         .duration(motion::INSTANT)
@@ -445,9 +454,16 @@ pub fn errand_request_body(selection: ErrandSelection, prompt: SharedString, det
                 .flex_1()
                 .child(
                     view()
-                        .text_color(crate::ui::paint::FOREGROUND)
+                        .size(px(20.0))
                         .flex_shrink_0()
-                        .child(icon_of(move || Icon::of_agent(&selection.agent_name()), 15.0)),
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.0))
+                        .bg(crate::ui::paint::CARD)
+                        .border_1()
+                        .border_color(|| theme().border.opacity(0.65))
+                        .text_color(crate::ui::paint::FOREGROUND)
+                        .child(icon_of(move || Icon::of_agent(&selection.agent_name()), 13.0)),
                 )
                 .child(
                     label(move || selection.spec_line(), Type::Step)
@@ -477,9 +493,9 @@ pub fn errand_request_body(selection: ErrandSelection, prompt: SharedString, det
         let prompt = stored(prompt);
         view()
             .rounded(crate::ui::paint::CORNER_SM)
-            .bg(crate::ui::paint::CARD)
+            .bg(|| theme().muted.opacity(0.36))
             .border_1()
-            .border_color(|| theme().border.opacity(0.65))
+            .border_color(|| theme().border.opacity(0.68))
             .px_3()
             .py_2()
             .child(brief_text(move || prompt.get(), Type::Step))

@@ -22,7 +22,8 @@ use crate::{
         icons::{Icon, icon, icon_of},
         line::Fill,
         motion,
-        text::{STRONG, Type, label},
+        settings::choices::touch_hit_slop,
+        text::{STRONG, Type, label, mono},
         tokens::{self, Ink},
     },
 };
@@ -80,6 +81,8 @@ pub(super) struct AutomatedNotice {
     pub tag: SharedString,
     /// Action button shown in the header when pressing it runs or opens what the card is about.
     pub action: Option<CardAction>,
+    /// Whether `source` is a handle or session identifier rendered in monospace.
+    pub mono_source: bool,
 }
 
 impl AutomatedNotice {
@@ -95,6 +98,7 @@ impl AutomatedNotice {
             icon: Icon::Eye,
             tag: tr("sessions.turn.notice.auto_woke"),
             action: None,
+            mono_source: false,
         }
     }
 }
@@ -182,6 +186,7 @@ pub(super) fn role_notice(
             icon,
             tag,
             action: None,
+            mono_source: true,
             ..AutomatedNotice::new(Tone::Sending)
         };
     }
@@ -226,6 +231,7 @@ pub(super) fn role_notice(
         icon,
         tag,
         action,
+        mono_source: true,
         ..AutomatedNotice::new(tone)
     }
 }
@@ -277,6 +283,7 @@ pub(super) fn spawned_notice(card: &SpawnedCard, status: Option<&RoleCardStatus>
         icon,
         tag,
         action,
+        mono_source: true,
         ..AutomatedNotice::new(tone)
     }
 }
@@ -518,6 +525,46 @@ pub(super) fn badge_fg(tone: Tone) -> AdaptiveColor {
     }
 }
 
+fn card_border(tone: Tone) -> AdaptiveColor {
+    match tone {
+        Tone::Success => tokens::ink(Ink::Success).opacity(0.32),
+        Tone::Attention => tokens::ink(Ink::Attention).opacity(0.45),
+        Tone::Destructive => theme().destructive.opacity(0.36),
+        Tone::Live | Tone::Sending => tokens::ink(Ink::Live).opacity(0.30),
+        Tone::Quiet => theme().border,
+    }
+}
+
+fn header_bg(tone: Tone) -> AdaptiveColor {
+    match tone {
+        Tone::Success => tokens::ink(Ink::SuccessWash).opacity(0.36),
+        Tone::Attention => tokens::ink(Ink::AttentionWash).opacity(0.44),
+        Tone::Destructive => tokens::ink(Ink::DangerWash).opacity(0.36),
+        Tone::Live | Tone::Sending => tokens::ink(Ink::LiveWash).opacity(0.34),
+        Tone::Quiet => theme().muted.opacity(0.34),
+    }
+}
+
+fn emblem_bg(tone: Tone) -> AdaptiveColor {
+    match tone {
+        Tone::Success => tokens::ink(Ink::SuccessWash),
+        Tone::Attention => tokens::ink(Ink::AttentionWash),
+        Tone::Destructive => tokens::ink(Ink::DangerWash),
+        Tone::Live | Tone::Sending => tokens::ink(Ink::LiveWash),
+        Tone::Quiet => theme().muted,
+    }
+}
+
+fn emblem_fg(tone: Tone) -> AdaptiveColor {
+    match tone {
+        Tone::Success => tokens::ink(Ink::Success),
+        Tone::Attention => tokens::ink(Ink::AttentionText),
+        Tone::Destructive => theme().destructive,
+        Tone::Live | Tone::Sending => tokens::ink(Ink::Live),
+        Tone::Quiet => theme().muted_foreground,
+    }
+}
+
 /// Three staggered micro-dots shown inside the `Sending` status pill while in transit.
 fn sending_dots() -> impl IntoElement {
     let dot = |delay_ms: f32| {
@@ -704,7 +751,6 @@ pub(super) fn automated_card_with(
         },
     );
 
-    let has_header_controls = open_it.is_some() || header_control.is_some();
     let header_w = signal(0.0_f32);
     let subject_min_w: f32 = if header_control.is_some() {
         420.0
@@ -726,12 +772,42 @@ pub(super) fn automated_card_with(
         let text_h = (Type::Meta.size() * 1.45 * font_scale().max(1.0)).ceil() + 4.0;
         base.max(text_h)
     };
-    let header = view()
+    let use_mono = untracked(|| notice().mono_source || source().starts_with('@'));
+    let source_label = if use_mono { mono(shown_source, Type::Meta) } else { label(shown_source, Type::Meta) }
+        .font_weight(STRONG)
+        .number_of_lines(1)
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .text_color(crate::ui::paint::FOREGROUND);
+
+    let emblem_glyph = move || {
+        view()
+            .size(px(22.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .bg(move || emblem_bg(tone()))
+            .text_color(move || emblem_fg(tone()))
+            .accessibility_elements_hidden(true)
+            .child(icon_of(move || notice().icon, 13.0))
+    };
+    let emblem = dynamic(move || {
+        let badge = emblem_glyph();
+        if sending() {
+            let breath = motion().entering(motion::sending_rail_breath());
+            badge.bind_motion(&breath).into_element()
+        } else {
+            badge.into_element()
+        }
+    });
+
+    let header_row = view()
         .flex_row()
         .items_center()
         .justify_between()
         .gap_2()
-        .when(has_header_controls, move |v| v.style_with(move |s| s.min_h(px(header_min_h()))))
+        .style_with(move |s| s.min_h(px(header_min_h())))
         .on_layout(move |bounds: &Bounds<Points>| {
             let w = bounds.size.width.0;
             if (header_w.get_untracked() - w).abs() > 0.5 {
@@ -745,20 +821,8 @@ pub(super) fn automated_card_with(
                 .gap_1p5()
                 .min_w_0()
                 .flex_1()
-                .child(
-                    view()
-                        .flex_shrink_0()
-                        .text_color(crate::ui::paint::MUTED_FG)
-                        .child(icon_of(move || notice().icon, 13.0)),
-                )
-                .child(
-                    label(shown_source, Type::Meta)
-                        .font_weight(STRONG)
-                        .number_of_lines(1)
-                        .flex_shrink(1.0)
-                        .min_w(px(0.0))
-                        .text_color(crate::ui::paint::FOREGROUND),
-                )
+                .child(emblem)
+                .child(source_label)
                 .child(when(show_subject, move || {
                     view()
                         .flex_row()
@@ -787,7 +851,7 @@ pub(super) fn automated_card_with(
             view()
                 .flex_row()
                 .items_center()
-                .gap_2()
+                .gap_1p5()
                 .max_w(relative(1.0))
                 .flex_shrink_0()
                 .child(header_control)
@@ -814,22 +878,30 @@ pub(super) fn automated_card_with(
                 })),
         );
 
+    let header = view()
+        .px_3()
+        .py_1p5()
+        .border_b(px(0.5))
+        .border_color(|| theme().border.opacity(0.68))
+        .bg(move || header_bg(tone()))
+        .child(header_row);
+
+    let toggle_h = if room::fingers() { 24.0 } else { 22.0 };
     let toggle = bindable(
         ActionId::CardInspect,
         nsh_base::button()
             .flex_row()
+            .flex_shrink_0()
             .items_center()
             .gap_1()
-            .pl_1p5()
-            .pr_2()
-            .py_1()
-            .ml(px(-6.0))
-            .min_h(px(if room::fingers() { room::small() } else { 0.0 }))
-            .self_start()
-            .rounded(crate::ui::paint::CORNER_SM)
+            .h(px(toggle_h))
+            .hit_slop(touch_hit_slop(toggle_h))
+            .px_1p5()
+            .rounded(px(6.0))
             .text_color(crate::ui::paint::MUTED_FG)
             .transition_all()
             .duration(motion::INSTANT)
+            .style_when(move || open.get(), |s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
             .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
             .focus_visible(focus_ring)
             .accessibility_label(move || {
@@ -844,22 +916,54 @@ pub(super) fn automated_card_with(
                 open.update(|v| *v = !*v);
                 true
             })
-            .child(icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0))
-            .child(label(
-                move || {
-                    if open.get() { tr("sessions.turn.notice.hide_prompt") } else { tr("sessions.turn.notice.prompt") }
-                },
-                Type::Micro,
-            ))
+            .child(icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0))
+            .child(
+                label(
+                    move || {
+                        if open.get() {
+                            tr("sessions.turn.notice.hide_prompt")
+                        } else {
+                            tr("sessions.turn.notice.prompt")
+                        }
+                    },
+                    Type::Micro,
+                )
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1),
+            )
             .child(action_badge(ActionId::CardInspect, false, active)),
     );
+
+    let body_row = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2p5()
+        .px_3()
+        .py_2()
+        .child(
+            label(summary, Type::Step)
+                .line_height(px(19.0))
+                .style_with(|s| s.min_h(px((19.0 * font_scale().max(1.0)).ceil())))
+                .number_of_lines(1_u32)
+                .flex_1()
+                .min_w(px(0.0))
+                .text_color(move || if sending() { theme().muted_foreground } else { theme().foreground }),
+        )
+        .child(toggle);
 
     let expanded = when(
         move || open.get(),
         move || {
-            view().mt_1().pt_2p5().border_t(px(1.0)).border_color(|| theme().border.opacity(0.75)).child(
-                view().rounded(crate::ui::paint::CORNER_MD).bg(|| theme().muted.opacity(0.55)).px_3().py_2p5().child(
-                    quotable(
+            view().px_3().pb_2p5().child(
+                view()
+                    .rounded(crate::ui::paint::CORNER_MD)
+                    .bg(|| theme().muted.opacity(0.52))
+                    .border_1()
+                    .border_color(|| theme().border.opacity(0.72))
+                    .px_3()
+                    .py_2p5()
+                    .child(quotable(
                         numbered_code_blocks(words::reading(
                             text_view(),
                             prompt,
@@ -873,20 +977,10 @@ pub(super) fn automated_card_with(
                         .text_color(crate::ui::paint::FOREGROUND),
                         prompt,
                         on_ask,
-                    ),
-                ),
+                    )),
             )
         },
     );
-
-    let rail = view()
-        .w(px(3.5))
-        .flex_shrink_0()
-        .child(when(sending, || {
-            let breath = motion().entering(motion::sending_rail_breath());
-            view().flex_1().w_full().bind_motion(&breath).bg(crate::ui::paint::LIVE)
-        }))
-        .child(when(move || !sending(), move || view().flex_1().w_full().bg(move || accent_color(tone()))));
 
     let pane_active = crate::keybindings::PaneActive::current();
     let sheen = when(
@@ -916,32 +1010,16 @@ pub(super) fn automated_card_with(
     let card = view()
         .relative()
         .w_full()
-        .flex_row()
         .rounded(crate::ui::paint::CORNER_LG)
         .overflow_hidden()
         .bg(move || if sending() { veiled_card_surface() } else { theme().card })
         .border_1()
-        .border_color(crate::ui::paint::BORDER)
+        .border_color(move || card_border(tone()))
+        .shadow_sm()
         .child(sheen)
-        .child(rail)
-        .child(
-            view()
-                .flex_1()
-                .min_w_0()
-                .px_3p5()
-                .py_2p5()
-                .gap_1p5()
-                .child(header)
-                .child(
-                    label(summary, Type::Step)
-                        .line_height(px(19.0))
-                        .style_with(|s| s.min_h(px((19.0 * font_scale().max(1.0)).ceil())))
-                        .number_of_lines(1_u32)
-                        .text_color(move || if sending() { theme().muted_foreground } else { theme().foreground }),
-                )
-                .child(toggle)
-                .child(expanded),
-        );
+        .child(header)
+        .child(body_row)
+        .child(expanded);
 
     let card = if born_sending {
         let arrives = motion().entering(motion::role_card_arrives());
@@ -1503,6 +1581,7 @@ mod tests {
                 icon: Icon::Claude,
                 tag: SharedString::default(),
                 action: Some(CardAction::Viewing),
+                mono_source: true,
             };
             let content = move || {
                 view()

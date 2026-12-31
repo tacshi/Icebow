@@ -277,6 +277,7 @@ pub fn top_edge_sheen(active: impl Fn() -> bool + Copy + 'static) -> AnyElement 
         };
         view()
             .bind_motion(&arrives)
+            .test_id("live-edge-sheen")
             .absolute()
             .top_0()
             .left_0()
@@ -288,13 +289,14 @@ pub fn top_edge_sheen(active: impl Fn() -> bool + Copy + 'static) -> AnyElement 
     .into_element()
 }
 
-/// Single unified quiet card (`theme().card`, `Corner::Medium`, `1px` border) matching
-/// `todos_card`, with the optional subtle `1.5px` live top-edge sheen while `active()` holds.
-pub fn quiet_tree_card(active: impl Fn() -> bool + Copy + 'static, content: impl IntoElement) -> View {
+/// Outer quiet panel card (`Corner::Large`, `14pt`) designed to hold `6pt`-inset concentric
+/// `Corner::Small` (`7pt`) rows (used across the Team and Tasks tabs and inline timeline cards),
+/// with an optional subtle `1.5px` top-edge live sheen while `active()` holds.
+pub fn quiet_panel_card(active: impl Fn() -> bool + Copy + 'static, content: impl IntoElement) -> View {
     view()
         .relative()
         .w_full()
-        .rounded(crate::ui::paint::CORNER_MD)
+        .rounded(crate::ui::paint::CORNER_LG)
         .border_1()
         .border_color(crate::ui::paint::BORDER)
         .bg(crate::ui::paint::CARD)
@@ -303,15 +305,21 @@ pub fn quiet_tree_card(active: impl Fn() -> bool + Copy + 'static, content: impl
         .child(top_edge_sheen(active))
 }
 
+/// Inset hairline divider between sibling concentric rows inside a `quiet_panel_card`, aligned
+/// to `leading_spine`.
+pub fn inset_row_divider(leading_spine: f32) -> View {
+    view()
+        .ml(px(leading_spine))
+        .mr_3()
+        .my(px(2.0))
+        .h(px(0.5))
+        .bg(|| theme().border.opacity(0.65))
+        .accessibility_elements_hidden(true)
+}
+
 /// Full-width hairline divider separating a cluster header from its agent rows.
 pub fn tree_divider() -> View {
     view().w_full().h(px(0.5)).bg(|| theme().border.opacity(0.75)).accessibility_elements_hidden(true)
-}
-
-/// Inset hairline divider between stacked agent rows, aligned to the `36pt` text spine
-/// (`12pt` card padding + `16pt` status mark + `8pt` gap).
-pub fn tree_row_divider() -> View {
-    view().ml(px(36.0)).mr_3().h(px(0.5)).bg(|| theme().border.opacity(0.65)).accessibility_elements_hidden(true)
 }
 
 /// Leading `16×20pt` glyph slot for cluster headers (`Icon::Subagents`, `Icon::People`), tinted by tone.
@@ -449,13 +457,8 @@ pub fn shimmer_label(text: SharedString, active: bool) -> AnyElement {
     }
 }
 
-/// Straight `1px` hairline-railed list of real sub-steps aligned directly beneath the `16px`
-/// leading status mark center (`19.5pt` from the card's leading edge, text aligned at `36pt`).
-pub fn step_rail_list(steps: Vec<TreeStep>, branch_tone: TreeTone) -> AnyElement {
-    if steps.is_empty() {
-        return view().into_element();
-    }
-    let rows: Vec<AnyElement> = steps
+fn step_rail_rows(steps: Vec<TreeStep>) -> Vec<AnyElement> {
+    steps
         .into_iter()
         .map(|step| {
             let arrives = motion().entering(motion::tree_row_arrives());
@@ -484,8 +487,16 @@ pub fn step_rail_list(steps: Vec<TreeStep>, branch_tone: TreeTone) -> AnyElement
                 .child(text_el)
                 .into_element()
         })
-        .collect();
+        .collect()
+}
 
+/// Straight `1px` hairline-railed list of real sub-steps aligned directly beneath the `16px`
+/// leading status mark center (`19.5pt` from the card's leading edge, text aligned at `36pt`).
+pub fn step_rail_list(steps: Vec<TreeStep>, branch_tone: TreeTone) -> AnyElement {
+    if steps.is_empty() {
+        return view().into_element();
+    }
+    let rows = step_rail_rows(steps);
     view()
         .pr_3()
         .pb_2p5()
@@ -501,6 +512,28 @@ pub fn step_rail_list(steps: Vec<TreeStep>, branch_tone: TreeTone) -> AnyElement
                 .gap_1()
                 .children(rows),
         )
+        .into_element()
+}
+
+/// Hairline-railed sub-step list rendered inside a padded concentric member surface, centering
+/// its `1px` vertical rail beneath a `mark_w` leading slot and aligning step icons to `mark_w + gap_w`.
+pub fn inset_step_rail_list(steps: Vec<TreeStep>, branch_tone: TreeTone, mark_w: f32, gap_w: f32) -> AnyElement {
+    if steps.is_empty() {
+        return view().into_element();
+    }
+    let rail_left = (mark_w / 2.0 - 0.5).max(0.0);
+    let content_pad = (mark_w + gap_w - rail_left - 1.0).max(0.0);
+    let rows = step_rail_rows(steps);
+    view()
+        .ml(px(rail_left))
+        .pl(px(content_pad))
+        .border_l(px(1.0))
+        .transition_colors()
+        .duration(motion::BASE)
+        .ease_out()
+        .border_color(move || branch_tone.rail_color())
+        .gap_1()
+        .children(rows)
         .into_element()
 }
 

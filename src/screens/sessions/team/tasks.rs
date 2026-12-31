@@ -10,13 +10,14 @@ use super::{
     BOARD_COLUMN, Entry, FocusedMember, InMain, Panel, dotted, frosted_composer_dock, member_display_name,
     member_is_active, member_subtitle,
     status::{self, task_status_name as status_name},
+    task_progress_bar,
 };
 use crate::{
     keybindings::NavZone,
     ui::{
         INSTANT, Icon, Ink, NavFocusable, STRONG, Type, brief_text, crisp_ring, disclosure_chevron, fingers, icon, ink,
-        label, line_arrives, mono, press_scale, pressable, quiet_tree_card, segment_tab, segment_track, stage_scroll,
-        touch_hit_slop, touch_target,
+        inset_row_divider, label, line_arrives, mono, press_scale, pressable, quiet_panel_card, segment_tab,
+        segment_track, stage_scroll, touch_hit_slop, touch_target,
     },
 };
 
@@ -31,8 +32,8 @@ const STACKED_COURSE: [TeamTaskStatus; 4] =
 /// The width from which there is room for all of [`COURSE`] side by side.
 const SIDE_BY_SIDE: f32 = 760.0;
 
-/// Shared horizontal content spine (`14pt` card padding + `18pt` mark slot + `10pt` gap).
-const TASK_SPINE: f32 = 42.0;
+/// Shared horizontal content spine inside a concentric task item (`12pt` row pad + `18pt` mark slot + `10pt` gap).
+const TASK_SPINE: f32 = 40.0;
 
 /// Default bottom clearance reserved under the scroll content before the composer reports its height.
 const INITIAL_COMPOSER_CLEARANCE: f32 = 64.0;
@@ -170,8 +171,8 @@ fn status_pill(text: String, bg: fn() -> AdaptiveColor, fg: fn() -> AdaptiveColo
     view()
         .flex_shrink_0()
         .px_1p5()
-        .py(px(1.0))
-        .rounded(px(4.5))
+        .py(px(1.5))
+        .rounded(px(5.0))
         .bg(bg)
         .child(label(text, Type::Micro).font_weight(STRONG).text_color(fg))
 }
@@ -201,8 +202,8 @@ fn waiting_dep_chips(task: &TeamTask, team: &TeamSnapshot) -> View {
                 .items_center()
                 .gap(px(3.5))
                 .px_1p5()
-                .py(px(1.0))
-                .rounded(px(4.5))
+                .py(px(1.5))
+                .rounded(px(5.0))
                 .bg(chip_bg)
                 .child(
                     view()
@@ -262,15 +263,6 @@ fn status_dot_color(status: TeamTaskStatus) -> AdaptiveColor {
     }
 }
 
-/// Inset hairline divider aligned to [`TASK_SPINE`].
-fn task_row_divider() -> View {
-    view()
-        .ml(px(TASK_SPINE))
-        .mr(px(14.0))
-        .h(px(0.5))
-        .bg(|| theme().border.opacity(0.65))
-        .accessibility_elements_hidden(true)
-}
 /// The place of a control in the order the arrow keys go through the tasks: the row of task `id`
 /// under `status`, or the `nth` control of its details.
 fn nav_order(status: TeamTaskStatus, id: u32, nth: u16) -> u16 {
@@ -427,24 +419,7 @@ impl Tasks {
             if total == 0 {
                 return view().into_element();
             }
-            let seg = |count: usize, color: fn() -> AdaptiveColor| {
-                (count > 0).then(|| view().flex_grow(count as f32).h_full().rounded_full().bg(color))
-            };
-            let rest = (todo > 0).then(|| view().flex_grow(todo as f32).h_full());
-            view()
-                .w_full()
-                .h(px(4.0))
-                .rounded_full()
-                .bg(crate::ui::paint::BORDER)
-                .flex_row()
-                .gap(px(1.5))
-                .overflow_hidden()
-                .accessibility_elements_hidden(true)
-                .child(seg(done, crate::ui::paint::SUCCESS))
-                .child(seg(review, crate::ui::paint::ATTENTION))
-                .child(seg(doing, crate::ui::paint::LIVE))
-                .child(rest)
-                .into_element()
+            task_progress_bar(done, review, doing, todo).into_element()
         });
 
         view()
@@ -520,26 +495,48 @@ impl Tasks {
                 ),
             );
         let rows = move || {
-            each(
+            view().p_1p5().gap_0p5().child(each(
                 move || tasks.get(),
                 |task: &TeamTask| task.id,
                 move |task, at| {
                     let id = task.with_untracked(|task| task.id);
-                    view()
-                        .child(when(move || at.get() > 0, task_row_divider))
+                    let is_open = move || self.opened.get() == Some(id);
+                    let show_divider = move || {
+                        let idx = at.get();
+                        if idx == 0 || is_open() {
+                            return false;
+                        }
+                        let prev_open =
+                            tasks.with(|list| list.get(idx - 1).is_some_and(|p| self.opened.get() == Some(p.id)));
+                        !prev_open
+                    };
+                    let item = view()
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .border_1()
+                        .transition_colors()
+                        .duration(INSTANT)
+                        .ease_out()
+                        .style_with(move |s| {
+                            if is_open() {
+                                s.bg(|| theme().muted.opacity(0.55)).border_color(|| theme().border.opacity(0.65))
+                            } else {
+                                s.bg(|| theme().card.opacity(0.0)).border_color(|| theme().border.opacity(0.0))
+                            }
+                        })
                         .child(self.row(task, snap))
-                        .child(when(move || self.opened.get() == Some(id), move || self.details(task, snap)))
+                        .child(when(is_open, move || self.details(task, snap)));
+                    view().child(when(show_divider, || inset_row_divider(TASK_SPINE))).child(item)
                 },
-            )
+            ))
         };
-        let card = when(move || has_tasks.get(), move || quiet_tree_card(has_live, rows()));
+        let card = when(move || has_tasks.get(), move || quiet_panel_card(has_live, rows()));
         let empty_col = when(
             move || side_by_side && !has_tasks.get(),
             || {
                 view()
                     .py_4()
                     .px_3()
-                    .rounded(crate::ui::paint::CORNER_MD)
+                    .rounded(crate::ui::paint::CORNER_LG)
                     .border_1()
                     .border_color(|| theme().border.opacity(0.65))
                     .items_center()
@@ -658,14 +655,19 @@ impl Tasks {
             .flex_row()
             .items_start()
             .gap_2p5()
-            .px_3p5()
-            .py(px(if touch { 11.0 } else { 10.0 }))
-            .min_h(px(if touch { touch_target() } else { 40.0 }))
+            .px_3()
+            .py(px(if touch { 10.5 } else { 9.0 }))
+            .min_h(px(if touch { touch_target() } else { 38.0 }))
+            .rounded(crate::ui::paint::CORNER_SM)
             .transition_colors()
             .duration(INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| theme().muted.opacity(0.45)))
-            .active(|s| s.bg(|| theme().muted.opacity(0.75)))
+            .hover(move |s| {
+                s.bg(move || if is_open() { theme().card.opacity(0.0) } else { theme().muted.opacity(0.65) })
+            })
+            .active(move |s| {
+                s.bg(move || if is_open() { theme().card.opacity(0.0) } else { theme().muted.opacity(0.85) })
+            })
             .test_id(&format!("team-task-{id}"))
             .accessibility_label(move || {
                 let said = task.with(|task| format!("#{id} {}, {}", task.title, status_name(place(task))));
@@ -753,7 +755,7 @@ impl Tasks {
                 .py_1p5()
                 .min_h(px(if touch { touch_target() } else { 38.0 }))
                 .rounded(crate::ui::paint::CORNER_SM)
-                .bg(crate::ui::paint::MUTED)
+                .bg(crate::ui::paint::CARD)
                 .border(px(0.5))
                 .border_color(crate::ui::paint::BORDER)
                 .transition_colors()
@@ -969,7 +971,7 @@ impl Tasks {
         view()
             .bind_motion(&arrives)
             .pl(px(TASK_SPINE))
-            .pr(px(14.0))
+            .pr_3()
             .pb_3()
             .gap_2p5()
             .test_id("team-task-details")

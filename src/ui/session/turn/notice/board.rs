@@ -3,11 +3,12 @@
 //! When the Team Board for the same team is visible side-by-side in a docked Stage AND still holds
 //! the referenced post (`board_beside(seq) == true`), a Team Board delivery renders as a quiet,
 //! single-line Board Bridge that cross-highlights and jumps to the post on the Board — eliminating
-//! side-by-side message duplication. When the Board is closed, in a mobile sheet, on a child
-//! session inside Stage, or when an older post has aged past the Board's 100-post window, the same
-//! update renders as a clean left-aligned Board Card with structured author attribution, shared
-//! Markdown reading (inline `@mention` chips, session/file chips, Find highlights), and one-tap
-//! `Open Board`. Where the session is in no team there is no Board, and the card names none.
+//! side-by-side message duplication. When the Board is closed, on another tab, in a mobile sheet,
+//! on a child session inside Stage, or when an older post has aged past the Board's 100-post
+//! window, the update renders as a compact digest card (2 lines per entry in batches, 3 lines for
+//! a single long post) with one-tap jump to the Stage Board and an optional inline expand toggle
+//! for full Markdown reading and quoting. Where the session is in no team there is no Board, and
+//! the card names none.
 
 use std::rc::Rc;
 
@@ -15,15 +16,17 @@ use icebow_proto::{Quote, parse_board_mentions};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::super::{BOARD_BUILTIN_HANDLES, brief_text_with_mentions, prose::quotable};
+use super::super::{BOARD_BUILTIN_HANDLES, Finding, brief_text_with_mentions, prose::quotable};
 use crate::{
     i18n::{tr, tr_args, tr_args_string},
     timeline::Said,
     ui::{
-        button::{NavFocusable, Size, focus_ring, sized_button},
+        button::{NavFocusable, Size, focus_ring, pressable, sized_button},
         icons::{Icon, icon, icon_of},
         motion, room,
-        text::{STRONG, Type, label},
+        session::parallel_tree::inset_row_divider,
+        settings::choices::touch_hit_slop,
+        text::{STRONG, Type, label, mono},
         tokens::{self, Ink},
     },
 };
@@ -292,6 +295,114 @@ pub(crate) fn strip_leading_self_mention<'a>(body: &'a str, self_handles: &[Stri
     if rest.is_empty() { trimmed } else { rest }
 }
 
+/// Thresholds for folding long board updates into compact inline digest rows in the timeline.
+const SINGLE_DIGEST_MAX_CHARS: usize = 220;
+const SINGLE_DIGEST_MAX_LINES: usize = 3;
+const MULTI_DIGEST_MAX_CHARS: usize = 150;
+const MULTI_DIGEST_MAX_LINES: usize = 2;
+
+/// Parsed status prefix from turn-report board updates (`Finished:` / `Failed:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryStatus {
+    None,
+    Done,
+    Failed,
+}
+
+/// Strips redundant leading self-mention and separates a lone `Finished:` / `Failed:` prefix line
+/// into a structured badge plus the remaining body.
+fn split_entry_status<'a>(body: &'a str, self_handles: &[String]) -> (EntryStatus, &'a str) {
+    let cleaned = strip_leading_self_mention(body, self_handles);
+    let mut lines = cleaned.lines();
+    let Some(first) = lines.next().map(str::trim) else {
+        return (EntryStatus::None, cleaned);
+    };
+    let status = match first {
+        "Finished:" => EntryStatus::Done,
+        "Failed:" => EntryStatus::Failed,
+        _ => return (EntryStatus::None, cleaned),
+    };
+    let rest = cleaned.split_once('\n').map_or("", |(_, tail)| tail.trim_start());
+    if rest.is_empty() { (EntryStatus::None, cleaned) } else { (status, rest) }
+}
+
+/// Approximate display width in narrow-character columns (counting non-ASCII glyphs such as CJK
+/// ideographs as 2 columns so line-count and fold thresholds remain accurate across scripts).
+fn display_columns(text: &str) -> usize {
+    text.chars().map(|ch| if ch.is_ascii() { 1 } else { 2 }).sum()
+}
+
+/// Approximate wrapped line count for the `Show full post · N lines` inline toggle.
+fn entry_line_count(body: &str) -> usize {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    trimmed.lines().map(|line| display_columns(line.trim()).div_ceil(76).max(1)).sum()
+}
+
+/// Whether `body` exceeds the compact timeline digest budget for single or batched entries.
+fn is_long_entry(body: &str, self_handles: &[String], multi: bool) -> bool {
+    let (_, rest) = split_entry_status(body, self_handles);
+    let max_cols = if multi { MULTI_DIGEST_MAX_CHARS } else { SINGLE_DIGEST_MAX_CHARS };
+    let max_lines = if multi { MULTI_DIGEST_MAX_LINES } else { SINGLE_DIGEST_MAX_LINES };
+    let non_empty_lines = rest.lines().filter(|l| !l.trim().is_empty()).count();
+    let has_block_md = rest.lines().any(|line| {
+        let t = line.trim_start();
+        t.starts_with("```") || t.starts_with("# ") || t.starts_with("## ") || t.starts_with("1. ")
+    });
+    display_columns(rest) > max_cols || non_empty_lines > max_lines || (has_block_md && non_empty_lines > 1)
+}
+
+/// Compact plain-text digest of a board entry (2–3 lines clamped in UI), collapsing markdown noise
+/// and blank lines into readable summary text. Falls back to leading code lines when the entry
+/// consists solely of fenced code blocks so cards never render blank.
+fn digest_preview(body: &str, self_handles: &[String]) -> SharedString {
+    const MAX_PREVIEW_CHARS: usize = 340;
+    let (_, rest) = split_entry_status(body, self_handles);
+    let mut out = String::new();
+    let mut code_fallback = String::new();
+    let mut in_fence = false;
+    for raw in rest.lines() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if in_fence {
+            if code_fallback.chars().count() < MAX_PREVIEW_CHARS {
+                if !code_fallback.is_empty() {
+                    code_fallback.push(' ');
+                }
+                code_fallback.push_str(trimmed);
+            }
+            continue;
+        }
+        let plain = strip_md_inline(trimmed);
+        if plain.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&plain);
+        if out.chars().count() >= MAX_PREVIEW_CHARS {
+            break;
+        }
+    }
+    let chosen = if out.is_empty() { code_fallback } else { out };
+    let mut chars = chosen.chars();
+    let head: String = chars.by_ref().take(MAX_PREVIEW_CHARS).collect();
+    if chars.next().is_some() {
+        SharedString::from(format!("{}\u{2026}", head.trim_end()))
+    } else {
+        SharedString::from(head)
+    }
+}
+
 /// Single-line preview of a board entry: strips redundant leading self-mentions and folds lone
 /// `Finished:` / `Failed:` report headings into the substantive line beneath them.
 fn preview_line(body: &str, self_handles: &[String]) -> SharedString {
@@ -312,12 +423,52 @@ fn strip_md_inline(line: &str) -> String {
     line.trim_start_matches(['#', '>', '-', '*', ' ']).replace("**", "").replace('`', "")
 }
 
+fn entry_status_pill(status: EntryStatus) -> Option<View> {
+    let (label_key, bg, fg): (&'static str, tokens::ColorFn, tokens::ColorFn) = match status {
+        EntryStatus::None => return None,
+        EntryStatus::Done => ("common.done", crate::ui::paint::SUCCESS_WASH, crate::ui::paint::SUCCESS),
+        EntryStatus::Failed => {
+            ("app.sessions_team.failed", crate::ui::paint::DANGER_WASH, crate::ui::paint::DESTRUCTIVE)
+        }
+    };
+    Some(
+        view()
+            .flex_shrink_0()
+            .px_1p5()
+            .py(px(1.5))
+            .rounded(px(5.0))
+            .bg(bg)
+            .child(label(tr(label_key), Type::Micro).font_weight(STRONG).text_color(fg)),
+    )
+}
+
+fn board_emblem(is_system: impl Fn() -> bool + Copy + 'static, is_user: impl Fn() -> bool + Copy + 'static) -> View {
+    view()
+        .size(px(20.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.0))
+        .bg(move || {
+            if is_system() {
+                tokens::ink(Ink::AttentionWash)
+            } else if is_user() {
+                tokens::ink(Ink::Selection)
+            } else {
+                tokens::ink(Ink::LiveWash)
+            }
+        })
+        .text_color(move || if is_system() { tokens::ink(Ink::AttentionText) } else { tokens::ink(Ink::Live) })
+        .accessibility_elements_hidden(true)
+        .child(icon_of(move || if is_system() { Icon::Conflict } else { Icon::Comment }, 12.0))
+}
+
 fn scope_pill(label_text: impl IntoReactive<SharedString>, live: bool) -> View {
     view()
         .flex_shrink_0()
         .px_1p5()
         .py(px(1.5))
-        .rounded_full()
+        .rounded(px(5.0))
         .bg(move || if live { tokens::ink(Ink::LiveWash) } else { theme().muted })
         .child(
             label(label_text, Type::Micro)
@@ -451,7 +602,24 @@ impl ShownUpdate {
 
     fn open_board(self) {
         let seq = untracked(|| self.update.with(BoardUpdate::latest_seq)).unwrap_or(0);
+        self.open_board_at(seq);
+    }
+
+    fn open_board_at(self, seq: u64) {
         self.with_cards(|c| (c.open_post)(seq));
+    }
+
+    fn set_entry_hovered(self, seq: u64, hovered: bool) {
+        if !untracked(|| self.has_board.get()) {
+            return;
+        }
+        self.with_cards(|c| {
+            if hovered {
+                (c.set_hovered_post)(Some(seq));
+            } else if (c.hovered_post)() == Some(seq) {
+                (c.set_hovered_post)(None);
+            }
+        });
     }
 
     fn known_handles(self) -> Vec<String> {
@@ -466,11 +634,6 @@ impl ShownUpdate {
 
     fn self_handles(self) -> Vec<String> {
         self.with_cards(|c| (c.self_handles)()).unwrap_or_default()
-    }
-
-    /// `body` of one of its posts, without the mention of the session it is shown in.
-    fn read_here(self, body: &str) -> SharedString {
-        SharedString::from(strip_leading_self_mention(body, &self.self_handles()).to_owned())
     }
 
     fn is_system(self) -> bool {
@@ -519,23 +682,7 @@ impl ShownUpdate {
         let is_user = move || self.update.with(BoardUpdate::is_user_only);
         let spoken = move || SharedString::from(format!("{}, {}, {}", self.seq_ref(), author_text(), preview()));
 
-        let badge = view()
-            .size(px(20.0))
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.0))
-            .bg(move || {
-                if self.is_system() {
-                    tokens::ink(Ink::AttentionWash)
-                } else if is_user() {
-                    tokens::ink(Ink::Selection)
-                } else {
-                    tokens::ink(Ink::LiveWash)
-                }
-            })
-            .text_color(move || if self.is_system() { tokens::ink(Ink::AttentionText) } else { tokens::ink(Ink::Live) })
-            .child(icon_of(move || if self.is_system() { Icon::Conflict } else { Icon::Comment }, 12.0));
+        let badge = board_emblem(move || self.is_system(), is_user);
 
         nsh_base::button()
             .test_id("board-update-bridge")
@@ -602,9 +749,12 @@ impl ShownUpdate {
 
     fn card(self, on_ask: impl Fn(Quote) + Copy + 'static) -> impl IntoElement {
         let Self { update, has_board, .. } = self;
-        let known_handles = move || self.known_handles();
         let show_all_entries = signal(false);
+        let expanded_inline = signal(false);
+        let finding = use_context::<Finding>();
+        let find_hit = computed(move || finding.is_some_and(Finding::matches_here));
         let is_multi = move || update.with(|u| u.entries.len() > 1);
+        let is_user = move || update.with(BoardUpdate::is_user_only);
         let updates_count = move || {
             let count = update.with(|u| u.entries.len());
             tr_args("app.sessions_team.n_updates", &[("n", &count)])
@@ -616,6 +766,26 @@ impl ShownUpdate {
         };
         let member_tag =
             move || update.with(|u| if u.entries.len() == 1 { u.latest().author.member_handle() } else { None });
+        let single_status = computed(move || {
+            let mine = self.self_handles();
+            update.with(|u| {
+                if u.entries.len() == 1 { split_entry_status(&u.latest().body, &mine).0 } else { EntryStatus::None }
+            })
+        });
+        let fold_info = computed(move || {
+            let mine = self.self_handles();
+            update.with(|u| {
+                let multi = u.entries.len() > 1;
+                let any_long = u.entries.iter().any(|e| is_long_entry(&e.body, &mine, multi));
+                let single_lines = if !multi {
+                    let (_, rest) = split_entry_status(&u.latest().body, &mine);
+                    entry_line_count(rest)
+                } else {
+                    0
+                };
+                (any_long, multi, single_lines)
+            })
+        });
 
         let open_btn = when(
             move || has_board.get(),
@@ -640,9 +810,9 @@ impl ShownUpdate {
             .gap_2()
             .px_3()
             .py_2()
-            .border_b(px(1.0))
+            .border_b(px(0.5))
             .border_color(|| theme().border.opacity(0.65))
-            .bg(|| theme().muted.opacity(0.32))
+            .bg(|| theme().muted.opacity(0.38))
             .child(
                 view()
                     .flex_row()
@@ -651,20 +821,11 @@ impl ShownUpdate {
                     .gap_1p5()
                     .min_w(px(0.0))
                     .flex_1()
-                    .child(
-                        view()
-                            .flex_shrink_0()
-                            .text_color(move || {
-                                if self.is_system() { tokens::ink(Ink::AttentionText) } else { tokens::ink(Ink::Live) }
-                            })
-                            .child(icon_of(
-                                move || if self.is_system() { Icon::Conflict } else { Icon::Comment },
-                                13.0,
-                            )),
-                    )
+                    .child(board_emblem(move || self.is_system(), is_user))
                     .child(
                         label(title_text, Type::Meta)
                             .font_weight(STRONG)
+                            .number_of_lines(1)
                             .flex_shrink(1.0)
                             .min_w(px(0.0))
                             .text_color(crate::ui::paint::FOREGROUND),
@@ -672,13 +833,14 @@ impl ShownUpdate {
                     .child(when(
                         move || member_tag().is_some(),
                         move || {
-                            label(move || member_tag().unwrap_or_default(), Type::Micro)
+                            mono(move || member_tag().unwrap_or_default(), Type::Micro)
                                 .number_of_lines(1)
-                                .flex_shrink(1.0)
-                                .min_w(px(0.0))
+                                .flex_shrink_0()
                                 .text_color(crate::ui::paint::MUTED_FG)
+                                .opacity(0.84)
                         },
                     ))
+                    .child(dynamic(move || entry_status_pill(single_status.get())))
                     .child(when(
                         move || has_board.get(),
                         move || {
@@ -686,9 +848,10 @@ impl ShownUpdate {
                                 .flex_row()
                                 .items_center()
                                 .gap_1p5()
+                                .flex_shrink_0()
                                 .text_color(crate::ui::paint::MUTED_FG)
-                                .child(label("\u{00b7}", Type::Micro))
-                                .child(label(move || self.seq_ref(), Type::Micro).tabular_nums())
+                                .child(label("\u{00b7}", Type::Micro).opacity(0.55))
+                                .child(mono(move || self.seq_ref(), Type::Micro).tabular_nums())
                         },
                     ))
                     .child(when(move || is_multi() && has_board.get(), move || scope_pill(updates_count, false)))
@@ -698,113 +861,80 @@ impl ShownUpdate {
 
         let body = dynamic(move || {
             let now = update.get();
-            let expanded = show_all_entries.get();
+            let auto_open = find_hit.get();
+            let show_all = show_all_entries.get() || auto_open;
+            let inline_open = expanded_inline.get() || auto_open;
+            let can_open_board = has_board.get();
+            let (any_long, _, _) = fold_info.get();
             untracked(move || {
                 if now.entries.len() <= 1 {
-                    let raw_body = now.entries.first().map(|e| e.body.clone()).unwrap_or_default();
-                    let cleaned = move || self.read_here(&raw_body);
-                    let cleaned_quote = cleaned.clone();
-                    return view()
-                        .px_3()
-                        .py_2p5()
-                        .child(quotable(
-                            brief_text_with_mentions(cleaned, known_handles, Type::Step),
-                            cleaned_quote,
-                            on_ask,
-                        ))
-                        .into_element();
+                    self.single_entry_body(&now, any_long && !inline_open, on_ask)
+                } else {
+                    self.multi_entry_body(&now, show_all, inline_open, can_open_board, show_all_entries, on_ask)
                 }
-
-                const COLLAPSED_TAIL: usize = 3;
-                let total = now.entries.len();
-                let hidden = if !expanded && total > COLLAPSED_TAIL { total - COLLAPSED_TAIL } else { 0 };
-                let visible = &now.entries[hidden..];
-
-                let mut list = view();
-                if hidden > 0 {
-                    let hidden_label = if hidden == 1 {
-                        tr("app.sessions_team.show_earlier_board_post_one")
-                    } else {
-                        SharedString::from(tr_args_string(
-                            "app.sessions_team.show_earlier_board_posts",
-                            &[("n", &hidden)],
-                        ))
-                    };
-                    list = list.child(
-                        nsh_base::button()
-                            .w_full()
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .px_3()
-                            .py_1p5()
-                            .border_b(px(1.0))
-                            .border_color(|| theme().border.opacity(0.6))
-                            .text_color(crate::ui::paint::MUTED_FG)
-                            .hover(|s| s.bg(|| theme().muted.opacity(0.45)).text_color(crate::ui::paint::FOREGROUND))
-                            .focus_visible(focus_ring)
-                            .test_id("board-update-show-earlier")
-                            .on_press(move || show_all_entries.set(true))
-                            .nav_focus_in_scope(10, 22, false, move || {
-                                show_all_entries.set(true);
-                                true
-                            })
-                            .child(icon(Icon::ChevronRight, 12.0))
-                            .child(label(hidden_label, Type::Micro)),
-                    );
-                }
-
-                for (idx, entry) in visible.iter().enumerate() {
-                    let author = entry.author.display_name();
-                    let handle = entry.author.member_handle();
-                    let seq = entry.seq.map(|n| SharedString::from(format!("#{n}")));
-                    let raw_body = entry.body.clone();
-                    let cleaned = move || self.read_here(&raw_body);
-                    let cleaned_quote = cleaned.clone();
-                    let mut row = view().px_3().py_2().gap_1();
-                    if idx > 0 {
-                        row = row.border_t(px(1.0)).border_color(|| theme().border.opacity(0.6));
-                    }
-                    row = row
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    label(author, Type::Micro)
-                                        .font_weight(STRONG)
-                                        .number_of_lines(1)
-                                        .flex_shrink(1.0)
-                                        .min_w(px(0.0))
-                                        .text_color(crate::ui::paint::FOREGROUND),
-                                )
-                                .child(handle.map(|h| {
-                                    label(h, Type::Micro)
-                                        .number_of_lines(1)
-                                        .flex_shrink(1.0)
-                                        .min_w(px(0.0))
-                                        .text_color(crate::ui::paint::MUTED_FG)
-                                }))
-                                .child(view().flex_1().min_w(px(0.0)))
-                                .child(when(
-                                    move || has_board.get(),
-                                    move || {
-                                        seq.clone().map(|s| {
-                                            label(s, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG)
-                                        })
-                                    },
-                                )),
-                        )
-                        .child(quotable(
-                            brief_text_with_mentions(cleaned, known_handles, Type::Meta),
-                            cleaned_quote,
-                            on_ask,
-                        ));
-                    list = list.child(row);
-                }
-                list.into_element()
             })
+        });
+
+        // Multi-entry cards clamp every entry to 2 plain-text lines in digest mode, so always offer
+        // inline expansion (for CJK / narrow viewports, links, @mentions, quoting, and boardless sessions).
+        let show_footer = move || {
+            let (any_long, multi, _) = fold_info.get();
+            any_long || multi
+        };
+        let footer = when(show_footer, move || {
+            let touch = room::fingers();
+            let btn_h = if touch { 30.0 } else { 22.0 };
+            let slop = touch_hit_slop(btn_h);
+            let is_open = move || expanded_inline.get() || find_hit.get();
+            let toggle = move || expanded_inline.update(|open| *open = !*open);
+            let toggle_label = move || {
+                let (_, multi, lines) = fold_info.get();
+                if is_open() {
+                    if multi {
+                        tr("app.sessions_team.board_collapse_long")
+                    } else {
+                        tr("app.sessions_team.board_collapse_post")
+                    }
+                } else if multi {
+                    tr("app.sessions_team.board_expand_all")
+                } else {
+                    tr_args("app.sessions_team.board_show_full_post", &[("lines", &lines)])
+                }
+            };
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .border_t(px(0.5))
+                .border_color(|| theme().border.opacity(0.65))
+                .bg(|| theme().muted.opacity(0.32))
+                .child(
+                    pressable()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .h(px(btn_h))
+                        .when(!is_desktop(), |b| b.min_w(px(room::touch_target())).hit_slop(slop))
+                        .px_1p5()
+                        .rounded(px(5.0))
+                        .text_color(crate::ui::paint::LIVE)
+                        .transition_colors()
+                        .duration(motion::INSTANT)
+                        .ease_out()
+                        .hover(|s| s.bg(crate::ui::paint::LIVE_WASH))
+                        .expanded(move || Some(is_open()))
+                        .test_id("board-update-toggle-inline")
+                        .on_press(toggle)
+                        .nav_focus_in_scope(10, 24, false, move || {
+                            toggle();
+                            true
+                        })
+                        .child(icon_of(move || if is_open() { Icon::ChevronUp } else { Icon::ChevronDown }, 12.0))
+                        .child(label(toggle_label, Type::Micro).font_weight(FontWeight::MEDIUM)),
+                )
         });
 
         view()
@@ -819,6 +949,192 @@ impl ShownUpdate {
             .on_mouse_leave(move |_: &MouseEvent| self.set_hovered(false))
             .child(header)
             .child(body)
+            .child(footer)
+    }
+
+    fn single_entry_body(self, now: &BoardUpdate, folded: bool, on_ask: impl Fn(Quote) + Copy + 'static) -> AnyElement {
+        let raw_body = now.entries.first().map(|e| e.body.clone()).unwrap_or_default();
+        if folded {
+            let preview = digest_preview(&raw_body, &self.self_handles());
+            return view()
+                .px_3p5()
+                .py_2p5()
+                .child(
+                    label(preview, Type::Meta)
+                        .line_height(px(18.5))
+                        .number_of_lines(3)
+                        .text_color(crate::ui::paint::FOREGROUND),
+                )
+                .into_element();
+        }
+        let known_handles = move || self.known_handles();
+        let cleaned = move || {
+            let mine = self.self_handles();
+            SharedString::from(split_entry_status(&raw_body, &mine).1.to_owned())
+        };
+        let cleaned_quote = cleaned.clone();
+        view()
+            .px_3p5()
+            .py_2p5()
+            .child(quotable(brief_text_with_mentions(cleaned, known_handles, Type::Step), cleaned_quote, on_ask))
+            .into_element()
+    }
+
+    fn multi_entry_body(
+        self,
+        now: &BoardUpdate,
+        expanded_earlier: bool,
+        expanded_inline: bool,
+        can_open_board: bool,
+        show_all_entries: Signal<bool>,
+        on_ask: impl Fn(Quote) + Copy + 'static,
+    ) -> AnyElement {
+        const COLLAPSED_TAIL: usize = 3;
+        let known_handles = move || self.known_handles();
+        let mine = self.self_handles();
+        let total = now.entries.len();
+        let hidden = if !expanded_earlier && total > COLLAPSED_TAIL { total - COLLAPSED_TAIL } else { 0 };
+        let visible = &now.entries[hidden..];
+
+        let mut list = view().p_1p5().gap_0p5();
+        if hidden > 0 {
+            let hidden_label = if hidden == 1 {
+                tr("app.sessions_team.show_earlier_board_post_one")
+            } else {
+                SharedString::from(tr_args_string("app.sessions_team.show_earlier_board_posts", &[("n", &hidden)]))
+            };
+            list = list.child(
+                pressable()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .text_color(crate::ui::paint::MUTED_FG)
+                    .transition_colors()
+                    .duration(motion::INSTANT)
+                    .ease_out()
+                    .hover(|s| s.bg(|| theme().muted.opacity(0.65)).text_color(crate::ui::paint::FOREGROUND))
+                    .test_id("board-update-show-earlier")
+                    .on_press(move || show_all_entries.set(true))
+                    .nav_focus_in_scope(10, 22, false, move || {
+                        show_all_entries.set(true);
+                        true
+                    })
+                    .child(icon(Icon::ChevronRight, 12.0))
+                    .child(label(hidden_label, Type::Micro)),
+            );
+            list = list.child(inset_row_divider(10.0));
+        }
+
+        for (idx, entry) in visible.iter().enumerate() {
+            if idx > 0 {
+                list = list.child(inset_row_divider(10.0));
+            }
+            let author = entry.author.display_name();
+            let handle = entry.author.member_handle();
+            let seq_num = entry.seq;
+            let seq_label = seq_num.map(|n| SharedString::from(format!("#{n}")));
+            let (status, _) = split_entry_status(&entry.body, &mine);
+
+            let top_line = view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            label(author.clone(), Type::Meta)
+                                .font_weight(STRONG)
+                                .number_of_lines(1)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
+                                .text_color(crate::ui::paint::FOREGROUND),
+                        )
+                        .child(handle.map(|h| {
+                            mono(h, Type::Micro)
+                                .number_of_lines(1)
+                                .flex_shrink_0()
+                                .text_color(crate::ui::paint::MUTED_FG)
+                                .opacity(0.84)
+                        }))
+                        .child(entry_status_pill(status)),
+                )
+                .child(seq_label.filter(|_| can_open_board).map(|s| {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_0p5()
+                        .flex_shrink_0()
+                        .text_color(crate::ui::paint::MUTED_FG)
+                        .child(mono(s, Type::Micro).tabular_nums())
+                        .child((!expanded_inline).then(|| icon(Icon::ChevronRight, 11.5)))
+                }));
+
+            if !expanded_inline {
+                let preview = digest_preview(&entry.body, &mine);
+                let preview_el = label(preview, Type::Meta)
+                    .line_height(px(18.0))
+                    .number_of_lines(2)
+                    .text_color(crate::ui::paint::MUTED_FG);
+                if let Some(seq) = seq_num
+                    && can_open_board
+                {
+                    let spoken = tr_args_string("app.sessions_team.open_board_at_seq", &[("seq", &format!("#{seq}"))]);
+                    list = list.child(
+                        pressable()
+                            .w_full()
+                            .px_2p5()
+                            .py_2()
+                            .gap_1()
+                            .rounded(crate::ui::paint::CORNER_SM)
+                            .transition_colors()
+                            .duration(motion::INSTANT)
+                            .ease_out()
+                            .hover(|s| s.bg(|| theme().muted.opacity(0.65)))
+                            .active(|s| s.bg(|| theme().muted.opacity(0.85)))
+                            .test_id(&format!("board-update-entry-{seq}"))
+                            .accessibility_label(move || Some(SharedString::from(spoken.clone())))
+                            .on_mouse_enter(move |_: &MouseEvent| self.set_entry_hovered(seq, true))
+                            .on_mouse_leave(move |_: &MouseEvent| self.set_entry_hovered(seq, false))
+                            .on_press(move || self.open_board_at(seq))
+                            .child(top_line)
+                            .child(preview_el),
+                    );
+                } else {
+                    list = list.child(
+                        view()
+                            .px_2p5()
+                            .py_2()
+                            .gap_1()
+                            .rounded(crate::ui::paint::CORNER_SM)
+                            .child(top_line)
+                            .child(preview_el),
+                    );
+                }
+            } else {
+                let raw_body = entry.body.clone();
+                let cleaned = move || {
+                    let mine = self.self_handles();
+                    SharedString::from(split_entry_status(&raw_body, &mine).1.to_owned())
+                };
+                let cleaned_quote = cleaned.clone();
+                list = list.child(
+                    view().px_2p5().py_2().gap_1p5().rounded(crate::ui::paint::CORNER_SM).child(top_line).child(
+                        quotable(brief_text_with_mentions(cleaned, known_handles, Type::Meta), cleaned_quote, on_ask),
+                    ),
+                );
+            }
+        }
+        list.into_element()
     }
 }
 
@@ -985,10 +1301,229 @@ mod tests {
         app.wait_for("id:board-update-card").unwrap();
         assert_eq!(app.screen().count("id:board-update-bridge").unwrap(), 0);
 
-        // When Board is closed: also renders standalone Card with Open Board action.
+        // When Board is closed: also renders standalone Card with Open Board action (short post has no fold footer).
         app.press("id:toggle-beside").unwrap();
         app.wait_for("id:board-update-card").unwrap();
         app.wait_for("id:board-update-open").unwrap();
         app.wait_for("text:Do not use Codex, it token is very limited").unwrap();
+        assert!(app.screen().layout("id:board-update-toggle-inline").unwrap().is_none());
+    }
+
+    #[test]
+    fn long_multi_entry_board_card_stays_compact_jumps_per_entry_and_toggles_inline_expand() {
+        #[component]
+        fn CompactDigestHarness() -> impl IntoElement {
+            let jumped = signal(0_u64);
+            let hovered = signal(None::<u64>);
+            let long_report = concat!(
+                "[Team Board Update]\n\n",
+                "#1 @w-jg2pta (Investigate Icebow named servers open questions):\n",
+                "Named servers findings handed over: named-servers-findings.md\n",
+                "1. Node 24.24.0 fetch, node:https, and global WebSocket all use CONNECT with NODE_USE_ENV_PROXY=1.\n",
+                "2. Plain http:// breaks a CONNECT-only proxy; local HTTP servers need plain HTTP forwarding.\n",
+                "3. macOS (deny network*) leaves com.apple.dnssd.service Mach XPC open.\n",
+                "4. macOS SBPL rejects literal 127.0.0.1:<port> at compile time.\n",
+                "5. Slack needs slack.com and *.slack.com.\n",
+                "6. Atlassian needs api.atlassian.com.\n\n",
+                "#2 @w-jg2pta (Investigate Icebow named servers open questions):\n",
+                "Finished:\n",
+                "Settled all three Named Servers questions experimentally on macOS 27.3.1.\n\n",
+                "1. Node.js and the proxy tested live on v24.24.0 and v26.15.1.\n",
+                "2. macOS sandbox-exec verified Mach XPC DNS behavior and localhost SBPL syntax.\n",
+                "3. Domain allowlists audited across all connectors."
+            );
+            let said = stored(Said {
+                text: long_report.into(),
+                from: Some("Team Board (@w-jg2pta (Investigate Icebow named servers open questions))".into()),
+                ..Said::default()
+            });
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                provide_context(TeamBoardCards {
+                    has_board: Rc::new(|| true),
+                    board_beside: Rc::new(|_| false),
+                    open_post: Rc::new(move |seq| jumped.set(seq)),
+                    hovered_post: Rc::new(move || hovered.get()),
+                    set_hovered_post: Rc::new(move |seq| hovered.set(seq)),
+                    flashed_post: Rc::new(|| None),
+                    self_handles: Rc::new(|| vec!["root".into()]),
+                    known_handles: Rc::new(|| vec!["w-jg2pta".into()]),
+                });
+                view()
+                    .p_3()
+                    .gap_2()
+                    .child(text(move || SharedString::from(format!("jumped:{}", jumped.get()))))
+                    .child(board_update_view(move || said.get(), |_| {}, view(), signal(false)))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<CompactDigestHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = ViewportSize::new(Points(600.0), Points(900.0));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:board-update-card").unwrap();
+        app.wait_for("id:board-update-entry-1").unwrap();
+        app.wait_for("id:board-update-entry-2").unwrap();
+        app.wait_for("id:board-update-toggle-inline").unwrap();
+        app.wait_for("text:Done").unwrap();
+
+        // Compact by default so the chat timeline stays scannable.
+        let compact_h = app.screen().layout("id:board-update-card").unwrap().unwrap().bounds.size.height.0;
+        assert!(compact_h < 280.0, "compact multi-entry card must stay short, got {compact_h}");
+
+        // Clicking entry #1 jumps specifically to post #1; Open Board jumps to latest (#2).
+        app.press("id:board-update-entry-1").unwrap();
+        app.wait_for("text:jumped:1").unwrap();
+        app.press("id:board-update-open").unwrap();
+        app.wait_for("text:jumped:2").unwrap();
+
+        // Inline expand reveals full Markdown content, then collapses back to the compact height.
+        assert_eq!(app.screen().accessibility_state("id:board-update-toggle-inline").unwrap().expanded, Some(false));
+        app.press("id:board-update-toggle-inline").unwrap();
+        assert_eq!(app.screen().accessibility_state("id:board-update-toggle-inline").unwrap().expanded, Some(true));
+        let expanded_h = app.screen().layout("id:board-update-card").unwrap().unwrap().bounds.size.height.0;
+        assert!(
+            expanded_h > compact_h + 120.0,
+            "inline expand must show full entries (compact={compact_h}, expanded={expanded_h})"
+        );
+        app.press("id:board-update-toggle-inline").unwrap();
+        let collapsed_h = app.screen().layout("id:board-update-card").unwrap().unwrap().bounds.size.height.0;
+        assert!((collapsed_h - compact_h).abs() < 2.0, "collapsing restores compact height");
+    }
+
+    #[test]
+    fn multi_entry_cjk_and_code_only_board_posts_remain_readable_and_expandable() {
+        // Code-only post must never produce an empty digest preview.
+        let code_only = "```rust\nfn verify_handshake(token: &str) -> bool {\n    !token.is_empty()\n}\n```";
+        let preview = digest_preview(code_only, &["root".into()]);
+        assert!(
+            preview.contains("fn verify_handshake"),
+            "code-only digest preview must fall back to leading code lines, got: {preview:?}"
+        );
+
+        // Multi-entry batch with a ~110-char CJK post and a code-only post must still offer inline expansion.
+        #[component]
+        fn CjkAndCodeHarness() -> impl IntoElement {
+            let text = concat!(
+                "[Team Board Update]\n\n",
+                "#5 @w-fe (前端精修):\n",
+                "已完成左侧栏会话行、配额圆环、底部上下文条与内联审批卡片的全部精修工作，并在窄屏手机与分栏视图下确认没有换行挤压或文字截断问题，详情见设计记录文档。\n\n",
+                "#6 @w-be (协议验证):\n",
+                "```rust\nfn verify_handshake(token: &str) -> bool { !token.is_empty() }\n```"
+            );
+            let said = stored(Said {
+                text: text.into(),
+                from: Some("Team Board (@w-fe (前端精修), @w-be (协议验证))".into()),
+                ..Said::default()
+            });
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                provide_context(TeamBoardCards {
+                    has_board: Rc::new(|| false),
+                    board_beside: Rc::new(|_| false),
+                    open_post: Rc::new(|_| {}),
+                    hovered_post: Rc::new(|| None),
+                    set_hovered_post: Rc::new(|_| {}),
+                    flashed_post: Rc::new(|| None),
+                    self_handles: Rc::new(|| vec!["root".into()]),
+                    known_handles: Rc::new(|| vec!["w-fe".into(), "w-be".into()]),
+                });
+                view().w(px(360.0)).p_3().child(board_update_view(move || said.get(), |_| {}, view(), signal(false)))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<CjkAndCodeHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = ViewportSize::new(Points(400.0), Points(700.0));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:board-update-card").unwrap();
+        app.wait_for("text:/verify_handshake/").unwrap();
+        app.wait_for("id:board-update-toggle-inline").unwrap();
+        let compact_h = app.screen().layout("id:board-update-card").unwrap().unwrap().bounds.size.height.0;
+
+        app.press("id:board-update-toggle-inline").unwrap();
+        assert_eq!(app.screen().accessibility_state("id:board-update-toggle-inline").unwrap().expanded, Some(true));
+        let expanded_h = app.screen().layout("id:board-update-card").unwrap().unwrap().bounds.size.height.0;
+        assert!(
+            expanded_h > compact_h,
+            "inline expand must reveal full CJK & code content (compact={compact_h}, expanded={expanded_h})"
+        );
+    }
+
+    #[test]
+    fn find_auto_expands_folded_board_card_and_reveals_earlier_entries() {
+        use crate::{
+            timeline::{Block, Said as TimelineSaid},
+            ui::session::turn::history,
+        };
+
+        #[component]
+        fn FindBoardHarness() -> impl IntoElement {
+            let query = signal(None::<String>);
+            let finding = Finding::provide(move || query.get());
+            let batch = concat!(
+                "[Team Board Update]\n\n",
+                "#1 @w-a (Alpha):\nFirst post mentions needle-alpha in hidden earlier entry.\n\n",
+                "#2 @w-b (Beta):\nSecond update body.\n\n",
+                "#3 @w-c (Gamma):\nThird update body.\n\n",
+                "#4 @w-d (Delta):\nFourth update body."
+            );
+            let blocks = stored(Rc::new(vec![Block::Said(TimelineSaid {
+                text: batch.into(),
+                from: Some("Team Board (@w-a (Alpha))".into()),
+                ..TimelineSaid::default()
+            })]));
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                provide_context(TeamBoardCards {
+                    has_board: Rc::new(|| true),
+                    board_beside: Rc::new(|_| false),
+                    open_post: Rc::new(|_| {}),
+                    hovered_post: Rc::new(|| None),
+                    set_hovered_post: Rc::new(|_| {}),
+                    flashed_post: Rc::new(|| None),
+                    self_handles: Rc::new(|| vec!["root".into()]),
+                    known_handles: Rc::new(|| vec!["w-a".into()]),
+                });
+                view()
+                    .w(px(540.0))
+                    .p_3()
+                    .gap_2()
+                    .child(
+                        nsh_base::button()
+                            .test_id("find-alpha")
+                            .on_press(move || query.set(Some("needle-alpha".to_owned())))
+                            .child(text("Find")),
+                    )
+                    .child(
+                        nsh_base::button().test_id("find-clear").on_press(move || query.set(None)).child(text("Clear")),
+                    )
+                    .child(text(move || {
+                        let (at, total) = finding.at();
+                        SharedString::from(format!("found:{at}/{total}"))
+                    }))
+                    .child(history(move || blocks.get(), None, |_| {}, |_, _| {}, |_| {}, |_| {}, |_| {}))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<FindBoardHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = ViewportSize::new(Points(600.0), Points(700.0));
+        let mut app = Headless::start(config).unwrap();
+
+        // Initially entry #1 is collapsed behind "show earlier" and digest mode is closed.
+        app.wait_for("id:board-update-show-earlier").unwrap();
+        assert_eq!(app.screen().count("text:/needle-alpha/").unwrap(), 0);
+        assert_eq!(app.screen().accessibility_state("id:board-update-toggle-inline").unwrap().expanded, Some(false));
+
+        // Searching for text in the hidden entry automatically expands the board card and reveals it.
+        app.press("id:find-alpha").unwrap();
+        app.wait_for("text:found:1/1").unwrap();
+        app.wait_for("text:/needle-alpha/").unwrap();
+        assert_eq!(app.screen().accessibility_state("id:board-update-toggle-inline").unwrap().expanded, Some(true));
+
+        // Clearing Find folds the card back cleanly.
+        app.press("id:find-clear").unwrap();
+        app.wait_for("text:found:0/0").unwrap();
+        assert_eq!(app.screen().accessibility_state("id:board-update-toggle-inline").unwrap().expanded, Some(false));
     }
 }

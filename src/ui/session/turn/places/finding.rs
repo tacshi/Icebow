@@ -95,6 +95,12 @@ impl Finding {
         self.shown.get()
     }
 
+    /// Whether the message at the current [`Place`] matches the active Find query.
+    pub(in crate::ui::session::turn) fn matches_here(self) -> bool {
+        let Some(Place(place)) = use_context::<Place>() else { return false };
+        self.found.with(|found| found.contains(&place))
+    }
+
     /// `view`, which shows `document`, with what is looked for marked in it, brought into view when
     /// its message is the one shown.
     pub(in crate::ui::session::turn) fn mark(
