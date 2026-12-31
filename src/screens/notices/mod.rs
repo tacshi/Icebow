@@ -6,7 +6,7 @@ use std::{
 };
 
 use icebow_proto::{
-    HostId, Request, SessionId, SessionState, SessionSummary,
+    HostId, SessionId, SessionState, SessionSummary,
     notice::{self, News, Notice, Seen},
 };
 use nsh_core::{
@@ -288,11 +288,14 @@ fn act(desk: Desk, heard: Heard, reveal: impl Fn()) {
 
 /// `notice` as the system shows it, with the logo of its session's project if that has one. Pressed,
 /// it opens the session, or the screen of a computer elsewhere that is to be unlocked.
-fn shown(notice: Notice, host: &Host, home: &std::path::Path, session: &SessionSummary) -> Notification {
+fn shown(news: News, notice: Notice, host: &Host, home: &std::path::Path, session: &SessionSummary) -> Notification {
     let projects = projects::of_session(session, &untracked(|| host.projects_added()));
     let logo = projects.into_iter().next().and_then(|project| project.logo);
-    let unlocks = session.request.as_ref().is_some_and(Request::asks_to_unlock) && host.elsewhere();
-    let id = if unlocks { asking_named(home) } else { named(home, &session.id) };
+    let id = if host.elsewhere() && notice::is_to_unlock(news, session) {
+        asking_named(home)
+    } else {
+        named(home, &session.id)
+    };
     Notification::new(id, notice.title, notice.body).icon(logo.unwrap_or_default())
 }
 
@@ -634,7 +637,7 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
                     held_done.with(|held| {
                         held.insert(key.clone(), token);
                     });
-                    let notification = shown(notice, &host, &home, session);
+                    let notification = shown(news, notice, &host, &home, session);
                     let session_id = session.id.clone();
                     let show_held = show_sessions.clone();
                     spawn(async move {
@@ -681,7 +684,7 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
                     continue;
                 }
                 let answers = notice.answers.clone().map(|asked| answers(home.clone(), session.id.clone(), asked));
-                show(shown(notice, &host, &home, session), answers, &show_sessions);
+                show(shown(news, notice, &host, &home, session), answers, &show_sessions);
             }
             publish_badge(needing + missed.get());
         });

@@ -762,7 +762,10 @@ fn typed_in(
     password_field: ElementRef,
 ) -> impl IntoElement {
     let locked = computed(move || looking().locked());
-    let shown = move || looking().refused().is_none() && (locked.get() || (is_desktop() && controls_open.get()));
+    let shown = move || {
+        let asks = locked.get() && face.looked.get();
+        looking().refused().is_none() && (asks || (is_desktop() && controls_open.get()))
+    };
     when(shown, move || {
         let name = move || host.host_name().unwrap_or_else(|| tr("app.screens_looking.the_computer"));
         let lock_heading =
@@ -870,7 +873,11 @@ fn typed_in(
         let face_id = when(
             move || face.kept.get() && locked.get(),
             move || {
-                button(Variant::Primary, Size::Sm, Tr(unlock::biometry_kind().unlock_with_key()))
+                let words = move || {
+                    tr(if face.is_busy() { "app.face_id.checking" } else { unlock::biometry_kind().unlock_with_key() })
+                };
+                button(Variant::Primary, Size::Sm, words)
+                    .disabled(move || face.is_busy())
                     .on_press(move || face.unlock())
                     .nav_focus_in_trap(4, 10, true, move || {
                         face.unlock();

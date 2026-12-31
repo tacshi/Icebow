@@ -1181,7 +1181,8 @@
       "start_a_session": "啟動工作階段",
       "start_a_session_in_joined": "在 %{joined} 中啟動工作階段",
       "start_a_session_in_joined_on_where": "在 %{where} 上的 %{joined} 中啟動工作階段",
-      "start_a_session_on_where": "在 %{where} 上啟動工作階段"
+      "start_a_session_on_where": "在 %{where} 上啟動工作階段",
+      "unlock": "解鎖…"
     },
     "panels_review": {
       "awaiting_approval_session": "等待核准 · %{session}",
@@ -2738,6 +2739,7 @@
     "name_can_work_again_so_this_goes_on_wher": "%{name} 已恢復可用，將從停下處繼續",
     "name_could_not_work_automatically_contin": "%{name} 無法運作；已自動改用 %{next} 繼續，並告知先前內容",
     "name_hit_its_limit_automatically_continu": "%{name} 已達使用上限；已自動改用 %{next} 繼續，並告知先前內容",
+    "name_is_unlocked_now": "%{name} 已解鎖",
     "name_was_not_copied_here_for_this_comman": "%{name} 未能為此指令複製到這裡，因此回答可能已過時：%{why}。",
     "no": "否",
     "no_and_tell_codex_what_to_do_differently": "否，並告訴 Codex 應如何改做",
@@ -2872,6 +2874,7 @@
     "this_changes_what_agents_may_do": "這會改變代理無需你確認就能做的事、它們收到的說明，或連線到此處的方式。",
     "this_computer": "此電腦",
     "this_computer_did_not_say_which_copies_i": "這台電腦沒有說明它有哪些副本",
+    "this_computer_inline": "此電腦",
     "this_installs_a_background_service_windo": "這會安裝一個背景服務。Windows 會要求你確認一次。",
     "tidying_up_after_a_merge": "合併後清理",
     "to_sessions_in_a_git_repository": "傳給 git 儲存庫中的工作階段",
@@ -2880,6 +2883,7 @@
     "turn_on_the_switch_next_to_called": "打開 **%{called}** 旁的開關",
     "undid_a_change_of_settings": "已復原設定變更",
     "undo": "復原",
+    "unlock": "解鎖",
     "unlock_name_to_go_on": "解鎖 %{name} 以繼續",
     "update_todos": "更新待辦",
     "updated_canvas": "已更新畫布",

@@ -226,14 +226,26 @@ impl Sessions {
     }
 
     /// Takes back a request whose matter came about by itself, which `said` tells in the session.
-    /// False if it was answered already.
+    /// False if it was answered already. `wakes` goes to the agent with it: into its turn if that
+    /// goes on, else as a turn of its own. It is said first, while the session still waits, so that
+    /// the session goes on from there and never looks done in between.
     pub(in crate::host) fn came_about(
         self: &Arc<Self>,
         session: &SessionId,
         request: &str,
         said: &str,
+        wakes: Option<&Saying>,
     ) -> Result<bool> {
-        Ok(self.taken_back(session, self.asking.came_about(session, request, said)?))
+        if let Some(wakes) = wakes
+            && let Err(why) = self.send_automated(wakes)
+        {
+            crate::host_log!("session {} was not woken: {why:#}", session.0);
+        }
+        let taken = self.taken_back(session, self.asking.came_about(session, request, said)?);
+        if taken && wakes.is_some() {
+            self.steer_held(session)?;
+        }
+        Ok(taken)
     }
 
     fn taken_back(self: &Arc<Self>, session: &SessionId, taken: Option<Answered>) -> bool {
@@ -275,7 +287,7 @@ impl Sessions {
                     override_chosen: override_chosen.to_vec(),
                 },
             ),
-            Given::Expired | Given::CameAbout(_) => unreachable!(),
+            Given::TakenBack(_) => unreachable!(),
             Given::Answers(_) => (String::new(), CallerAnswer::default()),
         };
         for caller in answered.also {
@@ -286,7 +298,7 @@ impl Sessions {
             Answer::Caller { sink, .. } => sink.send(caller_answer),
             Answer::Agent => {
                 let ask = |request: &str| match given {
-                    Given::Expired | Given::CameAbout(_) => unreachable!(),
+                    Given::TakenBack(_) => unreachable!(),
                     Given::Choice { choice, .. } => {
                         Ask::Answer { request: request.to_owned(), choice: choice.to_owned() }
                     }
@@ -384,9 +396,71 @@ fn match_plain_question_answers(questions: &[icebow_proto::Question], text: &str
 
 #[cfg(test)]
 mod tests {
-    use icebow_proto::{OptionChoice, Question};
+    use icebow_proto::{
+        Choice, Event, OptionChoice, Question,
+        notice::{News, Seen},
+    };
 
-    use super::*;
+    use super::{super::commands::tests::Scene, *};
+    use crate::{
+        agent::Reviewed,
+        host::{asking::Ended, shared::Change},
+    };
+
+    /// Has the agent of `scene` ask for something that comes about by itself, once `before` was done,
+    /// and gives what of that was news to the person.
+    async fn comes_about(scene: &Scene, before: impl FnOnce()) -> Vec<News> {
+        let (sessions, session) = (&scene.host.sessions, &scene.session);
+        let not_now = Choice { id: "not-now".into(), name: "Not now".into(), kind: ChoiceKind::RejectOnce };
+        let request = Request {
+            id: "unlock-1".into(),
+            title: "Unlock Studio to go on".into(),
+            what: None,
+            choices: vec![not_now],
+            plan: None,
+            questions: Vec::new(),
+            details: Vec::new(),
+            errand: None,
+            url: None,
+        };
+        let _answered = sessions.raise(session, request).unwrap();
+        before();
+        let mut seen = Seen::default();
+        seen.heard(session.clone(), &sessions.summary(session).unwrap().unwrap());
+        let mut changes = scene.host.shared.listen();
+        let wakes = Saying {
+            text: "(Icebow Unlock)\nStudio is unlocked now.".into(),
+            session: Some(session.clone()),
+            ..Saying::default()
+        };
+        assert!(sessions.came_about(session, "unlock-1", "You unlocked Studio", Some(&wakes)).unwrap());
+        assert!(scene.news().await.contains("Studio is unlocked now."));
+        let mut news = Vec::new();
+        while let Ok(change) = changes.try_recv() {
+            if let Change::Shell(Event::Session { session, .. }) = change {
+                news.extend(seen.heard(session.id.clone(), &session).map(|(news, _)| news));
+            }
+        }
+        let now = sessions.summary(session).unwrap().unwrap();
+        assert_eq!((now.state, now.request, now.held), (SessionState::Running, None, Vec::new()));
+        news
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_came_about_while_the_agent_works_is_told_in_its_turn() {
+        let scene = Scene::new("came-about", Reviewed::Runs);
+        assert_eq!(comes_about(&scene, || {}).await, []);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_at_rest_goes_on_with_what_came_about_and_is_not_said_to_be_done() {
+        let scene = Scene::new("came-about-at-rest", Reviewed::Runs);
+        let ends = || {
+            let ended = scene.host.sessions.asking.end(&scene.session, SessionState::Done, "I wait for you.").unwrap();
+            assert!(matches!(ended, Ended::Asks));
+        };
+        assert_eq!(comes_about(&scene, ends).await, []);
+    }
 
     fn choice_question(id: &str, many: bool, own: bool, required: bool) -> Question {
         Question {

@@ -138,26 +138,35 @@ impl Unlocks {
                 () = tokio::time::sleep(LOOK_AGAIN) => {}
             }
             let Some(unlocks) = unlocks.upgrade() else { return };
-            if (unlocks.locked)() == Some(false) {
-                let said = format!("You unlocked {}", unlocks.name());
-                // Whatever was answered just before that is heard next time round.
-                if unlocks.sessions.came_about(&session, &request, &said).unwrap_or(false) {
-                    break CameTo::Unlocked;
-                }
+            // Whatever was answered just before that is heard next time round.
+            if (unlocks.locked)() == Some(false) && unlocks.unlocked(&session, &request) {
+                return;
             }
         };
-        let Some(unlocks) = unlocks.upgrade() else { return };
-        let hears = unlocks.lock().remove(&session).is_some_and(|tells| {
+        if let Some(unlocks) = unlocks.upgrade()
+            && let Some(tells) = unlocks.lock().remove(&session)
+        {
             tells.send_replace(Some(came_to));
-            tells.receiver_count() > 0
-        });
-        if came_to == CameTo::Unlocked && !hears {
-            let text = format!("{} is unlocked now, as you asked. Go on with what needed its screen.", unlocks.name());
-            let wakes = Saying { text, session: Some(session.clone()), ..Saying::default() };
-            if let Err(why) = unlocks.sessions.send_automated(&wakes) {
-                crate::host_log!("session {} was not told that the computer is unlocked: {why:#}", session.0);
-            }
         }
+    }
+
+    /// Takes `request` back, as the computer is unlocked, and has its agent go on: woken, if it waits
+    /// for that no longer. False if the request was answered already.
+    fn unlocked(&self, session: &SessionId, request: &str) -> bool {
+        let mut asking = self.lock();
+        let name = self.name();
+        let hears = asking.get(session).is_some_and(|tells| tells.receiver_count() > 0);
+        let wakes = (!hears).then(|| Saying {
+            text: format!("(Icebow Unlock)\n{name} is unlocked now. Go on with what needed its screen."),
+            session: Some(session.clone()),
+            ..Saying::default()
+        });
+        let said = format!("You unlocked {name}");
+        let taken = self.sessions.came_about(session, request, &said, wakes.as_ref()).unwrap_or(false);
+        if taken && let Some(tells) = asking.remove(session) {
+            tells.send_replace(Some(CameTo::Unlocked));
+        }
+        taken
     }
 }
 

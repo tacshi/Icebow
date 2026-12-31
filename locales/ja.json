@@ -1181,7 +1181,8 @@
       "start_a_session": "セッションを開始",
       "start_a_session_in_joined": "%{joined} でセッションを開始",
       "start_a_session_in_joined_on_where": "%{where} の %{joined} でセッションを開始",
-      "start_a_session_on_where": "%{where} でセッションを開始"
+      "start_a_session_on_where": "%{where} でセッションを開始",
+      "unlock": "ロックを解除…"
     },
     "panels_review": {
       "awaiting_approval_session": "承認待ち · %{session}",
@@ -2738,6 +2739,7 @@
     "name_can_work_again_so_this_goes_on_wher": "%{name} が再び使えるようになったため、中断した所から再開します",
     "name_could_not_work_automatically_contin": "%{name} が動作できないため、経緯を伝えて %{next} で自動的に続行しました",
     "name_hit_its_limit_automatically_continu": "%{name} が上限に達したため、経緯を伝えて %{next} で自動的に続行しました",
+    "name_is_unlocked_now": "%{name} のロックが解除されました",
     "name_was_not_copied_here_for_this_comman": "このコマンド用に %{name} がここへコピーされなかったため、回答が古い可能性があります: %{why}。",
     "no": "いいえ",
     "no_and_tell_codex_what_to_do_differently": "いいえ、Codex に別のやり方を伝える",
@@ -2872,6 +2874,7 @@
     "this_changes_what_agents_may_do": "エージェントが確認なしにできること、エージェントへの指示、またはここへの接続方法が変わります。",
     "this_computer": "このコンピュータ",
     "this_computer_did_not_say_which_copies_i": "このコンピュータがどのコピーを持っているか応答しませんでした",
+    "this_computer_inline": "このコンピュータ",
     "this_installs_a_background_service_windo": "バックグラウンドサービスをインストールします。Windows が一度だけ確認します。",
     "tidying_up_after_a_merge": "マージ後の後片付け",
     "to_sessions_in_a_git_repository": "git リポジトリ内のセッション向け",
@@ -2880,6 +2883,7 @@
     "turn_on_the_switch_next_to_called": "**%{called}** の横のスイッチをオンにする",
     "undid_a_change_of_settings": "設定の変更を元に戻しました",
     "undo": "元に戻す",
+    "unlock": "ロック解除",
     "unlock_name_to_go_on": "続けるには %{name} のロックを解除してください",
     "update_todos": "ToDo を更新",
     "updated_canvas": "キャンバスを更新しました",

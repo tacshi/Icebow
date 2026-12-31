@@ -15,8 +15,7 @@ use std::{
 
 use anyhow::{Result, bail};
 use icebow_proto::{
-    Bytes, DeviceId, Event, HostId, ProxySettings, PushKind, Request, SessionId, SessionState, SessionSummary,
-    THIS_COMPUTER,
+    Bytes, DeviceId, Event, HostId, ProxySettings, PushKind, SessionId, SessionState, SessionSummary, THIS_COMPUTER,
     notice::{self, News, Notice, Opens, Seen},
 };
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
@@ -308,8 +307,7 @@ impl Pushes {
                                 .abort_handle();
                                 held.insert(session.id.clone(), handle);
                             } else {
-                                let unlocks = news == News::NeedsYou
-                                    && session.request.as_ref().is_some_and(Request::asks_to_unlock);
+                                let unlocks = notice::is_to_unlock(news, &session);
                                 let session = session.id.clone();
                                 pushes.tell(notice, |host| match unlocks {
                                     // The computer is unlocked where its screen shows.
@@ -1146,7 +1144,7 @@ pub(in crate::host::devices) mod tests {
 
     #[tokio::test]
     async fn a_request_to_unlock_the_computer_opens_its_screen() {
-        use icebow_proto::{Seq, UNLOCK_REQUEST};
+        use icebow_proto::{Request, Seq, UNLOCK_REQUEST};
 
         use crate::store::Taken;
 

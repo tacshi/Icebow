@@ -1181,7 +1181,8 @@
       "start_a_session": "Démarrer une session",
       "start_a_session_in_joined": "Démarrer une session dans %{joined}",
       "start_a_session_in_joined_on_where": "Démarrer une session dans %{joined} sur %{where}",
-      "start_a_session_on_where": "Démarrer une session sur %{where}"
+      "start_a_session_on_where": "Démarrer une session sur %{where}",
+      "unlock": "Déverrouiller…"
     },
     "panels_review": {
       "awaiting_approval_session": "En attente d’approbation · %{session}",
@@ -2738,6 +2739,7 @@
     "name_can_work_again_so_this_goes_on_wher": "%{name} est de nouveau disponible ; reprise là où tout s’était arrêté",
     "name_could_not_work_automatically_contin": "%{name} ne pouvait pas travailler ; reprise automatique avec %{next}, informé de ce qui précède",
     "name_hit_its_limit_automatically_continu": "%{name} a atteint sa limite ; reprise automatique avec %{next}, informé de ce qui précède",
+    "name_is_unlocked_now": "%{name} est maintenant déverrouillé",
     "name_was_not_copied_here_for_this_comman": "%{name} n’a pas été copié ici pour cette commande, la réponse peut donc être dépassée : %{why}.",
     "no": "Non",
     "no_and_tell_codex_what_to_do_differently": "Non, dire à Codex quoi faire autrement",
@@ -2872,6 +2874,7 @@
     "this_changes_what_agents_may_do": "Cela change ce que les agents peuvent faire sans vous, ce qui leur est dit ou la façon de joindre cet appareil.",
     "this_computer": "Cet ordinateur",
     "this_computer_did_not_say_which_copies_i": "cet ordinateur n’a pas indiqué quelles copies il a",
+    "this_computer_inline": "cet ordinateur",
     "this_installs_a_background_service_windo": "Cela installe un service en arrière-plan. Windows demande une confirmation, une seule fois.",
     "tidying_up_after_a_merge": "Nettoyage après une fusion",
     "to_sessions_in_a_git_repository": "Aux sessions dans un dépôt git",
@@ -2880,6 +2883,7 @@
     "turn_on_the_switch_next_to_called": "Activez l’interrupteur à côté de **%{called}**",
     "undid_a_change_of_settings": "Modification des réglages annulée",
     "undo": "Annuler",
+    "unlock": "Déverrouillage",
     "unlock_name_to_go_on": "Déverrouillez %{name} pour continuer",
     "update_todos": "Mettre à jour les tâches",
     "updated_canvas": "Canevas mis à jour",

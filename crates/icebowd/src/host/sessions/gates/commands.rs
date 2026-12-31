@@ -243,7 +243,7 @@ impl Card {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 
     use icebow_proto::{AGENT_AUTO, SessionState};
@@ -261,10 +261,10 @@ mod tests {
 
     /// A session in a turn whose agent's runner says `reviewed` of each command, and keeps all else it
     /// hears, as what it is told while it works.
-    struct Scene {
+    pub(in super::super) struct Scene {
         home: PathBuf,
-        host: Arc<Host>,
-        session: SessionId,
+        pub host: Arc<Host>,
+        pub session: SessionId,
         heard: Arc<Mutex<Vec<Ask>>>,
         starts: Arc<AtomicU64>,
         /// How long the runner takes to say so, and the command to start.
@@ -272,7 +272,7 @@ mod tests {
     }
 
     impl Scene {
-        fn new(name: &str, reviewed: Reviewed) -> Self {
+        pub fn new(name: &str, reviewed: Reviewed) -> Self {
             Self::slow(name, reviewed, (Duration::ZERO, Duration::ZERO))
         }
 
@@ -346,11 +346,11 @@ mod tests {
             self.host.sessions.summary(&self.session).unwrap().unwrap().state == SessionState::Waiting
         }
 
-        /// What the agent is told by Icebow itself.
-        async fn news(&self) -> String {
+        /// What the agent is told by Icebow itself, in its turn or as a new one.
+        pub async fn news(&self) -> String {
             eventually(|| {
                 self.heard.lock().unwrap().iter().find_map(|ask| match ask {
-                    Ask::Steer { text, .. } => Some(text.clone()),
+                    Ask::Steer { text, .. } | Ask::Turn { text, .. } => Some(text.clone()),
                     _ => None,
                 })
             })

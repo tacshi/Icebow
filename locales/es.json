@@ -1181,7 +1181,8 @@
       "start_a_session": "Iniciar una sesión",
       "start_a_session_in_joined": "Iniciar una sesión en %{joined}",
       "start_a_session_in_joined_on_where": "Iniciar una sesión en %{joined} en %{where}",
-      "start_a_session_on_where": "Iniciar una sesión en %{where}"
+      "start_a_session_on_where": "Iniciar una sesión en %{where}",
+      "unlock": "Desbloquear…"
     },
     "panels_review": {
       "awaiting_approval_session": "Pendiente de aprobación · %{session}",
@@ -2738,6 +2739,7 @@
     "name_can_work_again_so_this_goes_on_wher": "%{name} vuelve a funcionar, así que sigue donde se detuvo",
     "name_could_not_work_automatically_contin": "%{name} no pudo trabajar; se continuó automáticamente con %{next}, informado de lo anterior",
     "name_hit_its_limit_automatically_continu": "%{name} alcanzó su límite; se continuó automáticamente con %{next}, informado de lo anterior",
+    "name_is_unlocked_now": "%{name} ya está desbloqueado",
     "name_was_not_copied_here_for_this_comman": "%{name} no se copió aquí para este comando, así que la respuesta puede estar desactualizada: %{why}.",
     "no": "No",
     "no_and_tell_codex_what_to_do_differently": "No, decir a Codex qué hacer de otro modo",
@@ -2872,6 +2874,7 @@
     "this_changes_what_agents_may_do": "Esto cambia lo que los agentes pueden hacer sin ti, lo que se les dice o cómo se llega a este equipo.",
     "this_computer": "Este ordenador",
     "this_computer_did_not_say_which_copies_i": "este equipo no indicó qué copias tiene",
+    "this_computer_inline": "este ordenador",
     "this_installs_a_background_service_windo": "Esto instala un servicio en segundo plano. Windows pide que confirmes una vez.",
     "tidying_up_after_a_merge": "Limpieza tras una fusión",
     "to_sessions_in_a_git_repository": "Para sesiones en un repositorio git",
@@ -2880,6 +2883,7 @@
     "turn_on_the_switch_next_to_called": "Activa el interruptor junto a **%{called}**",
     "undid_a_change_of_settings": "Deshizo un cambio de ajustes",
     "undo": "Deshacer",
+    "unlock": "Desbloqueo",
     "unlock_name_to_go_on": "Desbloquea %{name} para continuar",
     "update_todos": "Actualizar tareas",
     "updated_canvas": "Actualizó el lienzo",

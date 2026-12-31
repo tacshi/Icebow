@@ -1181,7 +1181,8 @@
       "start_a_session": "启动会话",
       "start_a_session_in_joined": "在 %{joined} 中启动会话",
       "start_a_session_in_joined_on_where": "在 %{where} 上的 %{joined} 中启动会话",
-      "start_a_session_on_where": "在 %{where} 上启动会话"
+      "start_a_session_on_where": "在 %{where} 上启动会话",
+      "unlock": "解锁…"
     },
     "panels_review": {
       "awaiting_approval_session": "等待批准 · %{session}",
@@ -2738,6 +2739,7 @@
     "name_can_work_again_so_this_goes_on_wher": "%{name} 已恢复可用，将从停下处继续",
     "name_could_not_work_automatically_contin": "%{name} 无法工作；已自动改用 %{next} 继续，并告知了此前内容",
     "name_hit_its_limit_automatically_continu": "%{name} 已达使用限额；已自动改用 %{next} 继续，并告知了此前内容",
+    "name_is_unlocked_now": "%{name} 已解锁",
     "name_was_not_copied_here_for_this_comman": "%{name} 未能为此命令复制到这里，因此回答可能已过时：%{why}。",
     "no": "否",
     "no_and_tell_codex_what_to_do_differently": "否，并告诉 Codex 应如何改做",
@@ -2872,6 +2874,7 @@
     "this_changes_what_agents_may_do": "这会改变智能体无需你确认就能做的事、它们收到的说明，或连接到此处的方式。",
     "this_computer": "此电脑",
     "this_computer_did_not_say_which_copies_i": "这台电脑没有说明它有哪些副本",
+    "this_computer_inline": "此电脑",
     "this_installs_a_background_service_windo": "这会安装一个后台服务。Windows 会要求你确认一次。",
     "tidying_up_after_a_merge": "合并后清理",
     "to_sessions_in_a_git_repository": "发给 git 仓库中的会话",
@@ -2880,6 +2883,7 @@
     "turn_on_the_switch_next_to_called": "打开 **%{called}** 旁的开关",
     "undid_a_change_of_settings": "已撤销设置更改",
     "undo": "撤销",
+    "unlock": "解锁",
     "unlock_name_to_go_on": "解锁 %{name} 以继续",
     "update_todos": "更新待办",
     "updated_canvas": "已更新画布",

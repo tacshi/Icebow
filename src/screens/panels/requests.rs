@@ -453,19 +453,20 @@ fn allows(desk: Desk, host: Host, session: SessionId, request: Request, place: S
         // A computer elsewhere is unlocked where its screen shows.
         let shows = move || host.elsewhere() && host.shows_screen();
         let unlock = move || {
-            let shows = untracked(shows);
-            if shows {
+            let opens = untracked(|| shows() && !answering());
+            if opens {
                 crate::screens::looking::look_at(desk, host);
             }
-            shows
+            opens
         };
         handlers.primary = Some(Rc::new(unlock));
         let press = move || {
-            let words = Tr("app.screens_looking.unlock");
+            let words = Tr("app.panels_requests.unlock");
             let btn = action_button(Variant::Primary, Size::Sm, words, ActionId::CardPrimary, active)
-                .test_id("request-unlock")
+                .test_id(&format!("request-{}", asked_s.get()))
+                .disabled(answering)
                 .on_press(move || _ = unlock())
-                .nav_focus_ring_scoped_when(NavZone::Session, 10, 10, false, || true, unlock);
+                .nav_focus_ring_scoped_when(NavZone::Session, 10, 10, false, move || !answering(), unlock);
             bindable(ActionId::CardPrimary, btn)
         };
         choices.push(when(shows, press).into_element());
@@ -607,9 +608,9 @@ mod tests {
                 }
                 let _ = std::fs::remove_dir_all(&root);
             });
-            let card = move |host: Host| {
+            let card = move |host: Host, name: &str| {
                 let request = Request {
-                    id: format!("{UNLOCK_REQUEST}1"),
+                    id: format!("{UNLOCK_REQUEST}{name}"),
                     title: "Unlock Studio to go on".into(),
                     what: Some("The app is checked on the screen.".into()),
                     choices: vec![offered("Not now", ChoiceKind::RejectOnce)],
@@ -624,16 +625,17 @@ mod tests {
             crate::app_window().id("main").open(true).content(move || {
                 view()
                     .flex_1()
-                    .child(view().test_id("card-here").child(card(hosts[0])))
-                    .child(view().test_id("card-studio").child(card(studio)))
+                    .child(view().test_id("card-here").child(card(hosts[0], "here")))
+                    .child(view().test_id("card-studio").child(card(studio, "studio")))
                     .child(when(move || studio.looking().is_some(), || text("Looking at Studio")))
             })
         }
 
         let mut app = Headless::start(EngineConfig::new(Root::of::<UnlockBench>())).unwrap();
         // The computer the person sits at is unlocked at itself, so only the other card has the button.
-        app.wait_for("id:request-unlock").unwrap();
-        app.press("id:request-unlock").unwrap();
+        app.wait_for("id:request-unlock-studio").unwrap();
+        assert!(app.screen().layout("id:request-unlock-here").unwrap().is_none());
+        app.press("id:request-unlock-studio").unwrap();
         app.wait_for("text:Looking at Studio").unwrap();
     }
 

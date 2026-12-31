@@ -1181,7 +1181,8 @@
       "start_a_session": "세션 시작",
       "start_a_session_in_joined": "%{joined}에서 세션 시작",
       "start_a_session_in_joined_on_where": "%{where}의 %{joined}에서 세션 시작",
-      "start_a_session_on_where": "%{where}에서 세션 시작"
+      "start_a_session_on_where": "%{where}에서 세션 시작",
+      "unlock": "잠금 해제…"
     },
     "panels_review": {
       "awaiting_approval_session": "승인 대기 중 · %{session}",
@@ -2738,6 +2739,7 @@
     "name_can_work_again_so_this_goes_on_wher": "%{name}을(를) 다시 사용할 수 있어 멈춘 곳부터 계속합니다",
     "name_could_not_work_automatically_contin": "%{name}을(를) 사용할 수 없어 이전 내용을 전달하고 %{next}(으)로 자동 전환했습니다",
     "name_hit_its_limit_automatically_continu": "%{name}이(가) 한도에 도달해 이전 내용을 전달하고 %{next}(으)로 자동 전환했습니다",
+    "name_is_unlocked_now": "%{name}의 잠금이 해제됨",
     "name_was_not_copied_here_for_this_comman": "이 명령을 위해 %{name}이(가) 여기로 복사되지 않아 답변이 최신이 아닐 수 있습니다: %{why}.",
     "no": "아니요",
     "no_and_tell_codex_what_to_do_differently": "아니요, Codex에게 다른 방법을 알려주기",
@@ -2872,6 +2874,7 @@
     "this_changes_what_agents_may_do": "에이전트가 확인 없이 할 수 있는 일, 에이전트가 받는 지침 또는 이곳에 연결하는 방식이 바뀝니다.",
     "this_computer": "이 컴퓨터",
     "this_computer_did_not_say_which_copies_i": "이 컴퓨터가 어떤 복사본을 가지고 있는지 알려주지 않았습니다",
+    "this_computer_inline": "이 컴퓨터",
     "this_installs_a_background_service_windo": "백그라운드 서비스를 설치합니다. Windows에서 한 번 확인을 요청합니다.",
     "tidying_up_after_a_merge": "병합 후 정리",
     "to_sessions_in_a_git_repository": "git 저장소의 세션에 전달",
@@ -2880,6 +2883,7 @@
     "turn_on_the_switch_next_to_called": "**%{called}** 옆의 스위치 켜기",
     "undid_a_change_of_settings": "설정 변경을 취소했습니다",
     "undo": "실행 취소",
+    "unlock": "잠금 해제",
     "unlock_name_to_go_on": "계속하려면 %{name}의 잠금을 해제하세요",
     "update_todos": "할 일 업데이트",
     "updated_canvas": "캔버스를 업데이트했습니다",

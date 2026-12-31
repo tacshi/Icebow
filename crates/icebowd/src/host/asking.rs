@@ -54,9 +54,9 @@ pub(super) enum Answer {
 /// What the person answers with: one of the choices, or their answers to the questions.
 #[derive(Clone, Copy)]
 pub(super) enum Given<'a> {
-    Expired,
-    /// What was asked for came about by itself, as these words say.
-    CameAbout(&'a str),
+    /// Nobody answers it any more: what it asks for came about by itself, as these words say, or else
+    /// it expired.
+    TakenBack(Option<&'a str>),
     Choice {
         choice: &'a str,
         override_agent: Option<&'a str>,
@@ -390,12 +390,12 @@ impl Asking {
     }
 
     pub(super) fn expire(&self, session: &SessionId, request: &str) -> Result<Option<Answered>> {
-        self.finish(session, request, Given::Expired, true)
+        self.finish(session, request, Given::TakenBack(None), true)
     }
 
     /// Takes back a question whose matter came about by itself, which `said` tells.
     pub(super) fn came_about(&self, session: &SessionId, request: &str, said: &str) -> Result<Option<Answered>> {
-        self.finish(session, request, Given::CameAbout(said), true)
+        self.finish(session, request, Given::TakenBack(Some(said)), true)
     }
 
     /// Answers the oldest question of the agent that offers to allow all it asks while it plans with
@@ -429,11 +429,11 @@ impl Asking {
         let Some(asking) = asking else { return Ok(None) };
         let shown = &asking.questions[0];
         let (said, detail, chosen) = match given {
-            Given::Expired => {
+            Given::TakenBack(None) => {
                 let (said, detail) = record_expired(&shown.request);
                 (said, detail, None)
             }
-            Given::CameAbout(said) => (said.to_owned(), None, None),
+            Given::TakenBack(Some(said)) => (said.to_owned(), None, None),
             Given::Choice { choice, .. } => {
                 let chosen = shown.request.choices.iter().find(|offered| offered.id == choice).cloned();
                 let chosen = chosen.context("That is not one of the choices.")?;

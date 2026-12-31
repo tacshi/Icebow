@@ -14,7 +14,7 @@ use super::{
     words,
 };
 use crate::{
-    i18n::{tr, tr_args, tr_string},
+    i18n::{said, tr, tr_args, tr_string},
     keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
     timeline::{RoleCard, SpawnedCard},
     ui::{
@@ -301,8 +301,8 @@ pub(super) fn parse_automated(text: &str) -> Option<AutomatedNotice> {
         Some(parse_pr_watch(body))
     } else {
         Some(AutomatedNotice {
-            source: SharedString::from(source_raw.to_owned()),
-            summary: SharedString::from(fallback_summary(body)),
+            source: said(source_raw),
+            summary: said(&fallback_summary(body)),
             prompt: SharedString::from(body.to_owned()),
             ..AutomatedNotice::new(Tone::Live)
         })

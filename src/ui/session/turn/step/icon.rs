@@ -461,7 +461,6 @@ fn classify_text(text: &str) -> StepGlyphKind {
         || text.starts_with("mcp__")
         || text.starts_with("Used ")
         || text.starts_with("Asking you to allow it")
-        || text.starts_with("Waiting for you to unlock")
         || text.starts_with("Proposing plugin")
     {
         return StepGlyphKind::Tool;
