@@ -700,9 +700,21 @@ pub struct StepDetail {
     /// Structured MCP / host-plugin tool metadata shown at the top of an expanded step drawer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<Box<StepTool>>,
+    /// Unix timestamp (ms) when this step began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<u64>,
+    /// Unix timestamp (ms) when this step completed or failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_ms: Option<u64>,
 }
 
 impl StepDetail {
+    /// How long this step took, or has taken by `now_ms` while it runs.
+    pub fn took_ms(&self, now_ms: u64) -> Option<u64> {
+        let end = if self.status == StepStatus::Running { now_ms } else { self.finished_ms? };
+        Some(end.saturating_sub(self.started_ms?))
+    }
+
     pub fn is_expandable(&self) -> bool {
         self.command.as_deref().is_some_and(|text| !text.trim().is_empty())
             || self.output.as_deref().is_some_and(|text| !text.trim().is_empty())

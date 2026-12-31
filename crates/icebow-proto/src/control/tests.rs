@@ -94,6 +94,8 @@ fn events_and_items_carry_their_place() {
             subagent: None,
             prompt: None,
             tool: None,
+            started_ms: Some(1_000),
+            finished_ms: Some(4_000),
         }),
     };
     let detailed_json = serde_json::to_value(&detailed).unwrap();
@@ -396,11 +398,14 @@ fn settings_the_host_sends_unasked_are_the_settings_beside_the_frame() {
 #[test]
 fn what_a_session_is_busy_with_is_a_frame_and_none_leaves_the_words_out() {
     let session = SessionId("w1".into());
-    let drawing = Frame::Busy { session: session.clone(), text: Some("Drawing\u{2026}".into()) };
-    let json = json!({ "frame": "busy", "session": "w1", "text": "Drawing\u{2026}" });
+    let drawing = Frame::Busy { session: session.clone(), text: Some("Drawing\u{2026}".into()), since_ms: Some(1_000) };
+    let json = json!({ "frame": "busy", "session": "w1", "text": "Drawing\u{2026}", "since_ms": 1_000 });
     assert_eq!(wire(&drawing), json);
     assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), drawing);
-    let done = Frame::Busy { session, text: None };
+    let older_host = json!({ "frame": "busy", "session": "w1", "text": "Drawing\u{2026}" });
+    let untimed = Frame::Busy { session: session.clone(), text: Some("Drawing\u{2026}".into()), since_ms: None };
+    assert_eq!(serde_json::from_value::<Frame>(older_host).unwrap(), untimed);
+    let done = Frame::Busy { session, text: None, since_ms: None };
     let json = json!({ "frame": "busy", "session": "w1" });
     assert_eq!(wire(&done), json);
     assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), done);

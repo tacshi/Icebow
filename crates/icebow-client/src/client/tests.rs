@@ -864,7 +864,7 @@ fn look_again_on_synced_full_subscription_resyncs_shell_and_active_session_curso
             item: Item::Message { text: "All done.".into(), turn: 1 },
         },
     );
-    send_frame(&mut peer_write, Frame::Busy { session: SessionId("w-q8hxkh".into()), text: None });
+    send_frame(&mut peer_write, Frame::Busy { session: SessionId("w-q8hxkh".into()), text: None, since_ms: None });
     send_frame(
         &mut peer_write,
         Frame::Res { id: resync_watch_id, answer: Answer::Ok(serde_json::json!({ "seq": 13 })) },
@@ -879,7 +879,7 @@ fn look_again_on_synced_full_subscription_resyncs_shell_and_active_session_curso
             Update::Steps { session, steps } if session.0 == "w-q8hxkh" && steps.len() == 2 => {
                 saw_done_steps = true;
             }
-            Update::Busy { session, text: None } if session.0 == "w-q8hxkh" => {
+            Update::Busy { session, text: None, .. } if session.0 == "w-q8hxkh" => {
                 saw_busy_clear = true;
             }
             _ => {}

@@ -478,6 +478,7 @@ impl Host {
             since_ms: session.since_ms,
             saying: fleeting.saying,
             busy: fleeting.busy,
+            busy_since_ms: fleeting.busy_since_ms,
             attached: self.sent_along.with(|all| all.get(&session.id).cloned()),
             pending_first: self.pending_first_attachments.with(|all| all.get(&session.id).cloned()),
             attached_count: session.attached.as_ref().map_or(0, |a| a.files),
@@ -551,6 +552,7 @@ impl Host {
                         to_ms: 0,
                         stands: timeline::Stands::Live,
                         busy: Some(busy),
+                        busy_since_ms: None,
                         keep_open: true,
                         subagents_live: false,
                     }));
@@ -581,6 +583,7 @@ impl Host {
                         to_ms: 0,
                         stands: timeline::Stands::Live,
                         busy: Some(last.busy.clone()),
+                        busy_since_ms: None,
                         keep_open: true,
                         subagents_live: false,
                     }));

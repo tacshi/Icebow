@@ -3671,7 +3671,8 @@
         "worked": "Worked",
         "worked_for": "Worked for %{took}",
         "working": "Working",
-        "working_ellipsis": "Working…"
+        "working_ellipsis": "Working…",
+        "working_for": "Working for %{took}"
       }
     },
     "updates": {

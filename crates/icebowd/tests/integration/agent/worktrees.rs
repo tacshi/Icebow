@@ -127,7 +127,7 @@ fn a_new_session_starts_before_its_worktree_is_made_and_its_agent_works_there_on
     assert!(device.ask(Call::Send(apart)));
     let session = started(&updates);
     let busy = until(&updates, |update| match update {
-        Update::Busy { session: of, text: Some(text) } if *of == session => Some(text.clone()),
+        Update::Busy { session: of, text: Some(text), .. } if *of == session => Some(text.clone()),
         _ => None,
     });
     assert_eq!(busy, "Preparing worktree\u{2026}");

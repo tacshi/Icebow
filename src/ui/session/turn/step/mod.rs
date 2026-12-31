@@ -26,7 +26,7 @@ pub(in crate::ui::session) use self::icon::{
 };
 use crate::{
     i18n::{Tr, tr, tr_args},
-    timeline::{Going, StepKey, Viewed, is_picture},
+    timeline::{Going, StepKey, Viewed, is_picture, step_lasted},
     ui::{
         button::{NavFocusable, focus_ring, hint_on},
         icons::{Icon, icon_of},
@@ -459,6 +459,41 @@ struct StepRow {
     warm: Signal<u32>,
 }
 
+/// The end of a step's row: how many times it was done, and how long it took, counting on while it
+/// runs.
+fn step_tally(
+    times: impl Fn() -> SharedString + Copy + 'static,
+    detail: impl Fn() -> Option<StepDetail> + Copy + 'static,
+    height: f32,
+) -> impl IntoElement {
+    let muted =
+        |words: Reactive<SharedString>| label(words, Type::Meta).tabular_nums().text_color(crate::ui::paint::MUTED_FG);
+    let took = move |now_ms: u64| -> SharedString {
+        detail().and_then(|d| d.took_ms(now_ms)).map(step_lasted).unwrap_or_default().into()
+    };
+    let timed = move || detail().is_some_and(|d| d.took_ms(0).is_some());
+    let runs = move || detail().is_some_and(|d| d.status == StepStatus::Running);
+    when(
+        move || timed() || !times().is_empty(),
+        move || {
+            view()
+                .flex_row()
+                .items_center()
+                .flex_shrink_0()
+                .gap_1p5()
+                .h(px(height))
+                .child(when(move || !times().is_empty(), move || muted(times.into_reactive())))
+                .child(when(timed, move || {
+                    when(runs, move || {
+                        let now = super::clock();
+                        muted((move || took(now.get() as u64)).into_reactive())
+                    })
+                    .otherwise(move || muted((move || took(0)).into_reactive()))
+                }))
+        },
+    )
+}
+
 /// Renders one timeline step (or moment): clickable file chip when referencing a file, expandable
 /// drawer when carrying command/output/diff details, or a quiet plain row otherwise. `pictures` are
 /// those it looked at, opened by `on_look`; `warm` is shared by the rows' preview cards.
@@ -616,16 +651,7 @@ fn seen_step_row_inner(row: StepRow) -> View {
                     .child(diff_badges(words))
                     .child(toggle_diff),
             )
-            .child(when(
-                move || !times().is_empty(),
-                move || {
-                    view()
-                        .h(px(row_h))
-                        .justify_center()
-                        .flex_shrink_0()
-                        .child(label(times, Type::Meta).tabular_nums().text_color(crate::ui::paint::MUTED_FG))
-                },
-            ))
+            .child(step_tally(times, detail, row_h))
     })
     .otherwise(move || {
         when(expandable, move || {
@@ -688,10 +714,7 @@ fn seen_step_row_inner(row: StepRow) -> View {
                         }),
                 )
                 .child(diff_badges(words))
-                .child(when(
-                    move || !times().is_empty(),
-                    move || label(times, Type::Meta).tabular_nums().text_color(crate::ui::paint::MUTED_FG),
-                ))
+                .child(step_tally(times, detail, STEP_LINE))
                 .child(
                     view()
                         .h(px(if is_moment { STEP_LINE } else { row_h }))
@@ -725,16 +748,7 @@ fn seen_step_row_inner(row: StepRow) -> View {
                         )
                         .child(diff_badges(words)),
                 )
-                .child(when(
-                    move || !times().is_empty(),
-                    move || {
-                        view()
-                            .h(px(STEP_LINE))
-                            .justify_center()
-                            .flex_shrink_0()
-                            .child(label(times, Type::Meta).tabular_nums().text_color(crate::ui::paint::MUTED_FG))
-                    },
-                ))
+                .child(step_tally(times, detail, STEP_LINE))
         })
     });
 
@@ -852,10 +866,9 @@ mod tests {
             output: Some("crates/icebowd/src/host/plugins/mod.rs\n6://! drains post-hooks from state.sqlite".into()),
             cut: false,
             exit_code: Some(0),
-            file: None,
-            subagent: None,
-            prompt: None,
-            tool: None,
+            started_ms: Some(1_000),
+            finished_ms: Some(63_000),
+            ..StepDetail::default()
         };
         let file_detail = StepDetail {
             id: "file-1".into(),
@@ -913,6 +926,12 @@ mod tests {
 
         app.wait_for("text:/Find state.sqlite path usage/").unwrap();
         assert_eq!(app.screen().count("text:/drains post-hooks/").unwrap(), 0);
+        assert_eq!(app.screen().count("text:1m 2s").unwrap(), 1, "only the step that was timed tells a time");
+        let name = app.screen().layout("text:/Find state.sqlite path usage/").unwrap().unwrap().bounds;
+        let took = app.screen().layout("text:1m 2s").unwrap().unwrap().bounds;
+        let off_line = (took.origin.y.0 + took.size.height.0 / 2.0) - (name.origin.y.0 + name.size.height.0 / 2.0);
+        assert!(off_line.abs() <= 1.0, "on the step's line: {took:?} by {name:?}");
+        assert!(took.origin.x.0 >= name.origin.x.0 + name.size.width.0, "after its name: {took:?} by {name:?}");
 
         app.press("label:/Find state.sqlite path usage. Show details/").unwrap();
         app.wait_for("text:/rg -n/").unwrap();
@@ -968,10 +987,7 @@ mod tests {
             output: Some("File not found: host.log".into()),
             cut: false,
             exit_code: Some(1),
-            file: None,
-            subagent: None,
-            prompt: None,
-            tool: None,
+            ..StepDetail::default()
         });
         let content = move || {
             view().size_full().p_4().child(step_row(

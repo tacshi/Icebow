@@ -65,6 +65,9 @@ pub enum Frame {
         session: SessionId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
+        /// Unix timestamp (ms) when it began to be busy with `text`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since_ms: Option<u64>,
     },
     Settings(Box<HostSettings>),
     Reach {

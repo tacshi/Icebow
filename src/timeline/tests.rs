@@ -598,6 +598,7 @@ fn the_step_under_way_is_not_also_in_the_open_list() {
         to_ms: 0,
         stands: Stands::Live,
         busy: None,
+        busy_since_ms: None,
         keep_open: true,
         subagents_live: true,
     };
@@ -611,6 +612,59 @@ fn the_step_under_way_is_not_also_in_the_open_list() {
 }
 
 #[test]
+fn the_step_under_way_tells_its_own_time_not_the_turns() {
+    let command = Entry::Step {
+        text: "Check speech on Windows".into(),
+        times: 1,
+        detail: Some(StepDetail {
+            kind: Some(icebow_proto::StepKind::Command),
+            status: icebow_proto::StepStatus::Running,
+            started_ms: Some(200_000),
+            ..StepDetail::default()
+        }),
+    };
+    let work = |busy: Option<&str>, busy_since_ms| Work {
+        entries: vec![command.clone(), note("Now the Mac.")],
+        from_ms: 1_000,
+        to_ms: 0,
+        stands: Stands::Live,
+        busy: busy.map(|busy| busy.to_owned().into()),
+        busy_since_ms,
+        keep_open: true,
+        subagents_live: true,
+    };
+    let waiting = work(Some("Check speech on Windows"), Some(500_000));
+    assert_eq!(waiting.doing_took_ms(620_000), Some(420_000), "the command's own time, not the wait's");
+    let told = work(Some("Compacting"), Some(500_000));
+    assert_eq!(told.doing_took_ms(620_000), Some(120_000));
+    let older_host = work(Some("Compacting"), None);
+    assert_eq!(older_host.doing_took_ms(620_000), None, "the turn's time would pass for the step's");
+    assert_eq!(Work { stands: Stands::Done, ..waiting }.doing_took_ms(620_000), None);
+}
+
+#[test]
+fn steps_folded_into_one_add_up_their_times() {
+    let look = |at: u64, took: u64| {
+        let mut item = step(By::Agent, "Search the docs", at);
+        item.detail = Some(StepDetail {
+            tool: Some(Box::new(icebow_proto::StepTool { name: "search".into(), ..icebow_proto::StepTool::default() })),
+            started_ms: Some(at),
+            finished_ms: Some(at + took),
+            ..StepDetail::default()
+        });
+        item
+    };
+    let blocks = build(&[look(1_000, 2_000), look(60_000, 3_000), look(90_000, 500)], live(), first());
+    let Some(Block::Work(work)) = blocks.iter().find(|block| matches!(block, Block::Work(_))) else {
+        panic!("live work")
+    };
+    let [Entry::Step { times: 3, detail: Some(detail), .. }] = work.entries.as_slice() else {
+        panic!("one line for the three: {:?}", work.entries)
+    };
+    assert_eq!(detail.took_ms(0), Some(5_500));
+}
+
+#[test]
 fn what_the_agent_said_stays_in_sight_where_it_was_said_and_only_steps_fold() {
     let entries = vec![note("Resolved."), entry("Read"), note("Passes."), entry("Run")];
     for stands in [Stands::Live, Stands::Done, Stands::Stopped] {
@@ -620,6 +674,7 @@ fn what_the_agent_said_stays_in_sight_where_it_was_said_and_only_steps_fold() {
             to_ms: 0,
             stands,
             busy: None,
+            busy_since_ms: None,
             keep_open: stands == Stands::Live,
             subagents_live: stands == Stands::Live,
         };
@@ -651,6 +706,7 @@ fn live_work_falls_back_to_in_progress_todos_when_busy_and_last_step_are_absent(
         to_ms: 0,
         stands: Stands::Live,
         busy: None,
+        busy_since_ms: None,
         keep_open: true,
         subagents_live: true,
     };

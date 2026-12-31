@@ -1922,6 +1922,11 @@ impl Host {
         self.sessions.busy_now(session)
     }
 
+    /// When the session began to be busy with what it is busy with now.
+    pub(crate) fn busy_since(&self, session: &SessionId) -> Option<u64> {
+        self.sessions.busy_since(session)
+    }
+
     pub(crate) fn look_handed(&self, session: &SessionId) {
         if let Some(files) = self.results.look_handed(session) {
             self.plugins.emit_hook("file.handed", Some(session), json!({ "session": session.0, "files": files }));

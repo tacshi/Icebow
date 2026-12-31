@@ -727,7 +727,7 @@ fn what_the_agent_writes_reaches_a_watching_device_as_it_writes_and_then_whole()
             heard.push(text.clone());
             None
         }
-        Update::Busy { session: of, text } if *of == session => {
+        Update::Busy { session: of, text, .. } if *of == session => {
             busy.push(text.clone());
             None
         }
@@ -784,7 +784,7 @@ fn an_agent_summing_up_a_long_agent_session_says_so_in_the_session() {
 
 fn busy_of(updates: &Receiver<Update>, session: &SessionId) -> Option<String> {
     until(updates, |update| match update {
-        Update::Busy { session: of, text } if of == session => Some(text.clone()),
+        Update::Busy { session: of, text, .. } if of == session => Some(text.clone()),
         _ => None,
     })
 }
@@ -799,7 +799,7 @@ fn what_icebows_own_tool_is_busy_with_reaches_devices_watching_now_or_later_and_
     let tell = Call::Busy { session: session.clone(), text: Some(working.clone()), call: None };
     icebow_client::ask_once(&home, tell).unwrap();
     until(&updates, |update| match update {
-        Update::Busy { session: of, text: Some(text) } if *of == session && *text == working => Some(()),
+        Update::Busy { session: of, text: Some(text), .. } if *of == session && *text == working => Some(()),
         _ => None,
     });
     let (later, later_updates) = common::device(&home);
@@ -810,7 +810,7 @@ fn what_icebows_own_tool_is_busy_with_reaches_devices_watching_now_or_later_and_
     let (mut stopped, mut idle) = (false, false);
     until(&updates, |update| {
         match update {
-            Update::Busy { session: of, text: None } if *of == session => idle = true,
+            Update::Busy { session: of, text: None, .. } if *of == session => idle = true,
             Update::Sessions(all) => {
                 stopped |= all.iter().any(|known| known.id == session && known.state == SessionState::Stopped);
             }

@@ -314,6 +314,7 @@ fn finish_stop_commits_uncommitted_streamed_words_before_stopping() {
     speaking.heard(1, &chunk, &record);
 
     let mut runner = Runner {
+        step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
             folders: Vec::new(),
@@ -414,6 +415,7 @@ async fn antigravity_transcript_completes_subagents_mid_turn_and_turn_end_settle
     let words = crate::agent::Words::default();
     let speaking = Speaking::new(words.clone(), None);
     let mut runner = Runner {
+        step_times: Arc::default(),
         command: vec!["agy".into(), "acp".into()],
         start: Start {
             folders: Vec::new(),
@@ -677,6 +679,7 @@ async fn ask_folders_updates_start_folders_immediately_and_queues_delta_mid_turn
     let words = super::super::Words::default();
     let speaking = Speaking::new(words.clone(), None);
     let mut runner = Runner {
+        step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
             folders: vec![PathBuf::from("/code/primary")],
@@ -844,6 +847,7 @@ async fn deferred_mode_promotes_when_tier_loads_and_lost_restores_last_chosen() 
         chosen: String::new(),
     };
     let mut runner = Runner {
+        step_times: Arc::default(),
         command: vec!["agy".into(), "acp".into()],
         start: Start {
             folders: Vec::new(),
@@ -973,6 +977,7 @@ async fn config_updates_while_stopping_do_not_clobber_choices_and_empty_model_re
         chosen: String::new(),
     };
     let mut runner = Runner {
+        step_times: Arc::default(),
         command: vec!["claude-agent-acp".into()],
         start: Start {
             folders: Vec::new(),
@@ -1109,6 +1114,7 @@ async fn set_read_only_false_restores_workspace_mode_from_last_chosen_or_codex_r
     };
     let record = |_turn: u64, _did: Did| {};
     let mut runner = Runner {
+        step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
             folders: Vec::new(),
@@ -1202,6 +1208,7 @@ async fn trailing_executor_error_preserves_prose_and_fails_cleanly() {
     let words = crate::agent::Words::default();
     let speaking = Speaking::new(words.clone(), None);
     let mut runner = Runner {
+        step_times: Arc::default(),
         command: vec!["agy".into(), "acp".into()],
         start: Start {
             folders: Vec::new(),
@@ -1321,6 +1328,7 @@ async fn idle_runner_auto_wakes_on_unsolicited_autonomous_updates_and_settles_cl
     };
     let words = crate::agent::Words::default();
     let mut runner = Runner {
+        step_times: Arc::default(),
         command: vec!["agy".into(), "acp".into()],
         start: Start {
             folders: Vec::new(),
@@ -1507,6 +1515,7 @@ async fn shared_workspace_conflict_escalates_mutations_to_ask_while_allowing_rea
     };
     let root = std::path::PathBuf::from("/tmp/shared-repo");
     let mut runner = Runner {
+        step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
             folders: vec![root.clone()],

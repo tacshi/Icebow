@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 pub(crate) use self::calls::cap_step_output;
 use self::calls::{Call, EmittedStep};
-pub(super) use self::calls::{call_title, is_mcp_call, mcp_tool_identity};
+pub(super) use self::calls::{StepTimes, call_title, is_mcp_call, mcp_tool_identity};
 pub(crate) use self::directives::{Piece as DirectivePiece, split_complete as split_directives};
 #[cfg(test)]
 use self::requests::KEEP_PLANNING;

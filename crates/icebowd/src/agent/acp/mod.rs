@@ -21,6 +21,7 @@ mod wire;
 use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
+    sync::Arc,
     time::Duration,
 };
 
@@ -50,7 +51,7 @@ use super::{
     always::{self, Allowed},
     dialect::Steering,
     ran::Ran,
-    shape::{self, CallTokens, UsageReport},
+    shape::{self, CallTokens, StepTimes, UsageReport},
     tasks::{Noticed, Tasks},
 };
 
@@ -363,6 +364,7 @@ struct Runner<F> {
     command: Vec<String>,
     start: Start,
     did: F,
+    step_times: Arc<StepTimes>,
     session: Option<Session>,
     options: Vec<AgentOption>,
     commands: Vec<AgentCommand>,
@@ -1056,6 +1058,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             self.noticed(listed, false);
             return Ok(());
         }
+        self.step_times.hear(update);
         let can_wake = matches!(self.doing, Doing::Idle);
         if let Some(shown) = self.ran.hear(update) {
             (self.did)(self.last, Did::Ran(shown));
@@ -1256,6 +1259,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     /// Shows what a subagent that works in a session of its own does, on its card and among the tasks.
     fn show_subagent(&mut self, told: &Value) {
+        self.step_times.hear(told);
         match &mut self.doing {
             Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking, .. } => {
                 speaking.heard(*turn, told, &self.did);
@@ -1884,10 +1888,18 @@ pub(super) async fn run(
 ) {
     let allowed = Allowed::new(std::mem::take(&mut start.allowed));
     let untold = Untold::new(start.projects.clone());
+    let step_times = Arc::new(StepTimes::default());
     let mut runner = Runner {
         command,
         start,
-        did,
+        did: {
+            let step_times = Arc::clone(&step_times);
+            move |turn, mut now: Did| {
+                step_times.mark(&mut now);
+                did(turn, now);
+            }
+        },
+        step_times,
         session: None,
         options: Vec::new(),
         commands: Vec::new(),

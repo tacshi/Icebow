@@ -51,7 +51,7 @@ pub(crate) enum Piece {
     /// Confirmed prose text to append verbatim (including inline rewrites such as file chips).
     Text(String),
     /// A step extracted from an inline directive.
-    Step(DirectiveStep),
+    Step(Box<DirectiveStep>),
     /// A `<proposed_plan>...</proposed_plan>` block extracted from assistant prose.
     Proposal(String),
 }
@@ -59,7 +59,7 @@ pub(crate) enum Piece {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Completed {
     InlineText(String),
-    Step(DirectiveStep),
+    Step(Box<DirectiveStep>),
     Proposal(String),
     Strip,
 }
@@ -508,10 +508,10 @@ fn build_directive(kind: DirectiveKind, label: Option<&str>, attrs: &[(String, S
             if text.is_empty() {
                 return Completed::Strip;
             }
-            Completed::Step(DirectiveStep {
+            Completed::Step(Box::new(DirectiveStep {
                 text,
                 detail: StepDetail { kind: Some(StepKind::Web), ..StepDetail::default() },
-            })
+            }))
         }
         DirectiveKind::FileCitation => {
             let Some(raw_path) = attr("path").or_else(|| attr("file")) else {
@@ -558,10 +558,10 @@ fn build_directive(kind: DirectiveKind, label: Option<&str>, attrs: &[(String, S
             if text.is_empty() {
                 return Completed::Strip;
             }
-            Completed::Step(DirectiveStep {
+            Completed::Step(Box::new(DirectiveStep {
                 text,
                 detail: StepDetail { kind: Some(StepKind::Comment), file, output: body, ..StepDetail::default() },
-            })
+            }))
         }
         DirectiveKind::AutomationUpdate => {
             let raw = attr("title")
@@ -578,10 +578,10 @@ fn build_directive(kind: DirectiveKind, label: Option<&str>, attrs: &[(String, S
                 return Completed::Strip;
             }
             let output = attr("details").or_else(|| attr("message")).map(str::to_owned);
-            Completed::Step(DirectiveStep {
+            Completed::Step(Box::new(DirectiveStep {
                 text,
                 detail: StepDetail { kind: Some(StepKind::Automation), output, ..StepDetail::default() },
-            })
+            }))
         }
     }
 }

@@ -1431,7 +1431,7 @@ fn another_agent_and_model_taken_in_the_middle_of_a_turn_stop_it_and_go_on_with_
     assert!(own.does(take(true, "large")));
     let mut busy = Vec::new();
     let told = until(&updates, |update| match update {
-        Update::Busy { session: of, text } if *of == session => {
+        Update::Busy { session: of, text, .. } if *of == session => {
             busy.push(text.clone());
             None
         }

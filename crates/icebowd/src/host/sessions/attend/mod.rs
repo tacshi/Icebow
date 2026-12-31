@@ -460,7 +460,7 @@ impl Sessions {
                 Ok(())
             }
             Did::Busy(text) => {
-                self.busy(session, |busy| busy.told = text);
+                self.busy(session, |busy| busy.tell(text));
                 Ok(())
             }
             Did::Heartbeat => Ok(()),
