@@ -413,4 +413,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         Ok(())
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_medium_weight_is_not_bold_in_a_font_without_a_medium_face() {
+        use nsh_core::{AttributedText, FontFamily, ResolvedTextStyle, TextEngine};
+
+        let engine = nsh_platform_macos::CoreTextEngine::default();
+        let width = |family: &str, font_weight: u16| {
+            let mut text = AttributedText::default();
+            let style =
+                ResolvedTextStyle { font_weight, font_family: Some(FontFamily::new(family)), ..Default::default() };
+            text.push("Appearance and Permissions", style);
+            engine.measure(&engine.prepare(&text), None).width.0
+        };
+        for family in ["Georgia", "Arial", "Verdana"] {
+            assert_eq!(width(family, 500), width(family, 400), "{family} has only a regular and a bold face");
+            assert!(width(family, 600) > width(family, 400), "{family} is bold where it should be");
+        }
+        let medium = width("Helvetica Neue", 500);
+        assert!(medium != width("Helvetica Neue", 400), "a medium face is taken where there is one");
+        assert!(medium != width("Helvetica Neue", 700));
+    }
 }
