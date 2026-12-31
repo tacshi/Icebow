@@ -645,6 +645,7 @@ mod tests {
         assert!(planning(json!({ "kind": "process", "pid": 42 })));
         assert!(planning(json!({ "kind": "workflow", "branch": "main" })));
         assert!(!planning(json!({ "kind": "command", "command": "make release" })));
+        assert!(!planning(json!({ "kind": "workflow", "stop": true })), "it would end running commands");
     }
 
     #[test]

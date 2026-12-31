@@ -31,8 +31,12 @@ impl WatchKind {
     }
 }
 
+/// What of a call's arguments says what it is for.
+const TELLING: [&str; 8] = ["kind", "command", "pid", "run_id", "workflow", "branch", "repo", "stop"];
+
 /// How the person is told of `call`, when it only watches what already runs. A call whose arguments
-/// do not say so is not taken for one.
+/// do not say so is not taken for one, and neither is one that stops watches, whatever else it says:
+/// that ends the commands among them.
 pub(super) fn only_watches(call: &Value) -> Option<&'static str> {
     let watch = |tool: &str| if tool == WATCH_BACKGROUND { busy(tool) } else { None };
     let (_, told) = own_inner(call, true, watch)?;
@@ -40,8 +44,11 @@ pub(super) fn only_watches(call: &Value) -> Option<&'static str> {
     let given = collect_tool_input_objects(call, &mut parsed);
     let mut kinds = given
         .into_iter()
-        .filter(|given| ["kind", "command", "pid", "run_id", "workflow"].iter().any(|key| !given[*key].is_null()))
+        .filter(|given| TELLING.iter().any(|key| !given[*key].is_null()))
         .map(|given| {
+            if !given["stop"].is_null() && given["stop"] != false {
+                return None;
+            }
             let kind = given["kind"].as_str().unwrap_or_default();
             WatchKind::of(kind, given["command"].as_str(), given["pid"].as_u64())
         })
@@ -73,6 +80,8 @@ mod tests {
             json!({ "pid": 42 }),
             json!({ "kind": "workflow", "run_id": 7 }),
             json!({ "workflow": "release.yml" }),
+            json!({ "branch": "main" }),
+            json!({ "repo": "studio/tides", "stop": false }),
         ] {
             assert_eq!(only_watches(&call(watches.clone())), busy(WATCH_BACKGROUND), "{watches}");
         }
@@ -82,6 +91,9 @@ mod tests {
             json!({ "command": "make", "pid": 42 }),
             json!({ "kind": "sleep", "pid": 42 }),
             json!({ "pid": 42, "arguments": { "kind": "shell", "command": "make" } }),
+            json!({ "stop": true }),
+            json!({ "kind": "workflow", "stop": true }),
+            json!({ "pid": 42, "arguments": { "stop": true, "task": "watch-1" } }),
             json!({}),
             Value::Null,
         ] {

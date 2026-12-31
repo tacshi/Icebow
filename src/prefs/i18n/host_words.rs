@@ -202,6 +202,16 @@ mod tests {
     }
 
     #[test]
+    fn the_card_for_a_background_command_is_said_in_every_language() {
+        for text in ["Run", "Run a command in the background?"] {
+            assert!(patterns().iter().any(|known| known.holes.is_empty() && known.words[0] == text), "{text}");
+        }
+        let named = "Run Publish mPDF 1.1.1 in the background?";
+        let filled = patterns().iter().find_map(|known| known.filled(named).map(|filled| (known.key.as_str(), filled)));
+        assert_eq!(filled, Some(("host.run_name_in_the_background", vec!["Publish mPDF 1.1.1"])));
+    }
+
+    #[test]
     fn changes_of_settings_are_read_back_as_they_were_written() {
         for text in [
             "So that work goes on.\n\nGuardian: on \u{2192} off\nDefault agent: Codex \u{2192} the first that is ready",

@@ -237,6 +237,7 @@ impl Sessions {
 
     pub(in crate::host) fn task_output(&self, session: &SessionId, task: &str) -> Result<Value> {
         if let Some(path) = self.watches.output_path(session, task) {
+            let path = path.context("What that task printed could not be kept.")?;
             let (text, cut) = agent::printed(&path)?;
             return Ok(json!({ "printed": { "session": session, "task": task, "text": text, "cut": cut } }));
         }

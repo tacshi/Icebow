@@ -30,8 +30,9 @@ fn now_ms() -> u64 {
 
 /// What a watch prints, which the person can open. A watch goes on without it when it cannot be kept.
 struct Log {
-    path: PathBuf,
-    file: Option<File>,
+    /// None when it could not be created. What is at its path is then another watch's: ids begin anew
+    /// with each start of the host.
+    kept: Option<(PathBuf, File)>,
     written: usize,
 }
 
@@ -42,16 +43,34 @@ impl Log {
         let folder = home.join("watches");
         let _ = std::fs::create_dir_all(&folder);
         let path = folder.join(format!("{session}-{id}.log"));
-        let file = File::create(&path).ok();
-        Self { path, file, written: 0 }
+        let kept = File::create(&path).ok().map(|file| (path, file));
+        Self { kept, written: 0 }
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.kept.as_ref().map(|(path, _)| path.as_path())
     }
 
     fn add(&mut self, line: &str) {
-        let Some(file) = self.file.as_mut().filter(|_| self.written + line.len() < MAX_LOG_BYTES) else { return };
+        let Some((_, file)) = self.kept.as_mut().filter(|_| self.written + line.len() < MAX_LOG_BYTES) else { return };
         if writeln!(file, "{line}").is_ok() {
             let _ = file.flush();
             self.written += line.len() + 1;
         }
+    }
+
+    fn replace(&self, text: &str) {
+        if let Some(path) = self.path() {
+            let _ = std::fs::write(path, text);
+        }
+    }
+
+    fn tail(&self) -> String {
+        let Some(Ok((text, _))) = self.path().map(printed) else {
+            return String::new();
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        lines[lines.len().saturating_sub(WAKE_TAIL_LINES)..].join("\n")
     }
 }
 
@@ -91,16 +110,12 @@ impl Watching {
 
     /// Shows `text` in place of all it printed.
     pub(super) fn show(&self, text: &str) {
-        let _ = std::fs::write(&self.log.path, text);
+        self.log.replace(text);
     }
 
     /// The last lines it printed.
     pub(super) fn tail(&self) -> String {
-        let Ok((text, _)) = printed(&self.log.path) else {
-            return String::new();
-        };
-        let lines: Vec<&str> = text.lines().collect();
-        lines[lines.len().saturating_sub(WAKE_TAIL_LINES)..].join("\n")
+        self.log.tail()
     }
 
     /// Shows how it goes.
@@ -122,7 +137,8 @@ type BySession = HashMap<SessionId, Vec<WatchEntry>>;
 
 struct WatchEntry {
     task: Task,
-    output: PathBuf,
+    /// Its log, when that could be kept.
+    output: Option<PathBuf>,
     cancel: Option<oneshot::Sender<()>>,
 }
 
@@ -163,7 +179,7 @@ impl SessionWatches {
             ended_ms: 0,
             can_stop: true,
         };
-        self.insert(session, WatchEntry { task, output: log.path.clone(), cancel: Some(cancel) });
+        self.insert(session, WatchEntry { task, output: log.path().map(Path::to_owned), cancel: Some(cancel) });
         changed(None);
         let all = Arc::downgrade(&self.by_session);
         Watching { all, session: session.clone(), id, log, changed: Box::new(changed), stop }
@@ -179,7 +195,8 @@ impl SessionWatches {
         map.get(session).map(|list| list.iter().map(|e| e.task.clone()).collect()).unwrap_or_default()
     }
 
-    pub(in crate::host::sessions) fn output_path(&self, session: &SessionId, task_id: &str) -> Option<PathBuf> {
+    /// Where what a watch printed is kept, if it is; None for a task that is no watch.
+    pub(in crate::host::sessions) fn output_path(&self, session: &SessionId, task_id: &str) -> Option<Option<PathBuf>> {
         let map = lock(&self.by_session);
         map.get(session)?.iter().find(|e| e.task.id == task_id).map(|e| e.output.clone())
     }
@@ -273,6 +290,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_log_that_cannot_be_created_never_shows_what_an_earlier_watch_printed() {
+        let home = std::env::temp_dir().join(format!("icebow-watch-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let session = SessionId("w-1".into());
+        let mut earlier = Log::open(&home, &session, "watch-1");
+        earlier.add("from before");
+        assert_eq!(earlier.tail(), "from before");
+        let path = earlier.path().unwrap().to_owned();
+        drop(earlier);
+
+        let writable = std::fs::metadata(&path).unwrap().permissions();
+        let mut locked = writable.clone();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&path, locked).unwrap();
+        let mut later = Log::open(&home, &session, "watch-1");
+        assert_eq!((later.tail().as_str(), later.path()), ("", None));
+        later.add("from now");
+        assert_eq!(later.tail(), "");
+        std::fs::set_permissions(&path, writable).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn session_watches_track_and_stop_tasks_cleanly() {
         let watches = SessionWatches::kept_in(&std::env::temp_dir());
         let sid = SessionId("w-opencode".into());
@@ -290,12 +330,12 @@ mod tests {
                     ended_ms: 0,
                     can_stop: true,
                 },
-                output: PathBuf::from("/tmp/watch-1.log"),
+                output: Some(PathBuf::from("/tmp/watch-1.log")),
                 cancel: Some(tx),
             },
         );
         assert_eq!(watches.tasks_for(&sid).len(), 1);
-        assert_eq!(watches.output_path(&sid, "watch-1"), Some(PathBuf::from("/tmp/watch-1.log")));
+        assert_eq!(watches.output_path(&sid, "watch-1"), Some(Some(PathBuf::from("/tmp/watch-1.log"))));
         assert_eq!(watches.stop_one(&sid, "watch-1").unwrap().state, TaskState::Stopped);
         assert!(watches.stop_one(&sid, "watch-1").is_none());
         assert!(rx.try_recv().is_ok(), "cancel channel fires on stop");
