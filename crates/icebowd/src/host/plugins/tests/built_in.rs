@@ -551,3 +551,32 @@ serve({
     assert_eq!(reply["error"]["message"], "Host stdin closed");
     assert_eq!(frames.iter().filter(|f| f["cleaned"] == true).count(), 1, "{frames:?}");
 }
+
+#[test]
+fn sdk_preserves_host_rpc_error_code() {
+    let (frames, ended_well) = run_with_sdk(
+        "error-code",
+        r#"import { hostCall, serve } from './sdk.mjs';
+serve({
+  call: async () => {
+    try {
+      await hostCall('sessions.follow', { session: 'w1' });
+      return { ok: true };
+    } catch (err) {
+      return { code: err.code ?? null, message: err.message };
+    }
+  },
+});
+"#,
+        concat!(
+            r#"{"id":1,"method":"plugin.call","params":{}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Unknown Icebow host method `sessions.follow`."}}"#,
+            "\n",
+        ),
+    );
+    assert!(ended_well);
+    let reply = frames.iter().find(|f| f["id"] == 1 && f.get("result").is_some()).expect("call result");
+    assert_eq!(reply["result"]["code"], -32601);
+    assert_eq!(reply["result"]["message"], "Unknown Icebow host method `sessions.follow`.");
+}

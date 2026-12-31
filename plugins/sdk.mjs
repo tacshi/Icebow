@@ -54,8 +54,13 @@ export function hostCall(method, params, timeoutMs = HOST_CALL_TIMEOUT_MS) {
 function settleHostCall(frame) {
   const settle = pendingHostCalls.get(frame.id);
   if (!settle) return;
-  if (frame.error) settle(new Error(frame.error.message || 'Host RPC error'));
-  else settle(null, frame.result);
+  if (frame.error) {
+    const err = new Error(frame.error.message || 'Host RPC error');
+    if (typeof frame.error.code === 'number') err.code = frame.error.code;
+    settle(err);
+  } else {
+    settle(null, frame.result);
+  }
 }
 
 async function answer(frame, handlers, strict) {

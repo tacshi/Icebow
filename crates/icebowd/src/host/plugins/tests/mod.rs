@@ -15,7 +15,8 @@ mod sync;
 
 use icebow_proto::{Canvas, CanvasFocus, PluginProposalAction};
 
-use self::fake_host::{FakeBridge, RecordedCreateOptions, RecordedModelSwitch, RecordedSendOptions};
+pub(in crate::host::plugins) use self::fake_host::FakeBridge;
+use self::fake_host::{RecordedCreateOptions, RecordedModelSwitch, RecordedSendOptions};
 use super::{
     manifest::{FetchPolicy, sha256_bytes},
     *,
@@ -23,7 +24,7 @@ use super::{
 use crate::host::shared::Shared;
 
 /// A manager over a real store in `tmp/home`, with `bridge` standing in for the rest of the host.
-fn open_manager(tmp: &Path, bridge: Arc<FakeBridge>) -> (Arc<PluginManager>, Arc<Shared>) {
+pub(in crate::host::plugins) fn open_manager(tmp: &Path, bridge: Arc<FakeBridge>) -> (Arc<PluginManager>, Arc<Shared>) {
     let home = tmp.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let shared = Shared::open(&home).unwrap();
