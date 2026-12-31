@@ -2,6 +2,7 @@
 //! `tv-remote`) against the host daemon's enabled plugin list & config, and mounts plugin UI
 //! slots cleanly into core screens.
 
+pub(crate) mod actions;
 mod audio;
 pub(crate) mod speech;
 pub(crate) mod tv_remote;

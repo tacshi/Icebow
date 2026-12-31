@@ -1716,18 +1716,81 @@ impl AreaResponder {
     /// an inline section. Copy and Select All run on this responder. An empty
     /// `UIMenu`, not `None`, prevents UIKit presenting its default menu.
     fn menu_with(&self, suggested: &NSArray<UIMenuElement>) -> Option<Retained<UIMenu>> {
-        use nsh_core::desktop::MenuItem;
-        use objc2_ui_kit::UIMenuOptions;
-
         let mtm = self.mtm();
         let context = self.superview().and_then(|area| {
             area.downcast_ref::<NshView>()
                 .and_then(NshView::context_menu)
         });
-        let mut children: Vec<Retained<UIMenuElement>> = match &context {
-            Some(_) => Vec::new(),
+        let children: Vec<Retained<UIMenuElement>> = match &context {
+            Some(items) => self.menu_children(items, true),
             None => suggested.to_vec(),
         };
+        Some(UIMenu::menuWithChildren(
+            &NSArray::from_retained_slice(&children),
+            mtm,
+        ))
+    }
+
+    /// One menu element from a non-separator [`nsh_core::desktop::MenuItem`].
+    /// A disabled submenu has no enabled state of its own, so its children are
+    /// disabled instead.
+    fn menu_element(
+        &self,
+        item: &nsh_core::desktop::MenuItem,
+        enabled: bool,
+    ) -> Option<Retained<UIMenuElement>> {
+        use nsh_core::desktop::MenuItem;
+        use objc2_ui_kit::UIMenuOptions;
+
+        let mtm = self.mtm();
+        match item {
+            MenuItem::Separator => None,
+            MenuItem::Action(action) => Some(self.app_action(action, enabled)),
+            MenuItem::Submenu {
+                label,
+                enabled: submenu_enabled,
+                items,
+                inline,
+                ..
+            } => {
+                let nested = self.menu_children(items, enabled && *submenu_enabled);
+                let options = if *inline {
+                    UIMenuOptions::DisplayInline
+                } else {
+                    UIMenuOptions::empty()
+                };
+                let submenu = UIMenu::menuWithTitle_image_identifier_options_children(
+                    &NSString::from_str(label),
+                    None,
+                    None,
+                    options,
+                    &NSArray::from_retained_slice(&nested),
+                    mtm,
+                );
+                Some(Retained::into_super(submenu))
+            }
+        }
+    }
+
+    /// Menu children for a list of [`nsh_core::desktop::MenuItem`]s: separators
+    /// split them into consecutive inline `UIMenu` groups; without separators
+    /// the elements stay flat.
+    fn menu_children(
+        &self,
+        items: &[nsh_core::desktop::MenuItem],
+        enabled: bool,
+    ) -> Vec<Retained<UIMenuElement>> {
+        use nsh_core::desktop::MenuItem;
+        use objc2_ui_kit::UIMenuOptions;
+
+        if !items.iter().any(|item| matches!(item, MenuItem::Separator)) {
+            return items
+                .iter()
+                .filter_map(|item| self.menu_element(item, enabled))
+                .collect();
+        }
+        let mtm = self.mtm();
+        let mut children: Vec<Retained<UIMenuElement>> = Vec::new();
         let mut group: Vec<Retained<UIMenuElement>> = Vec::new();
         let flush = |group: &mut Vec<Retained<UIMenuElement>>,
                      children: &mut Vec<Retained<UIMenuElement>>| {
@@ -1745,24 +1808,26 @@ impl AreaResponder {
             children.push(Retained::into_super(section));
             group.clear();
         };
-        if let Some(items) = context {
-            for item in items.iter() {
-                match item {
-                    MenuItem::Action(action) => group.push(self.app_action(action)),
-                    MenuItem::Separator => flush(&mut group, &mut children),
-                    MenuItem::Submenu { .. } => {}
+        for item in items {
+            match item {
+                MenuItem::Separator => flush(&mut group, &mut children),
+                other => {
+                    if let Some(el) = self.menu_element(other, enabled) {
+                        group.push(el);
+                    }
                 }
             }
         }
         flush(&mut group, &mut children);
-        Some(UIMenu::menuWithChildren(
-            &NSArray::from_retained_slice(&children),
-            mtm,
-        ))
+        children
     }
 
     /// An app item, or Copy / Select All of this area with its standard label.
-    fn app_action(&self, action: &nsh_core::desktop::MenuAction) -> Retained<UIMenuElement> {
+    fn app_action(
+        &self,
+        action: &nsh_core::desktop::MenuAction,
+        parent_enabled: bool,
+    ) -> Retained<UIMenuElement> {
         use nsh_core::desktop::{MenuLabels, MenuRole};
         use objc2_ui_kit::{UIAction, UIMenuElementAttributes};
 
@@ -1828,7 +1893,7 @@ impl AreaResponder {
         if action.destructive {
             attributes |= UIMenuElementAttributes::Destructive;
         }
-        if !action.enabled || !role_enabled {
+        if !parent_enabled || !action.enabled || !role_enabled {
             attributes |= UIMenuElementAttributes::Disabled;
         }
         element.setAttributes(attributes);

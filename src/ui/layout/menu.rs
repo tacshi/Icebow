@@ -112,6 +112,19 @@ pub fn anchored_menu(
     on_select: impl Fn(&str) + 'static,
     trigger: nsh_base::ButtonElement,
 ) -> nsh_base::MenuElement {
+    anchored_menu_placed(items, open, || Placement::Bottom, Align::End, on_select, trigger)
+}
+
+/// Like [`anchored_menu`], placing the popup on the side returned by `placement` with `align`
+/// (e.g. `Placement::Top` above a selection or bottom bar so the popup does not cover the text).
+pub fn anchored_menu_placed(
+    items: impl Fn() -> Vec<MenuButtonItem> + 'static,
+    open: Signal<bool>,
+    placement: impl Fn() -> Placement + 'static,
+    align: Align,
+    on_select: impl Fn(&str) + 'static,
+    trigger: nsh_base::ButtonElement,
+) -> nsh_base::MenuElement {
     let on_select = stored(Rc::new(on_select));
     let choose = move |id: &SharedString| {
         // What it does may take this menu away.
@@ -120,12 +133,13 @@ pub fn anchored_menu(
     };
     of_the_app(|| false)
         .open(move || Some(open.get()))
+        .placement(placement)
         .on_open_change(move |event: &MenuEvent| {
             if let MenuEvent::OpenChange(on, _) = event {
                 open.set(*on);
             }
         })
-        .align(Align::End)
+        .align(align)
         .trigger(trigger)
         .child(dynamic(move || level(&items(), false, choose)))
 }

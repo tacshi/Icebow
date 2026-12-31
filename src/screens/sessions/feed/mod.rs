@@ -1210,6 +1210,40 @@ fn opened_feed_live(
     provide_context(PluginEmblems::new(move |plugin| {
         host.with_plugin(plugin, |p| (Emblem::of_plugin(p), Emblem::plugin_display_name(p)))
     }));
+    let reply_actions =
+        computed(move || crate::desk::plugins::actions::choices_for(host, icebow_proto::PluginActionTarget::Reply));
+    provide_context(crate::ui::ReplyPluginActions {
+        items: Rc::new(move || reply_actions.get()),
+        run: Rc::new(move |key, turn, on_done| {
+            crate::desk::plugins::actions::run_by_key(
+                desk,
+                host,
+                icebow_proto::PluginActionTarget::Reply,
+                key,
+                icebow_proto::PluginActionItem::Reply { session: untracked(id), turn },
+                Some(on_done),
+            );
+        }),
+    });
+    let selection_actions =
+        computed(move || crate::desk::plugins::actions::choices_for(host, icebow_proto::PluginActionTarget::Selection));
+    provide_context(crate::ui::SelectionPluginActions {
+        items: Rc::new(move || selection_actions.get()),
+        run: Rc::new(move |key, text, on_done| {
+            crate::desk::plugins::actions::run_by_key(
+                desk,
+                host,
+                icebow_proto::PluginActionTarget::Selection,
+                key,
+                icebow_proto::PluginActionItem::Selection {
+                    session: untracked(id),
+                    text: text.to_string(),
+                    path: None,
+                },
+                on_done,
+            );
+        }),
+    });
     provide_context(ScheduledTurnContext {
         info: Rc::new(move || {
             let session = of();

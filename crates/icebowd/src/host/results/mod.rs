@@ -3,7 +3,7 @@
 //! where it is found by its words (`words`).
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io::Read,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
@@ -17,6 +17,7 @@ use icebow_proto::{
 };
 use serde_json::{Value, json};
 
+mod actions;
 mod edits;
 mod words;
 
@@ -1119,22 +1120,7 @@ impl Results {
         }
         let latest = turns.first().map(|known| known.turn).context("That session has changed no files.")?;
         let chosen = turn.filter(|asked| turns.iter().any(|known| known.turn == *asked)).unwrap_or(latest);
-        let places: Vec<Kept> = if all_turns {
-            // `kept` is ordered by turn DESC, position ASC:
-            // first entry per position has latest `after`; last entry has earliest `before`.
-            let mut merged: BTreeMap<u32, Kept> = BTreeMap::new();
-            for (_, place) in kept {
-                merged
-                    .entry(place.position)
-                    .and_modify(|existing| {
-                        existing.before = place.before.clone();
-                    })
-                    .or_insert(place);
-            }
-            merged.into_values().collect()
-        } else {
-            kept.into_iter().filter(|(number, _)| *number == chosen).map(|(_, place)| place).collect()
-        };
+        let places = actions::places_for_turn(kept, chosen, all_turns);
         let scratch = self.shared.home().join("tmp");
         let projects = tokio::task::spawn_blocking(move || {
             let patched = |place: Kept| {

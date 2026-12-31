@@ -52,6 +52,10 @@ pub(crate) fn plugin_command_description(plugin_id: &str, command_name: &str, ra
     lookup_matching(&format!("plugins.{plugin_id}.commands.{command_name}.description"), raw)
 }
 
+pub(crate) fn plugin_action_label(plugin_id: &str, action_id: &str, raw: &str) -> SharedString {
+    lookup_matching(&format!("plugins.{plugin_id}.actions.{action_id}.label"), raw)
+}
+
 pub(crate) fn plugin_recognizer_name(plugin_id: &str, recognizer_id: &str, raw: &str) -> SharedString {
     lookup_matching(&format!("plugins.{plugin_id}.recognizers.{recognizer_id}.name"), raw)
 }

@@ -38,6 +38,16 @@ impl Shown {
         self.item.with(|item| item.number)
     }
 
+    pub(super) fn desk(self) -> crate::desk::Desk {
+        self.mode.desk()
+    }
+
+    /// Reveals the session composer when a pull-request plugin action produced a draft while in
+    /// the full-screen PR browser.
+    pub(super) fn after_draft(self) {
+        self.mode.after_session_open();
+    }
+
     /// The name of the project it is in.
     pub(super) fn project_name(self) -> SharedString {
         project_name(self.host, &self.project())

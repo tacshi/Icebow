@@ -1228,6 +1228,10 @@
     "plugin_sound": {
       "stop": "停止播放"
     },
+    "plugins_actions": {
+      "actions": "操作",
+      "unexpected_answer": "插件返回了意外的响应。"
+    },
     "prefs_keybindings": {
       "desktop_keyboard_shortcuts": "桌面键盘快捷键。",
       "key_is_reserved_by_the_system_why": "%{key} 已被系统占用（%{why}）。"
@@ -1632,6 +1636,10 @@
       "changing_what_you_said_sending_takes_its": "正在修改你的消息。发送后将替换它及之后的所有内容。",
       "dictated_tap_ok_to_send": "听写内容 · 点按确定发送",
       "discard": "放弃",
+      "draft_from_label": "来自 %{label} 的草稿",
+      "draft_ready_append": "%{label} 的草稿已就绪 — 插入",
+      "draft_ready_replace": "%{label} 的草稿已就绪 — 使用",
+      "drafting_label": "正在起草 %{label}…",
       "for_the_next_session": "用于下一个会话",
       "fresh_sidecar": "全新副会话",
       "handed": "交付文件",
@@ -2450,6 +2458,7 @@
     "default": "默认",
     "delete": "删除",
     "disconnect": "断开连接",
+    "dismiss": "忽略",
     "done": "完成",
     "edit": "编辑",
     "error": "错误",
@@ -2486,6 +2495,7 @@
     "starting": "正在启动…",
     "stopped": "已停止",
     "try_again": "重试",
+    "undo": "撤销",
     "update": "更新"
   },
   "composer": {
@@ -4617,6 +4627,8 @@
       "asking": "正在向你的电脑查询插件…",
       "available": "可用插件",
       "badge": {
+        "action_many": "%{count} 项操作",
+        "action_one": "%{count} 项操作",
         "bundled_available": "内置 v%{version} 可用",
         "connected": "已连接 %{name}",
         "needs": "需要 %{name}",

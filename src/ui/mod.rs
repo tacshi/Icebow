@@ -147,8 +147,9 @@ pub(crate) use widgets::key_recorder::{binding_chips, key_recorder, quick_bind_o
 pub(crate) use widgets::open::open_in;
 pub(crate) use widgets::pane_stage;
 pub(crate) use widgets::plugins::{
-    plugin_install_bar, plugin_secret_field, plugin_source_card, plugin_trouble, plugin_trouble_strip,
-    plugin_update_box,
+    PluginActionChoice, PluginActionDoneFn, PluginActionOutcome, PluginActionsStyle, ReplyPluginActions,
+    RunPluginActionFn, SelectionPluginActions, plugin_actions_button, plugin_install_bar, plugin_secret_field,
+    plugin_source_card, plugin_trouble, plugin_trouble_strip, plugin_update_box,
 };
 pub(crate) use widgets::quota::{
     QuotaEntry, QuotaTone, UseTicketAction, quota_button_spoken, quota_details_with, quota_sheet, quota_strip,

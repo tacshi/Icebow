@@ -1228,6 +1228,10 @@
     "plugin_sound": {
       "stop": "Stop the sound"
     },
+    "plugins_actions": {
+      "actions": "Actions",
+      "unexpected_answer": "The plugin returned an unexpected response."
+    },
     "prefs_keybindings": {
       "desktop_keyboard_shortcuts": "Desktop keyboard shortcuts.",
       "key_is_reserved_by_the_system_why": "%{key} is reserved by the system (%{why})."
@@ -1632,6 +1636,10 @@
       "changing_what_you_said_sending_takes_its": "Changing what you said. Sending takes its place, and all after it.",
       "dictated_tap_ok_to_send": "Dictated · Tap OK to send",
       "discard": "Discard",
+      "draft_from_label": "Draft from %{label}",
+      "draft_ready_append": "Draft from %{label} ready — insert",
+      "draft_ready_replace": "Draft from %{label} ready — use",
+      "drafting_label": "Drafting %{label}…",
       "for_the_next_session": "For the next session",
       "fresh_sidecar": "Fresh side chat",
       "handed": "Files for you",
@@ -2450,6 +2458,7 @@
     "default": "Default",
     "delete": "Delete",
     "disconnect": "Disconnect",
+    "dismiss": "Dismiss",
     "done": "Done",
     "edit": "Edit",
     "error": "Error",
@@ -2486,6 +2495,7 @@
     "starting": "Starting…",
     "stopped": "Stopped",
     "try_again": "Try again",
+    "undo": "Undo",
     "update": "Update"
   },
   "composer": {
@@ -4617,6 +4627,8 @@
       "asking": "Asking your computers about their plugins…",
       "available": "Available",
       "badge": {
+        "action_many": "%{count} actions",
+        "action_one": "%{count} action",
         "bundled_available": "Bundled v%{version} available",
         "connected": "%{name} connected",
         "needs": "Needs %{name}",

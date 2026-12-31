@@ -16,7 +16,7 @@ use super::{
     jobs::{Jobs, Schedules, StartRequest},
     plugins::{
         self, CanvasMutation, CanvasUpsert, HostBridge, HostConnectors, PluginManager, PluginSessionCreate,
-        PluginSessionSend, PluginSessionSetModel, fence_untrusted,
+        PluginSessionSend, PluginSessionSetModel, cut_utf8_bytes, fence_untrusted,
     },
     sessions::{self, Sessions},
     shared::{Change, Shared},
@@ -105,38 +105,19 @@ impl HostBridge for HostPluginBridge {
     }
 
     fn session_last_reply(&self, session: &SessionId, want_turn: Option<u64>) -> Result<Option<Value>> {
-        let store = self.shared.store();
-        let Some(summary) = store.summary(session)? else { return Ok(None) };
-        let items = store.conversation(session)?;
-        let found = match want_turn {
-            Some(want) => items.iter().rev().find_map(|timed| match &timed.item {
-                icebow_proto::Item::Message { text, turn } if *turn == want => Some((*turn, text.as_str())),
-                _ => None,
-            }),
-            None => items
-                .iter()
-                .rev()
-                .find_map(|timed| match &timed.item {
-                    icebow_proto::Item::Message { text, turn } => Some((*turn, text.as_str())),
-                    _ => None,
-                })
-                .or_else(|| {
-                    items.iter().rev().find_map(|timed| match &timed.item {
-                        icebow_proto::Item::Note { text } => Some((summary.turns, text.as_str())),
-                        _ => None,
-                    })
-                }),
-        };
-        let Some((turn, text)) = found else {
+        let Some(found) = self.shared.store().reply_for_turn(session, want_turn)? else {
             return Ok(None);
         };
-        let capped = truncate_utf8_bytes(text, 64 * 1024);
+        let Some((turn, text)) = found.reply else {
+            return Ok(None);
+        };
+        let capped = cut_with_ellipsis(&text, icebow_proto::MAX_ACTION_TEXT_BYTES);
         Ok(Some(json!({
             "session": session.0,
             "turn": turn,
             "reply": capped,
-            "says": summary.says,
-            "state": summary.state,
+            "says": found.summary.says,
+            "state": found.summary.state,
         })))
     }
 
@@ -152,7 +133,7 @@ impl HostBridge for HostPluginBridge {
         let total = steps.len();
         steps.drain(..total.saturating_sub(MOST_STEPS_TOLD));
         for step in &mut steps {
-            step.text = truncate_utf8_bytes(&step.text, 1024);
+            step.text = cut_with_ellipsis(&step.text, 1024);
         }
         let origin = self.plugins.get().and_then(|w| w.upgrade()).and_then(|mgr| mgr.turn_origin(session, turn));
         let (origin_plugin, origin_meta) = origin.unzip();
@@ -392,15 +373,9 @@ impl HostBridge for HostPluginBridge {
     }
 }
 
-fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_owned();
-    }
-    let mut end = max_bytes.min(text.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\u{2026}", text[..end].trim_end())
+fn cut_with_ellipsis(text: &str, max_bytes: usize) -> String {
+    let (kept, cut) = cut_utf8_bytes(text, max_bytes);
+    if cut { format!("{}\u{2026}", kept.trim_end()) } else { kept.to_owned() }
 }
 
 /// Wraps external untrusted text returned by a plugin tool (`untrusted_output: true`) in explicit

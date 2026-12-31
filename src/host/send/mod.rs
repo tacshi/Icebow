@@ -1,3 +1,4 @@
+mod plugins;
 mod team;
 
 use icebow_proto::AudioState;

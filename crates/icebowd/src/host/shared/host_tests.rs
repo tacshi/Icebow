@@ -1066,3 +1066,469 @@ async fn a_session_is_stopped_while_its_folder_is_made_or_its_tasks_run_and_the_
     assert_eq!((known.state, known.tasks[0].state), (SessionState::Stopped, TaskState::Stopped));
     let _ = std::fs::remove_dir_all(tmp);
 }
+
+#[tokio::test]
+async fn resolve_action_item_fills_reply_selection_file_diff_and_enforces_cuts_and_bounds() {
+    use icebow_proto::{Event, Item, MAX_ACTION_PATCH_BYTES, MAX_ACTION_TEXT_BYTES, PluginActionItem};
+
+    let tmp = std::env::temp_dir().join(format!("icebow-host-actions-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    let repo = tmp.join("repo");
+    let outside = tmp.join("outside.txt");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(&outside, "secret outside workspace").unwrap();
+
+    // Seed a real git repository with two commits so `diff_for_action` resolves real patches.
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&["init"]);
+    std::fs::write(repo.join("src/lib.rs"), "pub fn answer() -> u32 { 41 }\n").unwrap();
+    std::fs::write(repo.join("big.txt"), "a".repeat(MAX_ACTION_TEXT_BYTES + 1024)).unwrap();
+    std::fs::write(repo.join("huge.txt"), "before\n").unwrap();
+    std::fs::write(repo.join("pic.png"), [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]).unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "initial"]);
+    let before = git(&["rev-parse", "HEAD"]);
+
+    std::fs::write(repo.join("src/lib.rs"), "pub fn answer() -> u32 { 42 }\n").unwrap();
+    let huge_body = format!("{}\n", "z".repeat(MAX_ACTION_PATCH_BYTES + 2048));
+    std::fs::write(repo.join("huge.txt"), &huge_body).unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "update"]);
+    let after = git(&["rev-parse", "HEAD"]);
+
+    let terminals = Arc::new(Terminals::default());
+    let host = Host::open(&home, Duration::from_millis(50), None, Vec::new(), Vec::new(), None, terminals).unwrap();
+
+    // Start a session attached to `repo` with two replies and a diff checkpoint.
+    let sid = {
+        let mut store = host.shared.store();
+        let project = icebow_proto::Project {
+            id: icebow_proto::ProjectId("p-act".into()),
+            name: "repo".into(),
+            path: repo.to_string_lossy().into_owned(),
+            repository: true,
+            branch: None,
+            github: false,
+            github_repo: None,
+            forge: None,
+            forge_host: None,
+            forge_repo: None,
+            added_ms: 1,
+            logo: None,
+            managed: false,
+        };
+        let taken = crate::store::Taken { agent: "Quill", choice: "quill-acp", hops: 0 };
+        let Event::Session { session, .. } =
+            store.start("Inspect", "Working", std::slice::from_ref(&project), taken, None).unwrap()
+        else {
+            panic!("expected session");
+        };
+        store.append_any(&session.id, &Item::Message { text: "First reply.".into(), turn: 1 }).unwrap();
+        let long_reply = "r".repeat(MAX_ACTION_TEXT_BYTES + 500);
+        store.append_any(&session.id, &Item::Message { text: long_reply, turn: 2 }).unwrap();
+        let kept = crate::store::Kept {
+            position: 0,
+            name: "repo".into(),
+            path: repo.clone(),
+            before: before.clone(),
+            after: Some(after.clone()),
+            shown: None,
+            files: 2,
+        };
+        store.keep_before(&session.id, 1, None, &kept).unwrap();
+        store
+            .keep_after(
+                &session.id,
+                1,
+                0,
+                &crate::store::Left { after: after.clone(), files: 2, branch: None, head: None },
+            )
+            .unwrap();
+        session.id
+    };
+
+    // 1. Reply: exact turn and 64 KB cut.
+    let reply1 =
+        host.resolve_action_item(&PluginActionItem::Reply { session: sid.clone(), turn: Some(1) }).await.unwrap();
+    assert_eq!(reply1["turn"], 1);
+    assert_eq!(reply1["text"], "First reply.");
+    assert!(reply1.get("cut").is_none());
+
+    let reply2 =
+        host.resolve_action_item(&PluginActionItem::Reply { session: sid.clone(), turn: Some(2) }).await.unwrap();
+    assert_eq!(reply2["turn"], 2);
+    assert_eq!(reply2["text"].as_str().unwrap().len(), MAX_ACTION_TEXT_BYTES);
+    assert_eq!(reply2["cut"], true);
+
+    // 2. Selection: includes optional path and cuts at 64 KB; rejects empty.
+    let sel = host
+        .resolve_action_item(&PluginActionItem::Selection {
+            session: sid.clone(),
+            text: "s".repeat(MAX_ACTION_TEXT_BYTES + 100),
+            path: Some("src/lib.rs".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(sel["path"], "src/lib.rs");
+    assert_eq!(sel["text"].as_str().unwrap().len(), MAX_ACTION_TEXT_BYTES);
+    assert_eq!(sel["cut"], true);
+    assert!(
+        host.resolve_action_item(&PluginActionItem::Selection { session: sid.clone(), text: "   ".into(), path: None })
+            .await
+            .is_err()
+    );
+
+    // 3. File: text, 64 KB cut, binary omits text, outside workspace refused.
+    let f_small = host
+        .resolve_action_item(&PluginActionItem::File { session: sid.clone(), path: "src/lib.rs".into() })
+        .await
+        .unwrap();
+    assert!(f_small["text"].as_str().unwrap().contains("42"));
+    assert!(f_small.get("cut").is_none());
+
+    let f_big = host
+        .resolve_action_item(&PluginActionItem::File { session: sid.clone(), path: "big.txt".into() })
+        .await
+        .unwrap();
+    assert_eq!(f_big["text"].as_str().unwrap().len(), MAX_ACTION_TEXT_BYTES);
+    assert_eq!(f_big["cut"], true);
+
+    let f_bin = host
+        .resolve_action_item(&PluginActionItem::File { session: sid.clone(), path: "pic.png".into() })
+        .await
+        .unwrap();
+    assert!(f_bin.get("text").is_none(), "binary/image file must omit text: {f_bin}");
+
+    assert!(
+        host.resolve_action_item(&PluginActionItem::File {
+            session: sid.clone(),
+            path: outside.to_string_lossy().into_owned(),
+        })
+        .await
+        .is_err(),
+        "file outside session folders must be refused"
+    );
+
+    // 4. Diff: single-file patch and 256 KB cut; unchanged file refused.
+    let d_small = host
+        .resolve_action_item(&PluginActionItem::Diff {
+            session: sid.clone(),
+            path: "src/lib.rs".into(),
+            turn: Some(1),
+            all_turns: false,
+            project: Some(0),
+        })
+        .await
+        .unwrap();
+    let patch = d_small["patch"].as_str().unwrap();
+    assert!(patch.contains("-pub fn answer() -> u32 { 41 }"), "patch: {patch}");
+    assert!(patch.contains("+pub fn answer() -> u32 { 42 }"), "patch: {patch}");
+    assert!(d_small.get("cut").is_none());
+
+    let d_huge = host
+        .resolve_action_item(&PluginActionItem::Diff {
+            session: sid.clone(),
+            path: "huge.txt".into(),
+            turn: Some(1),
+            all_turns: false,
+            project: Some(0),
+        })
+        .await
+        .unwrap();
+    assert!(d_huge["patch"].as_str().unwrap().len() <= MAX_ACTION_PATCH_BYTES);
+    assert_eq!(d_huge["cut"], true);
+
+    assert!(
+        host.resolve_action_item(&PluginActionItem::Diff {
+            session: sid.clone(),
+            path: "big.txt".into(),
+            turn: Some(1),
+            all_turns: false,
+            project: Some(0),
+        })
+        .await
+        .is_err()
+    );
+
+    // 5. End-to-end Call::PluginAction and Call::PluginCommand via declarative plugin.
+    let plugin_src = tmp.join("decl-plugin");
+    std::fs::create_dir_all(&plugin_src).unwrap();
+    std::fs::write(
+        plugin_src.join("icebow-plugin.json"),
+        serde_json::to_string_pretty(&json!({
+            "id": "decl-host-test",
+            "name": "Declarative Host Test",
+            "version": "0.1.0",
+            "description": "Tests Call::PluginAction and Call::PluginCommand end to end.",
+            "tier": "declarative",
+            "actions": [
+                { "id": "explain", "label": "Explain", "on": ["file"], "template": "Explain {{path}}:\n{{input}}" }
+            ],
+            "commands": [
+                { "name": "draft-note", "description": "Draft a note", "gives": "draft", "template": "Note: {{args}}" }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    host.answer_on(Call::AddPlugin { path: plugin_src.to_string_lossy().into_owned() }, None, Screen::Own)
+        .await
+        .unwrap();
+    let act_res = host
+        .answer_on(
+            Call::PluginAction {
+                plugin: "decl-host-test".into(),
+                action: "explain".into(),
+                item: PluginActionItem::File { session: sid.clone(), path: "src/lib.rs".into() },
+            },
+            None,
+            Screen::Elsewhere,
+        )
+        .await
+        .unwrap();
+    assert!(act_res["draft"].as_str().unwrap().contains("pub fn answer() -> u32 { 42 }"), "{act_res}");
+
+    let cmd_res = host
+        .answer_on(
+            Call::PluginCommand {
+                plugin: Some("decl-host-test".into()),
+                command: "draft-note".into(),
+                args: "ship it".into(),
+                session: Some(sid.clone()),
+            },
+            None,
+            Screen::Elsewhere,
+        )
+        .await
+        .unwrap();
+    assert_eq!(cmd_res["draft"], "Note: ship it");
+
+    host.plugins.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn plugin_actions_and_draft_spells_run_declaratively_and_via_subprocess_with_32kb_cut() {
+    use icebow_proto::{
+        CanvasScope, MAX_PLUGIN_DRAFT_BYTES, PluginActionAnswer, PluginActionTarget, PluginCommandGives,
+    };
+
+    plugins::allow_unsandboxed_plugins_on_unsupported_os();
+    let tmp = std::env::temp_dir().join(format!("icebow-host-plugin-act-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let terminals = Arc::new(Terminals::default());
+    let host = Host::open(&home, Duration::from_millis(50), None, Vec::new(), Vec::new(), None, terminals).unwrap();
+    let sid = SessionId("w-act-run".into());
+
+    // 1. Declarative plugin: zero process, 32 KB draft cut, undeclared target refused, prompt fallback.
+    let decl_src = tmp.join("decl");
+    std::fs::create_dir_all(&decl_src).unwrap();
+    std::fs::write(decl_src.join("prompt.md"), "Please explain:\n\n{{input}}\n").unwrap();
+    std::fs::write(
+        decl_src.join("icebow-plugin.json"),
+        r#"{
+          "id": "decl-drafts",
+          "name": "Declarative Drafts",
+          "tier": "declarative",
+          "commands": [
+            { "name": "standup", "description": "Draft standup", "gives": "draft", "template": "Standup for {{args}}" }
+          ],
+          "actions": [
+            { "id": "explain", "label": "Explain", "on": ["selection", "diff"], "prompt": "prompt.md" }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let summary = host.plugins.add_from_dir(&decl_src).await.unwrap();
+    assert_eq!(summary.actions.len(), 1);
+    assert_eq!(summary.commands[0].gives, PluginCommandGives::Draft);
+
+    let huge = "x".repeat(MAX_PLUGIN_DRAFT_BYTES + 2048);
+    let ans = host
+        .plugins
+        .run_action(
+            "decl-drafts",
+            "explain",
+            PluginActionTarget::Selection,
+            json!({ "session": sid.0, "text": huge }),
+            Some(&sid),
+        )
+        .await
+        .unwrap();
+    let draft = ans.draft.expect("declarative action returns draft");
+    assert!(draft.starts_with("Please explain:\n\n"));
+    assert_eq!(draft.len(), MAX_PLUGIN_DRAFT_BYTES);
+    assert!(
+        host.plugins.run_action("decl-drafts", "explain", PluginActionTarget::Pull, json!({}), None).await.is_err(),
+        "action must reject undeclared target"
+    );
+
+    let cmd_ans = host.plugins.run_command(None, "standup", "Friday", Some(&sid)).await.unwrap();
+    assert_eq!(cmd_ans.draft.as_deref(), Some("Standup for Friday"));
+    assert_eq!(cmd_ans.prompt, None);
+    let fallback = host.plugins.expand_leading_spell(&sid, "/standup Friday".into()).await;
+    assert_eq!(fallback, "Standup for Friday");
+
+    // 2. Subprocess plugin: all five action answers + own-canvas check + `plugin.command` draft fallback.
+    let sub_src = tmp.join("sub");
+    std::fs::create_dir_all(&sub_src).unwrap();
+    std::fs::write(sub_src.join("panel.html"), "<h1>Own Canvas</h1>").unwrap();
+    std::fs::write(
+        sub_src.join("server.mjs"),
+        r#"
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\n');
+  const fail = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message } }) + '\n');
+  if (msg.method === 'plugin.initialize') return reply({ ready: true });
+  if (msg.method === 'plugin.shutdown') return reply({ ok: true });
+  if (msg.method === 'plugin.action') {
+    const { action, on, item } = msg.params;
+    if (action === 'ok-act') return reply({});
+    if (action === 'say-act') return reply({ say: `Seen ${on}: ${item.text || item.path || item.number}` });
+    if (action === 'draft-act') return reply({ draft: 'D'.repeat(40000) });
+    if (action === 'canvas-act') return reply({ open_canvas: 'panel' });
+    if (action === 'bad-canvas') return reply({ open_canvas: 'other-plugins-canvas' });
+    if (action === 'err-act') return fail('Something failed');
+  }
+  if (msg.method === 'plugin.command') {
+    const { command, args } = msg.params;
+    if (command === 'draft-it') return reply({ draft: `Drafted (${args})` });
+  }
+  fail(`unknown ${msg.method}`);
+});
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        sub_src.join("icebow-plugin.json"),
+        r#"{
+          "id": "act-sub",
+          "name": "Action Subprocess",
+          "tier": "subprocess",
+          "runtime": { "command": ["node", "server.mjs"] },
+          "inject": ["canvas"],
+          "canvases": [{ "id": "panel", "title": "Panel", "file": "panel.html" }],
+          "commands": [
+            { "name": "draft-it", "description": "Draft a message", "gives": "draft" }
+          ],
+          "actions": [
+            { "id": "ok-act", "label": "Tick", "on": ["reply"] },
+            { "id": "say-act", "label": "Say", "on": ["reply", "selection", "file", "diff", "pull"] },
+            { "id": "draft-act", "label": "Draft", "on": ["reply"] },
+            { "id": "canvas-act", "label": "Open Panel", "on": ["reply"] },
+            { "id": "bad-canvas", "label": "Bad Canvas", "on": ["reply"] },
+            { "id": "err-act", "label": "Error", "on": ["reply"] }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let _ = host.plugins.add_from_dir(&sub_src).await.unwrap();
+
+    let ok_ans = host
+        .plugins
+        .run_action(
+            "act-sub",
+            "ok-act",
+            PluginActionTarget::Reply,
+            json!({ "session": sid.0, "turn": 1, "text": "hi" }),
+            Some(&sid),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_ans, PluginActionAnswer::default());
+
+    let say_ans = host
+        .plugins
+        .run_action(
+            "act-sub",
+            "say-act",
+            PluginActionTarget::Selection,
+            json!({ "session": sid.0, "text": "sel" }),
+            Some(&sid),
+        )
+        .await
+        .unwrap();
+    assert_eq!(say_ans.say.as_deref(), Some("Seen selection: sel"));
+
+    let draft_ans = host
+        .plugins
+        .run_action(
+            "act-sub",
+            "draft-act",
+            PluginActionTarget::Reply,
+            json!({ "session": sid.0, "turn": 1, "text": "hi" }),
+            Some(&sid),
+        )
+        .await
+        .unwrap();
+    assert_eq!(draft_ans.draft.as_deref().map(str::len), Some(MAX_PLUGIN_DRAFT_BYTES));
+
+    let canvas_ans = host
+        .plugins
+        .run_action(
+            "act-sub",
+            "canvas-act",
+            PluginActionTarget::Reply,
+            json!({ "session": sid.0, "turn": 1, "text": "hi" }),
+            Some(&sid),
+        )
+        .await
+        .unwrap();
+    assert_eq!(canvas_ans.open_canvas.as_deref(), Some("panel"));
+    assert_eq!(canvas_ans.open_canvas_scope, Some(CanvasScope::Host));
+    assert!(
+        host.plugins
+            .run_action(
+                "act-sub",
+                "bad-canvas",
+                PluginActionTarget::Reply,
+                json!({ "session": sid.0, "turn": 1, "text": "hi" }),
+                Some(&sid)
+            )
+            .await
+            .is_err(),
+        "opening another plugin's or undeclared canvas must be refused"
+    );
+
+    let err = host
+        .plugins
+        .run_action(
+            "act-sub",
+            "err-act",
+            PluginActionTarget::Reply,
+            json!({ "session": sid.0, "turn": 1, "text": "hi" }),
+            Some(&sid),
+        )
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("Something failed"), "{err:#}");
+
+    let sub_cmd = host.plugins.run_command(Some("act-sub"), "draft-it", "release notes", Some(&sid)).await.unwrap();
+    assert_eq!(sub_cmd.draft.as_deref(), Some("Drafted (release notes)"));
+    let expanded = host.plugins.expand_leading_spell(&sid, "/draft-it release notes".into()).await;
+    assert_eq!(expanded, "Drafted (release notes)");
+
+    host.plugins.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}

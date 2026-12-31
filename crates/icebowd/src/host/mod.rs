@@ -997,6 +997,15 @@ impl Host {
                 let result = self.plugins.card_action(&session, &plugin, &card_id, &action_id, payload).await?;
                 Ok(json!({ "result": result }))
             }
+            Call::PluginAction { plugin, action, item } => {
+                let resolved = self.resolve_action_item(&item).await?;
+                let answer = self.plugins.run_action(&plugin, &action, item.target(), resolved, item.session()).await?;
+                Ok(serde_json::to_value(answer)?)
+            }
+            Call::PluginCommand { plugin, command, args, session } => {
+                let answer = self.plugins.run_command(plugin.as_deref(), &command, &args, session.as_ref()).await?;
+                Ok(serde_json::to_value(answer)?)
+            }
             Call::ListConnectors {} => Ok(json!({
                 "connectors": self.connectors.list_accounts(),
                 "oauth_apps": self.connectors.list_apps(),

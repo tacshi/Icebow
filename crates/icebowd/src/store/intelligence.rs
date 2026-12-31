@@ -33,6 +33,13 @@ pub(crate) struct ObservedCheck {
     pub test_failed: Option<u64>,
 }
 
+/// Result of [`Store::reply_for_turn`]: the session summary plus the matched reply's turn and text.
+#[derive(Debug, Clone)]
+pub(crate) struct TurnReply {
+    pub(crate) summary: icebow_proto::SessionSummary,
+    pub(crate) reply: Option<(u64, String)>,
+}
+
 /// A step of a turn, in the words it shows under and how it went.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct TurnStep {
@@ -261,6 +268,36 @@ impl Store {
             }
         }
         Ok(steps.into_iter().map(|(_, step)| step).collect())
+    }
+
+    /// Looks up one reply in `session`: the `Item::Message` for `want_turn`, or when `None`, the
+    /// latest `Item::Message` (falling back to the latest `Item::Note`). Returns `Ok(None)` when
+    /// `session` does not exist.
+    pub(crate) fn reply_for_turn(&self, session: &SessionId, want_turn: Option<u64>) -> Result<Option<TurnReply>> {
+        let Some(summary) = self.summary(session)? else {
+            return Ok(None);
+        };
+        let items = self.conversation(session)?;
+        let reply = match want_turn {
+            Some(want) => items.iter().rev().find_map(|timed| match &timed.item {
+                Item::Message { text, turn } if *turn == want => Some((*turn, text.clone())),
+                _ => None,
+            }),
+            None => items
+                .iter()
+                .rev()
+                .find_map(|timed| match &timed.item {
+                    Item::Message { text, turn } => Some((*turn, text.clone())),
+                    _ => None,
+                })
+                .or_else(|| {
+                    items.iter().rev().find_map(|timed| match &timed.item {
+                        Item::Note { text } => Some((summary.turns, text.clone())),
+                        _ => None,
+                    })
+                }),
+        };
+        Ok(Some(TurnReply { summary, reply }))
     }
 }
 

@@ -1228,6 +1228,10 @@
     "plugin_sound": {
       "stop": "Arrêter le son"
     },
+    "plugins_actions": {
+      "actions": "Actions",
+      "unexpected_answer": "L’extension a renvoyé une réponse inattendue."
+    },
     "prefs_keybindings": {
       "desktop_keyboard_shortcuts": "Raccourcis clavier de bureau.",
       "key_is_reserved_by_the_system_why": "%{key} est réservé par le système (%{why})."
@@ -1632,6 +1636,10 @@
       "changing_what_you_said_sending_takes_its": "Modification de votre message. L’envoi le remplace, ainsi que tout ce qui suit.",
       "dictated_tap_ok_to_send": "Dicté · Touchez OK pour envoyer",
       "discard": "Abandonner",
+      "draft_from_label": "Brouillon de %{label}",
+      "draft_ready_append": "Brouillon de %{label} prêt — insérer",
+      "draft_ready_replace": "Brouillon de %{label} prêt — utiliser",
+      "drafting_label": "Rédaction de %{label}…",
       "for_the_next_session": "Pour la prochaine session",
       "fresh_sidecar": "Nouvelle session annexe",
       "handed": "Fichiers pour vous",
@@ -2450,6 +2458,7 @@
     "default": "Par défaut",
     "delete": "Supprimer",
     "disconnect": "Déconnecter",
+    "dismiss": "Ignorer",
     "done": "Terminé",
     "edit": "Modifier",
     "error": "Erreur",
@@ -2486,6 +2495,7 @@
     "starting": "Démarrage…",
     "stopped": "Arrêté",
     "try_again": "Réessayer",
+    "undo": "Annuler",
     "update": "Mettre à jour"
   },
   "composer": {
@@ -4617,6 +4627,8 @@
       "asking": "Interrogation des extensions de vos ordinateurs…",
       "available": "Disponibles",
       "badge": {
+        "action_many": "%{count} actions",
+        "action_one": "%{count} action",
         "bundled_available": "Version intégrée v%{version} disponible",
         "connected": "%{name} connecté",
         "needs": "Requiert %{name}",

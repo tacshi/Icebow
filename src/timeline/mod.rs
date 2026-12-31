@@ -142,6 +142,7 @@ pub(crate) struct Reply {
     pub whole: SharedString,
     pub at: u64,
     pub fork: Option<Fork>,
+    pub turn: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1333,7 +1334,7 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
                 _ => None,
             });
             if let Some(last) = last {
-                last.reply = Some(Reply { whole: step.text.clone().into(), at: step.at, fork: None });
+                last.reply = Some(Reply { whole: step.text.clone().into(), at: step.at, fork: None, turn: step.turn });
             }
             built.blocks.extend(blocks);
             built.mark(step.at);

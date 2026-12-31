@@ -22,9 +22,10 @@ mod host_words;
 mod plugins;
 pub(crate) use host_words::{said, said_changes, verb};
 pub(crate) use plugins::{
-    plugin_canvas_slug, plugin_canvas_title, plugin_command_description, plugin_config_description,
-    plugin_config_label, plugin_config_option_about, plugin_config_option_name, plugin_description, plugin_dock_label,
-    plugin_name, plugin_recognizer_name, plugin_source_label, plugin_source_placeholder,
+    plugin_action_label, plugin_canvas_slug, plugin_canvas_title, plugin_command_description,
+    plugin_config_description, plugin_config_label, plugin_config_option_about, plugin_config_option_name,
+    plugin_description, plugin_dock_label, plugin_name, plugin_recognizer_name, plugin_source_label,
+    plugin_source_placeholder,
 };
 
 const EN_JSON: &str = include_str!("../../locales/en.json");

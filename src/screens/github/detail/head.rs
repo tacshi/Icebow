@@ -68,10 +68,43 @@ impl Headed {
         let of = self.of(shown);
         let age = live_age(host, self.updated_ms);
         let step = |by| shown.list().map(|open| step_button(open, by));
+        let pull_actions = {
+            let pick: crate::ui::RunPluginActionFn = std::rc::Rc::new(move |key, on_done| {
+                let wrapped: crate::ui::PluginActionDoneFn = std::rc::Rc::new(move |outcome| {
+                    on_done(outcome);
+                    if outcome == crate::ui::PluginActionOutcome::Drafted {
+                        shown.after_draft();
+                    }
+                });
+                crate::desk::plugins::actions::run_by_key(
+                    shown.desk(),
+                    host,
+                    icebow_proto::PluginActionTarget::Pull,
+                    key,
+                    icebow_proto::PluginActionItem::Pull { project: shown.project(), number: shown.number() },
+                    Some(wrapped),
+                );
+            });
+            crate::ui::plugin_actions_button(
+                crate::ui::PluginActionsStyle::Toolbar,
+                move || {
+                    if shown.kind() != icebow_proto::GitHubKind::PullRequest {
+                        return Vec::new();
+                    }
+                    crate::desk::plugins::actions::choices_for(host, icebow_proto::PluginActionTarget::Pull)
+                },
+                pick,
+                || Placement::Bottom,
+                Align::End,
+                None,
+                "pull-plugin-actions",
+            )
+        };
         let tools = view()
             .flex_row()
             .flex_shrink_0()
             .items_center()
+            .child(pull_actions)
             .child(step(-1))
             .child(step(1))
             .child(open_button(self.url));

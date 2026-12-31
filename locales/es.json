@@ -1228,6 +1228,10 @@
     "plugin_sound": {
       "stop": "Detener el sonido"
     },
+    "plugins_actions": {
+      "actions": "Acciones",
+      "unexpected_answer": "El complemento devolvió una respuesta inesperada."
+    },
     "prefs_keybindings": {
       "desktop_keyboard_shortcuts": "Atajos de teclado de escritorio.",
       "key_is_reserved_by_the_system_why": "%{key} está reservado por el sistema (%{why})."
@@ -1632,6 +1636,10 @@
       "changing_what_you_said_sending_takes_its": "Estás cambiando lo que dijiste. Al enviar se reemplaza, junto con todo lo posterior.",
       "dictated_tap_ok_to_send": "Dictado · Toca OK para enviar",
       "discard": "Descartar",
+      "draft_from_label": "Borrador de %{label}",
+      "draft_ready_append": "Borrador de %{label} listo — insertar",
+      "draft_ready_replace": "Borrador de %{label} listo — usar",
+      "drafting_label": "Redactando %{label}…",
       "for_the_next_session": "Para la próxima sesión",
       "fresh_sidecar": "Sesión auxiliar nueva",
       "handed": "Archivos para ti",
@@ -2450,6 +2458,7 @@
     "default": "Predeterminado",
     "delete": "Eliminar",
     "disconnect": "Desconectar",
+    "dismiss": "Descartar",
     "done": "Listo",
     "edit": "Editar",
     "error": "Error",
@@ -2486,6 +2495,7 @@
     "starting": "Iniciando…",
     "stopped": "Detenido",
     "try_again": "Reintentar",
+    "undo": "Deshacer",
     "update": "Actualizar"
   },
   "composer": {
@@ -4617,6 +4627,8 @@
       "asking": "Consultando a tus equipos sus complementos…",
       "available": "Disponibles",
       "badge": {
+        "action_many": "%{count} acciones",
+        "action_one": "%{count} acción",
         "bundled_available": "v%{version} incluida disponible",
         "connected": "%{name} conectado",
         "needs": "Necesita %{name}",

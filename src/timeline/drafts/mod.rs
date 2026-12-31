@@ -205,6 +205,97 @@ struct SyncSlot {
     pending_remote: Option<String>,
 }
 
+/// How a plugin-generated draft enters the composer message box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DraftPlace {
+    /// A `/spell` draft: replaces the spell text.
+    Replace,
+    /// An action's draft: goes after what is already written as a new paragraph.
+    Append,
+}
+
+/// One-step Undo snapshot saved right before a plugin draft is put into the message box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DraftUndo {
+    pub(crate) previous: String,
+    pub(crate) label: SharedString,
+}
+
+/// A plugin draft that arrived after the person edited the message box meanwhile: offered as a
+/// tappable line rather than overwriting what they typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OfferedDraft {
+    pub(crate) label: SharedString,
+    pub(crate) text: String,
+    pub(crate) place: DraftPlace,
+}
+
+/// Quiet waiting state while a draft-giving `/spell` is running on the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WaitingDraft {
+    pub(crate) id: u64,
+    pub(crate) label: SharedString,
+    pub(crate) original: String,
+}
+
+fn append_paragraph(before: &str, draft: &str) -> String {
+    let trimmed = before.trim_end();
+    if trimmed.is_empty() { draft.to_owned() } else { format!("{trimmed}\n\n{draft}") }
+}
+
+fn swap_aside<T: Clone + PartialEq + 'static>(
+    shown: Signal<Option<T>>,
+    aside: Stored<HashMap<Slot, T>>,
+    was_slot: Option<&Slot>,
+    to_slot: &Slot,
+) {
+    let prev = shown.get_untracked();
+    let next = aside.with(|all| {
+        if let Some(ws) = was_slot {
+            match prev {
+                Some(v) => {
+                    all.insert(ws.clone(), v);
+                }
+                None => {
+                    all.remove(ws);
+                }
+            }
+        }
+        all.remove(to_slot)
+    });
+    if shown.with_untracked(|cur| *cur != next) {
+        shown.set(next);
+    }
+}
+
+fn take_slot_opt<T: Clone + 'static>(
+    shown: Signal<Option<T>>,
+    aside: Stored<HashMap<Slot, T>>,
+    is_shown: bool,
+    slot: &Slot,
+) -> Option<T> {
+    if is_shown {
+        let v = shown.get_untracked();
+        shown.set(None);
+        v
+    } else {
+        aside.with(|all| all.remove(slot))
+    }
+}
+
+fn store_slot_opt<T: 'static>(aside: Stored<HashMap<Slot, T>>, slot: Slot, val: Option<T>) {
+    aside.with(|all| match val {
+        Some(v) => {
+            all.insert(slot, v);
+        }
+        None => {
+            all.remove(&slot);
+        }
+    });
+}
+
+static WAIT_COUNTER: AtomicU64 = AtomicU64::new(1);
+
 /// The Line's drafts: the one shown, and the others kept aside by where they were written.
 #[derive(Clone, Copy)]
 pub(crate) struct Drafts {
@@ -213,7 +304,13 @@ pub(crate) struct Drafts {
     editing: Signal<Option<u64>>,
     attached: Signal<Vec<DraftAttachment>>,
     preferred: Signal<Vec<Chosen>>,
+    undo: Signal<Option<DraftUndo>>,
+    offered: Signal<Option<OfferedDraft>>,
+    waiting: Signal<Option<WaitingDraft>>,
     aside: Stored<HashMap<Slot, Unsent>>,
+    undo_aside: Stored<HashMap<Slot, DraftUndo>>,
+    offered_aside: Stored<HashMap<Slot, OfferedDraft>>,
+    waiting_aside: Stored<HashMap<Slot, WaitingDraft>>,
     preferred_aside: Stored<HashMap<PathBuf, Vec<Chosen>>>,
     pre_edit: Stored<HashMap<Slot, (String, Vec<Quote>)>>,
     shown: Stored<Option<LineOf>>,
@@ -237,7 +334,13 @@ impl Drafts {
             editing: signal(None),
             attached: signal(Vec::new()),
             preferred: signal(Vec::new()),
+            undo: signal(None),
+            offered: signal(None),
+            waiting: signal(None),
             aside: stored(HashMap::new()),
+            undo_aside: stored(HashMap::new()),
+            offered_aside: stored(HashMap::new()),
+            waiting_aside: stored(HashMap::new()),
             preferred_aside: stored(HashMap::new()),
             pre_edit: stored(HashMap::new()),
             shown: stored(None),
@@ -283,12 +386,15 @@ impl Drafts {
             if was_slot.as_ref() != Some(&to_slot) {
                 let now = self.written_message();
                 let next = self.aside.with(|all| {
-                    if let Some(was_slot) = was_slot.filter(|_| now != Unsent::default()) {
-                        all.insert(was_slot, now);
+                    if let Some(was_slot) = was_slot.as_ref().filter(|_| now != Unsent::default()) {
+                        all.insert(was_slot.clone(), now);
                     }
                     all.remove(&to_slot).unwrap_or_default()
                 });
                 self.write_message(next);
+                swap_aside(self.undo, self.undo_aside, was_slot.as_ref(), &to_slot);
+                swap_aside(self.offered, self.offered_aside, was_slot.as_ref(), &to_slot);
+                swap_aside(self.waiting, self.waiting_aside, was_slot.as_ref(), &to_slot);
             }
             let prev_preferred = self.preferred.get_untracked();
             let next_preferred = self.preferred_aside.with(|all| {
@@ -377,6 +483,14 @@ impl Drafts {
             }
         }
         self.write(Unsent::default());
+        batch(|| {
+            if self.undo.with_untracked(Option::is_some) {
+                self.undo.set(None);
+            }
+            if self.offered.with_untracked(Option::is_some) {
+                self.offered.set(None);
+            }
+        });
         said
     }
 
@@ -439,6 +553,10 @@ impl Drafts {
         } else {
             self.aside.with(|all| all.remove(&was)).unwrap_or_default()
         };
+        let was_shown = shown.as_ref() == Some(&was);
+        let moved_undo = take_slot_opt(self.undo, self.undo_aside, was_shown, &was);
+        let moved_offered = take_slot_opt(self.offered, self.offered_aside, was_shown, &was);
+        let moved_waiting = take_slot_opt(self.waiting, self.waiting_aside, was_shown, &was);
         let known = self.sync.with(|all| all.remove(&(from.to_path_buf(), session.clone()))).unwrap_or_default();
         let came = self.sync.with(|all| all.get(&(to.to_path_buf(), session.clone())).cloned()).unwrap_or_default();
         if written.editing.is_none() && !known.dirty && came.seen_rev >= known.seen_rev.max(1) {
@@ -447,10 +565,18 @@ impl Drafts {
         let text = written.draft.clone();
         if shown.as_ref() == Some(&now) {
             self.write_message(written);
-        } else if written == Unsent::default() {
-            self.aside.with(|all| all.remove(&now));
+            self.undo.set(moved_undo);
+            self.offered.set(moved_offered);
+            self.waiting.set(moved_waiting);
         } else {
-            self.aside.with(|all| all.insert(now, written));
+            if written == Unsent::default() {
+                self.aside.with(|all| all.remove(&now));
+            } else {
+                self.aside.with(|all| all.insert(now.clone(), written));
+            }
+            store_slot_opt(self.undo_aside, now.clone(), moved_undo);
+            store_slot_opt(self.offered_aside, now.clone(), moved_offered);
+            store_slot_opt(self.waiting_aside, now, moved_waiting);
         }
         self.sync.with(|all| {
             let kept = all.entry((to.to_path_buf(), session.clone())).or_default();
@@ -492,6 +618,7 @@ impl Drafts {
             self.quotes.set(Vec::new());
             self.editing.set(Some(said));
             self.draft.set(words.to_owned());
+            self.undo.set(None);
         });
     }
 
@@ -734,6 +861,13 @@ impl Drafts {
                 Slot::Session(at, _) => at != home,
             });
         });
+        let keep_slot = |slot: &Slot| match slot {
+            Slot::New => true,
+            Slot::Session(at, _) => at != home,
+        };
+        self.undo_aside.with(|all| all.retain(|slot, _| keep_slot(slot)));
+        self.offered_aside.with(|all| all.retain(|slot, _| keep_slot(slot)));
+        self.waiting_aside.with(|all| all.retain(|slot, _| keep_slot(slot)));
         let strip_remote = |items: &mut Vec<DraftAttachment>| {
             items.retain(|item| !matches!(item, DraftAttachment::Remote(r) if r.host == home));
         };
@@ -757,6 +891,11 @@ impl Drafts {
             self.shown.replace(None);
             if was_session {
                 self.write(Unsent::default());
+                batch(|| {
+                    self.undo.set(None);
+                    self.offered.set(None);
+                    self.waiting.set(None);
+                });
             } else {
                 self.preferred.set(Vec::new());
             }
@@ -924,6 +1063,196 @@ impl Drafts {
                     }
                 }
             });
+        }
+    }
+
+    pub(crate) fn undo(&self) -> Signal<Option<DraftUndo>> {
+        self.undo
+    }
+
+    pub(crate) fn offered(&self) -> Signal<Option<OfferedDraft>> {
+        self.offered
+    }
+
+    pub(crate) fn waiting(&self) -> Signal<Option<WaitingDraft>> {
+        self.waiting
+    }
+
+    /// Reads the current draft text for `line`, whether shown or kept aside.
+    pub(crate) fn draft_text_for(&self, line: &LineOf) -> String {
+        let slot = Slot::of(line);
+        let is_shown = self.shown.with(|shown| shown.is_none() || shown.as_ref().map(Slot::of).as_ref() == Some(&slot));
+        if is_shown {
+            self.draft.get_untracked()
+        } else {
+            self.aside.with(|all| all.get(&slot).map(|u| u.draft.clone()).unwrap_or_default())
+        }
+    }
+
+    /// Whether `line` is currently waiting for a draft-giving `/spell` whose unchanged text is `text`.
+    pub(crate) fn is_waiting_for(&self, line: &LineOf, text: &str) -> bool {
+        let slot = Slot::of(line);
+        let is_shown = self.shown.with(|shown| shown.is_none() || shown.as_ref().map(Slot::of).as_ref() == Some(&slot));
+        if is_shown {
+            self.waiting.with_untracked(|w| w.as_ref().is_some_and(|w| w.original == text))
+        } else {
+            self.waiting_aside.with(|all| all.get(&slot).is_some_and(|w| w.original == text))
+        }
+    }
+
+    /// Marks `line` as waiting on a plugin draft (e.g. a `"gives": "draft"` `/spell`).
+    pub(crate) fn begin_waiting(&self, line: &LineOf, label: SharedString, original: String) -> u64 {
+        let id = WAIT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let entry = WaitingDraft { id, label, original };
+        let slot = Slot::of(line);
+        let is_shown = self.shown.with(|shown| shown.is_none() || shown.as_ref().map(Slot::of).as_ref() == Some(&slot));
+        if is_shown {
+            self.waiting.set(Some(entry));
+        } else {
+            self.waiting_aside.with(|all| {
+                all.insert(slot, entry);
+            });
+        }
+        id
+    }
+
+    /// Clears the waiting indicator for `line` if it still matches `id`.
+    pub(crate) fn end_waiting(&self, line: &LineOf, id: u64) {
+        let slot = Slot::of(line);
+        let is_shown = self.shown.with(|shown| shown.is_none() || shown.as_ref().map(Slot::of).as_ref() == Some(&slot));
+        if is_shown {
+            if self.waiting.with_untracked(|w| w.as_ref().is_some_and(|w| w.id == id)) {
+                self.waiting.set(None);
+            }
+        } else {
+            self.waiting_aside.with(|all| {
+                if all.get(&slot).is_some_and(|w| w.id == id) {
+                    all.remove(&slot);
+                }
+            });
+        }
+    }
+
+    /// Places a plugin draft into `line` when its text is still `expected_before` (recording one
+    /// Undo); otherwise offers it as a tappable line so what the person typed meanwhile is never
+    /// overwritten. Returns `true` when placed directly.
+    pub(crate) fn receive_plugin_draft(
+        &self,
+        line: &LineOf,
+        text: String,
+        place: DraftPlace,
+        label: SharedString,
+        expected_before: &str,
+    ) -> bool {
+        let slot = Slot::of(line);
+        let is_shown = self.shown.with(|shown| shown.is_none() || shown.as_ref().map(Slot::of).as_ref() == Some(&slot));
+        let (current, is_editing) = if is_shown {
+            (self.draft.get_untracked(), self.editing.get_untracked().is_some())
+        } else {
+            self.aside.with(|all| all.get(&slot).map(|u| (u.draft.clone(), u.editing.is_some())).unwrap_or_default())
+        };
+        if !is_editing && current == expected_before {
+            let next = match place {
+                DraftPlace::Replace => text,
+                DraftPlace::Append => append_paragraph(&current, &text),
+            };
+            let undo = DraftUndo { previous: current, label };
+            if is_shown {
+                batch(|| {
+                    self.draft.set(next.clone());
+                    self.undo.set(Some(undo));
+                    self.offered.set(None);
+                });
+            } else {
+                self.aside.with(|all| {
+                    let entry = all.entry(slot.clone()).or_default();
+                    entry.draft = next.clone();
+                    if *entry == Unsent::default() {
+                        all.remove(&slot);
+                    }
+                });
+                self.undo_aside.with(|all| {
+                    all.insert(slot.clone(), undo);
+                });
+                self.offered_aside.with(|all| {
+                    all.remove(&slot);
+                });
+                if line.1.is_none() {
+                    self.new_aside.update(|changes| *changes += 1);
+                }
+            }
+            if let Some(session) = &line.1 {
+                self.sync.with(|all| {
+                    let entry = all.entry((line.0.clone(), session.clone())).or_default();
+                    entry.dirty = next != entry.synced_text && next.len() <= MAX_DRAFT_BYTES;
+                });
+            }
+            true
+        } else {
+            let offer = OfferedDraft { label, text, place };
+            if is_shown {
+                self.offered.set(Some(offer));
+            } else {
+                self.offered_aside.with(|all| {
+                    all.insert(slot, offer);
+                });
+            }
+            false
+        }
+    }
+
+    /// Restores what was in the shown message box before the last plugin draft was placed.
+    pub(crate) fn undo_plugin_draft(&self) -> bool {
+        let Some(undo) = self.undo.get_untracked() else {
+            return false;
+        };
+        batch(|| {
+            self.draft.set(undo.previous.clone());
+            self.undo.set(None);
+        });
+        if let Some((home, session)) = self.shown_session() {
+            self.sync.with(|all| {
+                let entry = all.entry((home, session)).or_default();
+                entry.dirty = undo.previous != entry.synced_text && undo.previous.len() <= MAX_DRAFT_BYTES;
+            });
+        }
+        true
+    }
+
+    pub(crate) fn dismiss_undo(&self) {
+        if self.undo.with_untracked(Option::is_some) {
+            self.undo.set(None);
+        }
+    }
+
+    /// Applies the pending offered draft to the shown message box and records one Undo for what
+    /// was there before tapping.
+    pub(crate) fn accept_offered_draft(&self) -> bool {
+        let Some(offered) = self.offered.get_untracked() else {
+            return false;
+        };
+        let current = self.draft.get_untracked();
+        let next = match offered.place {
+            DraftPlace::Replace => offered.text,
+            DraftPlace::Append => append_paragraph(&current, &offered.text),
+        };
+        batch(|| {
+            self.draft.set(next.clone());
+            self.undo.set(Some(DraftUndo { previous: current, label: offered.label }));
+            self.offered.set(None);
+        });
+        if let Some((home, session)) = self.shown_session() {
+            self.sync.with(|all| {
+                let entry = all.entry((home, session)).or_default();
+                entry.dirty = next != entry.synced_text && next.len() <= MAX_DRAFT_BYTES;
+            });
+        }
+        true
+    }
+
+    pub(crate) fn dismiss_offered_draft(&self) {
+        if self.offered.with_untracked(Option::is_some) {
+            self.offered.set(None);
         }
     }
 
@@ -1455,5 +1784,80 @@ mod tests {
         drafts.set_composing(false);
         assert_eq!(drafts.draft().get_untracked(), "from ipad");
         assert!(drafts.take_pending_push(&home, &w1).is_none(), "remote sync must not mark local slot dirty");
+    }
+
+    #[test]
+    fn plugin_drafts_replace_or_append_offer_one_undo_preserve_typing_and_route_off_screen() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let drafts = Drafts::new();
+        let home = PathBuf::from("mac");
+        let w1 = (home.clone(), Some(SessionId("w1".into())));
+        let w2 = (home.clone(), Some(SessionId("w2".into())));
+        drafts.speak_to(w1.clone());
+
+        // 1. Spell replaces the spell text and offers one Undo back to the spell.
+        drafts.draft().set("/standup".into());
+        let placed = drafts.receive_plugin_draft(
+            &w1,
+            "Yesterday: shipped actions\nToday: polish UI".into(),
+            DraftPlace::Replace,
+            "/standup".into(),
+            "/standup",
+        );
+        assert!(placed);
+        assert_eq!(drafts.draft().get_untracked(), "Yesterday: shipped actions\nToday: polish UI");
+        assert!(drafts.undo().get_untracked().is_some());
+        assert!(drafts.undo_plugin_draft());
+        assert_eq!(drafts.draft().get_untracked(), "/standup");
+        assert!(drafts.undo().get_untracked().is_none(), "only one Undo is offered");
+
+        // 2. Action appends as a new paragraph when text already exists.
+        drafts.draft().set("Check this:".into());
+        let placed = drafts.receive_plugin_draft(
+            &w1,
+            "Explain this:\n\nlet x = 1;".into(),
+            DraftPlace::Append,
+            "Explain this".into(),
+            "Check this:",
+        );
+        assert!(placed);
+        assert_eq!(drafts.draft().get_untracked(), "Check this:\n\nExplain this:\n\nlet x = 1;");
+        assert!(drafts.undo_plugin_draft());
+        assert_eq!(drafts.draft().get_untracked(), "Check this:");
+
+        // 3. Typing meanwhile does NOT overwrite; offers a tappable line instead.
+        drafts.draft().set("I started typing something else".into());
+        let placed = drafts.receive_plugin_draft(
+            &w1,
+            "Late draft".into(),
+            DraftPlace::Append,
+            "Explain this".into(),
+            "Check this:",
+        );
+        assert!(!placed);
+        assert_eq!(drafts.draft().get_untracked(), "I started typing something else");
+        assert_eq!(drafts.offered().get_untracked().as_ref().map(|o| o.text.as_str()), Some("Late draft"));
+        assert!(drafts.accept_offered_draft());
+        assert_eq!(drafts.draft().get_untracked(), "I started typing something else\n\nLate draft");
+        assert!(drafts.offered().get_untracked().is_none());
+        assert!(drafts.undo_plugin_draft());
+        assert_eq!(drafts.draft().get_untracked(), "I started typing something else");
+
+        // 4. Draft arriving after switching to another session goes to the originating session.
+        drafts.speak_to(w2.clone());
+        drafts.draft().set("Unrelated work in w2".into());
+        let placed = drafts.receive_plugin_draft(
+            &w1,
+            "Returned for w1".into(),
+            DraftPlace::Append,
+            "Summarize".into(),
+            "I started typing something else",
+        );
+        assert!(placed);
+        assert_eq!(drafts.draft().get_untracked(), "Unrelated work in w2", "w2 stays untouched");
+        drafts.speak_to(w1.clone());
+        assert_eq!(drafts.draft().get_untracked(), "I started typing something else\n\nReturned for w1");
+        assert!(drafts.undo().get_untracked().is_some(), "Undo followed the off-screen session");
     }
 }

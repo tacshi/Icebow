@@ -433,6 +433,7 @@ fn pending_role_reconciles_once_matching_role_step_arrives() {
         text: "Review diff".into(),
         at: 100,
         seq: 1,
+        turn: None,
         by: By::Role,
         about: Vec::new(),
         from: None,
@@ -489,6 +490,7 @@ fn pending_sidecar_messages_reconcile_only_when_follow_up_person_step_lands() {
         text: text.to_owned(),
         at: 1,
         seq: 1,
+        turn: None,
         by: By::Person,
         about: Vec::new(),
         from: None,
@@ -546,6 +548,7 @@ fn hear_steps_keeps_live_saying_across_moments_and_in_place_updates_but_clears_o
         text: String::new(),
         at: 0,
         seq: 0,
+        turn: None,
         by,
         about: Vec::new(),
         from: None,
@@ -1262,6 +1265,7 @@ fn remote_host_hydrates_local_cache_on_cold_start_and_clears_on_unpair() -> Resu
             todos: Vec::new(),
             at: 2_000,
             seq: 1,
+            turn: None,
             point: None,
         };
         let mut steps = HashMap::new();
