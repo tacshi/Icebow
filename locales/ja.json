@@ -411,6 +411,25 @@
       "review_merge": "レビューしてマージ"
     },
     "github_pulls": {
+      "closed_pull_requests": "クローズ済み PR",
+      "count_closed": "クローズ %{count} 件",
+      "count_draft_prs": "ドラフト PR %{count} 件",
+      "count_finished": "終了 %{count} 件",
+      "count_merged": "マージ済み %{count} 件",
+      "count_open_prs": "オープン PR %{count} 件",
+      "count_open_prs_awaiting_approval": "オープン PR %{count} 件 · 承認待ち",
+      "count_open_prs_conflicts": "オープン PR %{count} 件 · コンフリクト %{conflicts} 件",
+      "count_open_prs_failed": "オープン PR %{count} 件 · 失敗 %{failed} 件",
+      "count_open_prs_n_ready": "オープン PR %{count} 件 · マージ可能 %{ready} 件",
+      "count_open_prs_one_conflict": "オープン PR %{count} 件 · コンフリクト 1 件",
+      "count_open_prs_one_failed": "オープン PR %{count} 件 · 失敗 1 件",
+      "count_open_prs_one_ready": "オープン PR %{count} 件 · マージ可能 1 件",
+      "count_open_prs_passed": "オープン PR %{count} 件 · 成功",
+      "count_open_prs_ready": "オープン PR %{count} 件 · マージ可能",
+      "count_open_prs_running": "オープン PR %{count} 件 · 実行中",
+      "finished_pull_requests": "終了した PR",
+      "merged_pull_requests": "マージ済み PR",
+      "open_pull_requests": "オープンな PR",
       "prefix_auto_merge": "%{prefix} · 自動マージ",
       "prefix_awaiting_approval": "%{prefix} · 承認待ち",
       "prefix_closed": "%{prefix} · クローズ",
@@ -419,7 +438,14 @@
       "prefix_merged": "%{prefix} · マージ済み",
       "prefix_passed": "%{prefix} · 成功",
       "prefix_ready": "%{prefix} · マージ可能",
-      "prefix_running": "%{prefix} · 実行中"
+      "prefix_running": "%{prefix} · 実行中",
+      "status_auto_merge": "自動マージ",
+      "status_awaiting_approval": "承認待ち",
+      "status_closed": "クローズ",
+      "status_conflicts": "コンフリクト",
+      "status_draft": "ドラフト",
+      "status_open": "オープン",
+      "status_ready": "マージ可能"
     },
     "github_state": {
       "waiting_for_connection_to_the_host": "ホストへの接続を待っています…"
@@ -1549,6 +1575,7 @@
     "screens_tray": {
       "artifact": "アーティファクト",
       "artifact_name": "アーティファクト · %{name}",
+      "background_count": "バックグラウンド (%{count})",
       "checks": "チェック",
       "checks_failed": "チェック失敗",
       "checks_running": "チェック実行中",
@@ -1560,6 +1587,7 @@
       "in_the_background": "バックグラウンド",
       "logs": "ログ",
       "merged": "マージ済み",
+      "n_running": "%{count} 件実行中",
       "name_count_items": "%{name}：%{count} 件",
       "name_is_offline": "%{name} はオフラインです。",
       "name_starting": "%{name} · 起動中…",

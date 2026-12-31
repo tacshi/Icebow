@@ -411,6 +411,25 @@
       "review_merge": "审查并合并"
     },
     "github_pulls": {
+      "closed_pull_requests": "已关闭的 PR",
+      "count_closed": "%{count} 个已关闭",
+      "count_draft_prs": "%{count} 个草稿 PR",
+      "count_finished": "%{count} 个已结束",
+      "count_merged": "%{count} 个已合并",
+      "count_open_prs": "%{count} 个开放的 PR",
+      "count_open_prs_awaiting_approval": "%{count} 个开放的 PR · 等待批准",
+      "count_open_prs_conflicts": "%{count} 个开放的 PR · %{conflicts} 个冲突",
+      "count_open_prs_failed": "%{count} 个开放的 PR · %{failed} 个失败",
+      "count_open_prs_n_ready": "%{count} 个开放的 PR · %{ready} 个可合并",
+      "count_open_prs_one_conflict": "%{count} 个开放的 PR · 1 个冲突",
+      "count_open_prs_one_failed": "%{count} 个开放的 PR · 1 个失败",
+      "count_open_prs_one_ready": "%{count} 个开放的 PR · 1 个可合并",
+      "count_open_prs_passed": "%{count} 个开放的 PR · 通过",
+      "count_open_prs_ready": "%{count} 个开放的 PR · 可合并",
+      "count_open_prs_running": "%{count} 个开放的 PR · 运行中",
+      "finished_pull_requests": "已结束的 PR",
+      "merged_pull_requests": "已合并的 PR",
+      "open_pull_requests": "开放的 PR",
       "prefix_auto_merge": "%{prefix} · 自动合并",
       "prefix_awaiting_approval": "%{prefix} · 等待批准",
       "prefix_closed": "%{prefix} · 已关闭",
@@ -419,7 +438,14 @@
       "prefix_merged": "%{prefix} · 已合并",
       "prefix_passed": "%{prefix} · 通过",
       "prefix_ready": "%{prefix} · 可合并",
-      "prefix_running": "%{prefix} · 运行中"
+      "prefix_running": "%{prefix} · 运行中",
+      "status_auto_merge": "自动合并",
+      "status_awaiting_approval": "等待批准",
+      "status_closed": "已关闭",
+      "status_conflicts": "冲突",
+      "status_draft": "草稿",
+      "status_open": "开放",
+      "status_ready": "可合并"
     },
     "github_state": {
       "waiting_for_connection_to_the_host": "正在等待连接主机…"
@@ -1549,6 +1575,7 @@
     "screens_tray": {
       "artifact": "成果物",
       "artifact_name": "成果物 · %{name}",
+      "background_count": "后台任务 (%{count})",
       "checks": "检查",
       "checks_failed": "检查失败",
       "checks_running": "检查运行中",
@@ -1560,6 +1587,7 @@
       "in_the_background": "后台运行",
       "logs": "日志",
       "merged": "已合并",
+      "n_running": "%{count} 个运行中",
       "name_count_items": "%{name}：%{count} 项",
       "name_is_offline": "%{name} 离线。",
       "name_starting": "%{name} · 启动中…",

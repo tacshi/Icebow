@@ -411,6 +411,25 @@
       "review_merge": "Review & Merge"
     },
     "github_pulls": {
+      "closed_pull_requests": "Closed pull requests",
+      "count_closed": "%{count} closed",
+      "count_draft_prs": "%{count} draft PRs",
+      "count_finished": "%{count} finished",
+      "count_merged": "%{count} merged",
+      "count_open_prs": "%{count} open PRs",
+      "count_open_prs_awaiting_approval": "%{count} open PRs · Awaiting approval",
+      "count_open_prs_conflicts": "%{count} open PRs · %{conflicts} conflicts",
+      "count_open_prs_failed": "%{count} open PRs · %{failed} failed",
+      "count_open_prs_n_ready": "%{count} open PRs · %{ready} ready",
+      "count_open_prs_one_conflict": "%{count} open PRs · 1 conflict",
+      "count_open_prs_one_failed": "%{count} open PRs · 1 failed",
+      "count_open_prs_one_ready": "%{count} open PRs · 1 ready",
+      "count_open_prs_passed": "%{count} open PRs · Passed",
+      "count_open_prs_ready": "%{count} open PRs · Ready",
+      "count_open_prs_running": "%{count} open PRs · Running",
+      "finished_pull_requests": "Finished pull requests",
+      "merged_pull_requests": "Merged pull requests",
+      "open_pull_requests": "Open pull requests",
       "prefix_auto_merge": "%{prefix} · Auto-merge",
       "prefix_awaiting_approval": "%{prefix} · Awaiting approval",
       "prefix_closed": "%{prefix} · Closed",
@@ -419,7 +438,14 @@
       "prefix_merged": "%{prefix} · Merged",
       "prefix_passed": "%{prefix} · Passed",
       "prefix_ready": "%{prefix} · Ready",
-      "prefix_running": "%{prefix} · Running"
+      "prefix_running": "%{prefix} · Running",
+      "status_auto_merge": "Auto-merge",
+      "status_awaiting_approval": "Awaiting approval",
+      "status_closed": "Closed",
+      "status_conflicts": "Conflicts",
+      "status_draft": "Draft",
+      "status_open": "Open",
+      "status_ready": "Ready"
     },
     "github_state": {
       "waiting_for_connection_to_the_host": "Waiting for connection to the host…"
@@ -1549,6 +1575,7 @@
     "screens_tray": {
       "artifact": "Artifact",
       "artifact_name": "Artifact · %{name}",
+      "background_count": "Background (%{count})",
       "checks": "Checks",
       "checks_failed": "checks failed",
       "checks_running": "Checks running",
@@ -1560,6 +1587,7 @@
       "in_the_background": "In the background",
       "logs": "Logs",
       "merged": "Merged",
+      "n_running": "%{count} running",
       "name_count_items": "%{name}: %{count} items",
       "name_is_offline": "%{name} is offline.",
       "name_starting": "%{name} · starting…",

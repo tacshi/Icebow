@@ -1,3 +1,6 @@
+mod pr_group;
+pub use pr_group::{PullRequestGroupChip, PullRequestGroupSummary, PullRequestPickItem};
+
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use crate::ui::room;
 use std::rc::Rc;
@@ -43,7 +46,7 @@ fn one_line(says: impl Fn() -> SharedString + Copy + 'static) -> Text {
     label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0))
 }
 
-fn scope_one_line(says: impl Fn() -> SharedString + Copy + 'static) -> Text {
+pub(super) fn scope_one_line(says: impl Fn() -> SharedString + Copy + 'static) -> Text {
     label(says, Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0))
 }
 
@@ -278,7 +281,7 @@ pub enum PullRequestChipStatus {
 }
 
 impl PullRequestChipStatus {
-    fn glyph(self) -> Icon {
+    pub(super) fn glyph(self) -> Icon {
         match self {
             Self::Clear => Icon::Check,
             Self::Failed => Icon::Close,
@@ -298,7 +301,7 @@ impl PullRequestChipStatus {
         }
     }
 
-    fn chip_bg(self) -> AdaptiveColor {
+    pub(super) fn chip_bg(self) -> AdaptiveColor {
         match self {
             Self::Conflicts | Self::AwaitingApproval => tokens::ink(Ink::AttentionWash),
             Self::Failed => tokens::ink(Ink::DangerWash),
@@ -306,7 +309,7 @@ impl PullRequestChipStatus {
         }
     }
 
-    fn chip_fg(self) -> AdaptiveColor {
+    pub(super) fn chip_fg(self) -> AdaptiveColor {
         match self {
             Self::Conflicts | Self::AwaitingApproval => tokens::ink(Ink::AttentionText),
             Self::Failed => GitHubTone::Danger.fg(),
@@ -314,7 +317,7 @@ impl PullRequestChipStatus {
         }
     }
 
-    fn glyph_fg(self) -> AdaptiveColor {
+    pub(super) fn glyph_fg(self) -> AdaptiveColor {
         match self {
             Self::Conflicts | Self::AwaitingApproval => tokens::ink(Ink::AttentionText),
             _ => self.tone().fg(),
@@ -325,11 +328,11 @@ impl PullRequestChipStatus {
 /// Compact visual height for tinted chips under the Line (`pull_request_chip`, `running_chip`),
 /// using [`Size::Xs`] so filled chips stay sleek on iPad, iPhone, Android, and desktop while
 /// [`tray_chip_hit_slop`] preserves full platform touch targets.
-fn tray_chip_height() -> f32 {
+pub(super) fn tray_chip_height() -> f32 {
     Size::Xs.height()
 }
 
-fn tray_chip_hit_slop(height: f32) -> EdgeInsets {
+pub(super) fn tray_chip_hit_slop(height: f32) -> EdgeInsets {
     if is_desktop() {
         return EdgeInsets::all(px(0.0));
     }
@@ -1035,6 +1038,36 @@ pub fn running_chip(
         .accessibility_label(move || Some(spoken()))
         .child(view().size(px(13.0)).flex_shrink_0().items_center().justify_center().child(running_mark(running)))
         .child(words)
+}
+
+/// Compact background-task chip under the Line: blinking terminal glyph, short `"Background"`
+/// (or `"Background (N)"`) label, and elapsed duration, with the full task name(s) in a desktop
+/// hover tooltip and screen-reader label (`spoken_tasks` names every running task).
+pub fn background_chip(
+    says: impl Fn() -> SharedString + Copy + 'static,
+    lasted: impl Fn() -> Option<SharedString> + Copy + 'static,
+    tip_title: impl Fn() -> SharedString + Copy + 'static,
+    tip_detail: impl Fn() -> SharedString + Copy + 'static,
+    spoken_tasks: impl Fn() -> SharedString + Copy + 'static,
+) -> ButtonElement {
+    let spoken = move || {
+        let lasted = lasted().map(|lasted| format!(" \u{b7} {lasted}")).unwrap_or_default();
+        let names = spoken_tasks();
+        if names.is_empty() {
+            SharedString::from(format!("{}{lasted}", says()))
+        } else {
+            SharedString::from(format!("{}{lasted}, {names}", says()))
+        }
+    };
+    let mut chip = running_chip(Running::Task, "app.screens_tray.in_the_background", says, lasted)
+        .accessibility_label(move || Some(spoken()));
+    if is_desktop() {
+        chip = chip.child(
+            hint_with_detail(tip_title, tip_detail, Placement::Top, Some("background-chip-tooltip"))
+                .disabled(move || tip_title().is_empty()),
+        );
+    }
+    chip
 }
 
 fn strong(says: impl Fn() -> SharedString + 'static) -> Text {

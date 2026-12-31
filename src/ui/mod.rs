@@ -27,9 +27,10 @@ pub(crate) use button::{nav_focus_surface, section_icon_button};
 #[cfg(test)]
 pub(crate) use chip::place_subtitle;
 pub(crate) use chip::{
-    PullRequestChipStatus, Running, SidecarChipTone, branch_mark, check_option, computer_chip, computer_mark,
-    place_mark, place_subtitle_with_schedule, pull_request_chip, running_chip, scope_divider, session_place_chip,
-    sidecar_chip, suggestion, where_chip, where_chip_group, worktree_check,
+    PullRequestChipStatus, PullRequestGroupChip, PullRequestGroupSummary, PullRequestPickItem, Running,
+    SidecarChipTone, background_chip, branch_mark, check_option, computer_chip, computer_mark, place_mark,
+    place_subtitle_with_schedule, pull_request_chip, running_chip, scope_divider, session_place_chip, sidecar_chip,
+    suggestion, where_chip, where_chip_group, worktree_check,
 };
 pub(crate) use devices::{
     Devices, Paired, RemoteKey, ScreenAction, ScreenInputMode, Secrets, device_picture, live_text_field, pairing,

@@ -1,13 +1,14 @@
 //! The pull requests a session has: those linked to it, checked or watched for it, how each
 //! stands, and how to name one among several.
 
-use crate::i18n::tr_args_string;
+use crate::i18n::{tr, tr_args_string, tr_string};
 use icebow_proto::{Ci, CiState, GitHubKind, GitHubLink, Mergeability, SessionSummary};
+use nsh_core::prelude::SharedString;
 
 use super::parse_github_repo_slug;
 use crate::ui::PullRequestChipStatus;
 
-fn link_repo_slug(link: &GitHubLink) -> Option<String> {
+pub(in crate::screens) fn link_repo_slug(link: &GitHubLink) -> Option<String> {
     if !link.repo.is_empty() { Some(link.repo.clone()) } else { parse_github_repo_slug(&link.url) }
 }
 
@@ -58,6 +59,40 @@ pub(in crate::screens) fn pr_label_prefix(prs: &[GitHubLink], pr: &GitHubLink) -
         Some(repo) => format!("{repo} #{}", pr.number),
         None => format!("PR #{}", pr.number),
     }
+}
+
+/// Short PR identifier for rows inside a folded PR picker whose header already states pull
+/// requests (`#876`, or `Icebow #876` when the session spans multiple repositories).
+pub(in crate::screens) fn pr_row_prefix(prs: &[GitHubLink], pr: &GitHubLink) -> String {
+    let repos = distinct_repo_slugs(prs);
+    match disambiguated_repo_name(&repos, pr) {
+        Some(repo) => format!("{repo} #{}", pr.number),
+        None => format!("#{}", pr.number),
+    }
+}
+
+/// Stable string key matching [`pr_dedup_key`] for keyed UI rows and pick callbacks.
+pub(in crate::screens) fn pr_item_key(pr: &GitHubLink) -> SharedString {
+    let (repo, num) = pr_dedup_key(pr);
+    SharedString::from(format!("{repo}#{num}"))
+}
+
+/// Partitions linked PRs into `(open, finished)` in their original order so active PRs always
+/// lead and historical merged/closed PRs stay separate.
+pub(in crate::screens) fn split_under_line_prs(
+    session: &SessionSummary,
+    prs: &[GitHubLink],
+) -> (Vec<GitHubLink>, Vec<GitHubLink>) {
+    let mut open = Vec::new();
+    let mut finished = Vec::new();
+    for pr in prs {
+        if is_finished(session, pr) {
+            finished.push(pr.clone());
+        } else {
+            open.push(pr.clone());
+        }
+    }
+    (open, finished)
 }
 
 /// All pull requests linked to the session, in order, plus any active checked or watched pull
@@ -197,6 +232,90 @@ fn chip_state_among_with_ci(
     detail_ci: Option<CiState>,
 ) -> (PullRequestChipStatus, String) {
     let prefix = pr_label_prefix(all, pr);
+    let standing = pr_standing_with_ci(session, pr, detail_ci, false);
+    (standing.status(), standing.chip_label(&prefix))
+}
+
+/// Canonical PR state shared by single PR chips, folded PR picker rows, and open-PR rollups so
+/// every surface agrees on precedence and copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::screens) enum PrState {
+    Merged,
+    Closed,
+    AutoMerge,
+    Conflicts,
+    Failed,
+    AwaitingApproval,
+    Ready,
+    Passed,
+    Draft,
+    Open,
+}
+
+/// Standing of one PR (`state` plus whether live checks are currently running on it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::screens) struct PrStanding {
+    pub state: PrState,
+    pub running: bool,
+}
+
+impl PrStanding {
+    pub(in crate::screens) fn status(self) -> PullRequestChipStatus {
+        match self.state {
+            PrState::Merged => PullRequestChipStatus::Merged,
+            PrState::Closed => PullRequestChipStatus::Closed,
+            PrState::Conflicts => PullRequestChipStatus::Conflicts,
+            PrState::Failed => PullRequestChipStatus::Failed,
+            PrState::AwaitingApproval => PullRequestChipStatus::AwaitingApproval,
+            PrState::Ready | PrState::Passed => PullRequestChipStatus::Clear,
+            PrState::Draft => PullRequestChipStatus::Draft,
+            PrState::AutoMerge | PrState::Open => PullRequestChipStatus::Open,
+        }
+    }
+
+    pub(in crate::screens) fn detail(self) -> String {
+        if self.running && self.state != PrState::AutoMerge {
+            return tr_string("common.running");
+        }
+        match self.state {
+            PrState::Merged => tr_string("app.screens_tray.merged"),
+            PrState::Closed => tr_string("app.github_pulls.status_closed"),
+            PrState::AutoMerge => tr_string("app.github_pulls.status_auto_merge"),
+            PrState::Conflicts => tr_string("app.github_pulls.status_conflicts"),
+            PrState::Failed => tr_string("app.screens_tray.failed"),
+            PrState::AwaitingApproval => tr_string("app.github_pulls.status_awaiting_approval"),
+            PrState::Ready => tr_string("app.github_pulls.status_ready"),
+            PrState::Passed => tr_string("app.screens_tray.passed"),
+            PrState::Draft => tr_string("app.github_pulls.status_draft"),
+            PrState::Open => tr_string("app.github_pulls.status_open"),
+        }
+    }
+
+    fn chip_label(self, prefix: &str) -> String {
+        match self.state {
+            PrState::Merged => tr_args_string("app.github_pulls.prefix_merged", &[("prefix", &prefix)]),
+            PrState::Closed => tr_args_string("app.github_pulls.prefix_closed", &[("prefix", &prefix)]),
+            PrState::AutoMerge => tr_args_string("app.github_pulls.prefix_auto_merge", &[("prefix", &prefix)]),
+            PrState::Conflicts => tr_args_string("app.github_pulls.prefix_conflicts", &[("prefix", &prefix)]),
+            PrState::Failed => tr_args_string("app.github_pulls.prefix_failed", &[("prefix", &prefix)]),
+            PrState::AwaitingApproval => {
+                tr_args_string("app.github_pulls.prefix_awaiting_approval", &[("prefix", &prefix)])
+            }
+            PrState::Ready => tr_args_string("app.github_pulls.prefix_ready", &[("prefix", &prefix)]),
+            PrState::Passed => tr_args_string("app.github_pulls.prefix_passed", &[("prefix", &prefix)]),
+            PrState::Draft => format!("{prefix} \u{b7} {}", tr_string("app.github_pulls.status_draft")),
+            PrState::Open => prefix.to_owned(),
+        }
+    }
+}
+
+/// Computes the canonical [`PrStanding`] for `pr` from session link, CI, and watch state.
+pub(in crate::screens) fn pr_standing_with_ci(
+    session: &SessionSummary,
+    pr: &GitHubLink,
+    detail_ci: Option<CiState>,
+    running: bool,
+) -> PrStanding {
     let watch = session.pr_watch.as_ref().filter(|w| pr_matches_link(pr, w.number, &w.url));
     let watch_offer = watch.and_then(|w| w.pending_offer.as_ref());
     let ci_state = session
@@ -206,34 +325,149 @@ fn chip_state_among_with_ci(
         .map(|ci| ci.state)
         .or(detail_ci);
     if pr.state.eq_ignore_ascii_case("merged") || ci_state == Some(CiState::Merged) {
-        (PullRequestChipStatus::Merged, tr_args_string("app.github_pulls.prefix_merged", &[("prefix", &prefix)]))
+        PrStanding { state: PrState::Merged, running: false }
     } else if pr.state.eq_ignore_ascii_case("closed") {
-        (PullRequestChipStatus::Closed, tr_args_string("app.github_pulls.prefix_closed", &[("prefix", &prefix)]))
+        PrStanding { state: PrState::Closed, running: false }
     } else if waits_to_merge(session, pr) {
-        let says = tr_args_string("app.github_pulls.prefix_auto_merge", &[("prefix", &prefix)]);
-        (PullRequestChipStatus::Open, says)
+        PrStanding { state: PrState::AutoMerge, running }
     } else if watch.is_some_and(|w| w.conflicts || w.mergeable == Mergeability::Conflicting) {
-        (PullRequestChipStatus::Conflicts, tr_args_string("app.github_pulls.prefix_conflicts", &[("prefix", &prefix)]))
+        PrStanding { state: PrState::Conflicts, running: false }
     } else if ci_state == Some(CiState::Failed) || matches!(watch_offer, Some(icebow_proto::PrOffer::FixCi { .. })) {
-        (PullRequestChipStatus::Failed, tr_args_string("app.github_pulls.prefix_failed", &[("prefix", &prefix)]))
+        PrStanding { state: PrState::Failed, running: false }
     } else if watch.is_some_and(|w| !w.awaiting_approval.is_empty())
         || matches!(watch_offer, Some(icebow_proto::PrOffer::ChecksAwaitingApproval { .. }))
     {
-        (
-            PullRequestChipStatus::AwaitingApproval,
-            tr_args_string("app.github_pulls.prefix_awaiting_approval", &[("prefix", &prefix)]),
-        )
+        PrStanding { state: PrState::AwaitingApproval, running: false }
+    } else if running {
+        PrStanding { state: PrState::Open, running: true }
     } else if watch.is_some_and(|w| w.ready_to_merge)
         || matches!(watch_offer, Some(icebow_proto::PrOffer::ReadyToMerge { .. }))
     {
-        (PullRequestChipStatus::Clear, tr_args_string("app.github_pulls.prefix_ready", &[("prefix", &prefix)]))
+        PrStanding { state: PrState::Ready, running: false }
     } else if ci_state == Some(CiState::Passed) {
-        (PullRequestChipStatus::Clear, tr_args_string("app.github_pulls.prefix_passed", &[("prefix", &prefix)]))
+        PrStanding { state: PrState::Passed, running: false }
     } else if pr.draft {
-        (PullRequestChipStatus::Draft, format!("{prefix} \u{b7} Draft"))
+        PrStanding { state: PrState::Draft, running: false }
     } else {
-        (PullRequestChipStatus::Open, prefix)
+        PrStanding { state: PrState::Open, running: false }
     }
+}
+
+/// Rolls up a folded group of open PRs into its chip status, running state, and short label,
+/// surfacing blocking and actionable states (`Conflicts > Failed > Awaiting approval > Running >
+/// Ready > Passed > Open > Draft`).
+pub(in crate::screens) fn open_prs_group_summary(standings: &[PrStanding]) -> (PullRequestChipStatus, bool, String) {
+    let count = standings.len();
+    let conflicts = standings.iter().filter(|s| s.state == PrState::Conflicts).count();
+    let failed = standings.iter().filter(|s| s.state == PrState::Failed).count();
+    let awaiting = standings.iter().filter(|s| s.state == PrState::AwaitingApproval).count();
+    let running = standings.iter().filter(|s| s.running).count();
+    let ready = standings.iter().filter(|s| s.state == PrState::Ready).count();
+    let clear = standings.iter().filter(|s| matches!(s.state, PrState::Ready | PrState::Passed)).count();
+    let draft = standings.iter().filter(|s| s.state == PrState::Draft).count();
+
+    if conflicts == 1 {
+        (
+            PullRequestChipStatus::Conflicts,
+            false,
+            tr_args_string("app.github_pulls.count_open_prs_one_conflict", &[("count", &count)]),
+        )
+    } else if conflicts > 1 {
+        (
+            PullRequestChipStatus::Conflicts,
+            false,
+            tr_args_string(
+                "app.github_pulls.count_open_prs_conflicts",
+                &[("count", &count), ("conflicts", &conflicts)],
+            ),
+        )
+    } else if failed == 1 {
+        (
+            PullRequestChipStatus::Failed,
+            false,
+            tr_args_string("app.github_pulls.count_open_prs_one_failed", &[("count", &count)]),
+        )
+    } else if failed > 1 {
+        (
+            PullRequestChipStatus::Failed,
+            false,
+            tr_args_string("app.github_pulls.count_open_prs_failed", &[("count", &count), ("failed", &failed)]),
+        )
+    } else if awaiting > 0 {
+        (
+            PullRequestChipStatus::AwaitingApproval,
+            false,
+            tr_args_string("app.github_pulls.count_open_prs_awaiting_approval", &[("count", &count)]),
+        )
+    } else if running > 0 {
+        (
+            PullRequestChipStatus::Open,
+            true,
+            tr_args_string("app.github_pulls.count_open_prs_running", &[("count", &count)]),
+        )
+    } else if count > 0 && ready == count {
+        (
+            PullRequestChipStatus::Clear,
+            false,
+            tr_args_string("app.github_pulls.count_open_prs_ready", &[("count", &count)]),
+        )
+    } else if ready == 1 {
+        (
+            PullRequestChipStatus::Clear,
+            false,
+            tr_args_string("app.github_pulls.count_open_prs_one_ready", &[("count", &count)]),
+        )
+    } else if ready > 1 {
+        (
+            PullRequestChipStatus::Clear,
+            false,
+            tr_args_string("app.github_pulls.count_open_prs_n_ready", &[("count", &count), ("ready", &ready)]),
+        )
+    } else if count > 0 && clear == count {
+        (
+            PullRequestChipStatus::Clear,
+            false,
+            tr_args_string("app.github_pulls.count_open_prs_passed", &[("count", &count)]),
+        )
+    } else if count > 0 && draft == count {
+        (PullRequestChipStatus::Draft, false, tr_args_string("app.github_pulls.count_draft_prs", &[("count", &count)]))
+    } else {
+        (PullRequestChipStatus::Open, false, tr_args_string("app.github_pulls.count_open_prs", &[("count", &count)]))
+    }
+}
+
+/// Summarizes a folded group of merged/closed PRs into its chip status, short chip label
+/// (`"4 merged"`, `"2 closed"`, or `"4 finished"`), and picker heading.
+pub(in crate::screens) fn finished_prs_group_summary(
+    session: &SessionSummary,
+    finished: &[GitHubLink],
+) -> (PullRequestChipStatus, String, SharedString) {
+    let count = finished.len();
+    let merged = finished.iter().filter(|pr| is_merged(session, pr)).count();
+    if merged == count {
+        (
+            PullRequestChipStatus::Merged,
+            tr_args_string("app.github_pulls.count_merged", &[("count", &count)]),
+            tr("app.github_pulls.merged_pull_requests"),
+        )
+    } else if merged == 0 {
+        (
+            PullRequestChipStatus::Closed,
+            tr_args_string("app.github_pulls.count_closed", &[("count", &count)]),
+            tr("app.github_pulls.closed_pull_requests"),
+        )
+    } else {
+        (
+            PullRequestChipStatus::Merged,
+            tr_args_string("app.github_pulls.count_finished", &[("count", &count)]),
+            tr("app.github_pulls.finished_pull_requests"),
+        )
+    }
+}
+
+/// Compact newest-first tooltip detail listing PR numbers inside a folded group (`#875, #873, #872`).
+pub(in crate::screens) fn pr_group_tooltip_detail(all: &[GitHubLink], group: &[GitHubLink]) -> SharedString {
+    group.iter().rev().map(|pr| pr_row_prefix(all, pr)).collect::<Vec<_>>().join(", ").into()
 }
 
 /// Whether `pr` is in a state where live running checks should be surfaced instead of suppressed
@@ -707,5 +941,91 @@ pub(in crate::screens) mod tests {
             ..PrWatchState::default()
         });
         assert_eq!(primary_pull_request(&s).map(|pr| pr.number), Some(305));
+    }
+
+    #[test]
+    fn under_line_pr_folding_partitions_open_and_finished_and_rolls_up_worst_status() {
+        let mut s = session();
+        let mk = |number: u64, state: &str, draft: bool| GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number,
+            title: format!("PR {number}"),
+            url: format!("https://github.com/tacshi/Icebow/pull/{number}"),
+            state: state.to_owned(),
+            repo: "tacshi/Icebow".to_owned(),
+            head_sha: None,
+            draft,
+            ..GitHubLink::default()
+        };
+        let all = vec![
+            mk(871, "merged", false),
+            mk(872, "merged", false),
+            mk(873, "merged", false),
+            mk(875, "merged", false),
+            mk(876, "open", false),
+        ];
+        let (open, finished) = split_under_line_prs(&s, &all);
+        assert_eq!(open.iter().map(|p| p.number).collect::<Vec<_>>(), vec![876]);
+        assert_eq!(finished.iter().map(|p| p.number).collect::<Vec<_>>(), vec![871, 872, 873, 875]);
+        assert_eq!(pr_group_tooltip_detail(&all, &finished), "#875, #873, #872, #871");
+
+        let (status, label, heading) = finished_prs_group_summary(&s, &finished);
+        assert_eq!(
+            (status, label.as_str(), heading.as_ref()),
+            (PullRequestChipStatus::Merged, "4 merged", "Merged pull requests")
+        );
+
+        let closed = vec![mk(10, "closed", false), mk(11, "closed", false)];
+        let (status, label, heading) = finished_prs_group_summary(&s, &closed);
+        assert_eq!(
+            (status, label.as_str(), heading.as_ref()),
+            (PullRequestChipStatus::Closed, "2 closed", "Closed pull requests")
+        );
+
+        let mixed = vec![mk(10, "merged", false), mk(11, "closed", false)];
+        let (status, label, heading) = finished_prs_group_summary(&s, &mixed);
+        assert_eq!(
+            (status, label.as_str(), heading.as_ref()),
+            (PullRequestChipStatus::Merged, "2 finished", "Finished pull requests")
+        );
+
+        let st = |state, running| PrStanding { state, running };
+        assert_eq!(
+            open_prs_group_summary(&[st(PrState::Open, false), st(PrState::Open, true)]),
+            (PullRequestChipStatus::Open, true, "2 open PRs \u{b7} Running".to_owned())
+        );
+        assert_eq!(
+            open_prs_group_summary(&[st(PrState::Open, true), st(PrState::Failed, false), st(PrState::Ready, false)]),
+            (PullRequestChipStatus::Failed, false, "3 open PRs \u{b7} 1 failed".to_owned())
+        );
+        assert_eq!(
+            open_prs_group_summary(&[st(PrState::Failed, false), st(PrState::Failed, false), st(PrState::Open, false)]),
+            (PullRequestChipStatus::Failed, false, "3 open PRs \u{b7} 2 failed".to_owned())
+        );
+        assert_eq!(
+            open_prs_group_summary(&[st(PrState::Failed, false), st(PrState::Conflicts, false)]),
+            (PullRequestChipStatus::Conflicts, false, "2 open PRs \u{b7} 1 conflict".to_owned())
+        );
+        assert_eq!(
+            open_prs_group_summary(&[st(PrState::Ready, false), st(PrState::Open, false)]),
+            (PullRequestChipStatus::Clear, false, "2 open PRs \u{b7} 1 ready".to_owned())
+        );
+        assert_eq!(
+            open_prs_group_summary(&[st(PrState::Ready, false), st(PrState::Ready, false), st(PrState::Open, false)]),
+            (PullRequestChipStatus::Clear, false, "3 open PRs \u{b7} 2 ready".to_owned())
+        );
+        assert_eq!(
+            open_prs_group_summary(&[st(PrState::Ready, false), st(PrState::Ready, false)]),
+            (PullRequestChipStatus::Clear, false, "2 open PRs \u{b7} Ready".to_owned())
+        );
+        assert_eq!(
+            open_prs_group_summary(&[st(PrState::Draft, false), st(PrState::Draft, false)]),
+            (PullRequestChipStatus::Draft, false, "2 draft PRs".to_owned())
+        );
+        // PR whose session CI marked it Merged falls into finished even before link.state catches up.
+        s.ci = Some(ci(CiState::Merged, Some(876)));
+        let (open, finished) = split_under_line_prs(&s, &all);
+        assert!(open.is_empty());
+        assert_eq!(finished.len(), 5);
     }
 }

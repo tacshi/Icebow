@@ -411,6 +411,25 @@
       "review_merge": "Revisar y fusionar"
     },
     "github_pulls": {
+      "closed_pull_requests": "PR cerradas",
+      "count_closed": "%{count} cerradas",
+      "count_draft_prs": "%{count} PR en borrador",
+      "count_finished": "%{count} finalizadas",
+      "count_merged": "%{count} fusionadas",
+      "count_open_prs": "%{count} PR abiertas",
+      "count_open_prs_awaiting_approval": "%{count} PR abiertas · Pendiente de aprobación",
+      "count_open_prs_conflicts": "%{count} PR abiertas · %{conflicts} conflictos",
+      "count_open_prs_failed": "%{count} PR abiertas · %{failed} fallaron",
+      "count_open_prs_n_ready": "%{count} PR abiertas · %{ready} listas",
+      "count_open_prs_one_conflict": "%{count} PR abiertas · 1 conflicto",
+      "count_open_prs_one_failed": "%{count} PR abiertas · 1 falló",
+      "count_open_prs_one_ready": "%{count} PR abiertas · 1 lista",
+      "count_open_prs_passed": "%{count} PR abiertas · Superado",
+      "count_open_prs_ready": "%{count} PR abiertas · Listas",
+      "count_open_prs_running": "%{count} PR abiertas · En curso",
+      "finished_pull_requests": "PR finalizadas",
+      "merged_pull_requests": "PR fusionadas",
+      "open_pull_requests": "PR abiertas",
       "prefix_auto_merge": "%{prefix} · Fusión automática",
       "prefix_awaiting_approval": "%{prefix} · Pendiente de aprobación",
       "prefix_closed": "%{prefix} · Cerrada",
@@ -419,7 +438,14 @@
       "prefix_merged": "%{prefix} · Fusionada",
       "prefix_passed": "%{prefix} · Superado",
       "prefix_ready": "%{prefix} · Lista",
-      "prefix_running": "%{prefix} · En curso"
+      "prefix_running": "%{prefix} · En curso",
+      "status_auto_merge": "Fusión automática",
+      "status_awaiting_approval": "Pendiente de aprobación",
+      "status_closed": "Cerrada",
+      "status_conflicts": "Conflictos",
+      "status_draft": "Borrador",
+      "status_open": "Abierta",
+      "status_ready": "Lista"
     },
     "github_state": {
       "waiting_for_connection_to_the_host": "Esperando conexión con el host…"
@@ -1549,6 +1575,7 @@
     "screens_tray": {
       "artifact": "Artefacto",
       "artifact_name": "Artefacto · %{name}",
+      "background_count": "Segundo plano (%{count})",
       "checks": "Comprobaciones",
       "checks_failed": "comprobaciones fallidas",
       "checks_running": "Comprobaciones en curso",
@@ -1560,6 +1587,7 @@
       "in_the_background": "En segundo plano",
       "logs": "Registros",
       "merged": "Fusionada",
+      "n_running": "%{count} en curso",
       "name_count_items": "%{name}: %{count} elementos",
       "name_is_offline": "%{name} está sin conexión.",
       "name_starting": "%{name} · iniciando…",
