@@ -83,12 +83,23 @@ public final class NoticeBridge {
             String request,
             String allow,
             String deny,
-            String localToken) {
+            String localToken,
+            byte[] picture) {
         if (context == null) {
             return false;
         }
         return NoticePoster.postLocalAsk(
-                context.getApplicationContext(), id, title, body, home, session, request, allow, deny, localToken);
+                context.getApplicationContext(),
+                id,
+                title,
+                body,
+                home,
+                session,
+                request,
+                allow,
+                deny,
+                localToken,
+                picture);
     }
 
     public static void postSimpleNotice(Context context, String tag, String title, String body) {

@@ -36,10 +36,45 @@ fn emulator(size: TerminalSize, scrollback: usize) -> Box<dyn Restore> {
     Box::new(VtEmulator::new(size, scrollback))
 }
 
+/// What the mouse did, as a terminal tells a program that tracks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mouse {
+    /// A button went down or came up: the person uses this terminal.
+    Button,
+    /// It moved, or its wheel turned. A program may ask for every move, so this says nothing of
+    /// whether the person uses this terminal.
+    Passing,
+}
+
+/// What `data`, which a terminal sends its program, tells of the mouse: `ESC [ < button ; column ;
+/// row`, then `M` or `m`. `None` for what the person typed or pasted.
+pub(crate) fn mouse(data: &str) -> Option<Mouse> {
+    const MOVED: u32 = 32;
+    const WHEEL: u32 = 64;
+    let mut numbers = data.strip_prefix("\x1b[<")?.strip_suffix(['M', 'm'])?.split(';').map(str::parse::<u32>);
+    let (Some(Ok(button)), Some(Ok(_)), Some(Ok(_)), None) =
+        (numbers.next(), numbers.next(), numbers.next(), numbers.next())
+    else {
+        return None;
+    };
+    Some(if button & (MOVED | WHEEL) == 0 { Mouse::Button } else { Mouse::Passing })
+}
+
 /// The terminals below show shells of a host, which answers what they ask of their terminal.
 pub(crate) fn provide_for_host_shells() {
-    provide_context(TerminalEmulatorFactory::new(|size, scrollback| {
-        Box::new(Elsewhere { emulator: Rc::new(RefCell::new(emulator(size, scrollback))), own_grid: false })
+    provide_host_shells(true);
+}
+
+/// The terminals below show a shell of a host that its agent alone types in. Its program hears no
+/// mouse, which selects and scrolls there whatever the program tracks.
+pub(crate) fn provide_for_agent_shell() {
+    provide_host_shells(false);
+}
+
+fn provide_host_shells(hears_mouse: bool) {
+    provide_context(TerminalEmulatorFactory::new(move |size, scrollback| {
+        let emulator = Rc::new(RefCell::new(emulator(size, scrollback)));
+        Box::new(Elsewhere { emulator, own_grid: false, hears_mouse })
     }));
 }
 
@@ -69,7 +104,7 @@ impl RemoteTerminal {
         provide_context(TerminalEmulatorFactory::new(move |size, scrollback| {
             let emulator = Rc::new(RefCell::new(emulator(size, scrollback)));
             made.replace(Some(emulator.clone()));
-            Box::new(Elsewhere { emulator, own_grid: true })
+            Box::new(Elsewhere { emulator, own_grid: true, hears_mouse: true })
         }));
     }
 
@@ -133,6 +168,8 @@ struct Elsewhere {
     emulator: Shared,
     /// The program's grid is not the view's, which then only shows it.
     own_grid: bool,
+    /// The program is told of the mouse if it tracks it.
+    hears_mouse: bool,
 }
 
 impl TerminalEmulator for Elsewhere {
@@ -173,7 +210,11 @@ impl TerminalEmulator for Elsewhere {
     }
 
     fn modes(&self) -> TerminalModes {
-        self.emulator.borrow().modes()
+        let mut modes = self.emulator.borrow().modes();
+        if !self.hears_mouse {
+            modes.mouse_tracking = None;
+        }
+        modes
     }
 }
 
@@ -183,7 +224,37 @@ mod tests {
 
     fn elsewhere(own_grid: bool) -> (Shared, Elsewhere) {
         let emulator: Shared = Rc::new(RefCell::new(emulator(TerminalSize::new(20, 4), 100)));
-        (emulator.clone(), Elsewhere { emulator, own_grid })
+        (emulator.clone(), Elsewhere { emulator, own_grid, hears_mouse: true })
+    }
+
+    #[test]
+    fn a_button_says_the_person_uses_a_terminal_and_a_move_or_the_wheel_does_not() {
+        for (data, told) in [
+            ("\x1b[<0;3;4M", Some(Mouse::Button)),
+            ("\x1b[<0;3;4m", Some(Mouse::Button)),
+            // The right button, with Control held.
+            ("\x1b[<18;3;4M", Some(Mouse::Button)),
+            ("\x1b[<35;3;4M", Some(Mouse::Passing)),
+            ("\x1b[<32;3;4M", Some(Mouse::Passing)),
+            ("\x1b[<65;3;4M", Some(Mouse::Passing)),
+            // Typed or pasted.
+            ("m", None),
+            ("\x1b[A", None),
+            ("\x1b[<0;3;4M and more", None),
+            ("\x1b[<0;3M", None),
+        ] {
+            assert_eq!(mouse(data), told, "{data:?}");
+        }
+    }
+
+    #[test]
+    fn the_program_of_an_agents_shell_hears_no_mouse() {
+        let (_, mut shown) = elsewhere(false);
+        shown.feed(b"\x1b[?1003;1006h\x1b[?2004h");
+        assert!(shown.modes().mouse_tracking.is_some());
+        shown.hears_mouse = false;
+        assert!(shown.modes().mouse_tracking.is_none());
+        assert!(shown.modes().bracketed_paste);
     }
 
     #[test]

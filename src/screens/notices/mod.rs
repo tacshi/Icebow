@@ -10,14 +10,16 @@ use icebow_proto::{
     notice::{self, News, Notice, Seen},
 };
 use nsh_core::{
-    notifications::{Notification, NotificationPermission},
+    notifications::{Notification, NotificationPermission, NotificationPress},
     platform::Lifecycle,
     prelude::*,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+use crate::i18n::tr_string;
 use crate::{
-    desk::{Desk, order::HostIndex},
+    desk::{Desk, order::HostIndex, projects},
     host::Host,
 };
 
@@ -29,8 +31,6 @@ mod answer;
 mod apple;
 #[cfg(any(target_os = "ios", target_os = "android", test))]
 mod push_token;
-#[cfg(target_os = "windows")]
-mod toast;
 
 /// Hears what is done with notices, and on a phone the token pushes reach it by, from before the
 /// app launches: what the system tells then reaches only what listened already.
@@ -94,9 +94,9 @@ enum Heard {
     },
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows", target_os = "linux"))]
 const ALLOW: &str = "app.screens_notices.allow_once";
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows", target_os = "linux"))]
 const DENY: &str = "app.screens_notices.deny";
 const BETWEEN: char = '\u{1f}';
 
@@ -173,7 +173,7 @@ pub(super) fn constant_time_eq_hex(a: &str, b: &str) -> bool {
 }
 
 impl Answers {
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     fn named(&self, choice: &str) -> String {
         let home = self.home.to_string_lossy();
         ["answer", local_notice_token(), choice, &self.request, &self.session.0, &home].join(&BETWEEN.to_string())
@@ -187,7 +187,7 @@ fn answer_naming(id: &str) -> Option<Heard> {
     }
     let token = parts.next()?;
     if !constant_time_eq_hex(token, local_notice_token()) {
-        log::warn!("notices: rejected unverified toast action");
+        log::warn!("notices: rejected an unverified answer");
         return None;
     }
     let (choice, request, session, home) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
@@ -199,18 +199,48 @@ fn answer_naming(id: &str) -> Option<Heard> {
     Some(Heard::Choose { of, session, request, choice })
 }
 
-fn ask(notice: &Notification, answers: &Answers) -> bool {
+/// Shows `notice` with the buttons that answer its request where Icebow hears them itself, and so
+/// takes an answer without coming to the front. Hands it back where NSH is to show it, with NSH's
+/// buttons where the system has any.
+fn ask(notice: Notification, answers: &Answers) -> Option<Notification> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    return apple::ask(notice, answers);
+    return (!apple::ask(&notice, answers)).then_some(notice);
     #[cfg(target_os = "android")]
-    return android::ask(notice, answers);
-    #[cfg(target_os = "windows")]
-    return toast::ask(notice, answers);
-    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "windows")))]
+    return (!android::ask(&notice, answers)).then_some(notice);
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    return Some(
+        notice
+            .action(answers.named(&answers.allow), tr_string(ALLOW))
+            .action(answers.named(&answers.deny), tr_string(DENY)),
+    );
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
+        target_os = "windows",
+        target_os = "linux"
+    )))]
     {
-        let _ = (notice, answers);
-        false
+        let _ = answers;
+        Some(notice)
     }
+}
+
+/// The picture `notice` shows beside its words, a PNG ([`shown`]).
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+fn picture(notice: &Notification) -> Option<&[u8]> {
+    notice.icon.as_ref()?.data.as_ref().map(|picture| picture.bytes())
+}
+
+/// What the person did by pressing a notice NSH showed, or one of its buttons.
+fn pressed(press: &NotificationPress) -> Option<Heard> {
+    if let Some(answer) = &press.action {
+        return answer_naming(answer);
+    }
+    if let Some((home, session)) = naming(&press.id) {
+        return Some(Heard::Open { of: Of::Home(home), session });
+    }
+    asking_naming(&press.id).map(|home| Heard::Look { of: Of::Home(home) })
 }
 
 /// Where what the person does with notices comes in, and where to tell more of it.
@@ -256,8 +286,11 @@ fn act(desk: Desk, heard: Heard, reveal: impl Fn()) {
     }
 }
 
-fn shown(notice: Notice, home: &std::path::Path, session: &SessionId) -> Notification {
-    Notification::new(named(home, session), notice.title, notice.body)
+/// `notice` as the system shows it, with the logo of its session's project if that has one.
+fn shown(notice: Notice, host: &Host, home: &std::path::Path, session: &SessionSummary) -> Notification {
+    let projects = projects::of_session(session, &untracked(|| host.projects_added()));
+    let logo = projects.into_iter().next().and_then(|project| project.logo);
+    Notification::new(named(home, &session.id), notice.title, notice.body).icon(logo.unwrap_or_default())
 }
 
 fn named(home: &std::path::Path, session: &SessionId) -> String {
@@ -479,10 +512,13 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
             if notification_permission().await == NotificationPermission::Default {
                 request_notification_permission().await;
             }
-            if answers.is_some_and(|answers| ask(&notice, &answers)) {
-                continue;
+            let left = match answers {
+                Some(answers) => ask(notice, &answers),
+                None => Some(notice),
+            };
+            if let Some(notice) = left {
+                show_notification(notice).await;
             }
-            show_notification(notice).await;
         }
     });
     let host_ids = stored(HashMap::<PathBuf, u32>::new());
@@ -595,7 +631,7 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
                     held_done.with(|held| {
                         held.insert(key.clone(), token);
                     });
-                    let notification = shown(notice, &home, &session.id);
+                    let notification = shown(notice, &host, &home, session);
                     let session_id = session.id.clone();
                     let show_held = show_sessions.clone();
                     spawn(async move {
@@ -642,7 +678,7 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
                     continue;
                 }
                 let answers = notice.answers.clone().map(|asked| answers(home.clone(), session.id.clone(), asked));
-                show(shown(notice, &home, &session.id), answers, &show_sessions);
+                show(shown(notice, &host, &home, session), answers, &show_sessions);
             }
             publish_badge(needing + missed.get());
         });
@@ -668,13 +704,8 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
     });
     spawn(async move {
         loop {
-            let pressed = next_notification_press().await.id;
-            if let Some(heard) = answer_naming(&pressed) {
+            if let Some(heard) = pressed(&next_notification_press().await) {
                 drop(tell.send(heard));
-            } else if let Some((home, session)) = naming(&pressed) {
-                drop(tell.send(Heard::Open { of: Of::Home(home), session }));
-            } else if let Some(home) = asking_naming(&pressed) {
-                drop(tell.send(Heard::Look { of: Of::Home(home) }));
             }
         }
     });
@@ -718,6 +749,15 @@ mod tests {
         assert_eq!(answer_naming(&without_token), None);
         assert_eq!(answer_naming(&wrong_token), None);
         assert_eq!(answer_naming("session:w12:/Users/ada/.icebow"), None);
+
+        // A notice's button answers; the notice itself opens its session, and never answers.
+        let id = named(&answers.home, &answers.session);
+        let button = |action: String| pressed(&NotificationPress::new(id.clone(), Some(action)));
+        assert_eq!(button(answers.named("allow_once")), Some(chosen("allow_once")));
+        assert_eq!(button(wrong_token), None);
+        let open = Heard::Open { of: Of::Home(answers.home.clone()), session: answers.session.clone() };
+        assert_eq!(pressed(&NotificationPress::new(id.clone(), None)), Some(open));
+        assert_eq!(pressed(&NotificationPress::new(answers.named("allow_once"), None)), None);
     }
 
     #[test]

@@ -25,7 +25,7 @@ use tokio::sync::{
     watch,
 };
 
-use super::{Answers, Heard, Of, constant_time_eq_hex, local_notice_token, push_token::Token};
+use super::{Answers, Heard, Of, constant_time_eq_hex, local_notice_token, picture, push_token::Token};
 
 const BRIDGE_CLASS: &str = "dev/icebow/app/notices/NoticeBridge";
 /// Android `BroadcastReceiver.goAsync()` permits ~10 seconds before ANR; cap delivery retries below it.
@@ -273,11 +273,15 @@ pub(super) fn ask(notice: &Notification, answers: &Answers) -> bool {
         let allow = env.new_string(&answers.allow)?;
         let deny = env.new_string(&answers.deny)?;
         let local_token = env.new_string(local_notice_token())?;
+        let picture = match picture(notice) {
+            Some(png) => JObject::from(env.byte_array_from_slice(png)?),
+            None => JObject::null(),
+        };
         let posted = env
             .call_static_method(
                 &cls,
                 "postLocalAsk",
-                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)Z",
                 &[
                     JValue::Object(&ctx),
                     JValue::Object(&id),
@@ -289,6 +293,7 @@ pub(super) fn ask(notice: &Notification, answers: &Answers) -> bool {
                     JValue::Object(&allow),
                     JValue::Object(&deny),
                     JValue::Object(&local_token),
+                    JValue::Object(&picture),
                 ],
             )?
             .z()?;
