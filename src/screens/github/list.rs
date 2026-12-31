@@ -544,4 +544,79 @@ mod tests {
             (vec!["nothing open".into()], vec!["closed".into(), "#4".into()])
         );
     }
+
+    #[test]
+    fn all_projects_fits_beside_kind_tabs_in_the_tablet_list_header() {
+        use icebow_client::{Link, Update};
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+        use nsh_testing::Headless;
+
+        use crate::i18n::{AppLanguage, translations};
+
+        #[component]
+        fn HeaderHarness() -> impl IntoElement {
+            let home = std::env::temp_dir().join(format!("icebow-gh-header-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&home);
+            let desk = crate::desk::Desk::test_with_homes(std::slice::from_ref(&home));
+            let host = desk.hosts().into_iter().next().expect("test host");
+            host.hear_for_test(Update::Link(Link::Connected));
+            host.hear_for_test(Update::Projects(vec![
+                super::super::tests::test_project("p1", "nsh", "ada/nsh"),
+                super::super::tests::test_project("p2", "icebow", "ada/icebow"),
+            ]));
+            let open = Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+            open.open_default();
+
+            let switchers = AppLanguage::ALL
+                .into_iter()
+                .filter(|lang| *lang != AppLanguage::System)
+                .map(|lang| {
+                    button(Variant::Default, Size::Sm, lang.key())
+                        .test_id(lang.key())
+                        .on_press(move || set_locale(lang.locale()))
+                })
+                .collect::<Vec<_>>();
+
+            view()
+                .flex_1()
+                .child(view().flex_row().child(switchers))
+                .child(view().w(px(super::super::LIST)).px_3().test_id("pane-header").child(heads(open, true)))
+                .child(view().w(px(800.0)).px_3().test_id("wide-header").child(heads(open, true)))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<HeaderHarness>().translations(translations()));
+        config.environment.os = Os::Ios;
+        config.viewport = ViewportSize::new(Points(820.0), Points(400.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:en").unwrap();
+
+        let dict = translations();
+        for lang in AppLanguage::ALL.into_iter().filter(|lang| *lang != AppLanguage::System) {
+            app.press(&format!("id:{}", lang.key())).unwrap();
+            let all_projects = dict.translate(lang.key(), "github.all_projects", &[]);
+            let project = dict.translate(lang.key(), "app.files_changes.project", &[]);
+            let sel = format!("label:{project}: {all_projects}");
+            app.wait_for(&format!("id:pane-header >> {sel}")).unwrap();
+            app.wait_for(&format!("id:wide-header >> {sel}")).unwrap();
+            let in_pane =
+                app.screen().layout(&format!("id:pane-header >> {sel}")).unwrap().unwrap().bounds.size.width.0;
+            let natural =
+                app.screen().layout(&format!("id:wide-header >> {sel}")).unwrap().unwrap().bounds.size.width.0;
+            if lang == AppLanguage::Es {
+                // "Todos los proyectos" is 19 characters, so it still trims slightly in 340pt,
+                // but shortening "Pull requests" to "PR" keeps it well above the 96pt floor.
+                assert!(
+                    in_pane >= 150.0,
+                    "es: 'Todos los proyectos' was squeezed too far ({in_pane:.1}pt vs {natural:.1}pt natural)",
+                );
+            } else {
+                assert!(
+                    (natural - in_pane).abs() <= 0.5,
+                    "{}: 'All projects' shrank in the 340pt header ({in_pane:.1}pt vs {natural:.1}pt natural)",
+                    lang.key(),
+                );
+            }
+        }
+    }
 }

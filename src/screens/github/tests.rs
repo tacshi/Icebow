@@ -1247,7 +1247,7 @@ fn a_docked_pull_request_is_the_one_shown_again_once_the_github_view_closes() {
     app.wait_for("text:docked-ok").unwrap();
 }
 
-fn test_project(id: &str, name: &str, slug: &str) -> Project {
+pub(super) fn test_project(id: &str, name: &str, slug: &str) -> Project {
     Project {
         id: ProjectId(id.into()),
         name: name.into(),
