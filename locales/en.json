@@ -1181,7 +1181,8 @@
       "start_a_session": "Start a session",
       "start_a_session_in_joined": "Start a session in %{joined}",
       "start_a_session_in_joined_on_where": "Start a session in %{joined} on %{where}",
-      "start_a_session_on_where": "Start a session on %{where}"
+      "start_a_session_on_where": "Start a session on %{where}",
+      "unlock": "Unlock…"
     },
     "panels_review": {
       "awaiting_approval_session": "Awaiting approval · %{session}",
@@ -2615,6 +2616,7 @@
     "control_uac_prompts_apps_run_as_administ": "Control UAC prompts, apps run as administrator, and the lock screen.",
     "could_not_ask_for_github_approval": "Could not ask for GitHub approval",
     "could_not_ask_for_permission": "Could not ask for permission",
+    "could_not_ask_you_to_unlock_the_computer": "Could not ask you to unlock the computer",
     "could_not_browse_main_session_files": "Could not browse main session files",
     "could_not_change_settings": "Could not change settings",
     "could_not_check_available_models": "Could not check available models",
@@ -2737,6 +2739,7 @@
     "name_can_work_again_so_this_goes_on_wher": "%{name} can work again, so this goes on where it stopped",
     "name_could_not_work_automatically_contin": "%{name} could not work; automatically continued with %{next}, told what came before",
     "name_hit_its_limit_automatically_continu": "%{name} hit its limit; automatically continued with %{next}, told what came before",
+    "name_is_unlocked_now": "%{name} is unlocked now",
     "name_was_not_copied_here_for_this_comman": "%{name} was not copied here for this command, so the answer may be out of date: %{why}.",
     "no": "No",
     "no_and_tell_codex_what_to_do_differently": "No, and tell Codex what to do differently",
@@ -2745,6 +2748,7 @@
     "not_in_the_list_click_and_choose_called_2": "Not in the list? Click **+** and choose %{called}.",
     "not_in_the_list_click_and_choose_called_3": "Not in the list? Click **+** and choose %{called}. Use the top list, not **System Audio Recording Only**.",
     "not_in_the_list_drag_it_in_from_the_find": "Not in the list? Drag it in from the Finder window that opened.",
+    "not_now": "Not now",
     "not_the_blue_choose_apps_button_which_li": "Not the blue **Choose Apps** button, which limits %{called} to the apps you pick.",
     "not_there_click_choose_app_and_pick_call": "Not there? Click **Choose App…** and pick %{called}.",
     "off": "Off",
@@ -2870,6 +2874,7 @@
     "this_changes_what_agents_may_do": "This changes what agents may do without you, what they are told, or how this is reached.",
     "this_computer": "This computer",
     "this_computer_did_not_say_which_copies_i": "this computer did not say which copies it has",
+    "this_computer_inline": "this computer",
     "this_installs_a_background_service_windo": "This installs a background service. Windows asks you to confirm once.",
     "tidying_up_after_a_merge": "Tidying up after a merge",
     "to_sessions_in_a_git_repository": "To sessions in a git repository",
@@ -2878,6 +2883,8 @@
     "turn_on_the_switch_next_to_called": "Turn on the switch next to **%{called}**",
     "undid_a_change_of_settings": "Undid a change of settings",
     "undo": "Undo",
+    "unlock": "Unlock",
+    "unlock_name_to_go_on": "Unlock %{name} to go on",
     "update_todos": "Update todos",
     "updated_canvas": "Updated canvas",
     "updated_pr_watch": "Updated PR watch",
@@ -2893,6 +2900,7 @@
     "waiting_for_another_session": "Waiting for another session…",
     "waiting_for_the_previous_agent_to_stop": "Waiting for the previous agent to stop…",
     "waiting_for_what_held_by_title": "Waiting for %{what}, held by “%{title}”",
+    "waiting_for_you_to_unlock_this_computer": "Waiting for you to unlock this computer…",
     "went_on_with_name_told_what_came_before": "Went on with %{name}, told what came before",
     "work_in_documents_desktop_and_downloads": "Work in Documents, Desktop, and Downloads without macOS stopping to ask.",
     "workflow_name": "Workflow · %{name}",
@@ -2916,7 +2924,8 @@
     "you_answered_answers": "You answered %{answers}",
     "you_answered_nothing": "You answered nothing",
     "you_chose_choice": "You chose “%{choice}”",
-    "you_chose_choice_title": "You chose “%{choice}” — %{title}"
+    "you_chose_choice_title": "You chose “%{choice}” — %{title}",
+    "you_unlocked_name": "You unlocked %{name}"
   },
   "i18n_fixes": {
     "index_of_total": "%{index} of %{total}",

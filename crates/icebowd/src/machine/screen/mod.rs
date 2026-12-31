@@ -101,6 +101,11 @@ pub(crate) fn shown() -> bool {
     system::shown()
 }
 
+/// Whether this computer is locked, where its system tells.
+pub(crate) fn locked() -> Option<bool> {
+    shown().then(system::locked)
+}
+
 /// Whether the Windows `IcebowScreen` SYSTEM helper service is installed, running, and authorized
 /// for this host binary (used to enable UAC Secure Desktop, elevated windows, and lock screen).
 #[cfg(windows)]
@@ -419,6 +424,10 @@ mod system {
     const NOT_YET: &str = "Icebow shows the screen of a Mac or a Windows PC, and not yet this computer\u{2019}s.";
 
     pub(super) fn shown() -> bool {
+        false
+    }
+
+    pub(super) fn locked() -> bool {
         false
     }
 

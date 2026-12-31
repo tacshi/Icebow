@@ -307,8 +307,13 @@ impl Pushes {
                                 .abort_handle();
                                 held.insert(session.id.clone(), handle);
                             } else {
+                                let unlocks = notice::is_to_unlock(news, &session);
                                 let session = session.id.clone();
-                                pushes.tell(notice, |host| Opens::Session { host, session, answers: None });
+                                pushes.tell(notice, |host| match unlocks {
+                                    // The computer is unlocked where its screen shows.
+                                    true => Opens::Screen { host },
+                                    false => Opens::Session { host, session, answers: None },
+                                });
                             }
                         }
                     }
@@ -1131,6 +1136,60 @@ pub(in crate::host::devices) mod tests {
         let pushed = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.unwrap().unwrap();
         let body = opened(&KEY, &pushed["payload"])["body"].as_str().unwrap().to_owned();
         assert!(body.contains("answer from here"), "{body}");
+
+        drop(pushes);
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn a_request_to_unlock_the_computer_opens_its_screen() {
+        use icebow_proto::{Request, Seq, UNLOCK_REQUEST};
+
+        use crate::store::Taken;
+
+        let home = std::env::temp_dir().join(format!("icebow-pushed-unlock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = host(&home);
+        let phone = DeviceId("phone".into());
+        Devices::new(shared.clone()).trust(&phone, "iPhone").unwrap();
+        let taken = Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 };
+        let Event::Session { session, .. } =
+            shared.store().start("Check the app", "Starting", &[], taken, None).unwrap()
+        else {
+            panic!("expected a session");
+        };
+        let (url, mut heard) = service(false).await;
+        let pushes = Pushes::new(shared.clone(), Some(url));
+        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32)), PushKind::Apns).unwrap());
+        pushes.watch();
+
+        let asks = |id: &str| {
+            let mut asking = session.clone();
+            asking.state = SessionState::Waiting;
+            asking.request = Some(Request {
+                id: id.to_owned(),
+                title: "Unlock RockyMac to go on".into(),
+                what: Some("The app is checked on the screen.".into()),
+                choices: Vec::new(),
+                plan: None,
+                questions: Vec::new(),
+                details: Vec::new(),
+                errand: None,
+                url: None,
+            });
+            Change::Shell(Event::Session { seq: Seq(1), session: asking })
+        };
+        shared.tell(asks(&format!("{UNLOCK_REQUEST}1")));
+        let pushed = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.unwrap().unwrap();
+        assert_eq!(pushed["payload"]["opens"].as_str(), Some("screen"));
+        let told = opened(&KEY, &pushed["payload"]).to_string();
+        assert!(told.contains("Unlock RockyMac to go on"), "{told}");
+
+        shared.tell(asks("another"));
+        let pushed = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.unwrap().unwrap();
+        assert!(matches!(Opens::read(&pushed["payload"]), Some(Opens::Session { .. })));
 
         drop(pushes);
         drop(shared);

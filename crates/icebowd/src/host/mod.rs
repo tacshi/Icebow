@@ -6,7 +6,6 @@ mod activity;
 mod apps;
 mod asking;
 mod bridge;
-mod claims;
 mod devices;
 mod git;
 mod github;
@@ -16,6 +15,7 @@ mod results;
 mod sessions;
 pub(crate) mod setup;
 mod shared;
+mod waits;
 
 use std::{
     path::Path,
@@ -40,7 +40,6 @@ use self::{
     activity::Activity,
     apps::{Apps, PreviewHub},
     bridge::open_plugins_with_bridge,
-    claims::Claims,
     devices::{Browsers, Pairing, Pushes, RexBridge, RexSessionDelivery, Simulators},
     git::{
         branches,
@@ -53,6 +52,7 @@ use self::{
     sessions::Sessions,
     setup::Setup,
     shared::{Settings, Shared},
+    waits::{Claims, Unlocks},
 };
 pub(crate) use self::{
     apps::App,
@@ -93,6 +93,7 @@ pub(crate) struct Host {
     git: git::acts::GitActs,
     simulators: Arc<Simulators>,
     claims: Arc<Claims>,
+    unlocks: Arc<Unlocks>,
     activity: Arc<Activity>,
     pushes: Arc<Pushes>,
     preview: Arc<PreviewHub>,
@@ -261,6 +262,7 @@ impl Host {
             })
         }));
         let claims = Claims::new(shared.clone(), sessions.clone(), simulators.clone());
+        let unlocks = Unlocks::new(shared.clone(), sessions.clone(), screen::locked);
         let browsers = Browsers::new(shared.clone(), pairing.clone());
         let pushes = Pushes::new(shared.clone(), devices::push_service());
         rex.attach_pushes(&pushes);
@@ -296,6 +298,7 @@ impl Host {
             git,
             simulators,
             claims,
+            unlocks,
             activity,
             pushes,
             preview,

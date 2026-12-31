@@ -155,6 +155,7 @@ fn is_allowed_agent_local_call(call: &Call) -> bool {
             | Call::Claim { .. }
             | Call::ReleaseClaim { .. }
             | Call::Need { .. }
+            | Call::NeedUnlocked { .. }
             | Call::Draw { .. }
             | Call::CanvasOpen { .. }
             | Call::CanvasUpdate { .. }
@@ -1170,6 +1171,7 @@ impl Connection {
         matches!(
             call,
             Call::Need { .. }
+                | Call::NeedUnlocked { .. }
                 | Call::Permissions {}
                 | Call::Allow { .. }
                 | Call::Errand { .. }
@@ -1381,6 +1383,10 @@ impl Connection {
             Call::Need { session, permission, why, wait } => {
                 errands_only()?;
                 Ok(json!({ "told": permit::need(&host, &session, &permission, &why, wait).await? }))
+            }
+            Call::NeedUnlocked { session, why, wait } => {
+                errands_only()?;
+                Ok(json!({ "told": host.need_unlocked(&session, &why, wait).await? }))
             }
             Call::Permissions {} => Ok(json!({ "permissions": permissions::stand(host.program()).await })),
             Call::Allow { permission } => {

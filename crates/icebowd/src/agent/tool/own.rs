@@ -15,7 +15,7 @@ use super::{
     MANAGE_SCHEDULE, MESSAGE, MESSAGE_REX, PAST_SESSIONS, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN,
     PROPOSE_PLUGIN, READ_MAIN, READ_MAIN_DIFF, READ_MAIN_FILE, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR,
     READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, SCHEDULE_STATUS, SERVER, SETTINGS, START, START_DEV_SERVER,
-    START_REX, STOP_DEV_SERVER, WAIT, WATCH_BACKGROUND, WATCH_PR, collect_tool_input_objects,
+    START_REX, STOP_DEV_SERVER, UNLOCK, WAIT, WATCH_BACKGROUND, WATCH_PR, collect_tool_input_objects,
     payload::{sanitize_mcp_input, sanitize_mcp_output_text, strip_untrusted_fence},
     plugin_mcp,
 };
@@ -84,8 +84,8 @@ pub(in crate::agent) fn name_from_busy(busy: &str) -> Option<&'static str> {
 pub(in crate::agent) fn already_told(tool: &str, args: &OwnArgs) -> bool {
     match (tool, args.action.as_deref()) {
         (
-            START | MESSAGE | WAIT | RUN_ON_COMPUTER | REMOTE_JOB | CLAIM | RELEASE | ALLOW | DRAW | CANVAS_OPEN
-            | GH_APPROVAL | CONSULT | MANAGE_SCHEDULE | PROPOSE_PLUGIN,
+            START | MESSAGE | WAIT | RUN_ON_COMPUTER | REMOTE_JOB | CLAIM | RELEASE | ALLOW | UNLOCK | DRAW
+            | CANVAS_OPEN | GH_APPROVAL | CONSULT | MANAGE_SCHEDULE | PROPOSE_PLUGIN,
             _,
         ) => true,
         // The host writes a step for each team task change ("Added task 3: …", "Finished task 3: …").
@@ -108,7 +108,7 @@ pub(in crate::agent) fn step_kind(tool: &str) -> Option<StepKind> {
         LIST_AGENTS | BROWSE_MAIN_FILES | PAST_SESSIONS => Some(StepKind::Search),
         RUN_ON_COMPUTER | REMOTE_JOB | LIST_TERMINALS | READ_TERMINAL | LIST_REX | MESSAGE_REX | READ_REX
         | START_REX | START_DEV_SERVER | STOP_DEV_SERVER => Some(StepKind::Command),
-        ALLOW => Some(StepKind::Guardian),
+        ALLOW | UNLOCK => Some(StepKind::Guardian),
         DRAW => Some(StepKind::Edit),
         PREVIEW_OPEN | PREVIEW_INSPECT | PREVIEW_CONSOLE | PREVIEW_ACT => Some(StepKind::Web),
         WATCH_BACKGROUND | LIST_SCHEDULES | MANAGE_SCHEDULE | SCHEDULE_STATUS => Some(StepKind::Automation),
@@ -205,6 +205,7 @@ pub(in crate::agent) fn failed_label(tool: &str, args: &OwnArgs) -> String {
         CLAIM => "Could not claim resource",
         RELEASE => "Could not release claim",
         ALLOW => "Could not ask for permission",
+        UNLOCK => "Could not ask you to unlock the computer",
         DRAW => "Could not draw picture",
         CANVAS_OPEN => "Could not open canvas",
         CANVAS_UPDATE => "Could not update canvas",
@@ -542,6 +543,7 @@ mod tests {
             CLAIM,
             RELEASE,
             ALLOW,
+            UNLOCK,
             DRAW,
             CANVAS_OPEN,
             GH_APPROVAL,

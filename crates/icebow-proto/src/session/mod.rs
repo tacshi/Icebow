@@ -100,7 +100,15 @@ pub struct Request {
     pub url: Option<String>,
 }
 
+/// How the id of a request to unlock the computer begins. It goes by itself once that is unlocked.
+pub const UNLOCK_REQUEST: &str = "unlock-";
+
 impl Request {
+    /// Whether it asks the person to unlock the computer the session is on.
+    pub fn asks_to_unlock(&self) -> bool {
+        self.id.starts_with(UNLOCK_REQUEST)
+    }
+
     /// Whether its title says only that the agent asks, and not what for, as when the agent gave no
     /// reason: `what` then says more.
     pub fn is_titled_in_general(&self) -> bool {

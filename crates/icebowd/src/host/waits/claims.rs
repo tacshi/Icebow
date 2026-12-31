@@ -15,18 +15,19 @@ use tokio::{
     time::Instant,
 };
 
-use super::{
-    devices::Simulators,
-    sessions::Sessions,
-    shared::{Change, Shared},
+use super::at_most;
+use crate::{
+    host::{
+        devices::Simulators,
+        sessions::Sessions,
+        shared::{Change, Shared},
+    },
+    store::{Claimed, Holding},
 };
-use crate::store::{Claimed, Holding};
 
-const USUAL: u64 = 50;
-const LONGEST: u64 = 600;
 const RESOLVE_BUDGET: Duration = Duration::from_secs(2);
 
-pub(super) struct Claims {
+pub(in crate::host) struct Claims {
     shared: Arc<Shared>,
     sessions: Arc<Sessions>,
     simulators: Arc<Simulators>,
@@ -79,7 +80,7 @@ async fn changed(
 }
 
 impl Claims {
-    pub(super) fn new(shared: Arc<Shared>, sessions: Arc<Sessions>, simulators: Arc<Simulators>) -> Arc<Self> {
+    pub(in crate::host) fn new(shared: Arc<Shared>, sessions: Arc<Sessions>, simulators: Arc<Simulators>) -> Arc<Self> {
         Arc::new(Self { shared, sessions, simulators })
     }
 
@@ -167,7 +168,7 @@ impl Claims {
 
     /// Gives `what` to the session, waiting up to `wait` seconds while another session holds it.
     /// What the sessions in `asking` hold counts as its own: it works for them now.
-    pub(super) async fn claim(
+    pub(in crate::host) async fn claim(
         &self,
         session: &SessionId,
         what: &str,
@@ -180,7 +181,7 @@ impl Claims {
             bail!("claim needs `what`: the thing to claim, in a few plain words.")
         }
         let (cached_label, mut label_complete) = self.resolve_cached_label(&what);
-        let until = Instant::now() + Duration::from_secs(if wait == 0 { USUAL } else { wait.min(LONGEST) });
+        let until = Instant::now() + at_most(wait);
         let mut changes = self.shared.listen();
         let mut waiting = false;
         loop {
@@ -254,7 +255,7 @@ impl Claims {
     }
 
     /// Lets go of what the session claimed: `what`, or else everything it holds.
-    pub(super) fn release(&self, session: &SessionId, what: Option<&str>) -> Result<String> {
+    pub(in crate::host) fn release(&self, session: &SessionId, what: Option<&str>) -> Result<String> {
         let what = what.map(str::trim).filter(|what| !what.is_empty());
         let (gone, event) = self.shared.store().release(session, what)?;
         if let Some(event) = event {

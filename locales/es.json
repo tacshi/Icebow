@@ -1181,7 +1181,8 @@
       "start_a_session": "Iniciar una sesión",
       "start_a_session_in_joined": "Iniciar una sesión en %{joined}",
       "start_a_session_in_joined_on_where": "Iniciar una sesión en %{joined} en %{where}",
-      "start_a_session_on_where": "Iniciar una sesión en %{where}"
+      "start_a_session_on_where": "Iniciar una sesión en %{where}",
+      "unlock": "Desbloquear…"
     },
     "panels_review": {
       "awaiting_approval_session": "Pendiente de aprobación · %{session}",
@@ -2615,6 +2616,7 @@
     "control_uac_prompts_apps_run_as_administ": "Controlar los avisos de UAC, las apps como administrador y la pantalla de bloqueo.",
     "could_not_ask_for_github_approval": "No se pudo pedir aprobación de GitHub",
     "could_not_ask_for_permission": "No se pudo pedir permiso",
+    "could_not_ask_you_to_unlock_the_computer": "No se pudo pedirte que desbloquees el ordenador",
     "could_not_browse_main_session_files": "No se pudieron explorar los archivos de la sesión principal",
     "could_not_change_settings": "No se pudieron cambiar los ajustes",
     "could_not_check_available_models": "No se pudieron comprobar los modelos disponibles",
@@ -2737,6 +2739,7 @@
     "name_can_work_again_so_this_goes_on_wher": "%{name} vuelve a funcionar, así que sigue donde se detuvo",
     "name_could_not_work_automatically_contin": "%{name} no pudo trabajar; se continuó automáticamente con %{next}, informado de lo anterior",
     "name_hit_its_limit_automatically_continu": "%{name} alcanzó su límite; se continuó automáticamente con %{next}, informado de lo anterior",
+    "name_is_unlocked_now": "%{name} ya está desbloqueado",
     "name_was_not_copied_here_for_this_comman": "%{name} no se copió aquí para este comando, así que la respuesta puede estar desactualizada: %{why}.",
     "no": "No",
     "no_and_tell_codex_what_to_do_differently": "No, decir a Codex qué hacer de otro modo",
@@ -2745,6 +2748,7 @@
     "not_in_the_list_click_and_choose_called_2": "¿No está en la lista? Haz clic en **+** y elige %{called}.",
     "not_in_the_list_click_and_choose_called_3": "¿No está en la lista? Haz clic en **+** y elige %{called}. Usa la lista de arriba, no **System Audio Recording Only**.",
     "not_in_the_list_drag_it_in_from_the_find": "¿No está en la lista? Arrástralo desde la ventana del Finder que se abrió.",
+    "not_now": "Ahora no",
     "not_the_blue_choose_apps_button_which_li": "No el botón azul **Choose Apps**, que limita %{called} a las apps que elijas.",
     "not_there_click_choose_app_and_pick_call": "¿No está? Haz clic en **Choose App…** y elige %{called}.",
     "off": "Desactivado",
@@ -2870,6 +2874,7 @@
     "this_changes_what_agents_may_do": "Esto cambia lo que los agentes pueden hacer sin ti, lo que se les dice o cómo se llega a este equipo.",
     "this_computer": "Este ordenador",
     "this_computer_did_not_say_which_copies_i": "este equipo no indicó qué copias tiene",
+    "this_computer_inline": "este ordenador",
     "this_installs_a_background_service_windo": "Esto instala un servicio en segundo plano. Windows pide que confirmes una vez.",
     "tidying_up_after_a_merge": "Limpieza tras una fusión",
     "to_sessions_in_a_git_repository": "Para sesiones en un repositorio git",
@@ -2878,6 +2883,8 @@
     "turn_on_the_switch_next_to_called": "Activa el interruptor junto a **%{called}**",
     "undid_a_change_of_settings": "Deshizo un cambio de ajustes",
     "undo": "Deshacer",
+    "unlock": "Desbloqueo",
+    "unlock_name_to_go_on": "Desbloquea %{name} para continuar",
     "update_todos": "Actualizar tareas",
     "updated_canvas": "Actualizó el lienzo",
     "updated_pr_watch": "Actualizó la vigilancia de PR",
@@ -2893,6 +2900,7 @@
     "waiting_for_another_session": "Esperando a otra sesión…",
     "waiting_for_the_previous_agent_to_stop": "Esperando a que se detenga el agente anterior…",
     "waiting_for_what_held_by_title": "Esperando %{what}, ocupado por «%{title}»",
+    "waiting_for_you_to_unlock_this_computer": "Esperando a que desbloquees este ordenador…",
     "went_on_with_name_told_what_came_before": "Se pasó a %{name}, informado de lo anterior",
     "work_in_documents_desktop_and_downloads": "Trabajar en Documentos, Escritorio y Descargas sin que macOS se detenga a preguntar.",
     "workflow_name": "Flujo de trabajo · %{name}",
@@ -2916,7 +2924,8 @@
     "you_answered_answers": "Respondiste %{answers}",
     "you_answered_nothing": "No respondiste nada",
     "you_chose_choice": "Elegiste «%{choice}»",
-    "you_chose_choice_title": "Elegiste «%{choice}» — %{title}"
+    "you_chose_choice_title": "Elegiste «%{choice}» — %{title}",
+    "you_unlocked_name": "Desbloqueaste %{name}"
   },
   "i18n_fixes": {
     "index_of_total": "%{index} de %{total}",

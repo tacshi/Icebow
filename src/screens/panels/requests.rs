@@ -66,7 +66,7 @@ pub(in crate::screens) fn asks(
     if let Some(offer) = request.errand.clone() {
         return errand_allows(host, session, request, offer, place).into_element();
     }
-    allows(host, session, request, place).into_element()
+    allows(desk, host, session, request, place).into_element()
 }
 
 /// Builds both the plan buttons and their semantic [`CardHandlers`] so Plan cards and the Right
@@ -425,7 +425,7 @@ fn errand_allows(
 
 /// Leave to do something: what it is, and the agent's answers, each "always" short on its button
 /// and said whole under them.
-fn allows(host: Host, session: SessionId, request: Request, place: SharedString) -> impl IntoElement {
+fn allows(desk: Desk, host: Host, session: SessionId, request: Request, place: SharedString) -> impl IntoElement {
     let (session_s, asked_s) = (stored(session.clone()), stored(request.id.clone()));
     let answering = move || host.is_answering_request(&session_s.get(), &asked_s.get());
     let leads = lead(&request).map(|lead| lead.id.clone());
@@ -448,6 +448,28 @@ fn allows(host: Host, session: SessionId, request: Request, place: SharedString)
                 true
             });
         choices.push(open_btn.into_element());
+    }
+    if request.asks_to_unlock() {
+        // A computer elsewhere is unlocked where its screen shows.
+        let shows = move || host.elsewhere() && host.shows_screen();
+        let unlock = move || {
+            let opens = untracked(|| shows() && !answering());
+            if opens {
+                crate::screens::looking::look_at(desk, host);
+            }
+            opens
+        };
+        handlers.primary = Some(Rc::new(unlock));
+        let press = move || {
+            let words = Tr("app.panels_requests.unlock");
+            let btn = action_button(Variant::Primary, Size::Sm, words, ActionId::CardPrimary, active)
+                .test_id(&format!("request-{}", asked_s.get()))
+                .disabled(answering)
+                .on_press(move || _ = unlock())
+                .nav_focus_ring_scoped_when(NavZone::Session, 10, 10, false, move || !answering(), unlock);
+            bindable(ActionId::CardPrimary, btn)
+        };
+        choices.push(when(shows, press).into_element());
     }
     choices.extend(request.choices.iter().zip(named).enumerate().map(|(idx, (offered, (name, _)))| {
         let variant = match offered.kind {
@@ -559,6 +581,63 @@ fn named(choices: &[Choice]) -> Vec<(SharedString, Option<SharedString>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_to_unlock_a_computer_elsewhere_opens_its_screen() {
+        use icebow_client::Update;
+        use icebow_proto::UNLOCK_REQUEST;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn UnlockBench() -> impl IntoElement {
+            let root = std::env::temp_dir().join(format!("icebow-asks-unlock-{}", std::process::id()));
+            let homes = ["here", "studio"].map(|name| root.join(name));
+            for home in &homes {
+                let _ = std::fs::create_dir_all(home);
+            }
+            let desk = Desk::test_with_homes(&homes);
+            let hosts = untracked(|| desk.hosts());
+            let studio = hosts[1];
+            for host in &hosts {
+                host.hear_for_test(Update::ShowsScreen(true));
+            }
+            cleanup(move || {
+                for host in untracked(|| desk.hosts()) {
+                    host.end();
+                }
+                let _ = std::fs::remove_dir_all(&root);
+            });
+            let card = move |host: Host, name: &str| {
+                let request = Request {
+                    id: format!("{UNLOCK_REQUEST}{name}"),
+                    title: "Unlock Studio to go on".into(),
+                    what: Some("The app is checked on the screen.".into()),
+                    choices: vec![offered("Not now", ChoiceKind::RejectOnce)],
+                    plan: None,
+                    questions: Vec::new(),
+                    details: Vec::new(),
+                    errand: None,
+                    url: None,
+                };
+                asks(desk, host, SessionId("w1".into()), request, "".into())
+            };
+            crate::app_window().id("main").open(true).content(move || {
+                view()
+                    .flex_1()
+                    .child(view().test_id("card-here").child(card(hosts[0], "here")))
+                    .child(view().test_id("card-studio").child(card(studio, "studio")))
+                    .child(when(move || studio.looking().is_some(), || text("Looking at Studio")))
+            })
+        }
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<UnlockBench>())).unwrap();
+        // The computer the person sits at is unlocked at itself, so only the other card has the button.
+        app.wait_for("id:request-unlock-studio").unwrap();
+        assert!(app.screen().layout("id:request-unlock-here").unwrap().is_none());
+        app.press("id:request-unlock-studio").unwrap();
+        app.wait_for("text:Looking at Studio").unwrap();
+    }
 
     fn offered(name: &str, kind: ChoiceKind) -> Choice {
         Choice { id: name.into(), name: name.into(), kind }
@@ -687,7 +766,7 @@ mod tests {
                     .child(nsh_base::button().test_id("fire").on_press(try_shortcut).child(text("Fire")))
                     .child(nsh_base::button().test_id("clear").on_press(clear).child(text("Clear")))
                     .child(text(move || SharedString::from(fired.get())))
-                    .child(allows(host, sid.clone(), req.clone(), SharedString::from("On this computer")))
+                    .child(allows(desk, host, sid.clone(), req.clone(), SharedString::from("On this computer")))
             })
         }
 

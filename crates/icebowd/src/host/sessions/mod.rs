@@ -1086,6 +1086,7 @@ impl Sessions {
         }
     }
 
+    /// Says what waits to be sent in the turn that goes on, if its agent hears more meanwhile.
     fn steer_held(self: &Arc<Self>, session: &SessionId) -> Result<()> {
         while self.steering(session).is_some() && self.asking.dismiss_shown(session).is_none() {
             let Some(entry) = self.store().next_held_running(session)? else { break };

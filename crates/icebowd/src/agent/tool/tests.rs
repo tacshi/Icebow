@@ -52,6 +52,7 @@ fn an_agent_is_greeted_in_the_version_it_names_and_told_the_tools() {
             CLAIM,
             RELEASE,
             ALLOW,
+            UNLOCK,
             DRAW,
             CANVAS_OPEN,
             CANVAS_UPDATE,
@@ -101,7 +102,7 @@ fn an_agent_is_greeted_in_the_version_it_names_and_told_the_tools() {
 /// here, see whether a detail can go into the error a wrong call gets, or into what the tool answers.
 #[test]
 fn the_tools_take_up_little_of_what_an_agent_can_hold_in_mind() {
-    const ALL: usize = 29_800;
+    const ALL: usize = 30_300;
     const ONE: usize = 1_900;
     let tools = tools();
     let sizes: Vec<(usize, &str)> =

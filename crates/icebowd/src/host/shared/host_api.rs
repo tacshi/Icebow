@@ -263,6 +263,12 @@ impl Host {
         crate::agent::load_now(&setup.machine(), setup.resources().as_ref())
     }
 
+    /// Asks the person to unlock this computer for the session's agent, waiting up to `wait` seconds
+    /// until they have. Says how it stands, in words for the agent.
+    pub(crate) async fn need_unlocked(&self, session: &SessionId, why: &str, wait: u64) -> Result<String> {
+        self.unlocks.need(session, why, wait).await
+    }
+
     /// Lets go of what the session's agent claimed: `what`, or else all of it.
     pub(crate) fn release_claim(&self, session: &SessionId, what: Option<&str>) -> Result<String> {
         self.claims.release(session, what)

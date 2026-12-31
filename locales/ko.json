@@ -1181,7 +1181,8 @@
       "start_a_session": "세션 시작",
       "start_a_session_in_joined": "%{joined}에서 세션 시작",
       "start_a_session_in_joined_on_where": "%{where}의 %{joined}에서 세션 시작",
-      "start_a_session_on_where": "%{where}에서 세션 시작"
+      "start_a_session_on_where": "%{where}에서 세션 시작",
+      "unlock": "잠금 해제…"
     },
     "panels_review": {
       "awaiting_approval_session": "승인 대기 중 · %{session}",
@@ -2615,6 +2616,7 @@
     "control_uac_prompts_apps_run_as_administ": "UAC 프롬프트, 관리자 권한 앱, 잠금 화면을 제어합니다.",
     "could_not_ask_for_github_approval": "GitHub 승인을 요청하지 못했습니다",
     "could_not_ask_for_permission": "권한을 요청하지 못했습니다",
+    "could_not_ask_you_to_unlock_the_computer": "컴퓨터 잠금 해제를 요청하지 못했습니다",
     "could_not_browse_main_session_files": "메인 세션 파일을 탐색하지 못했습니다",
     "could_not_change_settings": "설정을 변경하지 못했습니다",
     "could_not_check_available_models": "사용 가능한 모델을 확인하지 못했습니다",
@@ -2737,6 +2739,7 @@
     "name_can_work_again_so_this_goes_on_wher": "%{name}을(를) 다시 사용할 수 있어 멈춘 곳부터 계속합니다",
     "name_could_not_work_automatically_contin": "%{name}을(를) 사용할 수 없어 이전 내용을 전달하고 %{next}(으)로 자동 전환했습니다",
     "name_hit_its_limit_automatically_continu": "%{name}이(가) 한도에 도달해 이전 내용을 전달하고 %{next}(으)로 자동 전환했습니다",
+    "name_is_unlocked_now": "%{name}의 잠금이 해제됨",
     "name_was_not_copied_here_for_this_comman": "이 명령을 위해 %{name}이(가) 여기로 복사되지 않아 답변이 최신이 아닐 수 있습니다: %{why}.",
     "no": "아니요",
     "no_and_tell_codex_what_to_do_differently": "아니요, Codex에게 다른 방법을 알려주기",
@@ -2745,6 +2748,7 @@
     "not_in_the_list_click_and_choose_called_2": "목록에 없다면 **+**를 클릭해 %{called}을(를) 선택하세요.",
     "not_in_the_list_click_and_choose_called_3": "목록에 없다면 **+**를 클릭해 %{called}을(를) 선택하세요. **System Audio Recording Only**가 아닌 위쪽 목록을 사용하세요.",
     "not_in_the_list_drag_it_in_from_the_find": "목록에 없다면 열린 Finder 윈도우에서 끌어다 놓으세요.",
+    "not_now": "나중에",
     "not_the_blue_choose_apps_button_which_li": "파란색 **Choose Apps** 버튼이 아닙니다. 그 버튼은 %{called}을(를) 선택한 앱으로 제한합니다.",
     "not_there_click_choose_app_and_pick_call": "없다면 **Choose App…**을 클릭해 %{called}을(를) 선택하세요.",
     "off": "끄기",
@@ -2870,6 +2874,7 @@
     "this_changes_what_agents_may_do": "에이전트가 확인 없이 할 수 있는 일, 에이전트가 받는 지침 또는 이곳에 연결하는 방식이 바뀝니다.",
     "this_computer": "이 컴퓨터",
     "this_computer_did_not_say_which_copies_i": "이 컴퓨터가 어떤 복사본을 가지고 있는지 알려주지 않았습니다",
+    "this_computer_inline": "이 컴퓨터",
     "this_installs_a_background_service_windo": "백그라운드 서비스를 설치합니다. Windows에서 한 번 확인을 요청합니다.",
     "tidying_up_after_a_merge": "병합 후 정리",
     "to_sessions_in_a_git_repository": "git 저장소의 세션에 전달",
@@ -2878,6 +2883,8 @@
     "turn_on_the_switch_next_to_called": "**%{called}** 옆의 스위치 켜기",
     "undid_a_change_of_settings": "설정 변경을 취소했습니다",
     "undo": "실행 취소",
+    "unlock": "잠금 해제",
+    "unlock_name_to_go_on": "계속하려면 %{name}의 잠금을 해제하세요",
     "update_todos": "할 일 업데이트",
     "updated_canvas": "캔버스를 업데이트했습니다",
     "updated_pr_watch": "PR 감시를 업데이트했습니다",
@@ -2893,6 +2900,7 @@
     "waiting_for_another_session": "다른 세션 대기 중…",
     "waiting_for_the_previous_agent_to_stop": "이전 에이전트가 중지되기를 기다리는 중…",
     "waiting_for_what_held_by_title": "“%{title}”이(가) 점유 중인 %{what} 대기 중",
+    "waiting_for_you_to_unlock_this_computer": "이 컴퓨터의 잠금 해제 대기 중…",
     "went_on_with_name_told_what_came_before": "이전 내용을 전달하고 %{name}에게 넘겼습니다",
     "work_in_documents_desktop_and_downloads": "macOS가 묻느라 멈추지 않고 문서, 데스크탑, 다운로드에서 작업합니다.",
     "workflow_name": "워크플로 · %{name}",
@@ -2916,7 +2924,8 @@
     "you_answered_answers": "답변: %{answers}",
     "you_answered_nothing": "답하지 않음",
     "you_chose_choice": "“%{choice}” 선택함",
-    "you_chose_choice_title": "“%{choice}” 선택 — %{title}"
+    "you_chose_choice_title": "“%{choice}” 선택 — %{title}",
+    "you_unlocked_name": "%{name}의 잠금을 해제함"
   },
   "i18n_fixes": {
     "index_of_total": "%{index} / %{total}",

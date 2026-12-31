@@ -93,11 +93,10 @@ impl<K: Clone + Eq + Hash> Seen<K> {
             if before.matches(session) {
                 return None;
             }
-            let now = Stands::of(session);
+            let now = before.followed_by(session);
             let prev = std::mem::replace(before, now.clone());
-            let finishing =
-                matches!(prev.state, SessionState::Running | SessionState::Waiting) && now.state == SessionState::Done;
-            let has_running_child = finishing && (has_external_running_child || self.has_running_children(key));
+            let has_running_child =
+                prev.finishes(&now) && (has_external_running_child || self.has_running_children(key));
             let news = prev.news(&now, has_running_child)?;
             return Some((news, notice(news, session)));
         }
@@ -180,6 +179,17 @@ pub fn has_background_jobs(session: &SessionSummary) -> bool {
     has_background_tasks(&session.tasks)
 }
 
+/// Whether a message waits in `session` to be sent as soon as its turn ends.
+fn sends_next(session: &SessionSummary) -> bool {
+    session.held.first().is_some_and(|next| next.error.is_none())
+}
+
+/// Whether `news` of `session` is that the person is to unlock its computer, which they do where its
+/// screen shows, not in the session.
+pub fn is_to_unlock(news: News, session: &SessionSummary) -> bool {
+    news == News::NeedsYou && session.request.as_ref().is_some_and(Request::asks_to_unlock)
+}
+
 /// Whether a held `Done` notice for `session` should be cancelled: the session woke back up,
 /// needs the person, was archived, still has background jobs running, or PR Watch already found
 /// conflicts or an offer to show.
@@ -258,6 +268,19 @@ impl Stands {
             && self.retrying == session.retrying()
             && self.gave_up == session.gave_up()
             && self.merged.iter().copied().eq(merged_pulls(session))
+    }
+
+    /// How `session` stands, which stood as `self`. One that waited on the person and has a message
+    /// to go on with at once waits still: it rests only if that cannot be sent.
+    fn followed_by(&self, session: &SessionSummary) -> Stands {
+        let now = Stands::of(session);
+        let goes_on = self.state == SessionState::Waiting && now.state == SessionState::Done && sends_next(session);
+        if goes_on { Stands { state: SessionState::Waiting, ..now } } else { now }
+    }
+
+    /// Whether its turn is over once it stands as `now`.
+    fn finishes(&self, now: &Stands) -> bool {
+        matches!(self.state, SessionState::Running | SessionState::Waiting) && now.state == SessionState::Done
     }
 
     fn is_active_child(&self) -> bool {
@@ -678,6 +701,27 @@ mod tests {
         assert_eq!(news(SessionState::Waiting, SessionState::Running), None);
         assert_eq!(news(SessionState::Done, SessionState::Running), None);
         assert_eq!(news(SessionState::Done, SessionState::Done), None);
+    }
+
+    #[test]
+    fn a_session_that_goes_on_with_what_waits_to_be_sent_once_answered_is_not_done() {
+        let waiting =
+            session(json!({"state": "waiting", "request": {"id": "unlock-1", "title": "Unlock", "choices": []}}));
+        let done = |held: serde_json::Value| session(json!({"state": "done", "held": held}));
+        let queued = || done(json!([{"id": "q1", "text": "It is unlocked now."}]));
+        let news = |seen: &mut Seen<i32>, now: &SessionSummary| seen.heard(1, now).map(|(news, _)| news);
+
+        let mut seen = Seen::default();
+        news(&mut seen, &waiting);
+        assert_eq!(news(&mut seen, &queued()), None, "it goes on at once");
+        assert_eq!(news(&mut seen, &session(json!({"state": "running"}))), None);
+        assert_eq!(news(&mut seen, &done(json!([]))), Some(News::Done), "that turn is done");
+
+        let mut seen = Seen::default();
+        news(&mut seen, &waiting);
+        assert_eq!(news(&mut seen, &queued()), None);
+        let failed = done(json!([{"id": "q1", "text": "It is unlocked now.", "error": "No agent."}]));
+        assert_eq!(news(&mut seen, &failed), Some(News::Done), "it could not go on, so it rests");
     }
 
     #[test]

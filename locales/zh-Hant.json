@@ -1181,7 +1181,8 @@
       "start_a_session": "啟動工作階段",
       "start_a_session_in_joined": "在 %{joined} 中啟動工作階段",
       "start_a_session_in_joined_on_where": "在 %{where} 上的 %{joined} 中啟動工作階段",
-      "start_a_session_on_where": "在 %{where} 上啟動工作階段"
+      "start_a_session_on_where": "在 %{where} 上啟動工作階段",
+      "unlock": "解鎖…"
     },
     "panels_review": {
       "awaiting_approval_session": "等待核准 · %{session}",
@@ -2615,6 +2616,7 @@
     "control_uac_prompts_apps_run_as_administ": "控制 UAC 提示、以系統管理員身分執行的 App 和鎖定畫面。",
     "could_not_ask_for_github_approval": "無法請求 GitHub 核准",
     "could_not_ask_for_permission": "無法請求權限",
+    "could_not_ask_you_to_unlock_the_computer": "無法請你解鎖電腦",
     "could_not_browse_main_session_files": "無法瀏覽主工作階段檔案",
     "could_not_change_settings": "無法變更設定",
     "could_not_check_available_models": "無法檢查可用模型",
@@ -2737,6 +2739,7 @@
     "name_can_work_again_so_this_goes_on_wher": "%{name} 已恢復可用，將從停下處繼續",
     "name_could_not_work_automatically_contin": "%{name} 無法運作；已自動改用 %{next} 繼續，並告知先前內容",
     "name_hit_its_limit_automatically_continu": "%{name} 已達使用上限；已自動改用 %{next} 繼續，並告知先前內容",
+    "name_is_unlocked_now": "%{name} 已解鎖",
     "name_was_not_copied_here_for_this_comman": "%{name} 未能為此指令複製到這裡，因此回答可能已過時：%{why}。",
     "no": "否",
     "no_and_tell_codex_what_to_do_differently": "否，並告訴 Codex 應如何改做",
@@ -2745,6 +2748,7 @@
     "not_in_the_list_click_and_choose_called_2": "列表中沒有？按一下 **+** 並選擇 %{called}。",
     "not_in_the_list_click_and_choose_called_3": "列表中沒有？按一下 **+** 並選擇 %{called}。請使用上方的列表，而非 **System Audio Recording Only**。",
     "not_in_the_list_drag_it_in_from_the_find": "列表中沒有？從打開的 Finder 視窗將它拖進來。",
+    "not_now": "暫不",
     "not_the_blue_choose_apps_button_which_li": "不要按藍色的 **Choose Apps** 按鈕，它會將 %{called} 限制在你挑選的 App。",
     "not_there_click_choose_app_and_pick_call": "沒看到？按一下 **Choose App…** 並選擇 %{called}。",
     "off": "關",
@@ -2870,6 +2874,7 @@
     "this_changes_what_agents_may_do": "這會改變代理無需你確認就能做的事、它們收到的說明，或連線到此處的方式。",
     "this_computer": "此電腦",
     "this_computer_did_not_say_which_copies_i": "這台電腦沒有說明它有哪些副本",
+    "this_computer_inline": "此電腦",
     "this_installs_a_background_service_windo": "這會安裝一個背景服務。Windows 會要求你確認一次。",
     "tidying_up_after_a_merge": "合併後清理",
     "to_sessions_in_a_git_repository": "傳給 git 儲存庫中的工作階段",
@@ -2878,6 +2883,8 @@
     "turn_on_the_switch_next_to_called": "打開 **%{called}** 旁的開關",
     "undid_a_change_of_settings": "已復原設定變更",
     "undo": "復原",
+    "unlock": "解鎖",
+    "unlock_name_to_go_on": "解鎖 %{name} 以繼續",
     "update_todos": "更新待辦",
     "updated_canvas": "已更新畫布",
     "updated_pr_watch": "已更新 PR 監看",
@@ -2893,6 +2900,7 @@
     "waiting_for_another_session": "正在等待另一個工作階段…",
     "waiting_for_the_previous_agent_to_stop": "正在等待上一個代理停止…",
     "waiting_for_what_held_by_title": "正在等待 %{what}，目前由「%{title}」佔用",
+    "waiting_for_you_to_unlock_this_computer": "正在等你解鎖此電腦…",
     "went_on_with_name_told_what_came_before": "已交由 %{name} 接手，並告知先前內容",
     "work_in_documents_desktop_and_downloads": "在「文件」「桌面」和「下載項目」中工作，macOS 不會中途詢問。",
     "workflow_name": "工作流程 · %{name}",
@@ -2916,7 +2924,8 @@
     "you_answered_answers": "你回答了 %{answers}",
     "you_answered_nothing": "你未作回答",
     "you_chose_choice": "你選擇了「%{choice}」",
-    "you_chose_choice_title": "你選擇了「%{choice}」 — %{title}"
+    "you_chose_choice_title": "你選擇了「%{choice}」 — %{title}",
+    "you_unlocked_name": "你解鎖了 %{name}"
   },
   "i18n_fixes": {
     "index_of_total": "第 %{index} / %{total} 項",

@@ -445,7 +445,7 @@ fn jpeg(
     }
 }
 
-fn locked() -> bool {
+pub(super) fn locked() -> bool {
     let Some(session) = Owned::new(unsafe { CGSessionCopyCurrentDictionary() }) else { return false };
     let Some(key) = text(c"CGSSessionScreenIsLocked") else { return false };
     unsafe {
