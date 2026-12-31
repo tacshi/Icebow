@@ -2549,9 +2549,12 @@ version = "0.1.0"
 dependencies = [
  "js-sys",
  "nsh-core",
+ "objc2-core-foundation",
+ "objc2-core-text",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "windows",
 ]
 
 [[package]]
