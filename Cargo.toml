@@ -72,6 +72,7 @@ serde_json = { workspace = true }
 web-time = "1.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = { workspace = true }
 tokio = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -168,7 +169,6 @@ windows-core = "0.62"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 nsh-platform-ios = { version = "0.12.0", default-features = false, features = ["shader"] }
-getrandom = { workspace = true }
 nsh-platform-apple = { version = "0.12.0" }
 block2 = "0.6"
 dispatch2 = "0.3"
@@ -318,6 +318,27 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.libsqlite3-sys]
 opt-level = 2
+
+# The network crates, seldom touched: at level 1 their many small functions merge, which keeps the
+# unwind tables of the host's test program under the 16 MB that macOS can index.
+[profile.dev.package.icebow-link]
+opt-level = 1
+[profile.dev.package.iroh]
+opt-level = 1
+[profile.dev.package.iroh-dns]
+opt-level = 1
+[profile.dev.package.iroh-relay]
+opt-level = 1
+[profile.dev.package.noq]
+opt-level = 1
+[profile.dev.package.noq-proto]
+opt-level = 1
+[profile.dev.package.rustls]
+opt-level = 1
+[profile.dev.package.reqwest]
+opt-level = 1
+[profile.dev.package.hyper]
+opt-level = 1
 
 [profile.dev.build-override]
 strip = "none"

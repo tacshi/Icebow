@@ -64,9 +64,7 @@ fn app_context<'local>(env: &mut JNIEnv<'local>) -> JniResult<JObject<'local>> {
     }
     // SAFETY: `nsh-platform-android` stores a permanent global ref to the Application context.
     let global = unsafe { JObject::from_raw(raw.cast()) };
-    let local = env.new_local_ref(&global)?;
-    std::mem::forget(global);
-    Ok(local)
+    env.new_local_ref(&global)
 }
 
 fn bridge_class<'local>(env: &mut JNIEnv<'local>) -> JniResult<JClass<'local>> {
@@ -121,17 +119,11 @@ fn write_key_atomic(dir: &Path, target: &Path, data: &[u8]) -> Option<()> {
     Some(())
 }
 
-fn read_random_32() -> Option<Vec<u8>> {
-    use std::io::Read;
-    let mut made = vec![0u8; 32];
-    std::fs::File::open("/dev/urandom").ok()?.read_exact(&mut made).ok()?;
-    Some(made)
-}
-
 fn master_key_in(dir: &Path) -> Option<String> {
     let kept = dir.join("notices.key");
     let key = super::push_token::read_or_create_master_key(&kept, || {
-        let made = read_random_32()?;
+        let mut made = vec![0; 32];
+        getrandom::fill(&mut made).ok()?;
         write_key_atomic(dir, &kept, &made)?;
         Some(made)
     })?;

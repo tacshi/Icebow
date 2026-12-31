@@ -17,8 +17,9 @@
 //     throttle shared GitHub/Linear/Sentry egress IPs).
 //   - Requests refused inside the Worker (404/405/413/429) STILL count toward the 100,000/day
 //     Worker request budget, so an HTTP flood can exhaust the day's Worker quota (including for
-//     services/push if both share one Cloudflare account). Only a Cloudflare WAF rate-limiting
-//     rule in front of the Worker stops a flood before it reaches the Worker.
+//     services/push if both share one Cloudflare account). The WAF custom rule in
+//     docs/self-hosting.md refuses what isn't shaped like a webhook before the Worker runs, but
+//     not a flood made to look like one.
 import { bindings, defineConfig, exports } from "cf/config";
 
 export default defineConfig({

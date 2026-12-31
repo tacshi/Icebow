@@ -1131,7 +1131,9 @@ async fn listen_with_options(
                 let host = host_for_presence.clone();
                 let prev = announced.take();
                 announced = tokio::task::spawn_blocking(move || {
-                    drop(prev);
+                    if let Some(prev) = prev {
+                        prev.withdraw();
+                    }
                     crate::nearby::announce_host(&host, &next_near)
                 })
                 .await
@@ -1152,7 +1154,7 @@ async fn listen_with_options(
             }
         }
         if let Some(prev) = announced.take() {
-            let _ = tokio::task::spawn_blocking(move || drop(prev)).await;
+            let _ = tokio::task::spawn_blocking(move || prev.withdraw()).await;
         }
     });
     let mut health_stop = presence_stop.subscribe();

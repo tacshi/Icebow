@@ -321,6 +321,39 @@ build_tsnet_mobile() {
   fi
 }
 
+# The newest Android NDK here, or the one ANDROID_NDK_HOME names.
+find_ndk() {
+  if [[ -n "${ANDROID_NDK_HOME:-}" && -d "$ANDROID_NDK_HOME" ]]; then
+    echo "$ANDROID_NDK_HOME"
+    return 0
+  fi
+  local root ndk
+  for root in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Library/Android/sdk" "$HOME/Android/Sdk"; do
+    [[ -n "$root" && -d "$root/ndk" ]] || continue
+    ndk="$(find "$root/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+    if [[ -n "$ndk" && -d "$ndk" ]]; then
+      echo "$ndk"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# The compilers inside the NDK `$1`, for the computer this runs on.
+find_ndk_prebuilt() {
+  local ndk="$1" dir
+  for dir in \
+    "$ndk/toolchains/llvm/prebuilt/darwin-arm64" \
+    "$ndk/toolchains/llvm/prebuilt/darwin-x86_64" \
+    "$ndk/toolchains/llvm/prebuilt/linux-x86_64"; do
+    if [[ -d "$dir/bin" ]]; then
+      echo "$dir"
+      return 0
+    fi
+  done
+  return 1
+}
+
 # Makes a folder with a `zig` that leaves out what rustc asks of a linker and Zig does not take, for
 # the front of PATH: -Wl,-O1, which Zig >= 0.15 warns is deprecated, and the Cortex-A53 workaround
 # of arm64 Linux, which it refuses. Real linker diagnostics still surface, RUSTFLAGS stay as they

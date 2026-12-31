@@ -50,37 +50,6 @@ done
 ((${#TARGETS[@]} > 0)) || { show_help; exit 1; }
 command -v go >/dev/null 2>&1 || die "go is needed to build libicebow_tsnet.a"
 
-find_ndk() {
-  if [[ -n "${ANDROID_NDK_HOME:-}" && -d "$ANDROID_NDK_HOME" ]]; then
-    echo "$ANDROID_NDK_HOME"
-    return 0
-  fi
-  local root ndk
-  for root in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Library/Android/sdk" "$HOME/Android/Sdk"; do
-    [[ -n "$root" && -d "$root/ndk" ]] || continue
-    ndk="$(find "$root/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
-    if [[ -n "$ndk" && -d "$ndk" ]]; then
-      echo "$ndk"
-      return 0
-    fi
-  done
-  return 1
-}
-
-find_ndk_prebuilt() {
-  local ndk="$1" dir
-  for dir in \
-    "$ndk/toolchains/llvm/prebuilt/darwin-arm64" \
-    "$ndk/toolchains/llvm/prebuilt/darwin-x86_64" \
-    "$ndk/toolchains/llvm/prebuilt/linux-x86_64"; do
-    if [[ -d "$dir/bin" ]]; then
-      echo "$dir"
-      return 0
-    fi
-  done
-  return 1
-}
-
 is_fresh() {
   local dest="$1"
   [[ "$FORCE" == false && -f "$dest" ]] || return 1

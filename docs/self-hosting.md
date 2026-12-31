@@ -184,8 +184,21 @@ written per day; over a limit calls fail until midnight UTC and nothing is bille
 limiters stop floods per inbox and per connection before any Durable Object runs (saving DO requests
 and SQLite writes, without throttling shared GitHub/Linear/Sentry sender IPs). Requests refused inside
 the Worker still count toward the 100,000/day Worker request budget, so an HTTP flood can still use up
-the day's Worker quota (including for `services/push` in the same account); only a Cloudflare WAF
-rate-limiting rule in front of the Worker stops that before the Worker runs.
+the day's Worker quota (including for `services/push` in the same account).
+
+A WAF custom rule on the zone refuses what is neither a webhook nor an Icebow host before the Worker
+runs, so scanners don't count toward the budget, and refuses plain `http://`, which would show the token
+in an address to the network. `hooks.icebow.dev` has this one, with the action Block:
+
+```text
+http.host eq "hooks.icebow.dev" and (not ssl or not (
+  (http.request.method eq "POST" and len(http.request.uri.path) eq 66) or
+  (http.request.method eq "GET" and starts_with(http.request.uri.path, "/v1/inbox/")
+    and len(http.request.uri.path) eq 42)))
+```
+
+It does not stop a flood made to look like webhooks. A rate-limiting rule could, but a free zone has only
+one, which can't be kept to one host name.
 
 ```sh
 cd services/hooks

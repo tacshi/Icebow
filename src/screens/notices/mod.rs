@@ -2,7 +2,7 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
 };
 
 use icebow_proto::{
@@ -108,63 +108,21 @@ const ALLOW: &str = "app.screens_notices.allow_once";
 const DENY: &str = "app.screens_notices.deny";
 const BETWEEN: char = '\u{1f}';
 
+/// What marks an answer as coming from a notice this app showed: random, and new each time it runs.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn local_notice_token() -> &'static str {
-    static TOKEN: OnceLock<String> = OnceLock::new();
+    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TOKEN.get_or_init(|| {
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut raw = [0u8; 32];
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        {
-            unsafe extern "C" {
-                fn arc4random_buf(buf: *mut std::ffi::c_void, nbytes: usize);
-            }
-            unsafe {
-                arc4random_buf(raw.as_mut_ptr().cast(), raw.len());
-            }
-        }
-        #[cfg(windows)]
-        {
-            const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
-            #[link(name = "bcrypt")]
-            unsafe extern "system" {
-                fn BCryptGenRandom(
-                    h_algorithm: *mut std::ffi::c_void,
-                    pb_buffer: *mut u8,
-                    cb_buffer: u32,
-                    dw_flags: u32,
-                ) -> i32;
-            }
-            let status = unsafe {
-                BCryptGenRandom(
-                    std::ptr::null_mut(),
-                    raw.as_mut_ptr(),
-                    raw.len() as u32,
-                    BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-                )
-            };
-            assert_eq!(status, 0, "BCryptGenRandom failed: {status:#x}");
-        }
-        #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
-        {
-            use std::io::Read;
-            let ok = std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut raw)).is_ok();
-            if !ok {
-                let nanos =
-                    web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-                let mut state =
-                    nanos ^ (u64::from(std::process::id()).rotate_left(17)) ^ (&raw as *const _ as usize as u64);
-                for chunk in raw.chunks_exact_mut(8) {
-                    state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-                    let mut z = state;
-                    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-                    z ^= z >> 31;
-                    chunk.copy_from_slice(&z.to_le_bytes());
-                }
-            }
-        }
+        getrandom::fill(&mut raw).expect("the system gives random bytes");
         raw.iter().map(|b| format!("{b:02x}")).collect()
     })
+}
+
+/// A browser's notices have no buttons, so no answer is one's own: nothing matches an empty token.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn local_notice_token() -> &'static str {
+    ""
 }
 
 pub(super) fn constant_time_eq_hex(a: &str, b: &str) -> bool {

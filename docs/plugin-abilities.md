@@ -275,7 +275,8 @@ webhook of a 24 h window updates the expiry alarm), while refused requests, unkn
 0 rows. Worker rate limiters stop floods per inbox and per connection before calling any Durable Object (protecting DO
 requests and SQLite writes without throttling shared sender IPs like GitHub, Linear, or Sentry). Requests refused by
 the Worker still count toward the 100,000/day Worker limit, so an HTTP flood can exhaust the day's Worker budget—for
-`services/push` too if both share one account; only a Cloudflare WAF rule in front of the Worker prevents that.
+`services/push` too if both share one account. A WAF custom rule in front of the Worker refuses whatever isn't shaped
+like a webhook or a host's connection ([`self-hosting.md`](self-hosting.md)); a flood that is still gets through.
 
 ## Order
 
