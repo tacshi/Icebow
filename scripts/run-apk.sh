@@ -283,22 +283,6 @@ find_android_jar() {
   echo "$platform/android.jar"
 }
 
-find_ndk_prebuilt() {
-  local ndk="${ANDROID_NDK_HOME:-}" dir
-  [[ -n "$ndk" && -d "$ndk" ]] ||
-    die "Android NDK not found. Set ANDROID_NDK_HOME or install an NDK under $ANDROID_HOME/ndk."
-  for dir in \
-    "$ndk/toolchains/llvm/prebuilt/darwin-arm64" \
-    "$ndk/toolchains/llvm/prebuilt/darwin-x86_64" \
-    "$ndk/toolchains/llvm/prebuilt/linux-x86_64"; do
-    if [[ -d "$dir/bin" ]]; then
-      echo "$dir"
-      return 0
-    fi
-  done
-  die "no LLVM prebuilt toolchain found under $ndk/toolchains/llvm/prebuilt"
-}
-
 find_nsh_android_dex() {
   local candidate nsh_bin nsh_real
   if [[ -n "${NSH_RUNTIME_ANDROID_DEX:-}" && -f "$NSH_RUNTIME_ANDROID_DEX" ]]; then
@@ -790,7 +774,8 @@ else
   command -v zip >/dev/null 2>&1 || die "the zip command is needed to package an .apk"
   BT="$(find_build_tools)"
   ANDROID_JAR="$(find_android_jar)"
-  NDK_PREBUILT="$(find_ndk_prebuilt)"
+  NDK_PREBUILT="$(find_ndk_prebuilt "$(find_ndk)")" ||
+    die "Android NDK not found. Set ANDROID_NDK_HOME or install an NDK under $ANDROID_HOME/ndk."
   NSH_DEX="$(find_nsh_android_dex)" ||
     die "could not find NSH's Android runtime classes.dex (install nsh or pass --release)"
 

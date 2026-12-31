@@ -23,6 +23,7 @@ make daemon   # the host on this machine, in this terminal. It runs the agent ch
 make run      # the app on this machine: it starts a host itself when it finds none
 make test     # unit tests and the headless flows
 make check    # formatting, lints and deslop-please
+make lint-phones   # lints for Android, and for iPhone on a Mac
 ```
 
 `scripts/build-web.sh` builds the app for a browser, which a host built here then serves

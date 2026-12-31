@@ -42,6 +42,11 @@ pub(crate) struct Heard {
 
 pub(crate) struct Announced(#[allow(dead_code)] system::Announced);
 
+impl Announced {
+    /// Takes the announcement back, as letting go of it does. The system may take a moment.
+    pub(crate) fn withdraw(self) {}
+}
+
 fn instance(host: &HostId) -> String {
     format!("icebow-{}", host.0.get(..16).unwrap_or(&host.0))
 }

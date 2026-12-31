@@ -9,6 +9,7 @@ endif
 define HELP
 make format   rewrite files so `make check` passes
 make check    formatting, lints, and the structure check (deslop-please)
+make lint-phones   lints for Android, and for iPhone on a Mac
 make test     unit tests and the headless flows
 make pr       check + test: the full gate
 
@@ -22,7 +23,7 @@ scripts/run-apk.sh, and scripts/build-web.sh for browsers.
 endef
 export HELP
 
-.PHONY: help format check check-format lint structure test pr run daemon agent-test
+.PHONY: help format check check-format lint lint-phones structure test pr run daemon agent-test
 
 help:
 	@echo "$$HELP"
@@ -37,6 +38,9 @@ check-format:
 
 lint:
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
+
+lint-phones:
+	scripts/lint-phones.sh
 
 structure:
 	deslop-please
