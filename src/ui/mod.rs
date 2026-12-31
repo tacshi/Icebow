@@ -32,7 +32,7 @@ pub(crate) use chip::{
 };
 pub(crate) use devices::{
     Devices, Paired, RemoteKey, ScreenAction, ScreenInputMode, Secrets, device_picture, live_text_field, pairing,
-    screen_picture, screen_picture_with_scroll, secret_field, secret_field_with_focus,
+    qr_code, screen_picture, screen_picture_with_scroll, secret_field, secret_field_with_focus,
 };
 pub(crate) use icons::{
     Emblem, Icon, ProviderLogo, ToolIcon, emblem_of, icon, icon_of, is_shell_command, looks_like_shell_prompt_title,
@@ -110,6 +110,7 @@ pub(crate) use settings::{
     },
     grouped_page,
     instructions::{habits, workings},
+    onboarding,
     projects::{FolderBrowser, Kept, Listing, Projects},
     rows::{
         Allowance, RowIconTone, StatusPillTone, allowances, card_status_header, group_footnote, group_of,

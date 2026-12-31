@@ -13,7 +13,7 @@ use nsh_base::{ButtonElement, OtpInputCompleteEvent, input, otp_input, theme};
 use nsh_core::prelude::*;
 
 use finder::viewfinder;
-use qr::qr_code;
+pub(crate) use qr::qr_code;
 pub use screen::{
     RemoteKey, ScreenAction, ScreenInputMode, device_picture, live_text_field, screen_picture,
     screen_picture_with_scroll, secret_field, secret_field_with_focus,

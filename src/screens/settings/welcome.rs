@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use icebow_proto::{AGENT_CUSTOM, Call, DeviceId, KeptFolder};
-use nsh_base::theme;
+
 use nsh_core::{element::IntoChild, prelude::*};
 use web_time::{SystemTime, UNIX_EPOCH};
 
@@ -23,9 +23,9 @@ use crate::{
     host::Host,
     i18n::{Tr, l, tr, tr_args, tr_count},
     ui::{
-        Devices, Icon, NavFocusable, Paired, Pick, PickStyle, Size, Type, Variant, agent_list, button, compact,
-        group_of, icon, label, note, off_card, pick, refresh_spin, row_button, rule, setting, small_refresh_button,
-        spaced, toggle,
+        Devices, Icon, NavFocusable, Paired, Pick, PickStyle, Size, Variant, agent_list, button, group_of, note,
+        off_card, onboarding, pick, refresh_spin, row_button, rule, setting, small_refresh_button, spaced, toggle,
+        words_rise,
     },
 };
 
@@ -85,6 +85,15 @@ pub(crate) fn import_on(host: Host) -> impl IntoElement {
         .child(when(move || host.has_host(), move || import_body(host)))
 }
 
+fn import_summary(folders: &[KeptFolder]) -> SharedString {
+    let total = folders.iter().map(KeptFolder::sessions).sum::<u32>();
+    match (total, folders.len()) {
+        (1, 1) => tr("settings.sessions.import_found_one"),
+        (_, 1) => tr_args("settings.sessions.import_found_one_folder", &[("sessions", &total)]),
+        _ => tr_args("settings.sessions.import_found", &[("sessions", &total), ("folders", &folders.len())]),
+    }
+}
+
 fn import_body(host: Host) -> impl IntoElement {
     host.look_settings();
     let days = signal(SharedString::from(USUAL_DAYS));
@@ -128,10 +137,7 @@ fn import_body(host: Host) -> impl IntoElement {
             Some(many) => tr_args("settings.sessions.import_done_many", &[("count", &many)]),
             None => tr("settings.sessions.import_none"),
         },
-        Some(all) => {
-            let total = all.iter().map(KeptFolder::sessions).sum::<u32>();
-            tr_args("settings.sessions.import_found", &[("sessions", &total), ("folders", &all.len())])
-        }
+        Some(all) => import_summary(&all),
     };
     let new_ones = move || host.settings().is_some_and(|settings| settings.bring_in_new);
     let keep = setting(
@@ -255,102 +261,53 @@ fn import_body(host: Host) -> impl IntoElement {
 /// The first question on a computer Icebow has never run on: whether the agents work here or on
 /// another computer this one only looks in on.
 pub(crate) fn role(desk: Desk) -> impl IntoElement {
-    let here = role_card(
-        art_here(),
-        "On this computer",
-        Tr("settings.welcome.role.here"),
-        Tr("settings.welcome.role.here_about"),
-        move || {
-            desk.prefs().set_welcomed(ROLE, true);
-            desk.set_local_host(true);
-        },
-    );
-    let there = role_card(
-        art_there(),
-        "On another computer",
-        Tr("settings.welcome.role.there"),
-        Tr("settings.welcome.role.there_about"),
-        move || {
-            desk.prefs().set_welcomed(ROLE, true);
-            desk.set_local_host(false);
-        },
-    );
-    let cards = if compact() { view().gap_3() } else { view().flex_row().gap_4() };
-    view().flex_1().min_h(px(0.0)).child(asked(
-        None,
-        Tr("settings.welcome.role.title"),
-        Tr("settings.welcome.role.about"),
-        cards.child(here).child(there),
-    ))
+    let choose = move |local| {
+        desk.prefs().set_welcomed(ROLE, true);
+        desk.set_local_host(local);
+    };
+    role_choices(choose)
 }
 
-fn role_card(
-    art: impl IntoElement + 'static,
-    test_id: &'static str,
-    name: Tr,
-    about: Tr,
-    chosen: impl Fn() + Copy + 'static,
-) -> impl IntoElement {
-    crate::ui::pressable()
+fn role_choices(choose: impl Fn(bool) + Copy + 'static) -> impl IntoElement {
+    let card = move |local, glyph, id: &'static str, name: Tr, about: Tr| {
+        onboarding::choice(glyph, name, about)
+            .accessibility_label(move || Some(SharedString::from(format!("{}. {}", tr(name.0), tr(about.0)))))
+            .test_id(id)
+            .on_press(move || choose(local))
+            .nav_focus_in_scope(2, if local { 10 } else { 20 }, false, move || {
+                choose(local);
+                true
+            })
+    };
+    let choices = view()
+        .gap_3()
+        .child(card(
+            true,
+            Icon::Laptop,
+            "On this computer",
+            Tr("settings.welcome.role.here"),
+            Tr("settings.welcome.role.here_about"),
+        ))
+        .child(card(
+            false,
+            Icon::MoveTo,
+            "On another computer",
+            Tr("settings.welcome.role.there"),
+            Tr("settings.welcome.role.there_about"),
+        ));
+    let column = view()
+        .w_full()
+        .max_w(px(480.0))
+        .gap_6()
+        .child(onboarding::introduction())
+        .child(onboarding::heading(Tr("settings.welcome.role.title")).text_center())
+        .child(choices)
+        .child(note(Tr("settings.welcome.role.about")).text_center());
+    scroll()
         .flex_1()
-        .min_w(px(0.0))
-        .items_center()
-        .gap_2()
-        .px_5()
-        .py_6()
-        .rounded(crate::ui::paint::CORNER_LG)
-        .border_1()
-        .border_color(crate::ui::paint::BORDER)
-        .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
-        .accessibility_label(move || Some(SharedString::from(format!("{}. {}", tr(name.0), tr(about.0)))))
-        .test_id(test_id)
-        .on_press(chosen)
-        .nav_focus_in_scope(2, 10, false, move || {
-            chosen();
-            true
-        })
-        .child(view().h(px(56.0)).justify_center().child(art))
-        .child(label(name, Type::Title).font_weight(FontWeight::SEMIBOLD))
-        .child(note(about).text_center())
-}
-
-/// A computer with its agents in it.
-fn art_here() -> impl IntoElement {
-    let agents = view()
-        .absolute()
-        .bottom(px(-6.0))
-        .right(px(-26.0))
-        .flex_row()
-        .gap_0p5()
-        .px_1()
-        .py_0p5()
-        .rounded_full()
-        .bg(crate::ui::paint::BACKGROUND)
-        .child(icon(Icon::Agent, 16.0).text_color(crate::ui::paint::PRIMARY))
-        .child(icon(Icon::Agent, 16.0).text_color(crate::ui::paint::PRIMARY));
-    view().child(icon(Icon::Computer, 44.0)).child(agents)
-}
-
-/// A computer looking in on another, where the agents are.
-fn art_there() -> impl IntoElement {
-    let far = view().child(icon(Icon::Computer, 44.0)).child(
-        view()
-            .absolute()
-            .bottom(px(-6.0))
-            .right(px(-16.0))
-            .px_1()
-            .py_0p5()
-            .rounded_full()
-            .bg(crate::ui::paint::BACKGROUND)
-            .child(icon(Icon::Agent, 16.0).text_color(crate::ui::paint::PRIMARY)),
-    );
-    view()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .child(icon(Icon::Computer, 32.0).text_color(crate::ui::paint::MUTED_FG))
-        .child(icon(Icon::ChevronRight, 16.0).text_color(crate::ui::paint::MUTED_FG))
-        .child(far)
+        .min_h(px(0.0))
+        .test_id("welcome")
+        .child(view().min_h(relative(1.0)).items_center().justify_center().px_5().py_8().child(column))
 }
 
 /// The step `step` sets up `host` with, in the column where the sessions will be.
@@ -360,7 +317,19 @@ pub(crate) fn welcome(desk: Desk, step: &'static str, open: Open) -> AnyElement 
     let at = all.iter().position(|one| *one == step).unwrap_or_default();
     let step_num = at + 1;
     let total = all.len();
-    let counted = Some((step_num, total));
+    let icons = all
+        .iter()
+        .map(|key| match *key {
+            AGENTS => Icon::Agent,
+            HISTORY => Icon::History,
+            PROJECTS => Icon::Folder,
+            PERMISSIONS => Icon::Shield,
+            _ => Icon::Phone,
+        })
+        .collect::<Vec<_>>();
+    let counted = onboarding::trail(&icons, at, move || {
+        tr_args("settings.welcome.step_of", &[("step", &step_num), ("total", &total)])
+    });
     let done = move || desk.prefs().set_welcomed(step, true);
     match step {
         AGENTS => agents(host, open, counted, done).into_element(),
@@ -391,33 +360,10 @@ fn projects_foot(host: Host, done: impl Fn() + Copy + 'static) -> impl IntoEleme
     foot(move || if none() { tr("common.skip") } else { tr("common.continue") }, done, None)
 }
 
-/// What a step asks and its body, scrolling.
-fn asked<B>(
-    counted: Option<(usize, usize)>,
-    title: impl IntoReactive<SharedString>,
-    about: impl IntoReactive<SharedString>,
-    body: impl IntoChild<B>,
-) -> impl IntoElement {
-    let head = view()
-        .gap_1p5()
-        .child(counted.map(|(step, total)| {
-            label(move || tr_args("settings.welcome.step_of", &[("step", &step), ("total", &total)]), Type::Meta)
-                .text_color(crate::ui::paint::MUTED_FG)
-        }))
-        .child(label(title, Type::Head).font_weight(FontWeight::SEMIBOLD))
-        .child(note(about));
-    let column = view().w_full().max_w(px(MEASURE)).gap_6().child(head).child(body);
-    scroll()
-        .flex_1()
-        .min_h(px(0.0))
-        .test_id("welcome")
-        .child(view().min_h(relative(1.0)).items_center().justify_center().px_5().py_10().child(column))
-}
-
 /// A step: where it stands among them, what it asks, its body, and the buttons under it, which
 /// stay in sight however much it holds.
 fn page<B, F>(
-    counted: Option<(usize, usize)>,
+    counted: View,
     title: impl IntoReactive<SharedString>,
     about: impl IntoReactive<SharedString>,
     body: impl IntoChild<B>,
@@ -431,7 +377,19 @@ fn page<B, F>(
         .border_t(px(1.0))
         .border_color(crate::ui::paint::BORDER)
         .child(view().w_full().max_w(px(MEASURE)).child(under));
-    view().flex_1().min_h(px(0.0)).child(asked(counted, title, about, body)).child(foot)
+    let head = view().gap_2().child(onboarding::heading(title)).child(note(about));
+    let arrives = motion().entering(words_rise());
+    let column = view().w_full().max_w(px(MEASURE)).gap_6().bind_motion(&arrives).child(head).child(body);
+    let content =
+        scroll().flex_1().min_h(px(0.0)).test_id("welcome").child(view().items_center().px_5().py_4().child(column));
+    let progress = view()
+        .flex_shrink_0()
+        .items_center()
+        .px_5()
+        .pt_6()
+        .pb_2()
+        .child(view().w_full().max_w(px(MEASURE)).child(counted));
+    view().flex_1().min_h(px(0.0)).child(progress).child(content).child(foot)
 }
 
 type SkipAction = Option<(Tr, Box<dyn Fn()>)>;
@@ -442,19 +400,16 @@ fn foot(go: impl IntoReactive<SharedString>, on_go: impl Fn() + Copy + 'static, 
         skip.map(|(says, on_skip)| {
             let on_skip = std::rc::Rc::new(on_skip);
             let on_skip_nav = std::rc::Rc::clone(&on_skip);
-            button(Variant::Default, Size::Md, says)
+            button(Variant::Ghost, Size::Md, says)
                 .test_id("welcome-skip")
                 .on_press(move || on_skip())
-                .nav_focus_in_scope(4, 20, false, move || {
+                .nav_focus_in_scope(4, 5, false, move || {
                     on_skip_nav();
                     true
                 })
         });
-    view()
-        .flex_row()
-        .items_center()
-        .gap_3()
-        .child(button(Variant::Primary, Size::Md, go).test_id("welcome-go").on_press(on_go).nav_focus_in_scope(
+    view().flex_row().items_center().justify_end().flex_wrap().gap_2().child(skip).child(
+        button(Variant::Primary, Size::Md, go).test_id("welcome-go").on_press(on_go).nav_focus_in_scope(
             4,
             10,
             true,
@@ -462,16 +417,11 @@ fn foot(go: impl IntoReactive<SharedString>, on_go: impl Fn() + Copy + 'static, 
                 on_go();
                 true
             },
-        ))
-        .child(skip)
+        ),
+    )
 }
 
-fn agents(
-    host: Host,
-    open: Open,
-    counted: Option<(usize, usize)>,
-    done: impl Fn() + Copy + 'static,
-) -> impl IntoElement {
+fn agents(host: Host, open: Open, counted: View, done: impl Fn() + Copy + 'static) -> impl IntoElement {
     host.look_settings();
     let settings = move || host.settings().unwrap_or_default();
     let changes = !host.elsewhere();
@@ -606,7 +556,7 @@ fn folder_group(
     )
 }
 
-fn history(host: Host, counted: Option<(usize, usize)>, done: impl Fn() + Copy + 'static) -> impl IntoElement {
+fn history(host: Host, counted: View, done: impl Fn() + Copy + 'static) -> impl IntoElement {
     host.look_settings();
     let days = signal(SharedString::from(USUAL_DAYS));
     let passed: Signal<HashSet<String>> = signal(HashSet::new());
@@ -622,10 +572,7 @@ fn history(host: Host, counted: Option<(usize, usize)>, done: impl Fn() + Copy +
     let about = move || match kept() {
         None => tr("settings.welcome.history.looking"),
         Some(all) if all.is_empty() => tr("settings.welcome.history.none"),
-        Some(all) => {
-            let total = all.iter().map(KeptFolder::sessions).sum::<u32>();
-            tr_args("settings.sessions.import_found", &[("sessions", &total), ("folders", &all.len())])
-        }
+        Some(all) => import_summary(&all),
     };
     let keep_new = signal(true);
     let keep = setting(
@@ -691,7 +638,7 @@ fn history(host: Host, counted: Option<(usize, usize)>, done: impl Fn() + Copy +
     )
 }
 
-fn phone(host: Host, counted: Option<(usize, usize)>, done: impl Fn() + Copy + 'static) -> impl IntoElement {
+fn phone(host: Host, counted: View, done: impl Fn() + Copy + 'static) -> impl IntoElement {
     let devices = Devices {
         devices: move || {
             let paired = |device: icebow_proto::Device| Paired {
@@ -711,11 +658,26 @@ fn phone(host: Host, counted: Option<(usize, usize)>, done: impl Fn() + Copy + '
         },
         on_copy: move |long: &icebow_link::Ticket| copy_long(host, long),
     };
+    let download = when(
+        move || host.invited().is_none() && host.devices().is_empty(),
+        || {
+            let code = crate::ui::qr_code("https://icebow.dev/download", 132.0, Tr("settings.welcome.phone.download"));
+            view().flex_row().items_center().gap_4().mb_6().test_id("welcome-download").child(code).child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap_1()
+                    .child(crate::ui::label(Tr("settings.welcome.phone.download"), crate::ui::Type::Body))
+                    .child(note("icebow.dev/download").selectable(true)),
+            )
+        },
+    );
+    let paired = group_of(Tr("settings.paired.devices_group"), spaced(view().mx(px(-6.0)).child(devices.rows())));
     page(
         counted,
         Tr("settings.welcome.phone.title"),
         Tr("settings.welcome.phone.about"),
-        group_of(Tr("settings.paired.devices_group"), spaced(view().mx(px(-6.0)).child(devices.rows()))),
+        view().child(download).child(paired),
         foot(Tr("common.done"), done, None),
     )
 }
@@ -723,6 +685,40 @@ fn phone(host: Host, counted: Option<(usize, usize)>, done: impl Fn() + Copy + '
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::{Type, label};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[test]
+    fn both_computer_choices_fit_and_activate_in_a_narrow_window() {
+        #[component]
+        fn ChooseComputer() -> impl IntoElement {
+            let choice = signal(None);
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().flex_1().child(role_choices(move |local| choice.set(Some(local)))).child(label(
+                    move || match choice.get() {
+                        Some(true) => "local",
+                        Some(false) => "remote",
+                        None => "",
+                    },
+                    Type::Body,
+                ))
+            })
+        }
+        let mut config = EngineConfig::new(Root::of::<ChooseComputer>());
+        config.environment.os = Os::MacOs;
+        config.viewport = nsh_core::geometry::Size::new(Points(360.0), Points(740.0));
+        let mut app = Headless::start(config).unwrap();
+        for (id, result) in [("id:On this computer", "text:local"), ("id:On another computer", "text:remote")] {
+            app.wait_for(id).unwrap();
+            let bounds = app.screen().layout(id).unwrap().unwrap().bounds;
+            assert!(bounds.origin.x.0 >= 0.0 && bounds.origin.x.0 + bounds.size.width.0 <= 360.0, "{bounds:?}");
+            assert!(bounds.size.height.0 >= 44.0 && bounds.origin.y.0 + bounds.size.height.0 <= 740.0, "{bounds:?}");
+            app.press(id).unwrap();
+            app.wait_for(result).unwrap();
+        }
+    }
 
     #[test]
     fn the_projects_step_is_asked_on_a_first_run_only() {
@@ -737,10 +733,6 @@ mod tests {
 
     #[test]
     fn footer_stays_pressable_when_step_body_is_tall() {
-        use nsh_core::platform::Os;
-        use nsh_engine::{EngineConfig, Root};
-        use nsh_testing::Headless;
-
         #[component]
         fn TallWelcome() -> impl IntoElement {
             let skipped = signal(false);
@@ -749,7 +741,14 @@ mod tests {
                     let tall = view().h(px(900.0)).child(label("Tall body", Type::Body));
                     let under =
                         foot("Continue", move || {}, Some((Tr("common.skip"), Box::new(move || skipped.set(true)))));
-                    page(Some((1, 4)), "Your agents", "About", tall, under).into_element()
+                    page(
+                        onboarding::trail(&[Icon::Agent, Icon::History], 0, "1 of 2"),
+                        "Your agents",
+                        "About",
+                        tall,
+                        under,
+                    )
+                    .into_element()
                 });
                 let framed = crate::ui::frame(
                     crate::ui::Top::Own(view().h(px(44.0))),

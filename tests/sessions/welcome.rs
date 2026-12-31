@@ -34,6 +34,21 @@ fn write_claude_session(
 }
 
 #[test]
+fn first_launch_keeps_the_computer_choice_until_answered() -> Result<(), String> {
+    let bench = Bench::new("welcome-role");
+    std::fs::remove_file(bench.home.join("prefs")).unwrap();
+    {
+        let mut app = bench.mac(1200.0);
+        app.wait_for("id:On this computer")?;
+    }
+    let mut app = bench.mac(1200.0);
+    app.wait_for("id:On another computer")?;
+    app.press("id:On another computer")?;
+    app.wait_for("Pair with your computer")?;
+    Ok(())
+}
+
+#[test]
 fn welcome_walks_through_all_steps_and_imports_sessions() -> Result<(), String> {
     let mut bench = Bench::new("welcome-steps");
     std::fs::write(bench.home.join("prefs"), "").unwrap();
@@ -53,8 +68,12 @@ fn welcome_walks_through_all_steps_and_imports_sessions() -> Result<(), String> 
     let _host = bench.host(5);
     let mut app = bench.mac(1100.0);
     app.wait_for("Your agents")?;
+    let marker = |app: &Headless| app.screen().layout("id:welcome-current").unwrap().unwrap().bounds.origin.x;
+    let first = marker(&app);
     app.press("id:welcome-skip")?;
     app.wait_for("Pick up where you left off")?;
+    assert!(marker(&app) > first, "skipping a step should advance the guide");
+    app.wait_for("text:/^1 session in 1 folder/")?;
     app.wait_for("text:/^Bring in 1 session$/")?;
     app.press("id:welcome-go")?;
     app.wait_for("What are you working on?")?;
@@ -64,6 +83,7 @@ fn welcome_walks_through_all_steps_and_imports_sessions() -> Result<(), String> 
     app.wait_for("Choose what agents may do")?;
     app.press("id:welcome-go")?;
     app.wait_for("Take it with you")?;
+    app.wait_for("id:welcome-download")?;
     app.press("id:welcome-go")?;
     app.wait_for("text:/^Settled$/")?;
     let _ = std::fs::remove_dir_all(&apps);

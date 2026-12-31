@@ -265,48 +265,59 @@ fn nothing(
             ),
         )
         .into_element(),
-        Showing::Unpaired if asking_mode(desk) => settings::role(desk).into_element(),
         Showing::Unpaired => {
-            let about = if IN_BROWSER {
-                tr("settings.paired.add_help_page")
-            } else if scans() {
-                tr_args("settings.paired.add_help_scan", &[("device", &crate::i18n::tr_device(this_device()))])
-            } else {
-                tr("settings.paired.add_help_code")
-            };
-            let local_option = on_a_computer().then(|| {
-                view()
-                    .mt_5()
-                    .pt_4()
-                    .border_t(px(1.0))
-                    .border_color(crate::ui::paint::BORDER)
-                    .gap_2()
-                    .items_start()
-                    .child(note(tr("app.sessions_pages.you_can_also_run_a_local_host_on_this_co")))
-                    .child(
-                        row_button(tr("app.sessions_pages.start_local_host_instead"), false)
-                            .on_press(move || desk.set_local_host(true))
-                            .nav_focus_scoped(NavZone::Session, 2, 10, false, move || {
-                                desk.set_local_host(true);
-                                true
-                            }),
-                    )
-            });
-            page_notice(
-                tr("app.sessions_pages.pair_with_your_computer"),
-                about,
-                view()
-                    .child(pairing(
-                        host.pairing(),
-                        move || host.pairing_now(),
-                        move || host.pair(),
-                        move |text: &str| host.given(text),
-                    ))
-                    .child(local_option),
-            )
+            // Choosing a remote computer leaves the host unpaired until a code is entered.
+            let asking = computed(move || asking_mode(desk));
+            dynamic(move || {
+                if asking.get() {
+                    return settings::role(desk).into_element();
+                }
+                pairing_page(desk, host)
+            })
             .into_element()
         }
     }
+}
+
+fn pairing_page(desk: Desk, host: Host) -> AnyElement {
+    let about = if IN_BROWSER {
+        tr("settings.paired.add_help_page")
+    } else if scans() {
+        tr_args("settings.paired.add_help_scan", &[("device", &crate::i18n::tr_device(this_device()))])
+    } else {
+        tr("settings.paired.add_help_code")
+    };
+    let local_option = on_a_computer().then(|| {
+        view()
+            .mt_5()
+            .pt_4()
+            .border_t(px(1.0))
+            .border_color(crate::ui::paint::BORDER)
+            .gap_2()
+            .items_start()
+            .child(note(tr("app.sessions_pages.you_can_also_run_a_local_host_on_this_co")))
+            .child(
+                row_button(tr("app.sessions_pages.start_local_host_instead"), false)
+                    .on_press(move || desk.set_local_host(true))
+                    .nav_focus_scoped(NavZone::Session, 2, 10, false, move || {
+                        desk.set_local_host(true);
+                        true
+                    }),
+            )
+    });
+    page_notice(
+        tr("app.sessions_pages.pair_with_your_computer"),
+        about,
+        view()
+            .child(pairing(
+                host.pairing(),
+                move || host.pairing_now(),
+                move || host.pair(),
+                move |text: &str| host.given(text),
+            ))
+            .child(local_option),
+    )
+    .into_element()
 }
 
 fn filling(desk: Desk) -> Showing {

@@ -4878,6 +4878,8 @@
       "import_folder_meta": "%{by} · 最後活動 %{ago}",
       "import_folders_group": "資料夾",
       "import_found": "在 %{folders} 個資料夾中找到 %{sessions} 個來自 Claude Code 與 Codex 的工作階段。Icebow 會拷貝這些紀錄，讓你能在這裡使用同一個代理繼續處理。",
+      "import_found_one": "在 1 個資料夾中找到 1 個來自 Claude Code 與 Codex 的工作階段。Icebow 會拷貝這些紀錄，讓你能在這裡使用同一個代理繼續處理。",
+      "import_found_one_folder": "在 1 個資料夾中找到 %{sessions} 個來自 Claude Code 與 Codex 的工作階段。Icebow 會拷貝這些紀錄，讓你能在這裡使用同一個代理繼續處理。",
       "import_keep_about": "在 Icebow 之外發起的工作階段在閒置後會自動匯入。",
       "import_keep_title": "持續匯入新工作階段",
       "import_looking": "正在尋找來自 Claude Code 與 Codex 的工作階段…",
@@ -4947,7 +4949,7 @@
     "title": "設定",
     "welcome": {
       "agents": {
-        "about": "Icebow 會優先使用你在 %{host} 上全域安裝的代理，也可一鍵安裝託管複本。就像在終端機中一樣登入各個代理，隨時都可以在「設定」中調整安裝來源。",
+        "about": "使用 %{host} 上已安裝的代理，或從下方清單安裝，然後登入。",
         "install_claude_continue": "安裝 Claude Code 並繼續",
         "start_with_it": "以它開啟新工作階段",
         "title": "你的代理",
@@ -4963,23 +4965,24 @@
         "title": "從上次停下的地方繼續"
       },
       "permissions": {
-        "about": "之後都可以在設定中變更。若先略過某項權限，代理首次需要時會在這台電腦或你的手機上向你詢問。",
+        "about": "保持權限關閉，代理首次需要時會向你請求授權。",
         "title": "選擇代理可以做什麼"
       },
       "phone": {
-        "about": "從 icebow.dev/download 在手機上安裝 Icebow，並與這台電腦配對：無論身在何處都能檢視工作階段，並在需要你處理時即時收到通知。",
+        "about": "配對手機後，隨時隨地查看工作階段並回應請求。",
+        "download": "掃碼下載 Icebow",
         "title": "隨身帶著走"
       },
       "projects": {
-        "about": "加入代理要在其中工作的資料夾。每個資料夾都會成為一個專案，你可以在裡面開始工作階段。",
+        "about": "為每個要處理的專案新增一個資料夾。",
         "title": "你在做什麼專案？"
       },
       "role": {
         "about": "你隨時可以在「設定 › 一般」中變更此項目。",
         "here": "在這台電腦上",
-        "here_about": "代理會在此處執行。你的手機與其他電腦可以檢視並引導它們。",
+        "here_about": "在本機執行代理，也可以用手機或其他電腦遠端操控。",
         "there": "在另一台電腦上",
-        "there_about": "這台電腦僅作為連線裝置，就像你的手機一樣，不會在本機執行任何任務。",
+        "there_about": "與執行代理的電腦配對，在這裡管理那台電腦上的工作階段。",
         "title": "你要在哪裡執行代理？"
       },
       "step_of": "第 %{step} / %{total} 步"

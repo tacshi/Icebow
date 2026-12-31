@@ -4878,6 +4878,8 @@
       "import_folder_meta": "%{by} · last %{ago}",
       "import_folders_group": "Folders",
       "import_found": "%{sessions} sessions in %{folders} folders, from Claude Code and Codex. Icebow copies them, and you can continue each one here with the same agent.",
+      "import_found_one": "1 session in 1 folder. Icebow copies it so you can continue with the same agent.",
+      "import_found_one_folder": "%{sessions} sessions in 1 folder. Icebow copies them so you can continue with the same agent.",
       "import_keep_about": "Sessions you start outside Icebow come in once they go idle.",
       "import_keep_title": "Keep bringing in new ones",
       "import_looking": "Looking for sessions from Claude Code and Codex…",
@@ -4947,7 +4949,7 @@
     "title": "Settings",
     "welcome": {
       "agents": {
-        "about": "Icebow uses your globally installed agents on %{host} first, or installs its own copy in one tap. Sign in to each the way you would in a terminal, and adjust install sources anytime in Settings.",
+        "about": "Use an agent already installed on %{host} or install one below, then sign in.",
         "install_claude_continue": "Install Claude Code and continue",
         "start_with_it": "Start new sessions with it",
         "title": "Your agents",
@@ -4963,23 +4965,24 @@
         "title": "Pick up where you left off"
       },
       "permissions": {
-        "about": "You can change all of this later in Settings. Pass a permission by, and an agent asks you, here or on your phone, the first time it needs it.",
+        "about": "Leave a permission off to have agents ask the first time they need it.",
         "title": "Choose what agents may do"
       },
       "phone": {
-        "about": "Get Icebow on your phone at icebow.dev/download and pair it with this computer: it sees your sessions from anywhere, and tells you when one needs you.",
+        "about": "Pair your phone to follow sessions and respond to requests wherever you are.",
+        "download": "Scan to download Icebow",
         "title": "Take it with you"
       },
       "projects": {
-        "about": "Add the folders your agents will work in. Each becomes a project you can start sessions in.",
+        "about": "Add a folder for each project you want to work on.",
         "title": "What are you working on?"
       },
       "role": {
         "about": "You can change this any time in Settings › General.",
         "here": "On this computer",
-        "here_about": "Agents run here. Your phone and other computers can watch and steer them.",
+        "here_about": "Run agents here and control them from your phone or another computer.",
         "there": "On another computer",
-        "there_about": "This computer only connects to it, like your phone. Nothing runs here.",
+        "there_about": "Pair with the computer running your agents to manage its sessions from here.",
         "title": "Where will your agents work?"
       },
       "step_of": "%{step} of %{total}"
