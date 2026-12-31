@@ -55,8 +55,9 @@ use crate::{
     terminal::emulator::RemoteTerminal,
     ui::{
         FoldPosture, Icon, MinimapPulse, PAGER_EDGE_CLAMP, SwipeRule, TerminalDockTab, TerminalMiniPane, Type,
-        fold_posture, label, pager_edge_translate_x, pager_page_stride, pager_spring, panes, spans_fold_when,
-        swipe_committed, swipe_spring, terminal_minimap_hud, terminal_minimap_hud_at, terminal_tab_dock,
+        fold_posture, label, pager_edge_translate_x, pager_page_stride, pager_spring, panes, selection_menu,
+        spans_fold_when, swipe_committed, swipe_spring, terminal_minimap_hud, terminal_minimap_hud_at,
+        terminal_tab_dock,
     },
 };
 
@@ -1573,14 +1574,14 @@ fn mobile_single_pane_pager(
     let end_map = minimap;
     let pan_started_on_start = pan_started.clone();
     let pan_started_on_end = pan_started;
-    let selection_menu = move || {
+    let context_menu = move || {
         let upload_ok = (can_upload)();
-        terminal_selection_menu(
+        selection_menu(terminal_selection_menu(
             None,
             do_paste.clone(),
             upload_ok.then(|| do_upload_photo.clone()),
             upload_ok.then(|| do_upload_files.clone()),
-        )
+        ))
     };
     let terminal_surface = view()
         .element_ref(&surface_ref)
@@ -1589,7 +1590,7 @@ fn mobile_single_pane_pager(
         .min_w(px(0.0))
         .min_h(px(0.0))
         .overflow_hidden()
-        .selection_menu(selection_menu)
+        .context_menu(context_menu)
         .bg(|| theme().muted.opacity(0.45))
         .test_id("rex-terminal-pager")
         .on_layout(move |bounds: &Bounds<Points>| {

@@ -11,6 +11,7 @@
 //! of a type itself.
 
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     rc::Rc,
     sync::Arc,
@@ -28,7 +29,7 @@ use serde_json::Value;
 use super::{
     controller::{BlockItem, Rv},
     geometry::{BlockRoom, COMPOSITION_SIDE, DOC, Geometry, InlineMap, Run, UpperSpacer, slot_id},
-    node_view::{MarkView, NodeView, NodeViewCx},
+    node_view::{DecorationViewCx, MarkView, NodeView, NodeViewCx},
     parts::{self, Part, RichEditorStyles},
     table,
 };
@@ -37,7 +38,7 @@ use crate::{
     link_hint::{HintAt, link_hint},
     rich_editor::{
         model::{DomOutputSpec, Mark, Node, utf16_len},
-        state::{Affinity, Decoration, DecorationKind},
+        state::{Affinity, Decoration, DecorationKind, DecorationView},
         tables::{TableRole, table_role},
     },
     syntax::Token,
@@ -102,6 +103,13 @@ fn is_gap_class(class: &str) -> bool {
         .is_some_and(|value| !value.starts_with("x-"))
 }
 
+/// Whether `class` sets a width (`w-full`, `size-10`), under any variants.
+fn is_width_class(class: &str) -> bool {
+    let utility = class.rsplit(':').next().unwrap_or(class);
+    let utility = utility.trim_start_matches('!');
+    (utility.starts_with("w-") && utility != "w-auto") || utility.starts_with("size-")
+}
+
 /// `el` with the classes and styles of each part of `list`, in order.
 pub(crate) fn parts<E: Element>(el: E, rv: &Rv, list: &'static [Part]) -> E {
     let props = rv.props;
@@ -152,6 +160,7 @@ fn bounds_style(b: Bounds<Points>) -> Style {
 /// The editor.
 pub(crate) fn render(rv: Rv) -> impl IntoElement {
     let (scroll_rv, layout_rv) = (rv.clone(), rv.clone());
+    let (drag_rv, rest_rv) = (rv.clone(), rv.clone());
     let scroll_ref = rv.scroll;
     watch_scroll(
         move || scroll_ref.node(),
@@ -192,6 +201,8 @@ pub(crate) fn render(rv: Rv) -> impl IntoElement {
                 // The editor's own taps keep its keyboard (Android's scroll
                 // views dismiss it on a tap otherwise).
                 .keyboard_taps(KeyboardTaps::Always)
+                .on_scroll_drag_start(move |_: &Point<Points>| drag_rv.position_scroll_taken())
+                .on_scroll_end(move |offset: &Point<Points>| rest_rv.scroll_rested(offset.y))
                 .on_layout(move |b: &Bounds<Points>| {
                     layout_rv.viewport.set(b.size);
                     // The viewport moving moves the content on the page
@@ -1003,7 +1014,9 @@ fn block(rv: Rv, item: ReadSignal<BlockItem>) -> AnyElement {
             .child(crate::terminal::rule_line())
             .into_element();
     }
-    let (class_rv, layout_rv) = (rv.clone(), rv.clone());
+    let (class_rv, style_rv, layout_rv) = (rv.clone(), rv.clone(), rv.clone());
+    let look = Rc::new(RefCell::new(NodeLook::default()));
+    let class_look = look.clone();
     let active = rv.watch_block(id);
     // A node view's slot is framed in its block (`slot`): the block's ref
     // measures it there, and its size, which changes when the view's own
@@ -1070,16 +1083,11 @@ fn block(rv: Rv, item: ReadSignal<BlockItem>) -> AnyElement {
     let wrapper = wrapper.app_class(move || {
         let it = item.get();
         let (selected, focused) = active.get();
-        class_rv.deco_rev.get();
-        let decorations = if class_rv.decorations.borrow().is_empty() {
-            Vec::new()
-        } else {
-            class_rv.doc_rev.get();
-            node_decoration_classes(&class_rv, &it)
-        };
+        let mut look = class_look.borrow_mut();
+        look.read(&class_rv, &it);
         props.classes.with(|c| {
             let mut list = parts::node_classes(c, &it.node);
-            list.extend(decorations);
+            list.extend(look.classes.iter().cloned());
             if selected && let Some(s) = c.part(Part::SelectedNode) {
                 list.push(s.to_string());
             }
@@ -1093,8 +1101,11 @@ fn block(rv: Rv, item: ReadSignal<BlockItem>) -> AnyElement {
     let wrapper = state_part_style(wrapper, typed, move || {
         let it = item.get();
         let (selected, focused) = active.get();
+        let mut look = look.borrow_mut();
+        look.read(&style_rv, &it);
         props.styles.with(|s| {
             let mut list = parts::node_styles(s, &it.node);
+            list.extend(look.styles.iter().cloned());
             if selected && let Some(style) = s.part(Part::SelectedNode) {
                 list.push(style.clone());
             }
@@ -1111,7 +1122,7 @@ fn block(rv: Rv, item: ReadSignal<BlockItem>) -> AnyElement {
             Some(node_view_block(rv.clone(), item, view, slot_in, active).into_element())
         }
         Kind::Text => Some(text_block(rv.clone(), item, id).into_element()),
-        Kind::Image => Some(dynamic(move || image_of(&item.get().node)).into_element()),
+        Kind::Image => Some(dynamic(move || image_of(&item.get().node).0).into_element()),
         Kind::Atom => None,
         // A terminal's quote has a bar of `│` down its left side, as a
         // Markdown source's `>`: the app's one-sided border has no Cell.
@@ -1217,8 +1228,9 @@ pub(super) fn render_kind(node: &Node) -> Option<&str> {
 /// An image node's `Image`: its `src` (a URL, a file path or `file:` URL,
 /// a `data:` URI, as `Image` takes them), `alt` (what screen readers say)
 /// and its `width` and `height` in points. A side it leaves out follows
-/// the image's natural size once known ([`image_box`]).
-fn image_of(node: &Node) -> AnyElement {
+/// the image's natural size once known ([`image_box`]). With it, the aspect
+/// ratio it shows at, once its size is known.
+fn image_of(node: &Node) -> (View, impl Fn() -> Option<f32> + Copy + 'static) {
     let attrs = node.attrs();
     let src = attrs
         .get("src")
@@ -1249,9 +1261,39 @@ fn image_of(node: &Node) -> AnyElement {
         el = el.label(alt.to_owned());
     }
     let size = move || image_box(width, height, natural.get());
-    el.w(move || px(size().0))
-        .h(move || px(size().1))
-        .into_element()
+    let known = move || match size() {
+        (w, h) if w > 0.0 && h > 0.0 => Some(w / h),
+        _ => None,
+    };
+    // Until then the image takes no height, as `size` says.
+    let aspect = move || known().unwrap_or(1e6);
+    // The app's classes are on the node's box, which may be smaller than the
+    // image. A box between them takes the image's size, within the node's
+    // width, and shrinks to its height. The image is placed over that box
+    // once it is laid out: a share of its height in the flow means nothing
+    // while the height comes from the content.
+    let fitted = view()
+        .relative()
+        .w(move || px(size().0))
+        .max_w_full()
+        .min_h(px(0.0))
+        .flex_shrink_1()
+        .child(
+            view()
+                .w_full()
+                .aspect_ratio(aspect)
+                .min_h(px(0.0))
+                .flex_shrink_1(),
+        )
+        .child(
+            el.absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .w_full()
+                .aspect_ratio(aspect)
+                .max_h_full(),
+        );
+    (fitted, known)
 }
 
 /// The size an image node shows at, in points: the `width` and `height`
@@ -1549,41 +1591,95 @@ fn first_line_class(class: &str) -> bool {
         || matches!(utility, "italic" | "not-italic")
 }
 
-/// The classes node decorations give the block (`class` of their
-/// attributes).
-fn node_decoration_classes(rv: &Rv, it: &BlockItem) -> Vec<String> {
-    let Some(pos) = rv.block_pos(it.id) else {
-        return Vec::new();
-    };
-    let end = pos + it.node.node_size();
-    rv.decorations
-        .borrow()
-        .iter()
-        .flat_map(|set| set.find(Some(pos), Some(pos)))
-        .filter(|d| d.from == pos && d.to == end)
-        .filter_map(|d| match &d.kind {
-            DecorationKind::Node { attrs } => class_of(attrs),
-            _ => None,
-        })
-        .collect()
+/// What the node decorations over a block give it. Its classes and its style
+/// both ask, so it is kept for the revisions it was read at.
+#[derive(Default)]
+struct NodeLook {
+    /// The decorations' revision, the document's and the node's size.
+    at: Option<(u64, u64, usize)>,
+    classes: Vec<String>,
+    /// The decorations' `style` attributes, and what they declare: read
+    /// again (and what is wrong in them logged) only when they change.
+    css: Vec<String>,
+    styles: Vec<Style>,
 }
 
-fn class_of(attrs: &std::collections::BTreeMap<String, Value>) -> Option<String> {
-    attrs
-        .get("class")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
+impl NodeLook {
+    /// Reads it for `it`, following the decorations and, with any, the
+    /// document.
+    fn read(&mut self, rv: &Rv, it: &BlockItem) {
+        let deco_rev = rv.deco_rev.get();
+        let none = rv.decorations.borrow().is_empty();
+        let doc_rev = if none { 0 } else { rv.doc_rev.get() };
+        let size = it.node.node_size();
+        let at = Some((deco_rev, doc_rev, size));
+        if self.at == at {
+            return;
+        }
+        self.at = at;
+        self.classes.clear();
+        let mut css = Vec::new();
+        if !none && let Some(pos) = rv.block_pos(it.id) {
+            for set in rv.decorations.borrow().iter() {
+                for d in set.find(Some(pos), Some(pos)) {
+                    if let DecorationKind::Node { attrs } = &d.kind
+                        && (d.from, d.to) == (pos, pos + size)
+                    {
+                        self.classes.extend(attr_of(attrs, "class"));
+                        css.extend(attr_of(attrs, "style"));
+                    }
+                }
+            }
+        }
+        if self.css != css {
+            self.styles = css.iter().map(|css| parts::css_style(css)).collect();
+            self.css = css;
+        }
+    }
+}
+
+fn attr_of(attrs: &std::collections::BTreeMap<String, Value>, name: &str) -> Option<String> {
+    attrs.get(name).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// Whether a decoration's last `display` declaration says `none`.
+/// Every styled decoration of a drawn block asks, so a
+/// style without the letters `lay` is not taken apart.
+fn hides(style: &str) -> bool {
+    let css = style.as_bytes();
+    let maybe = css.windows(3).fold(false, |found, w| {
+        found | ((w[0] | 0x20 == b'l') & (w[1] | 0x20 == b'a') & (w[2] | 0x20 == b'y'))
+    });
+    if !maybe {
+        return false;
+    }
+    let mut end = css.len();
+    while let Some(colon) = css[..end].iter().rposition(|b| *b == b':') {
+        let name = css[..colon].trim_ascii_end();
+        if let Some((before, name)) = name.split_last_chunk::<7>()
+            && name.eq_ignore_ascii_case(b"display")
+            && matches!(before.trim_ascii_end().last(), None | Some(b';'))
+        {
+            let value = style[colon + 1..].split(';').next().unwrap_or_default();
+            let value = value.trim();
+            let value = value.strip_suffix("!important").unwrap_or(value);
+            return value.trim_end().eq_ignore_ascii_case("none");
+        }
+        end = colon;
+    }
+    false
 }
 
 /// A piece of a textblock's text.
 #[derive(Debug, Clone, PartialEq)]
 enum Piece {
-    /// Text with its marks, its inline decorations' classes and, in a
-    /// highlighted code block, its token.
+    /// Text with its marks, its inline decorations' classes and `style`
+    /// attributes and, in a highlighted code block, its token.
     Text {
         text: String,
         marks: Vec<Mark>,
         classes: Vec<String>,
+        styles: Vec<String>,
         token: Option<Token>,
     },
     /// An inline leaf node at `offset` of the content, drawn as `text`
@@ -1593,13 +1689,53 @@ enum Piece {
         offset: usize,
         text: Option<String>,
     },
-    /// A widget decoration (its `class`).
-    Widget { class: Option<String> },
+    /// A view decoration at `offset` of the content, with its `key` and
+    /// its box's `class`.
+    View {
+        view: DecorationView,
+        key: Option<Value>,
+        class: Option<String>,
+        offset: usize,
+    },
     /// What an input method is composing at the caret, before the
     /// document holds it: drawn in the line, in its block's typography.
     Composition { text: String },
     /// What keeps an empty textblock a line high.
     Filler,
+}
+
+impl Piece {
+    /// Whether they draw the same: a view decoration that only moved does.
+    fn draws_as(&self, other: &Piece) -> bool {
+        match (self, other) {
+            (
+                Piece::View {
+                    view, key, class, ..
+                },
+                Piece::View {
+                    view: other_view,
+                    key: other_key,
+                    class: other_class,
+                    ..
+                },
+            ) => match (key, other_key) {
+                (Some(a), Some(b)) => a == b,
+                (None, None) => view == other_view && class == other_class,
+                _ => false,
+            },
+            _ => self == other,
+        }
+    }
+}
+
+/// What an inline decoration gives the text in `from..to` of a textblock's
+/// content: its `class` and `style`, and its place among the decorations.
+struct InlineLook<'a> {
+    from: usize,
+    to: usize,
+    orig: usize,
+    class: Option<&'a str>,
+    style: Option<&'a str>,
 }
 
 /// A textblock's content as pieces, and the map of its positions.
@@ -1623,26 +1759,38 @@ fn inline_of(
 ) -> Inline {
     let size = node.content().size();
     let end = start + size;
-    // Where inline decorations and tokens start and end, and widgets sit.
+    // Where inline decorations and tokens start and end, and views sit.
     let mut cuts: Vec<usize> = Vec::with_capacity(tokens.len() * 2 + decorations.len() * 2);
     for (a, b, _) in tokens {
         cuts.extend([*a, *b]);
     }
-    let mut inline: Vec<(usize, usize, usize, String)> = Vec::new();
+    let mut inline: Vec<InlineLook<'_>> = Vec::new();
     let mut raw_conceals: Vec<(usize, usize)> = Vec::new();
     let mut raw_glyphs: Vec<(usize, char)> = Vec::new();
-    // A widget's class, or the composition's text.
-    let mut widgets: Vec<(usize, i32, Result<Option<String>, String>)> = Vec::new();
+    // The view decorations and what an input method composes.
+    let mut widgets: Vec<(usize, i32, Piece)> = Vec::new();
     for d in decorations {
         match &d.kind {
             DecorationKind::Inline { attrs, .. }
                 if d.from < end && d.to > start && d.from < d.to =>
             {
                 let (a, b) = (d.from.max(start) - start, d.to.min(end) - start);
+                let attr = |name: &str| attrs.get(name).and_then(Value::as_str);
+                let (class, style) = (attr("class"), attr("style"));
+                if style.is_some_and(hides) {
+                    raw_conceals.push((a, b));
+                    continue;
+                }
                 cuts.extend([a, b]);
-                if let Some(class) = class_of(attrs) {
+                if class.is_some() || style.is_some() {
                     let orig = inline.len();
-                    inline.push((a, b, orig, class));
+                    inline.push(InlineLook {
+                        from: a,
+                        to: b,
+                        orig,
+                        class,
+                        style,
+                    });
                 }
             }
             DecorationKind::Replacement(None) if d.from < end && d.to > start && d.from < d.to => {
@@ -1654,16 +1802,18 @@ fn inline_of(
             {
                 raw_glyphs.push((d.from - start, *glyph));
             }
-            DecorationKind::Widget { side, .. } if d.from >= start && d.from <= end => {
+            DecorationKind::View { view, side } if d.from >= start && d.from <= end => {
                 let at = d.from - start;
                 cuts.push(at);
                 widgets.push((
                     at,
                     *side,
-                    Ok(d.spec
-                        .get("class")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)),
+                    Piece::View {
+                        view: view.clone(),
+                        key: d.key().cloned(),
+                        class: attr_of(&d.spec, "class"),
+                        offset: at,
+                    },
                 ));
             }
             _ => {}
@@ -1678,9 +1828,17 @@ fn inline_of(
         && !text.is_empty()
     {
         cuts.push(pos - start);
-        widgets.push((pos - start, COMPOSITION_SIDE, Err(text.to_owned())));
+        let text = text.to_owned();
+        widgets.push((pos - start, COMPOSITION_SIDE, Piece::Composition { text }));
     }
-    crate::sort::sort_by_key(&mut widgets, |w| (w.0, w.1));
+    crate::sort::sort_by_key(&mut widgets, |(at, side, piece)| {
+        let rank = match piece {
+            Piece::Composition { .. } => 0,
+            _ if *side < 0 => i64::from(*side),
+            _ => i64::from(*side) + 1,
+        };
+        (*at, rank)
+    });
     let mut out = Inline::default();
     let mut text_at = 0u32;
     let mut emitted = 0usize;
@@ -1688,15 +1846,12 @@ fn inline_of(
         while emitted < widgets.len()
             && (widgets[emitted].0 < upto || (inclusive && widgets[emitted].0 == upto))
         {
-            let (at, side, kind) = widgets[emitted].clone();
-            let len = match &kind {
-                Ok(_) => 1,
-                Err(text) => utf16_len(text) as u32,
+            let (at, side, piece) = widgets[emitted].clone();
+            let len = match &piece {
+                Piece::Composition { text } => utf16_len(text) as u32,
+                _ => 1,
             };
-            out.pieces.push(match kind {
-                Ok(class) => Piece::Widget { class },
-                Err(text) => Piece::Composition { text },
-            });
+            out.pieces.push(piece);
             out.map.runs.push(Run {
                 doc: at,
                 doc_len: 0,
@@ -1736,6 +1891,12 @@ fn inline_of(
             if is_boundary(a) && is_boundary(b) {
                 conceals.push((a, b));
                 cuts.extend([a, b]);
+            } else {
+                log::warn!(
+                    "ignoring a conceal range at {}..{} that splits a UTF-16 surrogate pair",
+                    start + a,
+                    start + b
+                );
             }
         }
         for &(pos, ch) in &raw_glyphs {
@@ -1761,8 +1922,8 @@ fn inline_of(
     }
     cuts.sort_unstable();
     cuts.dedup();
-    if inline.len() > 1 && !inline.windows(2).all(|w| w[0].0 <= w[1].0) {
-        inline.sort_unstable_by_key(|d| (d.0, d.2));
+    if inline.len() > 1 && !inline.windows(2).all(|w| w[0].from <= w[1].from) {
+        inline.sort_unstable_by_key(|d| (d.from, d.orig));
     }
     let tokens_disjoint_sorted = tokens
         .windows(2)
@@ -1850,22 +2011,26 @@ fn inline_of(
                         let b1 = advance_to(to - offset);
                         (Some(text[b0..b1].to_owned()), (to - from) as u32)
                     };
-                    let classes = if inline.is_empty() {
-                        Vec::new()
+                    let (classes, styles) = if inline.is_empty() {
+                        (Vec::new(), Vec::new())
                     } else {
                         active_inline.retain(|&(b, _, _)| b > from);
-                        while inline_idx < inline.len() && inline[inline_idx].0 <= from {
-                            let (_, b, orig, _) = inline[inline_idx];
+                        while inline_idx < inline.len() && inline[inline_idx].from <= from {
+                            let InlineLook { to: b, orig, .. } = inline[inline_idx];
                             if b > from {
                                 let pos = active_inline.partition_point(|&(_, o, _)| o < orig);
                                 active_inline.insert(pos, (b, orig, inline_idx));
                             }
                             inline_idx += 1;
                         }
-                        active_inline
-                            .iter()
-                            .map(|&(_, _, idx)| inline[idx].3.clone())
-                            .collect()
+                        let looks = active_inline.iter().map(|&(_, _, idx)| &inline[idx]);
+                        (
+                            looks
+                                .clone()
+                                .filter_map(|l| l.class.map(str::to_owned))
+                                .collect(),
+                            looks.filter_map(|l| l.style.map(str::to_owned)).collect(),
+                        )
                     };
                     let token = if tokens.is_empty() {
                         None
@@ -1905,6 +2070,7 @@ fn inline_of(
                             text: piece,
                             marks: child.marks().to_vec(),
                             classes,
+                            styles,
                             token,
                         });
                     }
@@ -1938,13 +2104,13 @@ fn inline_of(
     // after a trailing newline no line box with a glyph, so the caret there
     // would be drawn on the line before or too short. A zero-width space
     // gives it one; it maps to the content's end, before which the caret
-    // stands. Widgets at the end (a collaborator's cursor) draw no line
+    // stands. Views at the end (a collaborator's cursor) draw no line
     // break of their own and are looked past.
     let last = out
         .pieces
         .iter()
         .rev()
-        .find(|p| !matches!(p, Piece::Widget { .. }));
+        .find(|p| !matches!(p, Piece::View { .. }));
     let ends_in_break = match last {
         Some(Piece::Text { text, .. }) => text.ends_with(TextLineBreak::is_mandatory),
         Some(Piece::Leaf { node, text, .. }) => text
@@ -1977,11 +2143,8 @@ fn inline_of(
 fn text_block(rv: Rv, item: ReadSignal<BlockItem>, owner: u64) -> impl IntoElement {
     let id = item.get_untracked().id;
     let inline_rv = rv.clone();
-    // A code block's code and its tokens, once highlighted off the engine
-    // thread, and the code being highlighted there.
-    let highlighted: Signal<Option<(String, Tokens)>> = signal(None);
-    let pending: Rc<RefCell<Option<String>>> = Rc::default();
-    let detected: Detected = Rc::default();
+    let late = LateColors::new();
+    let detected = Detected::default();
     let content = computed(move || {
         inline_rv.deco_rev.get();
         let it = item.get();
@@ -2006,7 +2169,7 @@ fn text_block(rv: Rv, item: ReadSignal<BlockItem>, owner: u64) -> impl IntoEleme
             start,
             &decorations,
             head.zip(composition.as_deref()),
-            &code_tokens(&inline_rv, &it.node, highlighted, &pending, &detected),
+            &code_tokens(&inline_rv, &it.node, &late, &detected),
             |n| inline_rv.leaf_text(n),
         );
         if let Some(geo) = inline_rv.geo.borrow_mut().texts.get_mut(&id) {
@@ -2072,21 +2235,85 @@ fn text_block(rv: Rv, item: ReadSignal<BlockItem>, owner: u64) -> impl IntoEleme
 
 /// A code block's code when it last named no language, and the language
 /// the app's `detect_language` gave for it.
-type Detected = Rc<RefCell<Option<(String, Option<String>)>>>;
+type Detected = RefCell<Option<(String, Option<String>)>>;
 
-/// The tokens coloring code block `node`'s text, as offsets in its
-/// content, when the editor highlights code blocks (`codeBlockHighlight`)
-/// and the block has a language (its own, else the extension's
-/// `detect_language` or `default_language`): those that cost little now
-/// (as `TextView`'s code blocks), the rest set in `highlighted` from off
-/// the engine thread.
-fn code_tokens(
+/// Code and the language it is highlighted as.
+#[derive(PartialEq)]
+struct CodeIn {
+    language: String,
+    code: String,
+}
+
+impl CodeIn {
+    fn is(&self, language: &str, code: &str) -> bool {
+        self.language == language && self.code == code
+    }
+}
+
+/// The colors of a code block that are made off the engine thread.
+struct LateColors {
+    /// The block's owner. The tasks are its own, not of the computation that
+    /// asks for the colors: that runs again while they are made, with other
+    /// text or the same.
+    block: Owner,
+    /// The code last highlighted, and its tokens.
+    done: Signal<Option<(CodeIn, Tokens)>>,
+    /// The code being highlighted, and the task that waits for it.
+    asked: RefCell<Option<(CodeIn, Spawned<()>)>>,
+}
+
+impl LateColors {
+    /// Of the block being made.
+    fn new() -> Rc<Self> {
+        Rc::new(Self {
+            block: Owner::current(),
+            done: signal(None),
+            asked: RefCell::default(),
+        })
+    }
+
+    fn is_asked(&self, language: &str, code: &str) -> bool {
+        let asked = self.asked.borrow();
+        asked
+            .as_ref()
+            .is_some_and(|(asked, _)| asked.is(language, code))
+    }
+
+    /// Waits for `tokens`, those of `code`, in place of what was asked
+    /// before.
+    fn ask(self: &Rc<Self>, code: CodeIn, tokens: impl Future<Output = Option<Tokens>> + 'static) {
+        self.stop();
+        let late = self.clone();
+        let task = self.block.run(|| {
+            spawn(async move {
+                let tokens = tokens.await;
+                // This task's own: asking for other code ends it.
+                let asked = late.asked.take();
+                if let (Some(tokens), Some((code, _))) = (tokens, asked) {
+                    late.done.set(Some((code, tokens)));
+                }
+            })
+        });
+        *self.asked.borrow_mut() = Some((code, task));
+    }
+
+    /// The colors asked for are of no use any more.
+    fn stop(&self) {
+        let asked = self.asked.take();
+        if let Some((_, task)) = asked {
+            task.cancel();
+        }
+    }
+}
+
+/// The language of code block `node`, when the editor highlights code blocks
+/// (`codeBlockHighlight`): its own, else the extension's `detect_language` or
+/// `default_language`. With its code.
+fn code_language<'a>(
     rv: &Rv,
-    node: &Node,
-    highlighted: Signal<Option<(String, Tokens)>>,
-    pending: &Rc<RefCell<Option<String>>>,
+    node: &'a Node,
     detected: &Detected,
-) -> Vec<(usize, usize, Token)> {
+) -> Option<(Cow<'a, str>, String)> {
     use crate::rich_editor::extensions::code_block::{
         code_block_highlight_options, highlights_code_blocks,
     };
@@ -2094,7 +2321,7 @@ fn code_tokens(
         || !node.content().iter().all(Node::is_text)
         || !highlights_code_blocks(&rv.st.borrow())
     {
-        return Vec::new();
+        return None;
     }
     let code = node.text_content();
     let own = node
@@ -2102,66 +2329,77 @@ fn code_tokens(
         .get("language")
         .and_then(Value::as_str)
         .filter(|l| !l.is_empty());
-    let fallback;
-    let language = match own {
-        Some(language) => language,
-        None => {
-            let Some(options) = code_block_highlight_options(&rv.st.borrow()) else {
-                return Vec::new();
-            };
-            // The app's guess is asked once per change of the code, not
-            // each time the block is drawn again.
-            let guess = options.detect_language.as_ref().and_then(|detect| {
-                let mut last = detected.borrow_mut();
-                match &*last {
-                    Some((done, guess)) if *done == code => guess.clone(),
-                    _ => {
-                        let guess = detect(&code).filter(|l| !l.is_empty());
-                        *last = Some((code.clone(), guess.clone()));
-                        guess
-                    }
-                }
-            });
-            fallback = guess.or_else(|| options.default_language.clone());
-            match fallback.as_deref() {
-                Some(language) => language,
-                None => return Vec::new(),
+    if let Some(language) = own {
+        return Some((language.into(), code));
+    }
+    let options = code_block_highlight_options(&rv.st.borrow())?;
+    // The app's guess is asked once per change of the code, not each time
+    // the block is drawn again.
+    let guess = options.detect_language.as_ref().and_then(|detect| {
+        let mut last = detected.borrow_mut();
+        match &*last {
+            Some((done, guess)) if *done == code => guess.clone(),
+            _ => {
+                let guess = detect(&code).filter(|l| !l.is_empty());
+                *last = Some((code.clone(), guess.clone()));
+                guess
             }
         }
+    });
+    let language = guess.or_else(|| options.default_language.clone())?;
+    Some((language.into(), code))
+}
+
+/// The tokens coloring code block `node`'s text, as offsets in its
+/// content, when it has a language ([`code_language`]): those that cost
+/// little now (as `TextView`'s code blocks), the rest from off the engine
+/// thread (`late`).
+fn code_tokens(
+    rv: &Rv,
+    node: &Node,
+    late: &Rc<LateColors>,
+    detected: &Detected,
+) -> Vec<(usize, usize, Token)> {
+    use crate::text_view::highlight::{tokens_later, tokens_now};
+    let now = code_language(rv, node, detected)
+        .and_then(|(language, code)| Some((tokens_now(&language, &code)?, language, code)));
+    let Some((now, language, code)) = now else {
+        late.stop();
+        return Vec::new();
     };
-    let tokens = match crate::text_view::highlight::tokens_now(language, &code) {
-        None => return Vec::new(),
-        Some(Ok(tokens)) => tokens,
-        Some(Err(partial)) => {
-            let known = highlighted.with(|h| match h {
-                Some((done, tokens)) if *done == code => Some(tokens.clone()),
+    let language = &*language;
+    let tokens = match now {
+        Ok(tokens) => {
+            late.stop();
+            tokens
+        }
+        Err(partial) => {
+            let known = late.done.with(|done| match done {
+                Some((done, tokens)) if done.is(language, &code) => Some(tokens.clone()),
                 _ => None,
             });
             if let Some(tokens) = known {
+                late.stop();
                 tokens
             } else {
-                if pending.borrow().as_deref() != Some(code.as_str()) {
-                    *pending.borrow_mut() = Some(code.clone());
-                    let (language, code, pending) =
-                        (language.to_owned(), code.clone(), pending.clone());
-                    spawn(async move {
-                        let tokens =
-                            crate::text_view::highlight::tokens_later(language, code.clone()).await;
-                        if pending.borrow().as_deref() == Some(code.as_str()) {
-                            *pending.borrow_mut() = None;
-                        }
-                        if let Some(tokens) = tokens {
-                            highlighted.set(Some((code, tokens)));
-                        }
-                    });
+                if !late.is_asked(language, &code) {
+                    let ask = CodeIn {
+                        language: language.to_owned(),
+                        code: code.clone(),
+                    };
+                    late.ask(ask, tokens_later(language.to_owned(), code.clone()));
                 }
                 // Until the new ones come, the last tokens of this block
                 // before what changed (typing does not flash it plain).
-                let stale = highlighted.with_untracked(|h| {
-                    let Some((old, tokens)) = h else {
+                let stale = late.done.with_untracked(|done| {
+                    // Another language's say nothing of these.
+                    let Some((old, tokens)) =
+                        done.as_ref().filter(|(old, _)| old.language == language)
+                    else {
                         return Tokens::new();
                     };
                     let same = old
+                        .code
                         .bytes()
                         .zip(code.bytes())
                         .take_while(|(a, b)| a == b)
@@ -2306,7 +2544,8 @@ struct SpanRow {
 
 /// Assigns stable keys to a textblock's spans across edits by keeping keys
 /// on the unchanged prefix and suffix and allocating fresh keys only for the
-/// changed middle. Inline leaves always key by their ordinal and node pointer
+/// changed middle, where a view decoration keeps the key of the one with its
+/// `spec.key`. Inline leaves always key by their ordinal and node pointer
 /// so their node views survive edits before them.
 #[derive(Default)]
 struct SpanKeys {
@@ -2335,7 +2574,10 @@ impl SpanKeys {
             new_leaf,
         ) {
             (SpanKey::Leaf(a, b), Some(SpanKey::Leaf(c, d))) => a == c && b == d,
-            (SpanKey::Piece(_), None) => old_row.piece == *new_piece,
+            (SpanKey::Piece(_), None) => match (&old_row.piece, new_piece) {
+                (SpanPiece::Piece(old), SpanPiece::Piece(new)) => old.draws_as(new),
+                (old, new) => old == new,
+            },
             _ => false,
         };
 
@@ -2360,6 +2602,24 @@ impl SpanKeys {
 
         let suffix_new_start = new_len - suffix;
         let suffix_old_start = old_len - suffix;
+        // The old middle's rows not taken yet, by where the last one was
+        // found: views mostly keep their order.
+        let mut middle: Vec<Option<&SpanRow>> =
+            old[prefix..suffix_old_start].iter().map(Some).collect();
+        let mut from = 0usize;
+        let mut keyed = |piece: &SpanPiece| {
+            let SpanPiece::Piece(piece @ Piece::View { key: Some(_), .. }) = piece else {
+                return None;
+            };
+            let n = middle.len();
+            let at = (0..n).map(|i| (from + i) % n).find(|&i| {
+                middle[i].is_some_and(
+                    |row| matches!(&row.piece, SpanPiece::Piece(old) if old.draws_as(piece)),
+                )
+            })?;
+            from = at + 1;
+            middle[at].take().map(|row| row.key)
+        };
         let mut rows = Vec::with_capacity(new_len);
         for (i, piece) in pieces.into_iter().enumerate() {
             let key = if let Some(leaf) = leaf_keys[i] {
@@ -2368,6 +2628,8 @@ impl SpanKeys {
                 old[i].key
             } else if i >= suffix_new_start {
                 old[suffix_old_start + (i - suffix_new_start)].key
+            } else if let Some(key) = keyed(&piece) {
+                key
             } else {
                 self.next_id += 1;
                 SpanKey::Piece(self.next_id)
@@ -2399,6 +2661,7 @@ fn span(rv: &Rv, row: ReadSignal<SpanRow>, id: u64) -> AnyElement {
             text: t,
             marks,
             classes,
+            styles,
             token,
         } => {
             if let Some((mark, view)) = marks
@@ -2414,6 +2677,10 @@ fn span(rv: &Rv, row: ReadSignal<SpanRow>, id: u64) -> AnyElement {
             if marks.is_empty() {
                 if let Some(class) = parts::join(classes) {
                     span = span.app_class(class);
+                }
+                if !styles.is_empty() {
+                    let list: Vec<Style> = styles.iter().map(|css| parts::css_style(css)).collect();
+                    span = span.inline_style(merge_styles(&list));
                 }
                 span.into_element()
             } else {
@@ -2453,6 +2720,7 @@ fn span(rv: &Rv, row: ReadSignal<SpanRow>, id: u64) -> AnyElement {
                         let list: Vec<Style> = style_marks
                             .iter()
                             .flat_map(|m| parts::mark_styles(s, m))
+                            .chain(styles.iter().map(|css| parts::css_style(css)))
                             .collect();
                         merge_styles(&list)
                     })
@@ -2473,9 +2741,44 @@ fn span(rv: &Rv, row: ReadSignal<SpanRow>, id: u64) -> AnyElement {
             });
             leaf(rv, node, (id, offset), text, key)
         }
-        Piece::Widget { class } => view()
-            .app_class(class.map(SharedString::from))
-            .into_element(),
+        Piece::View { view, class, .. } => {
+            let SpanKey::Piece(piece) = first.key else {
+                unreachable!("a view decoration is keyed as a piece")
+            };
+            let key = SharedString::from(format!("d{id}.{piece}"));
+            // Read when asked: a line may hold hundreds, and an edit before
+            // them moves them all.
+            let live = Rc::new(Cell::new(true));
+            let get_pos: Rc<dyn Fn() -> Option<usize>> = {
+                let (live, rv) = (live.clone(), rv.clone());
+                Rc::new(move || {
+                    let offset = live.get().then(|| {
+                        row.with_untracked(|row| match row.piece {
+                            SpanPiece::Piece(Piece::View { offset, .. }) => Some(offset),
+                            _ => None,
+                        })
+                    })??;
+                    Some(rv.block_pos(id)? + 1 + offset)
+                })
+            };
+            cleanup(move || live.set(false));
+            // The document (its block moving) and its offset in the block,
+            // which settles after the document's revision.
+            let follow = {
+                let doc_rev = rv.doc_rev;
+                Rc::new(move || {
+                    doc_rev.get();
+                    row.with(|_| ());
+                })
+            };
+            let at = (rv.cx.__host(), key);
+            let cx = DecorationViewCx::new(rv.session.clone(), get_pos, at, follow);
+            // A box of its own, one unit of the text whatever it renders.
+            view_box()
+                .app_class(class.map(SharedString::from))
+                .child(view.render(&cx))
+                .into_element()
+        }
         Piece::Composition { text: t } => {
             part(text(t).underline(), rv, Part::Composition).into_element()
         }
@@ -2577,7 +2880,51 @@ fn leaf(
         return styled(view_box()).child(el).into_element();
     }
     if render_kind(&node) == Some("image") {
-        return styled(view_box()).child(image_of(&node)).into_element();
+        // In a line the node's box is as wide as the image, not as the text:
+        // both boxes keep the image's aspect ratio, so capped on one side
+        // they narrow on the other. A box the app gives a width keeps that,
+        // is as high as the image and places the image in it.
+        let class_node = node.clone();
+        let sized = computed(move || {
+            props.classes.with(|c| {
+                parts::node_classes(c, &class_node)
+                    .iter()
+                    .flat_map(|classes| classes.split_whitespace())
+                    .any(is_width_class)
+            }) || props.styles.with(|s| {
+                parts::node_styles(s, &class_node)
+                    .iter()
+                    .flat_map(|style| style.decls())
+                    .any(|decl| matches!(decl, StyleDecl::Set(StyleKey::Width, _)))
+            })
+        });
+        return dynamic(move || {
+            let (image, aspect) = image_of(&node);
+            if sized.get() {
+                return styled(view_box()).child(image);
+            }
+            // The node's box has no ratio before the image's size is known:
+            // one made up would make it wide under a height of the app's.
+            let class_node = node.clone();
+            styled(view_box())
+                .app_class(move || {
+                    let ratio = aspect().map(|ratio| format!("aspect-[{ratio}]"));
+                    let classes = props
+                        .classes
+                        .with(|c| parts::join(parts::node_classes(c, &class_node)));
+                    match (ratio, classes) {
+                        (Some(ratio), Some(classes)) => Some(format!("{ratio} {classes}").into()),
+                        (Some(ratio), None) => Some(ratio.into()),
+                        (None, classes) => classes,
+                    }
+                })
+                .child(
+                    image
+                        .aspect_ratio(move || aspect().unwrap_or(1e6))
+                        .self_start(),
+                )
+        })
+        .into_element();
     }
     if let Some(drawn) = drawn {
         let (class_node, style_node) = (node.clone(), node);
@@ -2946,10 +3293,23 @@ fn sink_anchor(rv: &Rv) -> Point<Points> {
 /// caret (where the input method's candidates open), invisible. It lies
 /// over the scroll view, not in it: the platforms scroll a focused field
 /// into view, which the editor does itself for its caret.
+/// While the text scrolls it stays where it is ([`Scrolling`]).
+///
+/// [`Scrolling`]: crate::sink_place::Scrolling
 fn sink(rv: Rv) -> impl IntoElement {
     let at = {
+        let held_rv = rv.clone();
+        let held = move || {
+            let key = (
+                held_rv.sel_rev.get(),
+                held_rv.layout_rev.get(),
+                held_rv.viewport.get(),
+            );
+            held_rv.composition.with(Option::is_none).then_some(key)
+        };
+        let scrolling = rv.scrolling.clone();
         let rv = rv.clone();
-        computed(move || {
+        scrolling.hold(held, move || {
             rv.sel_rev.get();
             rv.layout_rev.get();
             let anchor = sink_anchor(&rv);
@@ -3303,6 +3663,127 @@ mod tests {
     use super::*;
     use crate::rich_editor::extensions::starter;
 
+    /// What a press of [`Late`] does, given whether the block is shown.
+    type Act = Box<dyn FnOnce(Signal<bool>)>;
+
+    thread_local! {
+        /// [`Late`]'s colors, and how often what reads them ran.
+        static LATE: RefCell<Option<Rc<LateColors>>> = const { RefCell::new(None) };
+        static READ: Cell<usize> = const { Cell::new(0) };
+        static PRESSED: RefCell<Option<Act>> = const { RefCell::new(None) };
+    }
+
+    #[component]
+    fn Late() -> impl IntoElement {
+        let shown = signal(true);
+        view()
+            .on_press(move || {
+                if let Some(act) = PRESSED.take() {
+                    act(shown);
+                }
+            })
+            .child(when(
+                move || shown.get(),
+                || {
+                    let late = LateColors::new();
+                    LATE.set(Some(late.clone()));
+                    effect(move || {
+                        late.done.with(|_| READ.set(READ.get() + 1));
+                    });
+                    view()
+                },
+            ))
+    }
+
+    /// Tokens that come when [`Self::come`] is called.
+    #[derive(Clone, Default)]
+    struct Coming(Rc<RefCell<(bool, Option<std::task::Waker>)>>);
+
+    impl Coming {
+        async fn tokens(self) -> Option<Tokens> {
+            std::future::poll_fn(|cx| {
+                let mut state = self.0.borrow_mut();
+                state.1 = Some(cx.waker().clone());
+                if state.0 {
+                    std::task::Poll::Ready(())
+                } else {
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+            Some(Tokens::new())
+        }
+
+        fn come(&self) {
+            let mut state = self.0.borrow_mut();
+            state.0 = true;
+            if let Some(waker) = state.1.take() {
+                waker.wake();
+            }
+        }
+
+        /// Whether a task still waits for them.
+        fn awaited(&self) -> bool {
+            Rc::strong_count(&self.0) > 1
+        }
+    }
+
+    /// Typing in long code asks for its colors at each change: those of the
+    /// code before are waited for no more, and make nothing run again.
+    #[test]
+    fn colors_of_code_that_changed_are_waited_for_no_more() {
+        let mut core = nsh_core::Core::new(
+            nsh_core::ApproxTextEngine,
+            nsh_core::Size::new(px(100.0), px(100.0)),
+        );
+        core.mount_root(&nsh_core::element::Root::of::<Late>());
+        let batch = core.commit().expect("the first batch");
+        let button = batch.items.iter().find_map(|item| match item {
+            nsh_core::MountItem::Events { id, .. } => Some(*id),
+            _ => None,
+        });
+        let button = button.expect("the button");
+        type Core = nsh_core::Core<nsh_core::ApproxTextEngine>;
+        let press = |core: &mut Core, act: Act| {
+            PRESSED.set(Some(act));
+            core.component_event(button, EventKind::Press, &EventPayload::None);
+            core.run_component_tasks();
+            core.commit();
+        };
+        let code = |code: &str| CodeIn {
+            language: "rust".into(),
+            code: code.into(),
+        };
+        let late = LATE.take().expect("the block is made");
+        let ask = |core: &mut Core, text: &str| {
+            let (coming, late, code) = (Coming::default(), late.clone(), code(text));
+            let tokens = coming.clone().tokens();
+            press(core, Box::new(move |_| late.ask(code, tokens)));
+            coming
+        };
+        let run = |core: &mut Core| {
+            core.run_component_tasks();
+            core.commit();
+            READ.get()
+        };
+        let before = run(&mut core);
+        let typed = ["a", "ab", "abc"].map(|text| ask(&mut core, text));
+        assert_eq!(typed.each_ref().map(Coming::awaited), [false, false, true]);
+        assert!(late.is_asked("rust", "abc"));
+        for coming in &typed[..2] {
+            coming.come();
+        }
+        assert_eq!(run(&mut core), before);
+        typed[2].come();
+        assert_eq!(run(&mut core), before + 1);
+        assert!(!late.is_asked("rust", "abc"));
+        // Nor once the block is gone.
+        let coming = ask(&mut core, "abcd");
+        assert!(coming.awaited());
+        press(&mut core, Box::new(|shown| shown.set(false)));
+        assert!(!coming.awaited());
+    }
+
     #[test]
     fn a_shared_block_boundary_uses_the_side_of_the_scroll_target() {
         use super::super::controller::Tree;
@@ -3476,7 +3957,7 @@ mod tests {
 
     #[test]
     fn an_inline_image_reads_as_its_alt() {
-        let schema = starter::schema();
+        let schema = starter::inline_image_schema();
         // "Look at " at 1..9, the image 9..10, " here" 10..15; the second
         // paragraph's image, which has no `alt`, at 17..18, "!" 18..19.
         let d = schema
@@ -3555,7 +4036,7 @@ mod tests {
         attrs.insert("class".into(), json!("hl"));
         let decorations = vec![
             Decoration::inline(2, 4, attrs),
-            Decoration::widget(4, "w", -1),
+            Decoration::view(4, -1, |_| view()),
         ];
         let inline = inline_of(&p, 1, &decorations, None, &[], |_| None);
         let texts: Vec<_> = inline
@@ -3563,7 +4044,7 @@ mod tests {
             .iter()
             .map(|p| match p {
                 Piece::Text { text, classes, .. } => format!("{text}{classes:?}"),
-                Piece::Widget { .. } => "W".into(),
+                Piece::View { .. } => "W".into(),
                 other => format!("{other:?}"),
             })
             .collect();
@@ -3777,6 +4258,42 @@ mod tests {
     }
 
     #[test]
+    fn a_style_hides_text_by_its_last_display() {
+        for (style, hidden) in [
+            ("display:none", true),
+            (" DISPLAY : None !important ; color: #f00", true),
+            ("display: flex; display: none", true),
+            ("display: none; display: flex", false),
+            ("x-display: none", false),
+            ("color: display: none", false),
+            ("display:", false),
+            ("", false),
+        ] {
+            assert_eq!(hides(style), hidden, "{style}");
+        }
+    }
+
+    #[test]
+    fn display_none_skips_leaves_and_a_class_alone_keeps_text_visible() {
+        let block = mention_schema()
+            .node_from_json(&json!({"type": "paragraph", "content": [
+                {"type": "text", "text": "a*"},
+                {"type": "mention", "attrs": {"id": "a", "label": "Alice"}},
+                {"type": "text", "text": "*"}
+            ]}))
+            .unwrap();
+        let decorations = [
+            Decoration::inline(1, 2, [("class".into(), json!("hidden"))].into()),
+            Decoration::inline(2, 5, [("style".into(), json!("display: none"))].into()),
+        ];
+        let inline = inline_of(&block, 1, &decorations, None, &[], |_| None);
+        assert!(matches!(
+            inline.pieces.as_slice(),
+            [Piece::Text { text, .. }, Piece::Leaf { offset: 2, .. }] if text == "a"
+        ));
+    }
+
+    #[test]
     fn dense_replacements_render_linearly_with_aligned_offsets() {
         let schema = starter::schema();
         for count in [256usize, 2048] {
@@ -3900,7 +4417,7 @@ mod tests {
                 ]}
             ]}))
             .unwrap();
-        let widget = Decoration::widget(4, "cursor", 1);
+        let widget = Decoration::view(4, 1, |_| view());
         let inline = inline_of(&doc.child(0).clone(), 1, &[widget], None, &[], |_| None);
         assert!(matches!(inline.pieces.last(), Some(Piece::Filler)));
         assert_eq!(inline.map.len, 5);
@@ -4055,6 +4572,7 @@ mod tests {
                     text: "pub fn ".to_owned(),
                     marks: Vec::new(),
                     classes: Vec::new(),
+                    styles: Vec::new(),
                     token: Some(Token::Keyword),
                 }));
                 let name = if i == 250 {
@@ -4066,42 +4584,49 @@ mod tests {
                     text: name,
                     marks: Vec::new(),
                     classes: Vec::new(),
+                    styles: Vec::new(),
                     token: Some(Token::Title),
                 }));
                 out.push(SpanPiece::Piece(Piece::Text {
                     text: "(x: ".to_owned(),
                     marks: Vec::new(),
                     classes: Vec::new(),
+                    styles: Vec::new(),
                     token: None,
                 }));
                 out.push(SpanPiece::Piece(Piece::Text {
                     text: "usize".to_owned(),
                     marks: Vec::new(),
                     classes: Vec::new(),
+                    styles: Vec::new(),
                     token: Some(Token::Built),
                 }));
                 out.push(SpanPiece::Piece(Piece::Text {
                     text: ") -> ".to_owned(),
                     marks: Vec::new(),
                     classes: Vec::new(),
+                    styles: Vec::new(),
                     token: None,
                 }));
                 out.push(SpanPiece::Piece(Piece::Text {
                     text: "usize".to_owned(),
                     marks: Vec::new(),
                     classes: Vec::new(),
+                    styles: Vec::new(),
                     token: Some(Token::Built),
                 }));
                 out.push(SpanPiece::Piece(Piece::Text {
                     text: " { let v = ".to_owned(),
                     marks: Vec::new(),
                     classes: Vec::new(),
+                    styles: Vec::new(),
                     token: Some(Token::Keyword),
                 }));
                 out.push(SpanPiece::Piece(Piece::Text {
                     text: format!("{i} }}\n"),
                     marks: Vec::new(),
                     classes: Vec::new(),
+                    styles: Vec::new(),
                     token: Some(Token::Number),
                 }));
             }
@@ -4146,6 +4671,7 @@ mod tests {
                                 marks,
                                 classes,
                                 token,
+                                ..
                             }) = first.piece
                             else {
                                 return text("").into_element();
@@ -4302,6 +4828,95 @@ mod tests {
         );
     }
 
+    /// A view decoration keeps its key by its `spec.key` when the text on
+    /// both sides of it changes, or it moves among them; one without is new.
+    #[test]
+    fn span_keys_follow_a_view_decorations_key() {
+        let txt = |s: &str| {
+            SpanPiece::Piece(Piece::Text {
+                text: s.to_owned(),
+                marks: Vec::new(),
+                classes: Vec::new(),
+                styles: Vec::new(),
+                token: None,
+            })
+        };
+        let chip = |key: Option<Value>| {
+            let d = Decoration::view(1, 1, |_| view());
+            let DecorationKind::View { view, .. } = d.kind else {
+                unreachable!()
+            };
+            SpanPiece::Piece(Piece::View {
+                view,
+                key,
+                class: None,
+                offset: 0,
+            })
+        };
+        let (a, b) = (Some(json!("a")), Some(json!(2)));
+        let mut keys = SpanKeys::default();
+        let first = keys.sync(vec![
+            txt("ab"),
+            chip(a.clone()),
+            txt("cd"),
+            chip(b.clone()),
+            chip(None),
+        ]);
+        let second = keys.sync(vec![
+            txt("x"),
+            chip(b),
+            txt("y"),
+            chip(a.clone()),
+            chip(a),
+            chip(None),
+        ]);
+        assert_eq!(second[1].key, first[3].key);
+        assert_eq!(second[3].key, first[1].key);
+        let mut seen: Vec<_> = first.iter().map(|r| r.key).collect();
+        for i in [0, 2, 4, 5] {
+            assert!(!seen.contains(&second[i].key), "row {i} is new");
+            seen.push(second[i].key);
+        }
+    }
+
+    /// What an input method composes is drawn where its text will be:
+    /// before a view that comes after content inserted there.
+    #[test]
+    fn a_composition_is_drawn_before_a_view_that_follows_it() {
+        let schema = starter::schema();
+        let doc = schema
+            .node_from_json(&json!({"type": "doc", "content": [
+                {"type": "paragraph", "content": [{"type": "text", "text": "Plan"}]}
+            ]}))
+            .unwrap();
+        let decorations = [
+            Decoration::view(5, 1, |_| view()),
+            Decoration::view(5, 0, |_| view()),
+            Decoration::view(5, -1, |_| view()),
+        ];
+        let inline = inline_of(
+            &doc.child(0).clone(),
+            1,
+            &decorations,
+            Some((5, "ni")),
+            &[],
+            |_| None,
+        );
+        let drawn: Vec<_> = inline
+            .pieces
+            .iter()
+            .map(|p| match p {
+                Piece::Text { text, .. } | Piece::Composition { text } => text.as_str(),
+                Piece::View { .. } => "V",
+                other => panic!("unexpected piece: {other:?}"),
+            })
+            .collect();
+        assert_eq!(drawn, ["Plan", "V", "ni", "V", "V"]);
+        // The caret's offset is the composition's start, and its end past it.
+        assert_eq!(inline.map.to_text(4), 5);
+        assert_eq!(inline.map.past_composition(4), Some(7));
+    }
+
     #[test]
     fn span_keys_reuse_unchanged_prefix_and_suffix_and_preserve_leaves() {
         let schema = starter::schema();
@@ -4313,6 +4928,7 @@ mod tests {
                 text: s.to_owned(),
                 marks: Vec::new(),
                 classes: Vec::new(),
+                styles: Vec::new(),
                 token: tok,
             })
         };

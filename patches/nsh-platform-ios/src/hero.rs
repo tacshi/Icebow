@@ -480,7 +480,7 @@ fn drawn(view: &UIView) -> Option<Retained<UIView>> {
                 // Put back before the transaction ends: it never shows.
                 let radius = layer.cornerRadius();
                 crate::decor::quiet(|| layer.setCornerRadius(0.0));
-                layer.renderInContext(cg);
+                nsh_platform_apple::layer_picture::render(&layer, cg);
                 crate::decor::quiet(|| layer.setCornerRadius(radius));
             }
         });
@@ -738,7 +738,7 @@ fn image_of(layer: &CALayer, rect: CGRect) -> Option<Retained<AnyObject>> {
         let draw = RcBlock::new(|context: *mut AnyObject| {
             let cg: *mut CGContext = objc2::msg_send![context, CGContext];
             if let Some(cg) = cg.as_ref() {
-                layer.renderInContext(cg);
+                nsh_platform_apple::layer_picture::render(layer, cg);
             }
         });
         objc2::msg_send![&*renderer, imageWithActions: &*draw]
@@ -1058,6 +1058,32 @@ fn land(flights: Vec<Flight>, cancelled: bool, landing: &dyn Landing, mtm: MainT
     }
 }
 
+/// Shows the heroes of a page that goes again once it is out: UIKit may
+/// still move it when they landed, and each would show a second time in it.
+/// The app may put the page back later.
+fn show_once_out(flights: &Rc<Vec<Flight>>) {
+    let coordinator = (flights.iter())
+        .find(|f| f.hero.window().is_some())
+        .and_then(|f| crate::navigation::controller_of(&f.source)?.transitionCoordinator());
+    let heroes = flights.clone();
+    let shown = move || {
+        for f in heroes.iter() {
+            show(&f.hero, &f.hidden);
+        }
+    };
+    let Some(coordinator) = coordinator else {
+        return shown();
+    };
+    let out = shown.clone();
+    let done = RcBlock::new(
+        move |_: NonNull<ProtocolObject<dyn UIViewControllerTransitionCoordinatorContext>>| out(),
+    );
+    // Refused when the transition is already ending.
+    if !coordinator.animateAlongsideTransition_completion(None, Some(&done)) {
+        shown();
+    }
+}
+
 /// The swipe was cancelled after the app took the page out: the app's pop
 /// follows at once, and the pictures move from where the heroes are back
 /// to the sources with it, above the stack.
@@ -1110,9 +1136,9 @@ fn refly(flights: Vec<Flight>, seconds: f64, mtm: MainThreadMarker) {
             if let Some(frame) = &f.frame {
                 frame.removeFromSuperview();
             }
-            show(&f.hero, &f.hidden);
             show(&f.source, &f.hidden);
         }
+        show_once_out(&flights);
     });
     UIView::animateWithDuration_delay_options_animations_completion(
         seconds,

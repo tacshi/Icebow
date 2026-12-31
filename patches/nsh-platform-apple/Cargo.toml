@@ -13,14 +13,14 @@
 edition = "2024"
 rust-version = "1.97"
 name = "nsh-platform-apple"
-version = "0.11.1"
+version = "0.12.0"
 build = "build.rs"
 autolib = false
 autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Code shared by the macOS and iOS backends: sound playback, the parts of a box the sides of a differing border draw in, offscreen canvas bitmaps and their encoding, which images of a decoded file to show, the notification center, the network path monitor, where layer trees draw and which shader backdrops one picture serves, the URL schemes web views serve from the app, web views' script evaluation, whether a view shows through the ancestors that clip it and the unified log as the release runners' logger."
+description = "Code shared by the macOS and iOS backends: sound playback, the parts of a box the sides of a differing border draw in, offscreen canvas bitmaps and their encoding, which images of a decoded file to show, the notification center, the network path monitor, pictures of layer trees, where they draw and which shader backdrops one picture serves, the URL schemes web views serve from the app, web views' script evaluation, whether a view shows through the ancestors that clip it and the unified log as the release runners' logger."
 homepage = "https://nsh.dev"
 readme = "README.md"
 license = "Apache-2.0"
@@ -46,10 +46,10 @@ version = "0.2"
 version = "0.4"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.nsh-core]
-version = "=0.11.1"
+version = "=0.12.0"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.nsh-engine]
-version = "=0.11.1"
+version = "=0.12.0"
 default-features = false
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2]
@@ -67,6 +67,7 @@ features = [
     "CFNumber",
     "CFString",
     "CFURL",
+    "CFCharacterSet",
 ]
 default-features = false
 
@@ -76,16 +77,19 @@ features = [
     "std",
     "CGBitmapContext",
     "CGColor",
+    "CGColorConversionInfo",
     "CGColorSpace",
     "CGContext",
     "CGDirectDisplay",
     "CGDisplayConfiguration",
     "CGEvent",
+    "CGEventSource",
     "CGEventTypes",
     "CGGradient",
     "CGImage",
     "CGLayer",
     "CGPath",
+    "CGRemoteOperation",
     "CGWindowLevel",
 ]
 default-features = false
@@ -129,6 +133,8 @@ features = [
     "NSError",
     "NSFormatter",
     "NSGeometry",
+    "NSHTTPCookie",
+    "NSHTTPCookieStorage",
     "NSKeyValueObserving",
     "NSLocale",
     "NSNotification",

@@ -1,6 +1,11 @@
 use crate::ui::room;
 use nsh_base::theme;
-use nsh_core::{element::FontAsset, prelude::*};
+use nsh_core::{
+    desktop::MenuRole,
+    element::{FontAsset, desktop::MenuItem},
+    platform::Os,
+    prelude::*,
+};
 
 const DISPLAY: FontAsset = asset!("fonts/archivo/Archivo.ttf");
 const MONO: FontAsset = asset!("fonts/jetbrains-mono/JetBrainsMono.ttf");
@@ -47,6 +52,16 @@ pub fn mono(content: impl IntoReactive<SharedString>, step: Type) -> Text {
     text(content).text_size(px(step.size())).font_family(mono_family)
 }
 
+/// The menu of a selection that offers `items`: after the system's Copy and Select All, which a menu
+/// of the app's own replaces. The system's menu stays where there are none, and in browsers.
+pub(crate) fn selection_menu(items: Vec<MenuItem>) -> Option<Vec<MenuItem>> {
+    if items.is_empty() || os() == Os::Web {
+        return None;
+    }
+    let system = [MenuItem::role(MenuRole::Copy), MenuItem::role(MenuRole::SelectAll), MenuItem::separator()];
+    Some(system.into_iter().chain(items).collect())
+}
+
 pub fn code_tile(content: impl IntoReactive<SharedString>) -> View {
     view()
         .px_2p5()
@@ -83,8 +98,24 @@ pub fn printout(text: impl Fn() -> SharedString + 'static) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use nsh_base::Theme;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
 
     use super::*;
+
+    #[component]
+    fn Menus() -> impl IntoElement {
+        let items = |menu: Option<Vec<MenuItem>>| menu.map_or(0, |menu| menu.len());
+        let (quoting, bare) = (selection_menu(vec![MenuItem::new("Quote")]), selection_menu(Vec::new()));
+        text(format!("{} and {}", items(quoting), items(bare)))
+    }
+
+    #[test]
+    fn a_selection_menu_keeps_the_systems_items_before_the_apps() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Menus>())).map_err(|error| error.to_string())?;
+        // Copy, Select All and a separator before Quote, and no menu of the app's own without items.
+        app.wait_for("text:4 and 0")
+    }
 
     #[test]
     fn the_theme_names_the_faces_the_app_ships() {

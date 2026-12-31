@@ -7,7 +7,9 @@ use nsh_core::Color;
 use nsh_engine::{Bundle, Root};
 use objc2::{
     ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
-    rc::Retained, runtime::AnyObject,
+    rc::Retained,
+    runtime::{AnyObject, Bool, ProtocolObject, Sel},
+    sel,
 };
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{
@@ -15,10 +17,10 @@ use objc2_foundation::{
     ns_string,
 };
 use objc2_ui_kit::{
-    UIApplication, UIApplicationDelegate, UIColor, UIInterfaceOrientationMask, UIResponder,
-    UIScene, UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate, UISceneSession,
-    UIUserInterfaceStyle, UIView, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
-    UIWindowSceneSessionRoleApplication,
+    UIApplication, UIApplicationDelegate, UIColor, UICommand, UIInterfaceOrientationMask,
+    UIMenuBuilder, UIResponder, UIScene, UISceneConfiguration, UISceneConnectionOptions,
+    UISceneDelegate, UISceneSession, UIUserInterfaceStyle, UIView, UIViewController, UIWindow,
+    UIWindowScene, UIWindowSceneDelegate, UIWindowSceneSessionRoleApplication,
 };
 
 use crate::{image::AssetBase, surface::SurfaceOptions, view::AppView};
@@ -88,7 +90,7 @@ static LAUNCH: Mutex<Option<(AppSource, AppOptions)>> = Mutex::new(None);
 
 /// Main-thread state of the standalone app.
 struct AppState {
-    _window: Retained<UIWindow>,
+    window: Retained<UIWindow>,
     view: AppView,
 }
 
@@ -102,6 +104,31 @@ define_class!(
     pub(crate) struct AppDelegate;
 
     unsafe impl NSObjectProtocol for AppDelegate {}
+
+    /// The app's main menu (`Menu.setApplicationMenu`): UIKit asks the
+    /// delegate, the end of the responder chain, to build it and to run it.
+    impl AppDelegate {
+        #[unsafe(method(buildMenuWithBuilder:))]
+        fn build_menu(&self, builder: &ProtocolObject<dyn UIMenuBuilder>) {
+            // SAFETY: calling the superclass implementation.
+            let _: () = unsafe { msg_send![super(self), buildMenuWithBuilder: builder] };
+            crate::main_menu::build(builder);
+        }
+
+        #[unsafe(method(nshApplicationMenu:))]
+        fn application_menu(&self, command: &UICommand) {
+            crate::main_menu::choose(command);
+        }
+
+        #[unsafe(method(canPerformAction:withSender:))]
+        fn can_perform(&self, action: Sel, sender: Option<&AnyObject>) -> Bool {
+            if action == sel!(nshApplicationMenu:) {
+                return Bool::new(crate::main_menu::can_choose(sender, self.mtm()));
+            }
+            // SAFETY: calling the superclass implementation.
+            unsafe { msg_send![super(self), canPerformAction: action, withSender: sender] }
+        }
+    }
 
     unsafe impl UIApplicationDelegate for AppDelegate {
         // Before launching finishes, or a press that starts the app is lost.
@@ -336,6 +363,16 @@ fn url_schemes(contexts: &NSSet<AnyObject>) {
 }
 
 fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
+    // The system takes the scene of an app in the background when it needs
+    // its memory, and connects another when the user comes back, while the
+    // process, the app and its window live on: the window goes to the new
+    // scene as it is, with what is presented over it.
+    if let Some(window) = APP.with(|app| app.borrow().as_ref().map(|a| a.window.clone())) {
+        hide_title(scene);
+        window.setWindowScene(Some(scene));
+        window.makeKeyAndVisible();
+        return;
+    }
     let Some((source, options)) = LAUNCH.lock().expect("launch lock").take() else {
         return log::error!("no app to launch");
     };
@@ -366,6 +403,7 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
             limits: nsh_engine::Limits::standalone(),
             handoff: nsh_platform_apple::handoff::declared(),
             host: options.host,
+            own_app: true,
             ..SurfaceOptions::default()
         },
     );
@@ -376,12 +414,7 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
         #[cfg(feature = "dev")]
         AppSource::DevServer(url) => view.connect_dev_server(url),
     }
-    APP.with(|app| {
-        *app.borrow_mut() = Some(AppState {
-            _window: window,
-            view,
-        })
-    });
+    APP.with(|app| *app.borrow_mut() = Some(AppState { window, view }));
 }
 
 /// Mac Catalyst: hides the window's title and toolbar, so the title bar is
@@ -414,6 +447,7 @@ fn hide_title(scene: &UIWindowScene) {
 /// ([`crate::on_application_event`]).
 pub fn run_app(source: AppSource, options: AppOptions) -> ! {
     let mtm = MainThreadMarker::new().expect("run_app must be called on the main thread");
+    nsh_platform_apple::http_store::guard_shared_cache();
     *LAUNCH.lock().expect("launch lock") = Some((source, options));
     let delegate = NSString::from_str(
         crate::application::delegate_class()
@@ -750,5 +784,39 @@ mod tests {
         assert_eq!(window.overrideUserInterfaceStyle(), Style::Light);
         assert_eq!(controller.overrideUserInterfaceStyle(), Style::Light);
         assert_eq!(presented.overrideUserInterfaceStyle(), Style::Unspecified);
+    }
+
+    /// The engine hears the scheme around the surface, not the one the app
+    /// forces on it, so an app that follows the system again shows it on its
+    /// next turn.
+    #[test]
+    #[ignore = "requires a UIKit main-thread harness"]
+    fn the_environment_keeps_the_systems_scheme_under_the_apps() {
+        use nsh_core::{platform::ColorScheme, prelude::*};
+        #[component]
+        fn EmptyApp() -> impl IntoElement {
+            view()
+        }
+
+        let mtm = MainThreadMarker::new().expect("UIKit needs the main thread");
+        let window = UIWindow::new(mtm);
+        let controller = UIViewController::new(mtm);
+        window.setRootViewController(Some(&controller));
+        window.setOverrideUserInterfaceStyle(Style::Dark);
+        window.setHidden(false);
+        let around = controller.view().unwrap();
+        let app = nsh_engine::Root::of::<EmptyApp>();
+        let surface = crate::Surface::new(mtm, app, CGRect::ZERO, Default::default()).unwrap();
+        around.addSubview(surface.view());
+        for appearance in [Appearance::System, Appearance::Light, Appearance::Dark] {
+            let view = surface.view();
+            let root = view.downcast_ref::<crate::surface::RootView>().unwrap();
+            root.with_app_appearance(|| set_appearance(appearance, view));
+            assert_eq!(surface.system_scheme(), ColorScheme::Dark, "{appearance:?}");
+        }
+        set_appearance(Appearance::Light, surface.view());
+        assert_eq!(surface.view().overrideUserInterfaceStyle(), Style::Light);
+        set_appearance(Appearance::System, surface.view());
+        window.setHidden(true);
     }
 }

@@ -127,9 +127,24 @@ pub struct TerminalModes {
     pub application_cursor: bool,
     /// Pastes are wrapped in `ESC [ 200~` … `ESC [ 201~` (mode 2004).
     pub bracketed_paste: bool,
+    /// Which mouse events the program asked for in SGR form (mode 1006),
+    /// `None` when it does not track the mouse.
+    pub mouse_tracking: Option<TerminalMouseTracking>,
     /// The program draws on the alternate screen (modes 47, 1047, 1049): a
     /// full-screen program such as vim or less, not a shell's prompt.
     pub alternate_screen: bool,
+}
+
+/// The mouse events a program tracks; each includes those before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TerminalMouseTracking {
+    /// Buttons and the wheel (mode 1000).
+    Press,
+    /// Moves with a button down (mode 1002).
+    Drag,
+    /// Every move (mode 1003).
+    Move,
 }
 
 /// What an emulator reports while it takes output.

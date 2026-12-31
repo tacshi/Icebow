@@ -19,6 +19,7 @@ use nsh_core::{
     canvas::FillRule,
     geometry::{Points, px},
 };
+use nsh_platform_apple::gradient_layer::set_colors;
 use objc2::{
     DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -28,9 +29,9 @@ use objc2_core_foundation::{CFRetained, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGMutablePath;
 use objc2_foundation::{NSArray, NSNumber, NSObjectProtocol, NSString, ns_string};
 use objc2_quartz_core::{
-    CAGradientLayer, CALayer, CAShapeLayer, CAShapeLayerFillRule, kCAFillRuleEvenOdd,
-    kCAFillRuleNonZero, kCAGradientLayerAxial, kCAGradientLayerConic, kCAGradientLayerRadial,
-    kCALineCapButt, kCALineCapRound,
+    CABasicAnimation, CAGradientLayer, CALayer, CAShapeLayer, CAShapeLayerFillRule,
+    kCAFillRuleEvenOdd, kCAFillRuleNonZero, kCAGradientLayerAxial, kCAGradientLayerConic,
+    kCAGradientLayerRadial, kCALineCapButt, kCALineCapRound,
 };
 use objc2_ui_kit::{
     UIBlurEffect, UIBlurEffectStyle, UIColor, UIView, UIViewAnimating, UIViewAnimationCurve,
@@ -515,6 +516,25 @@ pub(crate) fn drop_shadow(style: &ViewStyle) -> Option<(f32, f32, f32, Color)> {
         .max_by(|a, b| a.2.total_cmp(&b.2))
 }
 
+/// `filter: brightness()` factor (`1`: none), for the brightness veil.
+pub(crate) fn filter_brightness(style: &ViewStyle) -> f32 {
+    style.effects.as_ref().map_or(1.0, |e| {
+        e.filters
+            .iter()
+            .map(|f| match *f {
+                Filter::Brightness(b) => b,
+                _ => 1.0,
+            })
+            .product::<f32>()
+    })
+}
+
+pub(crate) fn ensure_parent(layer: &CALayer, sub: &CALayer) {
+    if sub.superlayer().as_ref().map(Retained::as_ptr) != Some(std::ptr::from_ref(layer)) {
+        layer.addSublayer(sub);
+    }
+}
+
 /// The opacity factor of the view's filters (`opacity()`).
 pub(crate) fn filter_opacity(style: &ViewStyle) -> f32 {
     style.effects.as_ref().map_or(1.0, |e| {
@@ -548,11 +568,17 @@ impl Visual {
         style: &ViewStyle,
         local: CGRect,
         radii: CornerRadii,
+        back: Option<&CALayer>,
+        front: Option<&CALayer>,
         kind: Kind,
         mtm: MainThreadMarker,
     ) {
         let layer = view.layer();
         let paint = glass.map_or_else(|| layer.clone(), |g| g.layer());
+        // On a scroll view, viewport-fixed overlays replace the scrolling
+        // `paint` / `layer` for the layers they hold (see `Decor`).
+        let back_paint: &CALayer = back.unwrap_or(&paint);
+        let front_layer: &CALayer = front.unwrap_or(&layer);
         let effects = style.effects.as_deref();
         let shadows = effects.map_or(&[][..], |e| &e.box_shadows[..]);
         let outer: Vec<&BoxShadow> = shadows
@@ -569,7 +595,7 @@ impl Visual {
         let text = kind == Kind::Text;
         let inner: &[&BoxShadow] = if text { &[] } else { &inner };
         let border = style.borders.uniform().map_or(0.0, |(w, _)| w.0);
-        self.set_insets(&paint, inner, local, radii, border);
+        self.set_insets(back_paint, inner, local, radii, border);
         // `backgroundClip: "text"`: the gradients paint inside the text's
         // glyphs (`text_view.rs`), not over the box.
         let gradients = if text || effects.is_some_and(|e| e.background_clip_text) {
@@ -577,18 +603,10 @@ impl Visual {
         } else {
             effects.map_or(&[][..], |e| &e.background_images[..])
         };
-        self.set_gradients(&paint, gradients, local, radii);
-        self.set_outline(&layer, style, local, radii);
-        let brightness = effects.map_or(1.0, |e| {
-            e.filters
-                .iter()
-                .map(|f| match *f {
-                    Filter::Brightness(b) => b,
-                    _ => 1.0,
-                })
-                .product::<f32>()
-        });
-        self.set_veil(&layer, brightness, local, radii);
+        self.set_gradients(back_paint, gradients, local, radii);
+        self.set_outline(front_layer, style, local, radii);
+        let brightness = filter_brightness(style);
+        self.set_veil(front_layer, brightness, local, radii);
         let blur = effects.map_or(0.0, |e| {
             e.backdrop_filters
                 .iter()
@@ -701,9 +719,9 @@ impl Visual {
         let (holder, shapes) = self.insets.get_or_insert_with(|| {
             let h = CALayer::new();
             h.setZPosition(INSET_Z);
-            layer.addSublayer(&h);
             (h, Vec::new())
         });
+        ensure_parent(layer, holder);
         // Inside the padding box.
         let padding = inset(local, border as CGFloat);
         let inner_radii = radii.inset(px(border));
@@ -754,6 +772,7 @@ impl Visual {
         let shared = radii.shared().map(|r| r.0);
         // CSS order is top first.
         for (g, gradient) in self.gradients.iter().zip(gradients.iter().rev()) {
+            ensure_parent(layer, g);
             g.setFrame(local);
             match shared {
                 Some(r) => {
@@ -797,9 +816,9 @@ impl Visual {
             let l = CAShapeLayer::new();
             l.setZPosition(OUTLINE_Z);
             l.setFillColor(None);
-            layer.addSublayer(&l);
             l
         });
+        ensure_parent(layer, l);
         // Centered on a line `offset` outside the border box; the corners
         // follow the border radius outwards.
         let d = o.offset + o.width / 2.0;
@@ -848,9 +867,9 @@ impl Visual {
             let v = CALayer::new();
             v.setZPosition(VEIL_Z);
             v.setBackgroundColor(cg_color(Color::BLACK).as_deref());
-            layer.addSublayer(&v);
             v
         });
+        ensure_parent(layer, v);
         v.setFrame(local);
         v.setOpacity((1.0 - brightness.max(0.0)).min(1.0));
         let mask = mask_layer(v);
@@ -1203,6 +1222,10 @@ fn add_reversed(path: &CFRetained<CGMutablePath>, rect: CGRect, radii: CornerRad
     crate::decor::add_rounded(path, rect, radii, true);
 }
 
+/// The scale of a gradient line's picture: the finest displays', which one of
+/// a lower scale draws as well.
+const PICTURE_SCALE: CGFloat = 3.0;
+
 /// Configures `g` to draw `gradient` over a `size` box.
 fn shape_gradient(g: &CAGradientLayer, gradient: &Gradient, size: CGSize) {
     let (w, h) = (size.width.max(1.0), size.height.max(1.0));
@@ -1210,40 +1233,26 @@ fn shape_gradient(g: &CAGradientLayer, gradient: &Gradient, size: CGSize) {
     // line, but a repeating radial gradient's rings past the ending shape
     // to the farthest corner (Core Animation repeats nothing).
     let reach = shape_gradient_geometry(g, gradient, w, h);
-    let stops = gradient.unrolled_stops(
-        nsh_core::Size::new(nsh_core::Points(w as f32), nsh_core::Points(h as f32)),
-        nsh_core::geometry::Percentage(reach as f32),
-    );
-    // A transparent stop takes its neighbor's hue (as CSS's premultiplied
-    // mixing does), so fades to transparent do not darken.
-    let colors: Vec<Retained<objc2::runtime::AnyObject>> = (0..stops.len())
-        .map(|i| {
-            let c = stops[i].0;
-            let c = if c.is_transparent() {
-                let neighbor = stops[i + 1..]
-                    .iter()
-                    .chain(stops[..i].iter().rev())
-                    .map(|(n, _)| *n)
-                    .find(|n| !n.is_transparent());
-                neighbor.map_or(c, |n| Color(n.0 & 0xffff_ff00))
-            } else {
-                c
-            };
-            let color = crate::text::cg_color(c);
-            // SAFETY: a CGColor, which `colors` takes; CF objects are
-            // Objective-C objects.
-            unsafe {
-                Retained::from_raw(CFRetained::into_raw(color).as_ptr().cast()).expect("color")
+    set_colors(g, gradient, size, reach, PICTURE_SCALE);
+    // In the middle of an animated resize the picture may be new, and the
+    // ends headed to those of the gradient before. Where the size is new too,
+    // `Decor::apply_along` moves them on.
+    // SAFETY: a plain getter.
+    let resize = unsafe { g.animationForKey(ns_string!("bounds")) };
+    if let Some(Ok(resize)) = resize.map(|a| a.downcast::<CABasicAnimation>()) {
+        crate::decor::move_picture(g, &resize);
+        let is_headed_elsewhere = |key| {
+            crate::interaction::value(g, key)
+                .is_some_and(|now| crate::interaction::is_headed_elsewhere(g, key, &now))
+        };
+        if !is_headed_elsewhere(ns_string!("bounds")) {
+            for key in [ns_string!("startPoint"), ns_string!("endPoint")] {
+                if is_headed_elsewhere(key) {
+                    g.removeAnimationForKey(key);
+                }
             }
-        })
-        .collect();
-    let locations: Vec<Retained<NSNumber>> = stops
-        .iter()
-        .map(|(_, p)| NSNumber::new_f64(p.0 as f64))
-        .collect();
-    // SAFETY: an array of CGColors, as `colors` documents.
-    unsafe { g.setColors(Some(&NSArray::from_retained_slice(&colors))) };
-    g.setLocations(Some(&NSArray::from_retained_slice(&locations)));
+        }
+    }
 }
 
 /// Sets `g`'s type and its start and end points for `gradient` over a
@@ -1264,30 +1273,17 @@ fn shape_gradient_geometry(
             // SAFETY: an immutable Core Animation constant.
             g.setType(unsafe { kCAGradientLayerRadial });
             let (cx, cy) = (x.0 as CGFloat * w, y.0 as CGFloat * h);
-            let (dx, dy) = match extent {
-                GradientSize::ClosestSide => (cx.min(w - cx), cy.min(h - cy)),
-                GradientSize::FarthestSide => (cx.max(w - cx), cy.max(h - cy)),
-                GradientSize::ClosestCorner => {
-                    let (a, b) = (cx.min(w - cx), cy.min(h - cy));
-                    (a * std::f64::consts::SQRT_2, b * std::f64::consts::SQRT_2)
-                }
-                GradientSize::FarthestCorner => {
-                    let (a, b) = (cx.max(w - cx), cy.max(h - cy));
-                    (a * std::f64::consts::SQRT_2, b * std::f64::consts::SQRT_2)
-                }
-            };
-            let (rx, ry) = if circle {
-                let r = match extent {
-                    GradientSize::ClosestSide => dx.min(dy),
-                    GradientSize::FarthestSide => dx.max(dy),
-                    _ => {
-                        let (a, b) = (dx / std::f64::consts::SQRT_2, dy / std::f64::consts::SQRT_2);
-                        (a * a + b * b).sqrt()
-                    }
-                };
-                (r, r)
+            let radii = extent.radii(
+                circle,
+                nsh_core::geometry::point(x, y),
+                nsh_core::Size::new(nsh_core::Points(w as f32), nsh_core::Points(h as f32)),
+            );
+            let (rx, ry) = (radii.width.0 as CGFloat, radii.height.0 as CGFloat);
+            // Avoid a singular layer for an explicit zero radius.
+            let (rx, ry) = if matches!(extent, GradientSize::Radii { .. }) {
+                (rx.max(0.01), ry.max(0.01))
             } else {
-                (dx, dy)
+                (rx, ry)
             };
             // The farthest corner, in radii of the ending shape.
             let reach = if gradient.repeating && rx > 0.0 && ry > 0.0 {
@@ -1319,13 +1315,15 @@ fn shape_gradient_geometry(
                 .linear_angle(box_size)
                 .unwrap_or(nsh_core::geometry::deg(180.0));
             // CSS: the gradient line through the center at `angle` (0 up,
-            // clockwise), long enough that corners get the end colors.
+            // clockwise), long enough that corners get the end colors. Core
+            // Animation has a color at right angles to its line in the unit
+            // square, not in the box, so its ends are not that line's but
+            // those that give every point of the box the same color.
             let (s, c) = (angle.0 as f64).sin_cos();
-            let len = (w * s).abs() + (h * c).abs();
-            let (dx, dy) = (s * len / 2.0, -c * len / 2.0);
-            let (cx, cy) = (w / 2.0, h / 2.0);
-            g.setStartPoint(CGPoint::new((cx - dx) / w, (cy - dy) / h));
-            g.setEndPoint(CGPoint::new((cx + dx) / w, (cy + dy) / h));
+            let (x, y) = (w * s, -h * c);
+            let k = (x.abs() + y.abs()) / (2.0 * (x * x + y * y));
+            g.setStartPoint(CGPoint::new(0.5 - x * k, 0.5 - y * k));
+            g.setEndPoint(CGPoint::new(0.5 + x * k, 0.5 + y * k));
             1.0
         }
     }

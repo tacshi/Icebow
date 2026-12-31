@@ -45,7 +45,7 @@ use crate::{
             pane_floating_resizers, pane_header_shell, pane_lead_icon, pane_minimized_floating_bar, pane_split_divider,
             terminal_viewport_padding,
         },
-        small_icon_button_sized,
+        selection_menu, small_icon_button_sized,
     },
 };
 
@@ -1338,7 +1338,7 @@ fn rex_split_pane(
     };
     let menu_upload_files: Rc<dyn Fn()> =
         Rc::new(move || upload_and_insert(desk, host, TerminalUploadSource::Files, uploading, paste_text.clone()));
-    let selection_menu = move || {
+    let context_menu = move || {
         let can_upload = host.rex_list().with(|list| {
             list.as_ref().is_some_and(|list| {
                 list.hosts
@@ -1347,12 +1347,12 @@ fn rex_split_pane(
                     .is_some_and(|h| h.is_local)
             })
         });
-        terminal_selection_menu(
+        selection_menu(terminal_selection_menu(
             None,
             menu_paste.clone(),
             can_upload.then(|| menu_upload_photo.clone()),
             can_upload.then(|| menu_upload_files.clone()),
-        )
+        ))
     };
 
     let card_framed = move || (is_split() && !is_zoomed()) || is_floating();
@@ -1383,7 +1383,7 @@ fn rex_split_pane(
             .overflow_hidden()
             .on_layout(move |b: &Bounds<Points>| record_size.record(b))
             .selectable(true)
-            .selection_menu(selection_menu)
+            .context_menu(context_menu)
             .focusable(false)
             .on_press(move |_: &PressEvent| pane_focus_press(true))
             .on_mouse_up(move |_: &MouseEvent| pane_focus_mouse(true))

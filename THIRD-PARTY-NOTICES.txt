@@ -384,23 +384,23 @@ noq 1.5.0 — MIT OR Apache-2.0 — https://github.com/n0-computer/noq
 noq-proto 1.5.0 — MIT OR Apache-2.0 — https://github.com/n0-computer/noq
 noq-udp 1.5.0 — MIT OR Apache-2.0 — https://github.com/n0-computer/noq
 normpath 1.5.2 — MIT OR Apache-2.0 — https://github.com/dylni/normpath
-nsh-base 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
-nsh-core 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
-nsh-engine 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
-nsh-extra 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
-nsh-gpu 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
-nsh-i18n 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
-nsh-js 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
-nsh-macros 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
-nsh-package 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
-nsh-platform-android 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
-nsh-platform-apple 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
-nsh-platform-ios 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
-nsh-platform-linux 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
-nsh-platform-macos 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
-nsh-platform-windows 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-base 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-core 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-engine 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-extra 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-gpu 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-i18n 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-js 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-macros 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-package 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-platform-android 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-platform-apple 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-platform-ios 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-platform-linux 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-platform-macos 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-platform-windows 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
 nsh-system-controls 0.3.0 — Apache-2.0 — https://github.com/native-shell/nsh-system-controls
-nsh-updater 0.11.1 — Apache-2.0 — https://github.com/longbridge/nsh
+nsh-updater 0.12.0 — Apache-2.0 — https://github.com/longbridge/nsh
 nu-ansi-term 0.50.3 — MIT — https://github.com/nushell/nu-ansi-term
 num-bigint 0.4.8 — MIT OR Apache-2.0 — https://github.com/rust-num/num-bigint
 num-conv 0.2.2 — MIT OR Apache-2.0 — https://github.com/jhpratt/num-conv
@@ -487,11 +487,11 @@ pxfm 0.1.30 — BSD-3-Clause OR Apache-2.0 — https://github.com/awxkee/pxfm
 qrcodegen 1.8.0 — MIT — https://github.com/nayuki/QR-Code-generator
 quick-error 2.0.1 — MIT/Apache-2.0 — http://github.com/tailhook/quick-error
 quick-xml 0.42.0 — MIT — https://github.com/tafia/quick-xml
-quickjs-jit 0.15.3 — MIT — https://github.com/longbridge/quickjs-jit
-quickjs-jit-core 0.15.3 — MIT — https://github.com/longbridge/quickjs-jit
-quickjs-jit-macro 0.15.3 — MIT — https://github.com/longbridge/quickjs-jit
-quickjs-jit-stdlib 0.15.3 — Apache-2.0 — https://github.com/longbridge/quickjs-jit
-quickjs-jit-sys 0.15.3 — MIT — https://github.com/longbridge/quickjs-jit
+quickjs-jit 0.15.5 — MIT — https://github.com/longbridge/quickjs-jit
+quickjs-jit-core 0.15.5 — MIT — https://github.com/longbridge/quickjs-jit
+quickjs-jit-macro 0.15.5 — MIT — https://github.com/longbridge/quickjs-jit
+quickjs-jit-stdlib 0.15.5 — Apache-2.0 — https://github.com/longbridge/quickjs-jit
+quickjs-jit-sys 0.15.5 — MIT — https://github.com/longbridge/quickjs-jit
 quote 1.0.47 — MIT OR Apache-2.0 — https://github.com/dtolnay/quote
 rand 0.10.4 — MIT OR Apache-2.0 — https://github.com/rust-random/rand
 rand 0.9.5 — MIT OR Apache-2.0 — https://github.com/rust-random/rand
@@ -5886,7 +5886,7 @@ lzma-rust2 0.25.0
 multiversion_no_op 1.0.0
 nohash-hasher 0.2.0
 polycool 0.4.0
-quickjs-jit-stdlib 0.15.3
+quickjs-jit-stdlib 0.15.5
 raw-window-metal 1.1.0
 rustls-platform-verifier 0.7.1
 serdect 0.4.3
@@ -27699,7 +27699,7 @@ THE SOFTWARE.
 
 
 ================================================================================
-quickjs-jit 0.15.3
+quickjs-jit 0.15.5
 ================================================================================
 
 MIT License
@@ -27727,7 +27727,7 @@ SOFTWARE.
 
 
 ================================================================================
-quickjs-jit-stdlib 0.15.3
+quickjs-jit-stdlib 0.15.5
 ================================================================================
 
 quickjs-jit-stdlib

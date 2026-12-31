@@ -43,7 +43,7 @@ libc = "0.2"
 tokio = { workspace = true, features = ["signal"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-nsh = { package = "nsh-platform-android", version = "0.11.1", default-features = false }
+nsh = { package = "nsh-platform-android", version = "0.12.0", default-features = false }
 ndk-context = "0.1.1"
 
 [target.'cfg(windows)'.dependencies]

@@ -133,9 +133,10 @@ pub struct DataTableColumn {
     /// a column the user or the app resizes keeps that width instead.
     #[prop(skip_none)]
     pub grow: Option<f32>,
-    /// Fits it to its widest text and title, as the ref's `fitColumn` does,
-    /// once the table first holds rows with text in it (default false). Later data
-    /// leaves the width as it is; it grows from the fitted width.
+    /// Fits it once to its widest text and title, as the ref's `fitColumn`
+    /// does (default false). If the sample is empty, it tries again when
+    /// text scrolls into view or new data arrives. The column grows from
+    /// the fitted width.
     #[prop(default)]
     pub auto_fit: bool,
     /// Whether a drag of its edge resizes it (default the table's
@@ -511,7 +512,8 @@ pub struct DataTableProps {
     #[prop(default = true)]
     pub select_on_modifier_press: Prop<bool>,
     /// What is selected, when the app sets it (a user's selection is
-    /// reported by `onSelectionChange` either way). A selection of a kind
+    /// reported by `onSelectionChange` either way). Going from a selection
+    /// to `null` clears the table's. A selection of a kind
     /// that does not select (a column when `columnSelectable` is false, ...)
     /// is cleared.
     pub selection: Prop<Option<DataTableSelection>>,

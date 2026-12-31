@@ -257,11 +257,13 @@ fn the_keys_step_through_the_messages() -> Result<(), String> {
 #[test]
 fn an_earlier_message_not_shown_yet_is_shown_to_go_to_it() -> Result<(), String> {
     let mut app = opened(Root::of::<Ninety>(), 1200.0)?;
-    app.wait_for("id:marks >> label:Ask 2")?;
-    assert_eq!(app.screen().count("id:feed >> text:Ask 2")?, 0);
+    // The first lines are behind the end of the strip, with the last message read.
+    assert_eq!(app.screen().count("id:marks >> label:Ask 2")?, 0);
+    app.wait_for("id:marks >> label:Ask 12")?;
+    assert_eq!(app.screen().count("id:feed >> text:Ask 12")?, 0);
     app.pause_clock()?;
-    app.press("id:marks >> label:Ask 2")?;
-    arrives(&mut app, "id:feed >> text:Ask 2")
+    app.press("id:marks >> label:Ask 12")?;
+    arrives(&mut app, "id:feed >> text:Ask 12")
 }
 
 #[test]

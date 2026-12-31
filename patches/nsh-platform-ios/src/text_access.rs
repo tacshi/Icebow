@@ -28,8 +28,8 @@ use objc2_core_foundation::{CGFloat, CGPoint, CGRect};
 use objc2_foundation::NSArray;
 use objc2_ui_kit::{
     UIAccessibilityConvertFrameToScreenCoordinates, UIAccessibilityElement,
-    UIAccessibilityTraitLink, UIAccessibilityTraitNotEnabled, UIAccessibilityTraitStaticText,
-    UIAccessibilityTraits, UIBezierPath, UIResponder, UIView,
+    UIAccessibilityTraitLink, UIAccessibilityTraitNotEnabled, UIAccessibilityTraitSelected,
+    UIAccessibilityTraitStaticText, UIAccessibilityTraits, UIBezierPath, UIResponder, UIView,
 };
 
 use crate::{press::PressAt, text::CoreTextLayout, text_view::TextView};
@@ -69,7 +69,11 @@ define_class!(
             // SAFETY: immutable UIKit constants.
             unsafe {
                 if snapshot.parts[index].node.is_none() {
-                    UIAccessibilityTraitStaticText
+                    if crate::native_view::in_selected(&view) {
+                        UIAccessibilityTraitStaticText | UIAccessibilityTraitSelected
+                    } else {
+                        UIAccessibilityTraitStaticText
+                    }
                 } else if view.accessibility_disabled() {
                     UIAccessibilityTraitLink | UIAccessibilityTraitNotEnabled
                 } else {
@@ -274,7 +278,7 @@ impl TextView {
             .first()
             .map_or_else(|| middle(self.bounds()), |rect| middle(*rect));
         let at = PressAt {
-            in_window: self.convertPoint_toView(point, None),
+            in_window: self.convertPoint_toView(point, crate::touch::window_of(self).as_deref()),
             modifiers: 0,
             clicks: 1,
         };

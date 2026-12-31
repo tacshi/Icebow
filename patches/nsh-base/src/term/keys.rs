@@ -45,12 +45,12 @@ const CTRL_KEYS: [&str; 29] = [
     "ctrl+\\", "ctrl+]",
 ];
 
-/// The ASCII C0 control chords past [`CTRL`] (NUL, RS, US, DEL) as xterm
-/// sends them: `Ctrl+Space` / `Ctrl+@`, `Ctrl+^` (`Ctrl+6`), `Ctrl+_`
-/// (`Ctrl+-` / `Ctrl+/`), and `Ctrl+?`.
-const CTRL_EXTRA: [(&str, &str); 8] = [
-    ("ctrl+space", "\x00"),
-    ("ctrl+shift+2", "\x00"),
+/// The other control bytes, by the keys that type them on a US keyboard:
+/// `Ctrl+@` (a mark in Emacs and tmux), `Ctrl+^` and `Ctrl+_` (undo in
+/// readline and Emacs), each also without Shift, and `Ctrl+?` (DEL).
+const CTRL_PUNCTUATION: [(&str, &str); 8] = [
+    ("ctrl+space", "\0"),
+    ("ctrl+shift+2", "\0"),
     ("ctrl+6", "\x1e"),
     ("ctrl+shift+6", "\x1e"),
     ("ctrl+-", "\x1f"),
@@ -132,7 +132,7 @@ pub(super) fn bindings(apple: bool) -> Vec<(String, KeyBytes)> {
         }
         out.push((keys.to_string(), Fixed(bytes)));
     }
-    for (keys, bytes) in CTRL_EXTRA {
+    for (keys, bytes) in CTRL_PUNCTUATION {
         out.push((keys.to_owned(), Fixed(bytes)));
     }
     for (keys, bytes) in FUNCTION_KEYS {
@@ -276,6 +276,24 @@ mod tests {
     }
 
     #[test]
+    fn space_slash_and_underscore_with_control_send_their_bytes() {
+        for apple in [true, false] {
+            let sends = |keys: &str| {
+                bindings(apple)
+                    .into_iter()
+                    .find(|(k, _)| k == keys)
+                    .map(|(_, bytes)| bytes.encode(TerminalModes::default()))
+            };
+            // Emacs' and tmux's mark, a shell's undo.
+            assert_eq!(sends("ctrl+space").as_deref(), Some("\0"));
+            assert_eq!(sends("ctrl+/").as_deref(), Some("\x1f"));
+            assert_eq!(sends("ctrl+shift+-").as_deref(), Some("\x1f"));
+            // Vim's other file (`Ctrl-^`).
+            assert_eq!(sends("ctrl+shift+6").as_deref(), Some("\x1e"));
+        }
+    }
+
+    #[test]
     fn function_modified_and_meta_keys_send_what_xterm_sends() {
         let sends = |apple: bool, keys: &str| {
             bindings(apple)
@@ -287,6 +305,10 @@ mod tests {
         assert_eq!(sends(false, "f5").as_deref(), Some("\x1b[15~"));
         assert_eq!(sends(true, "f12").as_deref(), Some("\x1b[24~"));
         assert_eq!(sends(false, "f11"), None, "f11 stays the system's");
+        assert_eq!(sends(false, "insert").as_deref(), Some("\x1b[2~"));
+        assert_eq!(sends(true, "insert").as_deref(), Some("\x1b[2~"));
+        assert_eq!(sends(false, "shift+insert"), None, "Shift+Insert pastes");
+        assert_eq!(sends(false, "ctrl+insert"), None, "Ctrl+Insert copies");
         assert_eq!(sends(false, "ctrl+left").as_deref(), Some("\x1b[1;5D"));
         assert_eq!(sends(false, "shift+up").as_deref(), Some("\x1b[1;2A"));
         assert_eq!(sends(true, "ctrl+shift+end").as_deref(), Some("\x1b[1;6F"));

@@ -1,6 +1,6 @@
 //! Editing the file the panel shows, by hand.
 
-use nsh_base::{Editor, EditorApi, EditorScrollBeyond, editor};
+use nsh_base::{Editor, EditorApi, EditorChange, EditorScrollBeyond, editor};
 use nsh_core::prelude::*;
 
 use super::{CODE_FONT_SIZE, CODE_LINE_HEIGHT, code_editor_styles, file_key};
@@ -171,7 +171,7 @@ pub(super) fn editing(
                 .component_ref(&typing)
                 .value(text)
                 .language((!language.is_empty()).then_some(language))
-                .on_change(move |text: &SharedString| host.type_in_draft(&typed_in, text.clone()))
+                .on_change(move |change: &EditorChange| host.type_in_draft(&typed_in, change.value.clone()))
                 .line_numbers(true)
                 .scroll_beyond_last_line(EditorScrollBeyond::None)
                 .font_size(px(CODE_FONT_SIZE))

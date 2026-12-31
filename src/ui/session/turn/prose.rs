@@ -23,7 +23,7 @@ use crate::{
         layout::kept_in_view,
         line::{LineField, ReplyNames, reply_field},
         motion,
-        text::{Type, label, quoted},
+        text::{Type, label, quoted, selection_menu},
     },
 };
 
@@ -408,7 +408,7 @@ pub(super) fn quotable(
     let shown = if in_menu {
         view()
             .selectable(true)
-            .selection_menu(vec![MenuItem::new(tr_string("sessions.turn.prose.quote")).on_select(quote)])
+            .context_menu(selection_menu(vec![MenuItem::new(tr_string("sessions.turn.prose.quote")).on_select(quote)]))
             .on_text_selection_change(move |event: &TextSelectionEvent| {
                 selected(&event.text, event.bounds, event.dragging)
             })
