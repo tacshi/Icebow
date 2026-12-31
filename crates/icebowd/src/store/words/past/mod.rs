@@ -75,7 +75,8 @@ pub(crate) struct PastRead {
 /// The session `id`, unless it is not listed on its own: archived, or a side chat of another.
 fn listed(db: &Connection, id: &str) -> Result<Option<(i64, PastSession, PastSaid)>> {
     let found = db.query_row(
-        "SELECT id, title, agent, COALESCE(asked, title), created_ms, asked_by IS NULL FROM sessions
+        "SELECT id, title, agent, COALESCE(asked, title), created_ms,
+                asked_by IS NULL AND started_by IS NULL FROM sessions
          WHERE COALESCE(public_id, 'w' || id) = ?1 AND archived = 0 AND role_meta IS NULL",
         [id],
         |row| {

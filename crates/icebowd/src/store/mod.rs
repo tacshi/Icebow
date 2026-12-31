@@ -76,6 +76,7 @@ struct Opening<'a> {
     taken: Taken<'a>,
     asked: bool,
     asked_by: Option<String>,
+    started_by: Option<String>,
     role: Option<String>,
     schedule: Option<String>,
 }
@@ -1151,7 +1152,7 @@ impl Store {
         from: Option<&Asker>,
         shared: &[(usize, Worktree)],
     ) -> Result<Event> {
-        self.start_with_shared_and_schedule(title, says, projects, taken, from, shared, None)
+        self.start_with_shared_and_schedule(title, says, projects, taken, from, None, shared, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1162,13 +1163,15 @@ impl Store {
         projects: &[Project],
         taken: Taken<'_>,
         from: Option<&Asker>,
+        started_by: Option<&Asker>,
         shared: &[(usize, Worktree)],
         schedule: Option<&SessionSchedule>,
     ) -> Result<Event> {
         let asked_by = from.map(serde_json::to_string).transpose()?;
+        let started_by = started_by.map(serde_json::to_string).transpose()?;
         let schedule = schedule.map(serde_json::to_string).transpose()?;
         self.open_session(
-            Opening { shared, title, says, taken, asked: true, asked_by, role: None, schedule },
+            Opening { shared, title, says, taken, asked: true, asked_by, started_by, role: None, schedule },
             &chosen_places(projects),
         )
     }
@@ -1182,8 +1185,17 @@ impl Store {
         projects: &[Project],
         taken: Taken<'_>,
     ) -> Result<Event> {
-        let opening =
-            Opening { shared: &[], title, says, taken, asked: false, asked_by: None, role: None, schedule: None };
+        let opening = Opening {
+            shared: &[],
+            title,
+            says,
+            taken,
+            asked: false,
+            asked_by: None,
+            started_by: None,
+            role: None,
+            schedule: None,
+        };
         self.open_session(opening, &chosen_places(projects))
     }
 
@@ -1201,7 +1213,17 @@ impl Store {
             places.iter().map(|place| (place.name.clone(), place.path.display().to_string(), false)).collect();
         let role = Some(serde_json::to_string(role)?);
         self.open_session(
-            Opening { shared: &[], title, says, taken, asked: true, asked_by: None, role, schedule: None },
+            Opening {
+                shared: &[],
+                title,
+                says,
+                taken,
+                asked: true,
+                asked_by: None,
+                started_by: None,
+                role,
+                schedule: None,
+            },
             &shared,
         )
     }
@@ -1209,7 +1231,7 @@ impl Store {
     /// A new session in `places` (name, path, and whether the session made it): asked, it starts
     /// running its first turn; not, it rests as a draft with none.
     fn open_session(&mut self, opening: Opening<'_>, places: &[(String, String, bool)]) -> Result<Event> {
-        let Opening { shared, title, says, taken, asked, asked_by, role, schedule } = opening;
+        let Opening { shared, title, says, taken, asked, asked_by, started_by, role, schedule } = opening;
         let tx = immediate_tx(&mut self.db)?;
         let now = now_ms();
         let agents = push_agent(Vec::new(), taken.agent);
@@ -1218,8 +1240,8 @@ impl Store {
         let public_id = alloc_public_id(&tx)?;
         let title_settled = role.is_some();
         tx.execute(
-            "INSERT INTO sessions (public_id, title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops, created_ms, asked_by, role_meta, title_settled, schedule_meta)
-             VALUES (?13, ?1, CASE WHEN ?10 THEN ?1 END, ?11, ?2, ?3, ?12, ?4, ?5, ?3, ?6, ?7, ?3, ?8, ?9, ?14, ?15)",
+            "INSERT INTO sessions (public_id, title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops, created_ms, asked_by, role_meta, title_settled, schedule_meta, started_by)
+             VALUES (?13, ?1, CASE WHEN ?10 THEN ?1 END, ?11, ?2, ?3, ?12, ?4, ?5, ?3, ?6, ?7, ?3, ?8, ?9, ?14, ?15, ?16)",
             params![
                 title,
                 says,
@@ -1236,6 +1258,7 @@ impl Store {
                 public_id.0,
                 title_settled,
                 schedule,
+                started_by,
             ],
         )?;
         let id = tx.last_insert_rowid();

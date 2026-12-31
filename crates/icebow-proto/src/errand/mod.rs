@@ -36,6 +36,32 @@ pub enum ErrandState {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartMode {
+    /// Joins this session's team, reports back on the board, and returns its reply.
+    #[default]
+    Teammate,
+    /// Its own top-level session, not in this team; returns once started.
+    Standalone,
+    /// Its own top-level session leading a new team; returns once started.
+    NewTeam,
+}
+
+impl StartMode {
+    pub fn is_detached(self) -> bool {
+        !matches!(self, Self::Teammate)
+    }
+
+    pub fn is_new_team(self) -> bool {
+        matches!(self, Self::NewTeam)
+    }
+
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Teammate)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Errand {
     pub id: String,
@@ -49,6 +75,8 @@ pub struct Errand {
     pub answer: Option<String>,
     #[serde(default)]
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "StartMode::is_default")]
+    pub mode: StartMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

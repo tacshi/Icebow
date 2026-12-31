@@ -71,6 +71,9 @@ pub enum Feature {
     PluginAudio,
     /// Sessions can move to and from this host (`sessions.move`, `sessions.moveIn`).
     MoveSessions,
+    /// Detached sessions and new teams started by an agent carry `Saying.started_by` for
+    /// non-child attribution and hop limits.
+    DetachedStart,
 }
 
 impl Feature {
@@ -100,6 +103,7 @@ impl Feature {
             Feature::SimulatorTools => "simulator_tools",
             Feature::PluginAudio => "plugin_audio",
             Feature::MoveSessions => "move_sessions",
+            Feature::DetachedStart => "detached_start",
         }
     }
 }

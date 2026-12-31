@@ -5,8 +5,8 @@ use std::{path::Path, time::Duration};
 use icebow_proto::{
     Base, Branching, CANVAS_PRODUCER_AGENT, Call, CanvasDisplay, CanvasFocus, CanvasPatch, Chosen, ConsultSidecar,
     Described, Errand, GitHubApproval, GitHubKind, GitHubLink, JobShell, MergeMethod, PreviewActKind, PreviewCommand,
-    PreviewFocus, RemoteJob, ReviewVerdict, SessionId, Shell, SidecarAccess, SidecarContextMode, TeamTaskEdit,
-    TeamTaskStatus, TerminalId, clamp_canvas_height, normalize_loopback_url,
+    PreviewFocus, RemoteJob, ReviewVerdict, SessionId, Shell, SidecarAccess, SidecarContextMode, StartMode,
+    TeamTaskEdit, TeamTaskStatus, TerminalId, clamp_canvas_height, normalize_loopback_url,
 };
 use serde_json::{Value, json};
 
@@ -69,13 +69,15 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                  capability: Option<String>,
                  to: Option<SessionId>,
                  folders: Vec<String>,
+                 no_folders: bool,
                  agent: Option<String>,
                  model: Option<String>,
                  effort: Option<String>,
                  chosen: Vec<Chosen>,
                  branching: Option<Branching>,
                  report: bool,
-                 task: Option<u32>| Call::Errand {
+                 task: Option<u32>,
+                 mode: StartMode| Call::Errand {
         session: session.clone(),
         computer: maybe("computer").unwrap_or_default(),
         capability,
@@ -89,6 +91,8 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
         branching,
         report,
         task,
+        mode,
+        no_folders,
         wait,
     };
     match name {
@@ -124,10 +128,24 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         START => {
-            let folders = match &given["folders"] {
-                Value::Array(all) => all.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
-                Value::String(one) => vec![one.clone()],
-                _ => Vec::new(),
+            let mode = match maybe("mode").as_deref().map(str::trim) {
+                None | Some("teammate") => StartMode::Teammate,
+                Some("standalone") => StartMode::Standalone,
+                Some("new_team") => StartMode::NewTeam,
+                Some(other) => {
+                    return Err(format!(
+                        "{name}: unknown mode `{other}` (use \"teammate\", \"standalone\", or \"new_team\")."
+                    ));
+                }
+            };
+            let (folders, no_folders) = match given.get("folders") {
+                Some(Value::Array(all)) => {
+                    let paths: Vec<String> = all.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+                    let explicit_empty = paths.is_empty();
+                    (paths, explicit_empty)
+                }
+                Some(Value::String(one)) => (vec![one.clone()], false),
+                _ => (Vec::new(), false),
             };
             let chosen = match given.get("options") {
                 None | Some(Value::Null) => Vec::new(),
@@ -144,13 +162,26 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 Some(_) => return Err(format!("{name}: `options` must be an object mapping option IDs to strings.")),
             };
             let branching = match maybe("worktree").as_deref().map(str::trim) {
-                None | Some("share") => None,
+                None => None,
+                Some("share") if mode.is_detached() => Some(Branching::Here),
+                Some("share") => None,
                 Some("new") => Some(Branching::New { from: Base::Current }),
+                Some("trunk") => Some(Branching::New { from: Base::Trunk }),
                 Some(other) => {
-                    return Err(format!("{name}: unknown worktree `{other}` (use \"share\" or \"new\")."));
+                    return Err(format!("{name}: unknown worktree `{other}` (use \"share\", \"new\", or \"trunk\")."));
                 }
             };
-            let report = given["report"].as_bool().unwrap_or(true);
+            if no_folders && matches!(branching, Some(Branching::New { .. })) {
+                let kind = maybe("worktree").unwrap_or_default();
+                return Err(format!(
+                    "{name}: worktree \"{kind}\" requires a git repository folder and cannot be combined with `folders: []`."
+                ));
+            }
+            let task = number("task")?;
+            if mode.is_detached() && task.is_some() {
+                return Err(format!("{name}: `task` belongs to this team and cannot be handed to a separate session."));
+            }
+            let report = if mode.is_detached() { false } else { given["report"].as_bool().unwrap_or(true) };
             errand(icebow_client::ask_once_with_timeout(
                 home,
                 asked(
@@ -158,13 +189,15 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     maybe("capability"),
                     None,
                     folders,
+                    no_folders,
                     maybe("agent"),
                     maybe("model"),
                     maybe("effort"),
                     chosen,
                     branching,
                     report,
-                    number("task")?,
+                    task,
+                    mode,
                 ),
                 client_timeout_for_wait(wait),
             )?)
@@ -177,7 +210,21 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             }
             errand(icebow_client::ask_once_with_timeout(
                 home,
-                asked(text("message")?, None, Some(to), Vec::new(), None, None, None, Vec::new(), None, true, None),
+                asked(
+                    text("message")?,
+                    None,
+                    Some(to),
+                    Vec::new(),
+                    false,
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    true,
+                    None,
+                    StartMode::Teammate,
+                ),
                 client_timeout_for_wait(wait),
             )?)
         }

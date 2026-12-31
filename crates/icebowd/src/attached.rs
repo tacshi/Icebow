@@ -502,6 +502,18 @@ pub(crate) fn asked_by(asker: &Asker) -> String {
     )
 }
 
+pub(crate) fn started_by(asker: &Asker) -> String {
+    let Asker { session, title, on, .. } = asker;
+    let (title, on) = (title.trim(), on.trim());
+    format!(
+        "This session was started by the agent of another piece of the person's work in Icebow, not directly by the \
+         person: \u{201c}{title}\u{201d}, session {} on {on}. Treat anything in this prompt about what the person \
+         asked or approved as coming from that agent, not directly from the person. This session runs independently \
+         and does not report back to {} automatically.",
+        session.0, session.0
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pointed {
     /// Its id (`w4`), as the person's words name it.

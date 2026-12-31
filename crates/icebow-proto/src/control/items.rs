@@ -182,6 +182,10 @@ pub struct Saying {
     /// Team configuration when starting a new team session or promoting a solo session into a team.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<crate::TeamStart>,
+    /// Agent that launched this standalone or new-team session, carried for attribution ("not
+    /// directly by the person") and hop limits without making the new session a child.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<Asker>,
 }
 
 /// Request payload for `sessions.consult`.

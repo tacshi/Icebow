@@ -36,7 +36,7 @@ pub use device::{
 };
 pub use errand::{
     Computer, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, GpuUtilization, JobId, JobShell,
-    JobState, JobStatus, JobSummary, JobSync, MachineResources, MemoryPressure, RemoteJob, THIS_COMPUTER,
+    JobState, JobStatus, JobSummary, JobSync, MachineResources, MemoryPressure, RemoteJob, StartMode, THIS_COMPUTER,
 };
 pub use files::{
     ArtifactFile, BrowseSort, FileDraft, FileEntry, FileListing, FileStatus, FileWritten, FolderEntry, FolderListing,

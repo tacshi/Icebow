@@ -132,7 +132,8 @@ fn every_match(db: &Connection, query: &str, manner: Manner) -> Result<Vec<Sessi
 fn begun_with(db: &Connection, words: &[String], manner: Manner, found: &mut Vec<SessionMatch>) -> Result<()> {
     let already: HashSet<String> = found.iter().map(|one| one.session.0.clone()).collect();
     let mut asked = db.prepare(
-        "SELECT COALESCE(public_id, 'w' || id), created_ms, COALESCE(asked, title), asked_by IS NULL, title
+        "SELECT COALESCE(public_id, 'w' || id), created_ms, COALESCE(asked, title),
+                asked_by IS NULL AND started_by IS NULL, title
          FROM sessions WHERE (?1 OR asked != title) AND archived = 0 AND role_meta IS NULL",
     )?;
     let mut rows = asked.query([manner.for_agent])?;

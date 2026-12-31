@@ -156,6 +156,9 @@ fn starts_with_parallel_running(text: &str) -> bool {
 fn is_session_relay_text(text: &str) -> bool {
     text.starts_with("Passed to ")
         || text.starts_with("Started a session:")
+        || text.starts_with("Started a session on ")
+        || text.starts_with("Started a new team:")
+        || text.starts_with("Started a new team on ")
         || text.starts_with("Talking to another session")
         || text.starts_with("Working in another session")
         || text.starts_with("Waiting for another session")
@@ -1155,6 +1158,12 @@ mod tests {
             StepGlyphKind::Relay
         );
         assert_eq!(classify_step("Started a session: Look around", None, false), StepGlyphKind::Relay);
+        assert_eq!(classify_step("Started a session on Studio PC: Look around", None, false), StepGlyphKind::Relay);
+        assert_eq!(classify_step("Started a new team: Build abilities", None, false), StepGlyphKind::Relay);
+        assert_eq!(
+            classify_step("Started a new team on Studio PC: Build abilities", None, false),
+            StepGlyphKind::Relay
+        );
         assert_eq!(classify_step("Asked The studio PC: Build it", None, false), StepGlyphKind::Relay);
         assert_eq!(classify_step("The new session finished: Looked.", None, false), StepGlyphKind::Relay);
         assert_eq!(

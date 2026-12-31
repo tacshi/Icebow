@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::team;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 11;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 12;
 
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
@@ -66,7 +66,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- title, a follow-up message, or a bound sidecar) so later agent updates do not replace it.
     title_settled INTEGER NOT NULL DEFAULT 0,
     -- JSON-encoded SessionSchedule when this session was started by a schedule.
-    schedule_meta TEXT
+    schedule_meta TEXT,
+    -- JSON-encoded Asker when this detached top-level session was started by another agent.
+    started_by TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
@@ -771,6 +773,10 @@ fn migrate(tx: &Transaction<'_>) -> Result<()> {
              FROM sessions WHERE agent_session IS NOT NULL",
             [],
         )?;
+    }
+
+    if version < 12 && !table_has_column(tx, "sessions", "started_by")? {
+        tx.execute("ALTER TABLE sessions ADD COLUMN started_by TEXT", [])?;
     }
 
     if version < CURRENT_SCHEMA_VERSION {

@@ -1,3 +1,4 @@
+mod detached;
 mod settings;
 
 use crate::common;
@@ -10,7 +11,7 @@ use std::{
 
 use common::{Person, connected, device, home, scripted_agent, sessions_when, until};
 use icebow_client::{By, Client, Update};
-use icebow_proto::{Asker, Call, Request, Saying, SessionId, SessionState, SessionSummary, TeamTaskStatus};
+use icebow_proto::{Asker, Call, Request, Saying, SessionId, SessionState, SessionSummary, StartMode, TeamTaskStatus};
 use icebowd::{Config, KnownAgent, Program, Running};
 
 fn first_is(state: SessionState) -> impl Fn(&[SessionSummary]) -> bool {
@@ -658,6 +659,8 @@ fn withdrawing_a_delegated_message_ends_only_that_errand() {
         branching: None,
         report: true,
         task: None,
+        mode: StartMode::Teammate,
+        no_folders: false,
         wait: 1,
     });
     let sessions = sessions_when(&updates, |s| s.iter().any(|s| s.id == target && !s.held.is_empty()));
@@ -696,6 +699,8 @@ fn a_queued_delegation_collects_the_answer_from_its_assigned_turn() {
         branching: None,
         report: true,
         task: None,
+        mode: StartMode::Teammate,
+        no_folders: false,
         wait: 5,
     });
     assert_eq!(result["errand"]["state"], "done", "{result}");
@@ -1121,6 +1126,8 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
         branching: None,
         report: true,
         task: None,
+        mode: StartMode::Teammate,
+        no_folders: false,
         wait: 10,
     });
     assert_eq!(routed["errand"]["state"], "done", "{routed}");
@@ -1159,6 +1166,8 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
         branching: None,
         report: true,
         task: None,
+        mode: StartMode::Teammate,
+        no_folders: false,
         wait: 10,
     });
     assert_eq!(back_to_quill["errand"]["state"], "done", "{back_to_quill}");
@@ -1182,6 +1191,8 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
         branching: None,
         report: true,
         task: None,
+        mode: StartMode::Teammate,
+        no_folders: false,
         wait: 5,
     });
     assert_eq!(bad_cap["errand"]["state"], "failed", "{bad_cap}");
@@ -1291,6 +1302,8 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         branching: None,
         report: true,
         task: None,
+        mode: StartMode::Teammate,
+        no_folders: false,
         wait: 20,
     });
     assert_eq!(retried["errand"]["state"], "done", "{retried}");
@@ -1317,6 +1330,8 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         branching: None,
         report: true,
         task: None,
+        mode: StartMode::Teammate,
+        no_folders: false,
         wait: 25,
     });
     assert_eq!(failed_over["errand"]["state"], "done", "{failed_over}");
@@ -1348,6 +1363,8 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         branching: None,
         report: true,
         task: None,
+        mode: StartMode::Teammate,
+        no_folders: false,
         wait: 0,
     });
     let normal_req_id = format!("errand-{}", normal["errand"]["id"].as_str().unwrap());
@@ -1371,6 +1388,8 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         branching: None,
         report: true,
         task: None,
+        mode: StartMode::Teammate,
+        no_folders: false,
         wait: 1,
     });
     assert_eq!(guarded["errand"]["state"], "asking", "{guarded}");
@@ -1531,6 +1550,8 @@ fn team_access_controls_start_session_consult_auto_routing_and_failover() {
         branching: None,
         report: true,
         task: None,
+        mode: StartMode::Teammate,
+        no_folders: false,
         wait: 5,
     });
     assert_eq!(blocked["errand"]["state"], "failed", "{blocked}");
@@ -1585,6 +1606,8 @@ fn team_access_controls_start_session_consult_auto_routing_and_failover() {
         branching: None,
         report: true,
         task: None,
+        mode: StartMode::Teammate,
+        no_folders: false,
         wait: 1,
     });
     assert_eq!(ask_errand["errand"]["state"], "asking", "{ask_errand}");

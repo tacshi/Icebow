@@ -150,19 +150,7 @@ impl Following<'_> {
                         route_guard.take();
                         if self.aim.to.is_none() {
                             self.joined(&session);
-                            self.host.record_spawned(
-                                &self.entry.session,
-                                Item::Spawned {
-                                    child: session.clone(),
-                                    computer: self.aim.computer.clone(),
-                                    here: matches!(self.aim.place, Place::Here),
-                                    agent: self.aim.resolved_agent_name(),
-                                    model: self.aim.model_name.clone(),
-                                    effort: self.aim.effort_name.clone(),
-                                    swapped_from: self.aim.swapped_from.clone(),
-                                    asked: self.aim.asked_text.clone(),
-                                },
-                            );
+                            self.record_spawned(&session);
                             if mine == Mine::Unknown {
                                 mine = Mine::Turn(1);
                                 origin_turn = Some(1);
@@ -274,6 +262,75 @@ impl Following<'_> {
         Ok((final_done, answer))
     }
 
+    /// Sends `said` as a standalone or new-team session via at-most-once `Client::say` and waits
+    /// for the target host to confirm `Update::Started` (or reject it), without joining the
+    /// caller's team or waiting for the new session's turn to finish. Once `say` is on the wire,
+    /// stopping the caller does not abandon confirmation so the caller never loses the new
+    /// session's ID or clickable `Spawned` card.
+    pub(super) async fn started_detached(
+        &mut self,
+        said: Saying,
+        here: &mut broadcast::Receiver<Change>,
+        mut route_guard: Option<super::RouteGuard>,
+    ) -> Result<SessionId> {
+        let computer = self.aim.computer.clone();
+        let Some(token) = self.there.say(Call::Send(said)) else { bail!("The connection to {computer} went.") };
+        let deadline = tokio::time::sleep(Duration::from_secs(super::LONGEST));
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                biased;
+                change = here.recv() => {
+                    if matches!(change, Err(RecvError::Closed)) {
+                        route_guard.take();
+                        bail!("This computer\u{2019}s host is stopping.");
+                    }
+                }
+                update = self.updates.recv() => match update.with_context(|| format!("The connection to {computer} went."))? {
+                    Update::Link(Link::Unpaired) => {
+                        route_guard.take();
+                        bail!("{computer} no longer shares its sessions with this computer.")
+                    }
+                    Update::Unsent { said, why } if said == token => {
+                        route_guard.take();
+                        bail!("{computer} would not take it: {why}")
+                    }
+                    Update::Refused(why) => {
+                        route_guard.take();
+                        bail!("{computer} would not take it: {why}")
+                    }
+                    Update::Started(session) => {
+                        route_guard.take();
+                        self.record_spawned(&session);
+                        self.entry.now.send_modify(|errand| errand.session = Some(session.clone()));
+                        return Ok(session);
+                    }
+                    _ => {}
+                },
+                () = &mut deadline => {
+                    route_guard.take();
+                    bail!("{computer} did not confirm starting the session in time.");
+                }
+            }
+        }
+    }
+
+    fn record_spawned(&self, session: &SessionId) {
+        self.host.record_spawned(
+            &self.entry.session,
+            Item::Spawned {
+                child: session.clone(),
+                computer: self.aim.computer.clone(),
+                here: matches!(self.aim.place, Place::Here),
+                agent: self.aim.resolved_agent_name(),
+                model: self.aim.model_name.clone(),
+                effort: self.aim.effort_name.clone(),
+                swapped_from: self.aim.swapped_from.clone(),
+                asked: self.aim.asked_text.clone(),
+            },
+        );
+    }
+
     /// Takes in `session`, which was started for the one that asked, as a member of its team.
     fn joined(&self, session: &SessionId) {
         let aim = self.aim;
@@ -377,5 +434,112 @@ impl Following<'_> {
             kept.push(saved.map_err(anyhow::Error::msg)?.to_string_lossy().into_owned());
         }
         Ok(kept)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    use icebow_client::{Client, SubscribeMode, Update};
+    use icebow_proto::{Errand, ErrandState, Event, Saying, SessionId, SessionState, StartMode};
+    use tokio::sync::{broadcast, mpsc, watch};
+
+    use super::*;
+    use crate::errand::{Aim, Entry, Place};
+    use crate::host::{Change, Host};
+
+    #[tokio::test]
+    async fn started_detached_records_spawned_card_even_if_caller_stops_mid_launch() {
+        let home = std::env::temp_dir().join(format!("icebow-detached-mid-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let host = Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(crate::Terminals::default()))
+            .unwrap();
+
+        let sent = host
+            .answer_on(
+                icebow_proto::Call::Send(Saying { text: "Caller session".into(), ..Saying::default() }),
+                None,
+                crate::host::Screen::Own,
+            )
+            .await
+            .unwrap();
+        let caller = SessionId(sent["session"].as_str().unwrap().to_owned());
+
+        let first = Errand {
+            id: "e1".into(),
+            computer: "Studio PC".into(),
+            session: None,
+            state: ErrandState::Working,
+            says: "Starting on Studio PC.".into(),
+            answer: None,
+            files: Vec::new(),
+            mode: StartMode::NewTeam,
+        };
+        let entry = Arc::new(Entry {
+            session: caller.clone(),
+            here: AtomicBool::new(false),
+            awaited: host.awaits(&caller, None),
+            now: watch::channel(first).0,
+        });
+        let aim = Aim {
+            place: Place::Here,
+            auto_computer: false,
+            auto_locate_session: false,
+            capability: None,
+            computer: "Studio PC".into(),
+            to: None,
+            title: String::new(),
+            folders: Vec::new(),
+            agent: Some("quill-acp".into()),
+            agent_name: "Quill".into(),
+            model: None,
+            effort: None,
+            chosen: Vec::new(),
+            branching: None,
+            model_name: String::new(),
+            effort_name: String::new(),
+            swapped_from: String::new(),
+            asked_text: "Build six abilities".into(),
+            task: None,
+            mode: StartMode::NewTeam,
+            no_folders: false,
+        };
+
+        // Disconnected client accepts `say()` into its outbox while the test drives `updates`
+        // directly, simulating a late `Update::Started` arriving after the caller was stopped.
+        let fake_home = home.join("unused-client-home");
+        std::fs::create_dir_all(&fake_home).unwrap();
+        let there = Client::connect_with(icebow_client::Host::Here(fake_home), SubscribeMode::None, |_| {});
+        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let (here_tx, mut here_rx) = broadcast::channel::<Change>(8);
+
+        let mut stopped_summary = host.summary(&caller).unwrap().unwrap();
+        stopped_summary.state = SessionState::Stopped;
+        here_tx
+            .send(Change::Shell(Event::Session { seq: icebow_proto::Seq(99), session: Box::new(stopped_summary) }))
+            .unwrap();
+        let late_id = SessionId("w-late99".into());
+        updates_tx.send(Update::Started(late_id.clone())).unwrap();
+
+        let mut following =
+            Following { host: &host, entry: &entry, aim: &aim, there: &there, updates: &mut updates_rx };
+        let confirmed = following
+            .started_detached(Saying { text: "Build six abilities".into(), ..Saying::default() }, &mut here_rx, None)
+            .await
+            .expect("stopping caller mid-launch must still confirm the in-flight detached start");
+        assert_eq!(confirmed, late_id);
+        assert_eq!(entry.now.borrow().session, Some(late_id.clone()));
+
+        let items = host.items_after(&caller, None).unwrap();
+        assert!(
+            items.iter().any(|timed| matches!(&timed.item, Item::Spawned { child, .. } if *child == late_id)),
+            "caller timeline must still record the Spawned card for {late_id:?}: {items:?}"
+        );
+
+        there.close();
+        drop(host);
+        let _ = std::fs::remove_dir_all(home);
     }
 }

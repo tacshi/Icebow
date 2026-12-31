@@ -249,6 +249,49 @@ fn a_secret_said_is_hidden_from_an_agent_and_not_from_the_person() {
 }
 
 #[test]
+fn started_by_sessions_are_attributed_to_another_agent_in_search_and_past_read() {
+    let (folder, mut store) = fresh("past-started-by");
+    let database = folder.join("state.sqlite");
+    let launcher = icebow_proto::Asker {
+        session: SessionId("w-caller".into()),
+        title: "Audio work".into(),
+        on: "Mac".into(),
+        hops: 0,
+        team_root: None,
+        team_host: None,
+        team_computer: None,
+        report: false,
+    };
+    let Event::Session { session, .. } = store
+        .start_with_shared_and_schedule(
+            "Build detached plugin abilities",
+            "Starting",
+            &[],
+            Taken { agent: "Quill", choice: "quill-acp", hops: 1 },
+            None,
+            Some(&launcher),
+            &[],
+            None,
+        )
+        .unwrap()
+    else {
+        panic!("expected session event");
+    };
+    assert!(session.from.is_none(), "detached session must stay a top-level session with from = None");
+    store.name(&session.id, "Plugin abilities").unwrap();
+
+    let hits = said_in(&database, "detached plugin abilities").unwrap();
+    let hit = hits.iter().find(|m| m.session == session.id).expect("search hit");
+    assert!(!hit.by_person, "search must not attribute started_by session opening to the person");
+
+    let read = past_read(&database, &session.id, None).unwrap();
+    assert_eq!(read.said[0].by.as_deref(), Some("another agent"));
+
+    drop(store);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn a_side_chat_looks_back_from_where_its_parent_is() {
     let (folder, mut store) = fresh("past-side");
     let database = folder.join("state.sqlite");

@@ -904,7 +904,7 @@ async fn automated_and_plugin_wakes_preserve_draft_and_ci_fix_cap() {
         crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
             .unwrap();
     let sessions = &host.sessions;
-    let session = sessions.begin("PR watch cap", "", &[], AGENT_AUTO, 0, &Saying::default()).unwrap();
+    let session = sessions.begin("PR watch cap", "", &[], AGENT_AUTO, 2, &Saying::default()).unwrap();
     sessions.store().settle(&session, SessionState::Done, "Opened PR #42.").unwrap();
     sessions.set_draft(&session, "unsent user draft", "here").unwrap();
 
@@ -928,6 +928,7 @@ async fn automated_and_plugin_wakes_preserve_draft_and_ci_fix_cap() {
     assert_eq!(after_auto.ci_fix_wakes, 2, "automated wake must not reset ci_fix_wakes");
     assert!(!after_auto.fix_ci_dismissed, "automated wake must not mark Fix CI dismissed");
     assert!(matches!(after_auto.state.pending_offer, Some(icebow_proto::PrOffer::FixCi { .. })));
+    assert_eq!(sessions.store().hops(&session).unwrap(), 2, "automated wake must preserve delegation hops");
 
     // 2. Plugin wake preserves unsent draft, Fix CI offer, and CI-fix cap too.
     sessions.store().settle(&session, SessionState::Done, "Handled background wake.").unwrap();
@@ -944,10 +945,11 @@ async fn automated_and_plugin_wakes_preserve_draft_and_ci_fix_cap() {
     assert!(!after_plugin.fix_ci_dismissed, "plugin wake must not mark Fix CI dismissed");
     assert!(matches!(after_plugin.state.pending_offer, Some(icebow_proto::PrOffer::FixCi { .. })));
 
-    // 3. A direct user message clears the draft, dismisses the offer for this head, and resets the CI-fix cap.
+    // 3. A direct user message clears the draft, dismisses the offer for this head, and resets the CI-fix cap and hops.
     sessions.store().settle(&session, SessionState::Done, "Handled plugin wake.").unwrap();
     let user_said = Saying { session: Some(session.clone()), text: "Try approach B".into(), ..Saying::default() };
     sessions.send(&user_said, crate::host::Screen::Own).unwrap();
+    assert_eq!(sessions.store().hops(&session).unwrap(), 0, "direct user message must reset delegation hops");
     assert_eq!(
         sessions
             .store()

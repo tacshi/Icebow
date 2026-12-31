@@ -1245,6 +1245,12 @@ pub enum Call {
         /// The team's task that the new session is to do.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<u32>,
+        /// How a newly started session relates to the caller (teammate, standalone, or new team).
+        #[serde(default, skip_serializing_if = "crate::StartMode::is_default")]
+        mode: crate::StartMode,
+        /// True when the caller explicitly passed `folders: []` to opt out of inheriting projects.
+        #[serde(default, skip_serializing_if = "is_false")]
+        no_folders: bool,
         #[serde(default)]
         wait: u64,
     },

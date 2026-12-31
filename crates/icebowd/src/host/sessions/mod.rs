@@ -554,6 +554,7 @@ impl Sessions {
     pub(super) fn send(self: &Arc<Self>, said: &Saying, screen: Screen) -> Result<Sent> {
         let sent = self.send_inner(said, screen, QueueMode::Live, TurnOrigin::User)?;
         if said.from.is_none()
+            && said.started_by.is_none()
             && let Some(session) = &said.session
         {
             let _ = self.clear_draft(session);
@@ -607,7 +608,7 @@ impl Sessions {
         }
         let origin_plugin = origin.plugin().map(str::to_owned);
         let origin_meta = origin.meta().cloned();
-        let is_user_turn = matches!(origin, TurnOrigin::User) && said.from.is_none();
+        let is_user_turn = matches!(origin, TurnOrigin::User) && said.from.is_none() && said.started_by.is_none();
         if is_user_turn && let Some(session) = &said.session {
             let _ = self.store().mark_schedule_run_taken_over(session);
         }
@@ -632,7 +633,11 @@ impl Sessions {
         if text.is_empty() && !replied && !has_sidecar_quote && !has_files {
             bail!("There was nothing to do: the request was empty.")
         }
-        let hops = said.from.as_ref().map_or(0, |asker| asker.hops + 1);
+        let hops = match (&said.from, &said.started_by, &said.session, is_user_turn) {
+            (Some(asker), _, _, _) | (_, Some(asker), _, _) => asker.hops + 1,
+            (None, None, Some(session), false) => self.store().hops(session)?,
+            _ => 0,
+        };
         if hops > MOST_HOPS {
             bail!(
                 "Agents have passed this work along {MOST_HOPS} times since the person last said something: it \
@@ -726,8 +731,11 @@ impl Sessions {
             files.iter().filter_map(|file| attached::listed_file(self.shared.home(), file)).collect();
         let names: Vec<String> =
             files.iter().filter_map(|file| Some(file.file_name()?.to_string_lossy().into_owned())).collect();
-        let asker =
-            said.from.as_ref().map(|asker| format!("\u{201c}{}\u{201d} on {}", asker.title.trim(), asker.on.trim()));
+        let asker = said
+            .from
+            .as_ref()
+            .or(said.started_by.as_ref())
+            .map(|asker| format!("\u{201c}{}\u{201d} on {}", asker.title.trim(), asker.on.trim()));
         let (session, of, prepare) = match (&said.session, &choice) {
             (Some(session), _) => {
                 let sent = kept.clone();
@@ -901,8 +909,9 @@ impl Sessions {
             self.clear_user_consult_grants(&session);
         }
         if !said.providers.is_empty() {
-            for provider_output in
-                self.provider_context_for_main(&session, &said.providers, said.from.is_none()).map_err(fail_back)?
+            for provider_output in self
+                .provider_context_for_main(&session, &said.providers, said.from.is_none() && said.started_by.is_none())
+                .map_err(fail_back)?
             {
                 asked = format!("{asked}\n\n{provider_output}");
             }
@@ -917,6 +926,8 @@ impl Sessions {
         }
         if let Some(asker) = &said.from {
             asked = format!("{}\n\n{asked}", attached::asked_by(asker));
+        } else if let Some(asker) = &said.started_by {
+            asked = format!("{}\n\n{asked}", attached::started_by(asker));
         }
         let telling = match &said.session {
             Some(_) => Some(self.tell_followup(&session, None, &asked).map_err(fail_back)?),
@@ -1185,6 +1196,7 @@ impl Sessions {
             &chosen,
             Taken { agent: &agent, choice, hops },
             said.from.as_ref(),
+            said.started_by.as_ref(),
             &shared,
             schedule,
         )?;
@@ -1933,6 +1945,7 @@ impl Sessions {
 
 fn is_compact_slash(said: &Saying) -> bool {
     said.from.is_none()
+        && said.started_by.is_none()
         && said.about.iter().all(|q| q.words.trim().is_empty())
         && said.files.iter().chain(&said.host_files).all(|f| f.trim().is_empty())
         && said.mentions.is_empty()

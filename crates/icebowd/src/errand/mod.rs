@@ -1,3 +1,4 @@
+mod folders;
 mod follow;
 pub(crate) mod job;
 pub(crate) mod schedules;
@@ -18,7 +19,7 @@ use icebow_client::{Client, SubscribeMode};
 use icebow_proto::{
     AGENT_AUTO, AgentModelChoice, AgentOffer, AgentTeamAccess, Asker, Branching, Choice, ChoiceKind, Chosen, Computer,
     Errand, ErrandOffer, ErrandState, HostId, HostSettings, OptionKind, RemoteJob, Request, RequestDetail, Saying,
-    SessionId, SessionSummary, THIS_COMPUTER, TeamTask, active_option_name, match_option_choice,
+    SessionId, SessionSummary, StartMode, THIS_COMPUTER, TeamStart, TeamTask, active_option_name, match_option_choice,
 };
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 
@@ -59,36 +60,40 @@ pub(crate) struct Asked {
     pub report: bool,
     /// The team's task a new session is to do.
     pub task: Option<u32>,
+    pub mode: StartMode,
+    pub no_folders: bool,
     pub text: String,
 }
 
 #[derive(Debug, Clone)]
-enum Place {
+pub(super) enum Place {
     Here,
     There(Computer),
 }
 
 #[derive(Debug, Clone)]
-struct Aim {
-    place: Place,
-    auto_computer: bool,
-    auto_locate_session: bool,
-    capability: Option<String>,
-    computer: String,
-    to: Option<SessionId>,
-    title: String,
-    folders: Vec<String>,
-    agent: Option<String>,
-    agent_name: String,
-    model: Option<String>,
-    effort: Option<String>,
-    chosen: Vec<Chosen>,
-    branching: Option<Branching>,
-    model_name: String,
-    effort_name: String,
-    swapped_from: String,
-    asked_text: String,
-    task: Option<u32>,
+pub(super) struct Aim {
+    pub(super) place: Place,
+    pub(super) auto_computer: bool,
+    pub(super) auto_locate_session: bool,
+    pub(super) capability: Option<String>,
+    pub(super) computer: String,
+    pub(super) to: Option<SessionId>,
+    pub(super) title: String,
+    pub(super) folders: Vec<String>,
+    pub(super) agent: Option<String>,
+    pub(super) agent_name: String,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) chosen: Vec<Chosen>,
+    pub(super) branching: Option<Branching>,
+    pub(super) model_name: String,
+    pub(super) effort_name: String,
+    pub(super) swapped_from: String,
+    pub(super) asked_text: String,
+    pub(super) task: Option<u32>,
+    pub(super) mode: StartMode,
+    pub(super) no_folders: bool,
 }
 
 fn folder_name(path: &str) -> &str {
@@ -107,6 +112,7 @@ impl Aim {
         let title = format!("\u{201c}{}\u{201d}", brief(&self.title));
         match (&self.place, &self.to) {
             (Place::There(_), None) => self.computer.clone(),
+            (Place::Here, None) if self.mode.is_new_team() => "a new team".to_owned(),
             (Place::Here, None) => "a new session".to_owned(),
             (Place::Here, Some(_)) => title,
             (Place::There(_), Some(_)) => format!("{title} on {}", self.computer),
@@ -131,10 +137,16 @@ impl Aim {
     }
 
     fn question(&self) -> String {
-        match (&self.place, &self.to) {
-            (Place::Here, None) => format!("Start a session on this computer{} to do this?", self.within()),
-            (Place::There(_), None) => format!("Ask {}{} to do this?", self.computer, self.within()),
-            (_, Some(_)) => format!("Pass this to {}?", self.called()),
+        match (&self.place, &self.to, self.mode) {
+            (Place::Here, None, StartMode::NewTeam) => {
+                format!("Start a new team on this computer{} to do this?", self.within())
+            }
+            (Place::There(_), None, StartMode::NewTeam) => {
+                format!("Start a new team on {}{} to do this?", self.computer, self.within())
+            }
+            (Place::Here, None, _) => format!("Start a session on this computer{} to do this?", self.within()),
+            (Place::There(_), None, _) => format!("Ask {}{} to do this?", self.computer, self.within()),
+            (_, Some(_), _) => format!("Pass this to {}?", self.called()),
         }
     }
 
@@ -150,10 +162,17 @@ impl Aim {
     }
 
     fn asked(&self, text: &str) -> String {
-        match (&self.place, &self.to) {
-            (Place::There(_), None) => format!("Asked {}: {}", self.computer, brief(text)),
-            (Place::Here, None) => format!("Started a session: {}", brief(text)),
-            (_, Some(_)) => format!("Passed to {}: {}", self.called(), brief(text)),
+        match (&self.place, &self.to, self.mode) {
+            (Place::There(_), None, StartMode::NewTeam) => {
+                format!("Started a new team on {}: {}", self.computer, brief(text))
+            }
+            (Place::Here, None, StartMode::NewTeam) => format!("Started a new team: {}", brief(text)),
+            (Place::There(_), None, StartMode::Standalone) => {
+                format!("Started a session on {}: {}", self.computer, brief(text))
+            }
+            (Place::There(_), None, StartMode::Teammate) => format!("Asked {}: {}", self.computer, brief(text)),
+            (Place::Here, None, _) => format!("Started a session: {}", brief(text)),
+            (_, Some(_), _) => format!("Passed to {}: {}", self.called(), brief(text)),
         }
     }
 
@@ -179,11 +198,11 @@ fn door_of(host: &Host, to: &Computer) -> icebow_client::Host {
     icebow_client::Host::Linked { home: folder, code: None, name }
 }
 
-struct Entry {
-    session: SessionId,
-    here: AtomicBool,
-    now: watch::Sender<Errand>,
-    awaited: Arc<Awaited>,
+pub(super) struct Entry {
+    pub(super) session: SessionId,
+    pub(super) here: AtomicBool,
+    pub(super) now: watch::Sender<Errand>,
+    pub(super) awaited: Arc<Awaited>,
 }
 
 impl Entry {
@@ -821,6 +840,7 @@ async fn run(
         entry.stands(ErrandState::Failed, why);
     };
     if aim.to.is_none()
+        && !aim.mode.is_detached()
         && let Err(why) = host.check_team_live_limit_async(&entry.session).await
     {
         return failed(why);
@@ -835,10 +855,19 @@ async fn run(
     let mut surveyed_load: Option<HashMap<String, usize>> = None;
     if aim.auto_computer {
         entry.stands(ErrandState::Reaching, "Selecting the best computer.".to_owned());
+        let inherited = match folders::inherited_projects_for_auto(&host, &entry.session, &aim) {
+            Ok(projects) => projects,
+            Err(why) => return failed(why),
+        };
         let computers = match survey::survey(&host, None).await {
             Ok(all) => all,
             Err(why) => return failed(why),
         };
+        let folders::FilteredComputers { eligible: computers, remote_folders, skipped } =
+            match folders::filter_computers_for_projects(computers, &inherited) {
+                Ok(filtered) => filtered,
+                Err(why) => return failed(why),
+            };
         let in_flight_counts: HashMap<String, usize> = {
             let guard = in_flight.lock().unwrap_or_else(|p| p.into_inner());
             let mut counts = HashMap::new();
@@ -855,12 +884,23 @@ async fn run(
             &in_flight_counts,
         ) {
             Ok(route) => route,
+            Err(why) if !skipped.is_empty() => {
+                let names: Vec<&str> = inherited.iter().map(|p| p.name.as_str()).collect();
+                return failed(anyhow::anyhow!(
+                    "{why:#} (Skipped computers without {}: {}.)",
+                    names.join(", "),
+                    skipped.join(", ")
+                ));
+            }
             Err(why) => return failed(why),
         };
         let own = host.name();
         let resolved_place = if route.here {
             Place::Here
         } else {
+            if let Some(paths) = remote_folders.get(&route.name) {
+                aim.folders = paths.clone();
+            }
             match place(own.as_deref(), host.computers(), &route.name) {
                 Ok(p) => p,
                 Err(why) => return failed(why),
@@ -929,8 +969,20 @@ async fn run(
             Ok(got) => got,
             Err(why) => return failed(why),
         };
+    if aim.mode.is_detached() && !there.supports_detached_start() {
+        return failed(anyhow::anyhow!(
+            "{} runs an older Icebow that cannot start separate sessions or new teams yet; update Icebow there first.",
+            aim.computer
+        ));
+    }
     let text = match &task {
         Some(task) => for_task(&text, task, there.supports_team_tasks()),
+        None if aim.mode.is_new_team() && !there.supports_team_start() => {
+            format!(
+                "{text}\n\nWork as a team lead using the team board (`board`) and `start_session`. Plan tasks on the \
+                 board and start teammates as needed, with `worktree: \"new\"` for those that edit files in parallel."
+            )
+        }
         None => text,
     };
     if let Some(to) = &aim.to {
@@ -1004,6 +1056,9 @@ async fn run(
             aim.agent = Some(resolved.agent_id.clone());
         }
     }
+    if let Err(why) = folders::resolve_folders(&host, &entry.session, &mut aim) {
+        return failed(why);
+    }
     let theirs = target_settings.as_ref().map(HostSettings::agent_model_choice).unwrap_or_default();
     let models = host.agent_model_choice().max(theirs);
     entry.stands(ErrandState::Asking, String::new());
@@ -1026,28 +1081,45 @@ async fn run(
     {
         host.step(&entry.session, note);
     }
-    if aim.to.is_none() && matches!(aim.branching, Some(Branching::New { .. })) {
-        if aim.folders.is_empty() && entry.here.load(Ordering::Acquire) {
-            aim.folders = host.repository_folders(&entry.session);
-            if aim.folders.is_empty() {
-                aim.folders = host.origin_repositories(&entry.session);
-            }
-        }
-        if aim.folders.is_empty() {
-            return failed(anyhow::anyhow!(
-                "worktree \"new\" requires a git repository folder: pass `folders` or call from a repository session \
-                 on this computer."
-            ));
-        }
-    }
     let mut preferred_base_branch = None;
-    if aim.to.is_none() {
-        if matches!(aim.branching, Some(Branching::New { from: icebow_proto::Base::Current }))
-            && matches!(aim.place, Place::There(_))
-        {
-            preferred_base_branch = host.primary_branch(&entry.session);
-            aim.branching = Some(Branching::New { from: icebow_proto::Base::Trunk });
+    if aim.to.is_none()
+        && matches!(aim.branching, Some(Branching::New { from: icebow_proto::Base::Current }))
+        && matches!(aim.place, Place::There(_))
+    {
+        preferred_base_branch = host.primary_branch(&entry.session);
+        aim.branching = Some(Branching::New { from: icebow_proto::Base::Trunk });
+    }
+    if aim.mode.is_detached() {
+        host.step(&entry.session, &aim.asked(&text));
+        entry.stands(ErrandState::Working, format!("Starting on {}.", aim.computer));
+        let started_by = Asker { team_root: None, team_host: None, team_computer: None, report: false, ..from };
+        let said = Saying {
+            text,
+            folders: aim.folders.clone(),
+            agent: aim.agent.clone(),
+            chosen: aim.chosen.clone(),
+            branching: aim.branching.clone(),
+            preferred_base_branch,
+            team: (aim.mode.is_new_team() && there.supports_team_start()).then(TeamStart::default),
+            started_by: Some(started_by),
+            ..Saying::default()
+        };
+        let mut following =
+            follow::Following { host: &host, entry: &entry, aim: &aim, there: &there, updates: &mut updates };
+        match following.started_detached(said, &mut here, route_guard).await {
+            Ok(session) => {
+                let says = if aim.mode.is_new_team() {
+                    format!("Started a new team in {} on {}.", session.0, aim.computer)
+                } else {
+                    format!("Started {} on {}.", session.0, aim.computer)
+                };
+                entry.stands(ErrandState::Done, says);
+            }
+            Err(why) => failed(why),
         }
+        return;
+    }
+    if aim.to.is_none() {
         let (team_root, team_host, team_computer) =
             host.asker_team_context(&entry.session, matches!(aim.place, Place::Here));
         from.team_root = team_root;
@@ -1131,7 +1203,18 @@ impl Errands {
         if asked.to.is_some() && asked.task.is_some() {
             bail!("A task is handed to a new session only.")
         }
-        if asked.to.is_none() {
+        if asked.to.is_some() && asked.mode.is_detached() {
+            bail!("A separate session or new team must be started as a new session, not by messaging an existing one.")
+        }
+        if asked.mode.is_detached() && asked.task.is_some() {
+            bail!("A board task belongs to this team and cannot be handed to a separate session.")
+        }
+        if asked.no_folders
+            && let Some(kind) = folders::worktree_kind(asked.branching.as_ref())
+        {
+            bail!("worktree \"{kind}\" requires a git repository folder and cannot be combined with `folders: []`.")
+        }
+        if asked.to.is_none() && !asked.mode.is_detached() {
             host.check_team_live_limit(session)?;
         }
         let hops = host.hops(session)?;
@@ -1139,6 +1222,13 @@ impl Errands {
             bail!(
                 "Agents have passed this work along {MOST_HOPS} times since the person last said something: it goes \
                  no further from here. Say what is needed in your own answer instead."
+            )
+        }
+        if asked.mode.is_new_team() && hops + 1 >= MOST_HOPS {
+            bail!(
+                "This session is already {hops} agent hops from the person, so a new team started here would hit the \
+                 {MOST_HOPS}-hop limit before it could start any teammates. Ask the person to start the new team \
+                 directly."
             )
         }
         let capability = asked.capability.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
@@ -1192,6 +1282,7 @@ impl Errands {
             says: String::new(),
             answer: None,
             files: Vec::new(),
+            mode: asked.mode,
         };
         let here = !auto_computer && !auto_locate_session && matches!(place, Place::Here);
         let entry = Arc::new(Entry {
@@ -1230,6 +1321,8 @@ impl Errands {
             swapped_from: String::new(),
             asked_text: text.to_owned(),
             task: asked.task,
+            mode: asked.mode,
+            no_folders: asked.no_folders,
         };
         tokio::spawn(run(host.clone(), entry, self.in_flight.clone(), aim, text.to_owned(), from, handing));
         Ok(id)
@@ -1485,6 +1578,8 @@ mod tests {
             swapped_from: String::new(),
             asked_text: String::new(),
             task: None,
+            mode: StartMode::Teammate,
+            no_folders: false,
         }
     }
 
@@ -1821,6 +1916,7 @@ mod tests {
             says: "Working.".into(),
             answer: None,
             files: Vec::new(),
+            mode: StartMode::Teammate,
         };
         let entry = Arc::new(Entry {
             session: owner.clone(),
@@ -1841,5 +1937,24 @@ mod tests {
 
         drop(host);
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn detached_modes_phrase_questions_and_steps_for_new_teams_and_sessions() {
+        let mut local_team = aim(Place::Here, None);
+        local_team.mode = StartMode::NewTeam;
+        local_team.folders = vec!["/code/Icebow".into()];
+        assert_eq!(local_team.question(), "Start a new team on this computer in Icebow to do this?");
+        assert_eq!(local_team.asked("Build six abilities"), "Started a new team: Build six abilities");
+        assert_eq!(local_team.called(), "a new team");
+
+        let mut remote_team = aim(Place::There(computer("aa11", "Studio PC")), None);
+        remote_team.mode = StartMode::NewTeam;
+        assert_eq!(remote_team.question(), "Start a new team on Studio PC to do this?");
+        assert_eq!(remote_team.asked("Build six abilities"), "Started a new team on Studio PC: Build six abilities");
+
+        let mut remote_solo = aim(Place::There(computer("aa11", "Studio PC")), None);
+        remote_solo.mode = StartMode::Standalone;
+        assert_eq!(remote_solo.asked("Audit logs"), "Started a session on Studio PC: Audit logs");
     }
 }
