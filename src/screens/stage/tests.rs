@@ -789,11 +789,13 @@ fn multi_tab_stage_collapses_unified_surface_into_single_switcher_row() -> Resul
     let tool = app.screen().layout("id:hoisted-tool")?.ok_or("hoisted tool missing")?.bounds;
     let scope_changes = app.screen().layout("id:inline-scope-changes")?.ok_or("inline scope missing")?.bounds;
 
-    // Unified surface eliminates Row 3: its body starts immediately beneath the 34pt switcher row.
+    // Unified surface eliminates Row 3: its body starts immediately beneath the 38pt switcher row.
     assert!(
         (body.origin.y.0 - (switcher.origin.y.0 + switcher.size.height.0)).abs() <= 1.0,
         "unified surface body must sit flush below switcher with no Row 3: switcher={switcher:?}, body={body:?}"
     );
+    // Multi-tab switcher exposes a dedicated Hide Panel control distinct from per-tab close buttons.
+    app.wait_for("id:stage-hide-panel")?;
     // Surface tools hoist directly into the switcher row and stay interactive.
     assert!(
         tool.origin.y.0 >= switcher.origin.y.0 - 0.5

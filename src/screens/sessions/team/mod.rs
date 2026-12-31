@@ -272,18 +272,18 @@ fn switcher_tab_bar(
         computed(move || TeamSurface::active_team(desk).is_some_and(|(host, _)| host.supports_team_tasks()));
     let compact = !fingers();
     let seg_h = match (compact, in_switcher) {
-        (true, true) => 22.0,
-        (true, false) => 24.0,
-        (false, true) => 28.0,
+        (true, true) => 24.0,
+        (true, false) => 26.0,
+        (false, true) => 30.0,
         (false, false) => 30.0,
     };
     let seg_px = match (compact, in_switcher) {
-        (true, true) => 7.0,
+        (true, true) => 8.0,
         (true, false) => 9.0,
         (false, _) => 10.0,
     };
-    let seg_radius = if in_switcher { 5.0 } else { 6.0 };
-    let icon_size = if compact { if in_switcher { 12.0 } else { 13.0 } } else { 14.0 };
+    let seg_radius = 6.0;
+    let icon_size = if compact { if in_switcher { 12.5 } else { 13.0 } } else { 14.0 };
     let text_step = if compact && in_switcher { Type::Micro } else { Type::Meta };
     let slop = touch_hit_slop(seg_h);
 
@@ -499,9 +499,9 @@ fn switcher_tab_bar(
         .into_element()
 }
 
-fn member_status_mark_for(member: &TeamMember, team: &TeamSnapshot, is_lead: bool) -> AnyElement {
+fn member_status_mark_of(tone: TreeTone) -> AnyElement {
     let slot = view().w(px(16.0)).h(px(18.0)).items_center().justify_center().flex_shrink_0();
-    match status::member_row_tone(member, team, is_lead) {
+    match tone {
         TreeTone::Running => slot.child(crisp_ring(Ink::Live, 12.0)).into_element(),
         TreeTone::Attention => {
             slot.child(view().size(px(8.0)).rounded_full().bg(crate::ui::paint::ATTENTION)).into_element()
@@ -519,25 +519,51 @@ fn member_status_mark_for(member: &TeamMember, team: &TeamSnapshot, is_lead: boo
     }
 }
 
-fn chip(text_val: SharedString) -> View {
-    tinted_chip(text_val, false)
+fn member_status_mark_for(member: &TeamMember, team: &TeamSnapshot, is_lead: bool) -> AnyElement {
+    member_status_mark_of(status::member_row_tone(member, team, is_lead))
 }
 
-fn tinted_chip(text_val: SharedString, live: bool) -> View {
-    let text = label(text_val, Type::Micro).number_of_lines(1);
-    let text = if live {
-        text.font_weight(STRONG).text_color(crate::ui::paint::LIVE)
-    } else {
-        text.text_color(crate::ui::paint::MUTED_FG)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PillTone {
+    Neutral,
+    Live,
+    Review,
+    Done,
+    Danger,
+}
+
+pub(super) fn pill_chip(text_val: SharedString, tone: PillTone) -> View {
+    let (bg, fg, strong) = match tone {
+        PillTone::Live => (crate::ui::paint::LIVE_WASH, crate::ui::paint::LIVE, true),
+        PillTone::Review => (crate::ui::paint::ATTENTION_WASH, crate::ui::paint::ATTENTION_TEXT, true),
+        PillTone::Done => (crate::ui::paint::SUCCESS_WASH, crate::ui::paint::SUCCESS, true),
+        PillTone::Danger => (crate::ui::paint::DANGER_WASH, crate::ui::paint::DESTRUCTIVE, true),
+        PillTone::Neutral => (crate::ui::paint::MUTED, crate::ui::paint::MUTED_FG, false),
     };
+    let text = label(text_val, Type::Micro).number_of_lines(1).text_color(fg);
+    let text = if strong { text.font_weight(STRONG) } else { text.font_weight(FontWeight::MEDIUM) };
+    view().flex_shrink_0().max_w(relative(1.0)).px_1p5().py(px(1.5)).rounded(px(5.0)).bg(bg).child(text)
+}
+
+/// Shared 4pt segmented task progress bar used in both the Team and Tasks summary headers.
+pub(super) fn task_progress_bar(done: usize, review: usize, doing: usize, todo: usize) -> View {
+    let seg = |count: usize, color: fn() -> AdaptiveColor| {
+        (count > 0).then(|| view().flex_grow(count as f32).h_full().rounded_full().bg(color))
+    };
+    let rest = (todo > 0).then(|| view().flex_grow(todo as f32).h_full());
     view()
-        .flex_shrink_0()
-        .max_w(relative(1.0))
-        .px_1p5()
-        .py(px(1.5))
-        .rounded(crate::ui::paint::CORNER_SM)
-        .bg(move || if live { ink(Ink::LiveWash) } else { theme().muted })
-        .child(text)
+        .w_full()
+        .h(px(4.0))
+        .rounded_full()
+        .bg(crate::ui::paint::BORDER)
+        .flex_row()
+        .gap(px(1.5))
+        .overflow_hidden()
+        .accessibility_elements_hidden(true)
+        .child(seg(done, crate::ui::paint::SUCCESS))
+        .child(seg(review, crate::ui::paint::ATTENTION))
+        .child(seg(doing, crate::ui::paint::LIVE))
+        .child(rest)
 }
 
 fn member_tree_steps(member: &TeamMember) -> Vec<TreeStep> {

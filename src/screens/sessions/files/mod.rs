@@ -24,8 +24,8 @@ use crate::{
         FilesTab, Presentation, Stage, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec,
     },
     ui::{
-        BarAction, BarButton, FoldPosture, INSTANT, Icon, Ink, LineField, NavFocusable, STRONG, Type, action_tooltip,
-        bindable, fold_posture, icon, icon_of, ink, label, note, panes, small_icon_button, tool_button, touch_target,
+        BarAction, BarButton, FoldPosture, INSTANT, Icon, LineField, NavFocusable, STRONG, Type, action_tooltip,
+        bindable, fold_posture, icon, icon_of, label, note, panes, small_icon_button, tool_button, touch_target,
     },
 };
 use changes::ChangesTab;
@@ -402,22 +402,16 @@ fn inline_tab(item: Section, at: usize, stage: Stage, choose: impl Fn(&'static s
     let key = item.key;
     let on = move || key_of(stage.files_tab()) == key;
     let desktop = is_desktop();
-    let seg_h = if desktop { 22.0 } else { 30.0 };
-    let icon_sz = if desktop { 12.0 } else { 14.0 };
-    let text_ty = if desktop { Type::Meta } else { Type::Step };
+    let seg_h = if desktop { 24.0 } else { 30.0 };
+    let icon_sz = if desktop { 12.5 } else { 14.0 };
+    let text_ty = if desktop { Type::Micro } else { Type::Step };
     let v_slop = if desktop { 0.0 } else { 7.0 };
     let spoken = match &item.count {
         Some(count) => SharedString::from(format!("{}, {count}", item.label)),
         None => item.label.clone(),
     };
     let badge = item.count.map(|count| {
-        view()
-            .flex_shrink_0()
-            .px_1p5()
-            .rounded_full()
-            .bg(move || if on() { ink(Ink::Selection) } else { theme().foreground.opacity(0.08) })
-            .text_color(move || if on() { theme().foreground } else { theme().muted_foreground })
-            .child(label(move || count.clone(), Type::Micro).tabular_nums().font_weight(STRONG))
+        label(move || count.clone(), Type::Micro).tabular_nums().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG)
     });
     tab()
         .flex_shrink_0()
@@ -425,16 +419,16 @@ fn inline_tab(item: Section, at: usize, stage: Stage, choose: impl Fn(&'static s
         .on_press(move || choose(key))
         .flex_row()
         .items_center()
-        .gap(px(if desktop { 4.0 } else { 5.0 }))
+        .gap(px(if desktop { 4.5 } else { 5.0 }))
         .h(px(seg_h))
-        .px(px(if desktop { 7.0 } else { 9.0 }))
-        .rounded(px(5.0))
+        .px(px(if desktop { 8.0 } else { 9.0 }))
+        .rounded(px(6.0))
         .hit_slop(EdgeInsets { top: px(v_slop), right: px(0.0), bottom: px(v_slop), left: px(0.0) })
         .transition_colors()
         .duration(INSTANT)
         .text_color(crate::ui::paint::MUTED_FG)
         .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
-        .style_when(on, |s| s.text_color(crate::ui::paint::FOREGROUND).bg(|| ink(Ink::SegmentActive)))
+        .style_when(on, |s| s.text_color(crate::ui::paint::FOREGROUND).bg(crate::ui::paint::SEGMENT_ACTIVE).shadow_sm())
         .accessibility_label(move || Some(spoken.clone()))
         .test_id(match key {
             FOLDER => "files-tab-folder",

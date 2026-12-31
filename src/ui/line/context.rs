@@ -86,10 +86,10 @@ pub fn context_nudge_reason(used: u64, size: u64, resting: bool, idle_ms: u64) -
     None
 }
 
-fn hex(ink: AdaptiveColor) -> String {
+fn svg_color(ink: AdaptiveColor) -> (String, f32) {
     let ink = Rgba::from(color(ink));
     let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", byte(ink.r), byte(ink.g), byte(ink.b))
+    (format!("#{:02x}{:02x}{:02x}", byte(ink.r), byte(ink.g), byte(ink.b)), ink.a.clamp(0.0, 1.0))
 }
 
 pub(super) const CONTEXT_MENU_ID: &str = "context\u{1e}open";
@@ -160,10 +160,18 @@ pub(super) fn context_sheet(
     )
 }
 
-fn tone_ink(pct: Option<u8>) -> AdaptiveColor {
+fn ring_ink(pct: Option<u8>) -> AdaptiveColor {
     match pct {
         Some(p) if p >= HIGH_PCT => theme().destructive,
         Some(p) if p >= WARN_PCT => tokens::ink(Ink::Attention),
+        _ => theme().foreground.opacity(0.68),
+    }
+}
+
+fn tone_text_ink(pct: Option<u8>) -> AdaptiveColor {
+    match pct {
+        Some(p) if p >= HIGH_PCT => theme().destructive,
+        Some(p) if p >= WARN_PCT => tokens::ink(Ink::AttentionText),
         _ => theme().muted_foreground,
     }
 }
@@ -171,19 +179,20 @@ fn tone_ink(pct: Option<u8>) -> AdaptiveColor {
 fn context_ring(pct: impl Fn() -> Option<u8> + Copy + 'static, size: f32) -> impl IntoElement {
     let drawn = move || {
         let ratio = pct().map_or(0.25_f32, |p| (p as f32 / 100.0).clamp(0.0, 1.0));
-        let around = 2.0 * std::f32::consts::PI * 6.0;
+        let radius = 5.8_f32;
+        let around = 2.0 * std::f32::consts::PI * radius;
         let filled = around * ratio;
-        let track = hex(theme().border);
-        let ink = hex(tone_ink(pct()));
+        let (track, track_a) = svg_color(theme().foreground.opacity(0.14));
+        let (ink, ink_a) = svg_color(ring_ink(pct()));
         let arc = if filled > 0.0 {
             format!(
-                r#"<circle cx="8" cy="8" r="6" fill="none" stroke="{ink}" stroke-width="2.25" stroke-linecap="round" stroke-dasharray="{filled} {around}" transform="rotate(-90 8 8)"/>"#
+                r#"<circle cx="8" cy="8" r="{radius}" fill="none" stroke="{ink}" stroke-opacity="{ink_a:.3}" stroke-width="1.85" stroke-linecap="round" stroke-dasharray="{filled:.3} {around:.3}" transform="rotate(-90 8 8)"/>"#
             )
         } else {
             String::new()
         };
         let svg = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="{track}" stroke-width="2.25"/>{arc}</svg>"#
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="{radius}" fill="none" stroke="{track}" stroke-opacity="{track_a:.3}" stroke-width="1.85"/>{arc}</svg>"#
         );
         ImageSrc::from(data_url(&svg))
     };
@@ -259,15 +268,18 @@ fn trigger_chip(
             snap.compactions,
         )
     };
-    let tone = move || tone_ink(pct());
+    let tone = move || tone_text_ink(pct());
     let show_text = move || !room::compact();
+    let height = ButtonSize::Xs.height();
+    let reach = if is_desktop() { 0.0 } else { ((room::touch_target() - height) / 2.0).max(0.0) };
     nsh_base::button()
         .test_id("context-meter")
         .flex_row()
         .flex_shrink_0()
         .items_center()
         .gap_1p5()
-        .h(px(room::small()))
+        .h(px(height))
+        .when(reach > 0.0, |b| b.hit_slop(EdgeInsets { top: px(reach), bottom: px(reach), ..Default::default() }))
         .px_2()
         .rounded(crate::ui::paint::CORNER_SM)
         .transition_all()
@@ -284,7 +296,7 @@ fn trigger_chip(
         .child(hint_on(tip, Placement::Top))
         .child(context_ring(pct, RING_SIZE))
         .child(when(show_text, move || {
-            label(short_text, Type::Micro).font_weight(FontWeight::MEDIUM).tabular_nums().text_color(tone)
+            label(short_text, Type::Meta).font_weight(FontWeight::MEDIUM).tabular_nums().text_color(tone)
         }))
 }
 
@@ -309,13 +321,15 @@ fn popover_body(
         .child(label(Tr("app.line_context.context_window_2"), Type::Step).font_weight(STRONG))
         .child(when(
             move || pct().is_some(),
-            move || label(pct_label, Type::Step).font_weight(STRONG).tabular_nums().text_color(move || tone_ink(pct())),
+            move || {
+                label(pct_label, Type::Step).font_weight(STRONG).tabular_nums().text_color(move || tone_text_ink(pct()))
+            },
         ));
 
     let bar = when(
         move || snapshot().size > 0,
         move || {
-            view().w_full().h(px(4.0)).rounded_full().overflow_hidden().bg(crate::ui::paint::MUTED).child(
+            view().w_full().h(px(4.0)).rounded_full().overflow_hidden().bg(|| theme().foreground.opacity(0.10)).child(
                 view()
                     .h_full()
                     .rounded_full()

@@ -295,6 +295,7 @@ pub mod paint {
     pub const ATTENTION_WASH: ColorFn = || ink(Ink::AttentionWash);
     pub const DANGER_WASH: ColorFn = || ink(Ink::DangerWash);
     pub const SUCCESS: ColorFn = || ink(Ink::Success);
+    pub const SUCCESS_WASH: ColorFn = || ink(Ink::SuccessWash);
     pub const CORNER_SM: RadiusFn = || corner(Corner::Small);
     pub const CORNER_MD: RadiusFn = || corner(Corner::Medium);
     pub const CORNER_LG: RadiusFn = || corner(Corner::Large);

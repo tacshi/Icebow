@@ -14,18 +14,20 @@ use crate::ui::{
     icons::{Emblem, Icon, icon},
     motion,
     status::spoken,
-    text::{STRONG, Type, label, mono},
+    text::{STRONG, Type, label},
     tokens::{self, Ink},
 };
 
 mod fold;
 mod meta;
+mod nested;
 
 pub use fold::{FoldSummary, SessionFold, SessionFoldTone};
+pub use nested::{NestedSessionRow, nested_tree};
 
-use fold::fold_toggle_button;
+use fold::{collapsed_urgent_summary, fold_toggle_button};
+use meta::row_meta;
 pub(super) use meta::{TopLineExtras, place, top_line};
-use meta::{row_meta, settle_hint};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
@@ -295,6 +297,7 @@ fn session_row_listed_inner(row: SessionRowInner<'_>) -> View {
     let fingers = room::fingers();
     let (step, line) = if fingers { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
     let (small, head) = if fingers { (Type::Step, 20.0) } else { (Type::Meta, 18.0) };
+    let meta_h = if fingers { 24.0 } else { 20.0 };
     let badge_surface = move || {
         if open() {
             tokens::ink(Ink::Selection)
@@ -304,7 +307,7 @@ fn session_row_listed_inner(row: SessionRowInner<'_>) -> View {
             theme().background
         }
     };
-    let promoted_summary = fold.as_ref().map(|f| Rc::clone(&f.summary));
+    let promoted_summary = fold.as_ref().map(collapsed_urgent_summary);
     let copy_key = is_desktop().then_some(key);
     let extras = TopLineExtras { hide_pin, promoted: promoted_summary, copy_key, settles_with };
     let top = top_line(face, small, head, badge_surface, extras);
@@ -314,17 +317,33 @@ fn session_row_listed_inner(row: SessionRowInner<'_>) -> View {
         .font_weight(STRONG)
         .line_height(px(line))
         .number_of_lines(1_u32);
-    let fold_count = fold.as_ref().map(|f| Rc::clone(&f.count));
-    let has_fold_pill = move || fold_count.as_ref().is_some_and(|c| c() > 0);
-    let title_row = view()
-        .mt_1()
-        .flex_row()
-        .items_center()
-        .style_when(has_fold_pill, move |s| s.pr(px(if fingers { 50.0 } else { 44.0 })))
-        .text_color(crate::ui::paint::FOREGROUND)
-        .child(name);
-    let sub_line = row_meta(key, face, small, head);
-    let fold_toggle = fold.map(|f| fold_toggle_button(key, f, fingers));
+    let title_row = view().mt(px(3.0)).flex_row().items_center().text_color(crate::ui::paint::FOREGROUND).child(name);
+    let toggle_h: f32 = if fingers { 24.0 } else { 19.0 };
+    let fold_bottom = 8.0 + ((meta_h - toggle_h) * 0.5).floor();
+    let fold_right = move || 10.0 + face.with(|face| meta::agent_stack_trail_width(&face.agents));
+    // Keep the fold button as a sibling of the row button (never nested inside it) so VoiceOver
+    // on iPhone/iPad can focus it directly, while reserving its exact width inline on Line 3.
+    let (fold_spacer, fold_overlay) = match fold {
+        Some(f) => {
+            let measured_w = signal(if fingers { 44.0_f32 } else { 38.0_f32 });
+            let count = Rc::clone(&f.count);
+            let spacer = when(
+                move || count() > 0,
+                move || {
+                    view()
+                        .flex_shrink_0()
+                        .h(px(toggle_h))
+                        .style_with(move |s| s.w(px(measured_w.get())))
+                        .accessibility_elements_hidden(true)
+                },
+            )
+            .into_element();
+            let overlay = fold_toggle_button(key, f, open, fingers, fold_bottom, fold_right, measured_w).into_element();
+            (Some(spacer), Some(overlay))
+        }
+        None => (None, None),
+    };
+    let sub_line = row_meta(key, face, small, meta_h, fold_spacer);
 
     let Some(swipes) = swipes.filter(|_| !is_desktop()) else {
         let wash = sidebar_row_wash;
@@ -363,8 +382,8 @@ fn session_row_listed_inner(row: SessionRowInner<'_>) -> View {
             .group()
             .shared_bounds(session_row_hero_key(key))
             .child(row)
-            .child(settle)
-            .child(fold_toggle);
+            .child(fold_overlay)
+            .child(settle);
     };
 
     let row_id = stored(key.to_owned());
@@ -501,7 +520,7 @@ fn session_row_listed_inner(row: SessionRowInner<'_>) -> View {
         on_press();
     };
 
-    let row = nsh_base::button()
+    let row_btn = nsh_base::button()
         .items_stretch()
         .px_2p5()
         .py_2()
@@ -522,6 +541,8 @@ fn session_row_listed_inner(row: SessionRowInner<'_>) -> View {
         .child(top)
         .child(title_row)
         .child(sub_line);
+
+    let row = view().relative().child(row_btn).child(fold_overlay);
 
     let foreground = view()
         .bind_translate_x(&clamped_x)
@@ -608,7 +629,7 @@ fn session_row_listed_inner(row: SessionRowInner<'_>) -> View {
                 let _ = drag_x.spring(0.0, motion::swipe_spring(event.velocity_x));
             }
         })
-        .child(view().relative().child(row).child(fold_toggle));
+        .child(row);
 
     view()
         .relative()
@@ -630,190 +651,6 @@ pub fn row_card<M>(rows: impl IntoChild<M>) -> View {
 /// The rows of one group of the list, in a [`row_card`], or a little apart where they have none.
 pub fn grouped_rows<M>(rows: impl IntoChild<M>) -> View {
     row_card(rows).when(is_desktop(), |s| s.gap_0p5())
-}
-
-/// Indented vertical thread container (`12px` left margin) for nested child sessions under an
-/// expanded parent session row.
-pub fn nested_tree<M>(content: impl IntoChild<M>) -> View {
-    view()
-        .ml(px(12.0))
-        .pl(px(7.0))
-        .mt_0p5()
-        .mb_1()
-        .border_l(px(1.5))
-        .border_color(crate::ui::paint::BORDER)
-        .gap_0p5()
-        .child(content)
-}
-
-/// Compact 1-line nested child session row sitting inside [`nested_tree`].
-pub struct NestedSessionRow<Of>(pub Of);
-
-impl<Of: Fn() -> Face + Copy + 'static> NestedSessionRow<Of> {
-    pub fn listed(
-        self,
-        key: &str,
-        via_parent: Option<SharedString>,
-        open: impl Fn() -> bool + Copy + 'static,
-        on_press: impl Fn() + 'static,
-        settles_with: Option<SettlesWith>,
-    ) -> View {
-        let open = stored(Rc::new(open) as Rc<dyn Fn() -> bool>);
-        nested_session_row_listed_inner(computed(self.0), key, via_parent, open, Box::new(on_press), settles_with)
-    }
-}
-
-fn nested_session_row_listed_inner(
-    face: Memo<Face>,
-    key: &str,
-    via_parent: Option<SharedString>,
-    open: Stored<Rc<dyn Fn() -> bool>>,
-    on_press: Box<dyn Fn()>,
-    settles_with: Option<SettlesWith>,
-) -> View {
-    let open = move || open.get()();
-    let state = move || face.with(|f| f.state);
-    let beside = move || face.with(|f| f.beside);
-    let recedes = move || face.with(|f| f.recedes) && !open() && !beside();
-    let fingers = room::fingers();
-    let wash = sidebar_row_wash;
-
-    let dot = view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || match state() {
-        SessionState::Waiting => tokens::ink(Ink::Attention),
-        SessionState::Running if face.with(|f| f.quiet) => tokens::ink(Ink::Attention),
-        SessionState::Running => tokens::ink(Ink::Live),
-        SessionState::Done | SessionState::Stopped => theme().muted_foreground.opacity(0.48),
-    });
-
-    let via = via_parent.filter(|v| !v.is_empty()).map(|parent_id| {
-        mono(SharedString::from(format!("\u{21b3} {parent_id}")), Type::Micro)
-            .flex_shrink_0()
-            .tabular_nums()
-            .text_color(|| theme().muted_foreground.opacity(0.8))
-    });
-
-    let title = label(move || face.with(|f| f.title.clone()), if fingers { Type::Step } else { Type::Meta })
-        .flex_1()
-        .min_w(px(0.0))
-        .font_weight(FontWeight::MEDIUM)
-        .number_of_lines(1_u32)
-        .text_color(crate::ui::paint::FOREGROUND);
-
-    let plugin_project =
-        move || face.with(|f| (f.plugin.is_some() && !f.folders.is_empty()).then(|| project_line(&f.folders)));
-    let project_chip = when(
-        move || plugin_project().is_some(),
-        move || {
-            view()
-                .flex_shrink_0()
-                .px_1()
-                .h(px(15.0))
-                .items_center()
-                .justify_center()
-                .rounded(crate::ui::paint::CORNER_SM)
-                .bg(|| theme().foreground.opacity(0.06))
-                .child(
-                    label(move || plugin_project().unwrap_or_default(), Type::Micro)
-                        .number_of_lines(1_u32)
-                        .text_color(crate::ui::paint::MUTED_FG),
-                )
-        },
-    );
-
-    let remote_computer = move || face.with(|f| (f.remote && !f.computer.is_empty()).then(|| f.computer.clone()));
-    let host_chip = when(
-        move || remote_computer().is_some(),
-        move || {
-            view()
-                .flex_shrink_0()
-                .px_1()
-                .h(px(15.0))
-                .items_center()
-                .justify_center()
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(|| theme().foreground.opacity(0.12))
-                .bg(|| theme().foreground.opacity(0.06))
-                .child(
-                    mono(move || remote_computer().unwrap_or_default(), Type::Micro)
-                        .number_of_lines(1_u32)
-                        .text_color(crate::ui::paint::MUTED_FG),
-                )
-        },
-    );
-
-    let beside_mark = when(beside, || {
-        view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::SideBySide, 11.0))
-    });
-
-    let (hinted, hint) = settle_hint(settles_with, Type::Micro);
-    let id_label = mono(move || face.with(|f| f.id.clone()), Type::Micro)
-        .style_when(hinted, |s| s.hidden())
-        .flex_shrink_0()
-        .tabular_nums()
-        .number_of_lines(1_u32)
-        .text_color(crate::ui::paint::MUTED_FG);
-
-    let active_state = move || match state() {
-        SessionState::Waiting => Some((tr("app.session_row.needs"), true)),
-        SessionState::Running => {
-            let (when, quiet) = face.with(|f| (f.when.clone(), f.quiet));
-            (!when.is_empty()).then_some((when, quiet))
-        }
-        SessionState::Done | SessionState::Stopped => None,
-    };
-    let state_label = when(
-        move || active_state().is_some(),
-        move || {
-            label(move || active_state().map(|(text, _)| text).unwrap_or_default(), Type::Micro)
-                .flex_shrink_0()
-                .tabular_nums()
-                .font_weight(STRONG)
-                .number_of_lines(1_u32)
-                .text_color(move || {
-                    if active_state().is_some_and(|(_, waiting)| waiting) {
-                        tokens::ink(Ink::AttentionText)
-                    } else {
-                        tokens::ink(Ink::Live)
-                    }
-                })
-        },
-    );
-
-    let mut btn = nsh_base::button()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .gap_1p5()
-        .px_2()
-        .py(px(if fingers { 9.0 } else { 5.5 }))
-        .rounded(crate::ui::paint::CORNER_SM)
-        .when(!is_desktop(), |s| s.transition_all().duration(motion::INSTANT).ease_out())
-        .hover(move |s| s.bg(move || wash().opacity(0.65)).opacity(1.0))
-        .style_when(open, |s| s.bg(crate::ui::paint::SELECTION))
-        .active(|s| s.bg(crate::ui::paint::BORDER))
-        .style_when(move || beside() && !open(), move |s| s.bg(move || wash().opacity(0.45)))
-        .style_when(recedes, |s| s.opacity(RECEDED))
-        .focus_visible(|s| focus_ring(s).opacity(1.0))
-        .test_id(key)
-        .accessibility_label(move || Some(face.with(row_name)))
-        .selected(open)
-        .on_press(on_press)
-        .child(dot)
-        .child(via)
-        .child(title)
-        .child(project_chip)
-        .child(host_chip)
-        .child(beside_mark)
-        .child(id_label)
-        .child(state_label)
-        .child(hint);
-
-    if !is_desktop() {
-        btn = btn.min_h(px(room::touch_target()));
-    }
-
-    view().shared_bounds(session_row_hero_key(key)).child(btn)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1510,10 +1347,14 @@ mod tests {
     }
 
     #[test]
-    fn foldable_parent_row_and_nested_tree_render_toggle_and_12px_indent() {
+    fn foldable_parent_row_and_nested_tree_align_inline_toggle_and_badge_spine() {
         use nsh_core::platform::Os;
         use nsh_engine::{EngineConfig, Points, Root};
         use nsh_testing::Headless;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static PARENT_PRESSED: AtomicUsize = AtomicUsize::new(0);
+        PARENT_PRESSED.store(0, Ordering::SeqCst);
 
         #[component]
         fn FoldableTreeHarness() -> impl IntoElement {
@@ -1530,6 +1371,29 @@ mod tests {
                 remote: false,
                 agents: vec!["Antigravity".into()],
                 when: "3m".into(),
+                settles: false,
+                recedes: false,
+                holds: SharedString::default(),
+                muted: false,
+                pinned: false,
+                beside: false,
+                quiet: false,
+                sidecar: None,
+                plugin: None,
+                scheduled: false,
+            };
+            let idle_team_face = move || Face {
+                state: SessionState::Done,
+                folders: vec!["Icebow".into()],
+                id: "w1370".into(),
+                worktree_branch: None,
+                from: None,
+                title: "Plugin system audio support".into(),
+                computer: "This Mac".into(),
+                moves_to: None,
+                remote: false,
+                agents: vec!["Claude Code".into()],
+                when: "2m".into(),
                 settles: false,
                 recedes: false,
                 holds: SharedString::default(),
@@ -1571,6 +1435,13 @@ mod tests {
                 summary: Rc::new(|| Some((SharedString::from("1 working"), SessionFoldTone::Live))),
                 on_toggle: Rc::new(move || expanded.update(|e| *e = !*e)),
             };
+            let idle_fold = SessionFold {
+                count: Rc::new(|| 1),
+                expanded: Rc::new(|| false),
+                tone: Rc::new(|| SessionFoldTone::Neutral),
+                summary: Rc::new(|| Some((SharedString::from("1 in team"), SessionFoldTone::Neutral))),
+                on_toggle: Rc::new(|| {}),
+            };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view()
                     .flex_1()
@@ -1579,7 +1450,9 @@ mod tests {
                     .child(SessionRow(parent_face).listed_with(
                         "session-w1369",
                         || false,
-                        || {},
+                        || {
+                            PARENT_PRESSED.fetch_add(1, Ordering::SeqCst);
+                        },
                         || {},
                         RowExtras { fold: Some(fold.clone()), ..RowExtras::default() },
                     ))
@@ -1595,41 +1468,84 @@ mod tests {
                             ))
                         },
                     ))
+                    .child(SessionRow(idle_team_face).listed_with(
+                        "session-w1370",
+                        || true,
+                        || {},
+                        || {},
+                        RowExtras { fold: Some(idle_fold.clone()), ..RowExtras::default() },
+                    ))
             })
         }
 
         let mut config = EngineConfig::new(Root::of::<FoldableTreeHarness>());
         config.environment.os = Os::MacOs;
-        config.viewport = Size::new(Points(320.0), Points(360.0));
+        config.viewport = Size::new(Points(320.0), Points(420.0));
         let mut app = Headless::start(config).unwrap();
         app.wait_for("id:session-w1369").unwrap();
         app.wait_for("id:session-w1369-toggle").unwrap();
         app.wait_for("id:session-w1371").unwrap();
+        app.wait_for("id:session-w1370-toggle").unwrap();
 
         let parent = app.screen().layout("id:session-w1369").unwrap().unwrap().bounds;
+        let title = app.screen().layout("text:/^Goal Module UI Redesign Sketches$/").unwrap().unwrap().bounds;
+        let computer = app.screen().layout("text:/^RockyMac$/").unwrap().unwrap().bounds;
         let toggle = app.screen().layout("id:session-w1369-toggle").unwrap().unwrap().bounds;
+        let provider = app.screen().layout("id:session-w1369-agents").unwrap().unwrap().bounds;
         let child = app.screen().layout("id:session-w1371").unwrap().unwrap().bounds;
 
         assert!(
             toggle.origin.x.0 + toggle.size.width.0 <= parent.origin.x.0 + parent.size.width.0 + 0.5,
             "disclosure pill stays inside the 320px sidebar parent row"
         );
+        assert!(
+            toggle.origin.y.0 >= title.origin.y.0 + title.size.height.0 - 1.0,
+            "inline disclosure pill sits on Line 3 below the title, not beside/over Line 2"
+        );
+        let comp_mid_y = computer.origin.y.0 + computer.size.height.0 * 0.5;
+        let toggle_mid_y = toggle.origin.y.0 + toggle.size.height.0 * 0.5;
+        assert!(
+            (comp_mid_y - toggle_mid_y).abs() <= 2.5,
+            "disclosure pill aligns horizontally with computer label on Line 3: comp={comp_mid_y} toggle={toggle_mid_y}"
+        );
+        assert!(
+            toggle.origin.x.0 + toggle.size.width.0 <= provider.origin.x.0 + 0.5,
+            "disclosure pill sits to the left of the provider icon on Line 3"
+        );
         let indent = child.origin.x.0 - parent.origin.x.0;
         assert!(
-            (18.0..=23.0).contains(&indent),
-            "nested child row is indented by 12px margin + 1.5px border + 7px padding (~20.5px), got {indent}px"
+            (26.5..=30.5).contains(&indent),
+            "nested child row aligns under parent badge center (19px margin + 1.5px rail + 8px padding = 28.5px), got {indent}px"
         );
         assert!(
             child.origin.x.0 + child.size.width.0 <= parent.origin.x.0 + parent.size.width.0 + 0.5,
             "nested child row fits cleanly inside the 320px sidebar"
         );
-        assert_eq!(app.screen().count("text:/^1 working$/").unwrap(), 1, "promoted parent shows active child summary");
+        assert_eq!(
+            app.screen().count("text:/^1 working$/").unwrap(),
+            0,
+            "expanded parent keeps its own timestamp instead of repeating active child status"
+        );
+        assert_eq!(app.screen().count("text:/^3m$/").unwrap(), 1, "expanded parent keeps its own 3m timestamp");
+        assert_eq!(
+            app.screen().count("text:/^1 in team$/").unwrap(),
+            0,
+            "neutral team count is never duplicated onto Line 1"
+        );
+        assert_eq!(app.screen().count("text:/^2m$/").unwrap(), 1, "idle team row keeps its own 2m timestamp");
         assert_eq!(app.screen().count("text:/^ROCKYPC$/").unwrap(), 1, "remote child shows compact host chip");
 
         app.press("id:session-w1369-toggle").unwrap();
         app.wait_for_gone("id:session-w1371", std::time::Duration::from_secs(2)).unwrap();
+        assert_eq!(PARENT_PRESSED.load(Ordering::SeqCst), 0, "pressing inline toggle must not open the parent row");
+        assert_eq!(
+            app.screen().count("text:/^1 working$/").unwrap(),
+            1,
+            "collapsed parent surfaces urgent active child summary on Line 1"
+        );
         app.press("id:session-w1369-toggle").unwrap();
         app.wait_for("id:session-w1371").unwrap();
+        assert_eq!(PARENT_PRESSED.load(Ordering::SeqCst), 0, "re-expanding inline toggle must not open the parent row");
     }
 
     #[test]

@@ -90,14 +90,17 @@ pub(super) fn runs(desk: Desk) -> impl IntoElement {
                 place_mark(move || other_computer(desk, desk.current()), names, branch).into_element()
             } else {
                 let trigger = session_place_chip(|| None, names, move || listed.get());
+                let has_computer = move || desk.several() && desk.current().open_session().is_some();
                 view()
                     .flex_row()
                     .flex_shrink(1.0)
                     .min_w(px(0.0))
                     .items_center()
-                    .gap_1()
+                    .gap_0p5()
                     .child(super::super::moving::computer(desk))
+                    .child(when(has_computer, scope_divider))
                     .child(session_folders_picker(desk, listed, Some(trigger)))
+                    .child(when(move || branch().is_some(), scope_divider))
                     .child(branch_mark(branch))
                     .into_element()
             }
@@ -337,7 +340,15 @@ pub(super) fn where_to_work(desk: Desk, gh: github::Open) -> impl IntoElement {
     );
     let folder_chip =
         where_chip_group(picker.build(chip), move || !desk.current().chose_none(), move || desk.chat_auto());
-    view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap(px(CHIP_GAP)).child(machine).child(folder_chip)
+    view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap_0p5()
+        .child(machine)
+        .child(when(move || several_machines.get(), scope_divider))
+        .child(folder_chip)
 }
 
 pub(super) const CHIP_GAP: f32 = 4.0;

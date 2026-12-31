@@ -10,7 +10,7 @@ use crate::{
     i18n::tr,
     ui::{
         button::{focus_ring, mobile_hit_slop},
-        icons::{Icon, icon_of},
+        icons::{Icon, icon, icon_of},
         motion, room,
         text::{STRONG, Type, label},
         tokens::{self, Ink},
@@ -38,7 +38,29 @@ pub struct SessionFold {
     pub on_toggle: Rc<dyn Fn()>,
 }
 
-pub(super) fn fold_toggle_button(key: &str, fold: SessionFold, fingers: bool) -> impl IntoElement {
+/// Surfaces a collapsed team's urgent (`Live` / `Attention`) summary on Line 1 without duplicating
+/// neutral member counts (already shown by the inline Line 3 toggle) or repeating active statuses
+/// while child rows are visible below.
+pub(super) fn collapsed_urgent_summary(fold: &SessionFold) -> FoldSummary {
+    let expanded = Rc::clone(&fold.expanded);
+    let summary = Rc::clone(&fold.summary);
+    Rc::new(move || {
+        if expanded() {
+            return None;
+        }
+        summary().filter(|(_, tone)| *tone != SessionFoldTone::Neutral)
+    })
+}
+
+pub(super) fn fold_toggle_button(
+    key: &str,
+    fold: SessionFold,
+    row_open: impl Fn() -> bool + Copy + 'static,
+    fingers: bool,
+    bottom_inset: f32,
+    right_inset: impl Fn() -> f32 + Copy + 'static,
+    measured_w: Signal<f32>,
+) -> impl IntoElement {
     let toggle_key = stored(format!("{key}-toggle"));
     let count = fold.count;
     let expanded = fold.expanded;
@@ -49,16 +71,14 @@ pub(super) fn fold_toggle_button(key: &str, fold: SessionFold, fingers: bool) ->
         move || count() > 0
     };
     when(has_children, move || {
-        let toggle_h = if fingers { 24.0 } else { 20.0 };
-        let top_y = if fingers { 31.0 } else { 29.0 };
+        let toggle_h = if fingers { 24.0 } else { 19.0 };
         let count_for_label = Rc::clone(&count);
         let expanded_for_label = Rc::clone(&expanded);
         let tone_for_label = Rc::clone(&tone);
         let count_for_text = Rc::clone(&count);
         let expanded_for_icon = Rc::clone(&expanded);
-        let expanded_for_dot = Rc::clone(&expanded);
-        let tone_for_dot = Rc::clone(&tone);
-        let tone_for_dot_bg = Rc::clone(&tone);
+        let expanded_for_lead = Rc::clone(&expanded);
+        let tone_for_lead = Rc::clone(&tone);
         let expanded_for_bg = Rc::clone(&expanded);
         let tone_for_bg = Rc::clone(&tone);
         let expanded_for_border = Rc::clone(&expanded);
@@ -69,58 +89,96 @@ pub(super) fn fold_toggle_button(key: &str, fold: SessionFold, fingers: bool) ->
         let tone_for_hover = Rc::clone(&tone);
         let on_toggle = Rc::clone(&on_toggle);
 
-        let show_dot = move || !expanded_for_dot() && tone_for_dot() != SessionFoldTone::Neutral;
-        let dot = when(show_dot, move || {
-            let tone_for_dot_bg = Rc::clone(&tone_for_dot_bg);
-            view().size(px(5.0)).flex_shrink_0().rounded_full().bg(move || match tone_for_dot_bg() {
-                SessionFoldTone::Attention => tokens::ink(Ink::Attention),
-                SessionFoldTone::Live => tokens::ink(Ink::Live),
-                SessionFoldTone::Neutral => theme().muted_foreground,
-            })
+        let lead_kind = computed(move || {
+            if !expanded_for_lead() {
+                match tone_for_lead() {
+                    SessionFoldTone::Attention => 2u8,
+                    SessionFoldTone::Live => 1u8,
+                    SessionFoldTone::Neutral => 0u8,
+                }
+            } else {
+                0u8
+            }
+        });
+        let lead = dynamic(move || match lead_kind.get() {
+            2 => view().size(px(5.5)).flex_shrink_0().rounded_full().bg(crate::ui::paint::ATTENTION).into_element(),
+            1 => view().size(px(5.5)).flex_shrink_0().rounded_full().bg(crate::ui::paint::LIVE).into_element(),
+            _ => icon(Icon::People, 11.0).flex_shrink_0().into_element(),
         });
 
         let mut btn = nsh_base::button()
             .absolute()
-            .right(px(8.0))
-            .top(px(top_y))
+            .bottom(px(bottom_inset))
+            .right(move || px(right_inset()))
+            .flex_shrink_0()
             .h(px(toggle_h))
             .px_1p5()
             .flex_row()
             .items_center()
-            .gap_0p5()
-            .rounded(px(5.0))
+            .gap(px(3.0))
+            .rounded(px(5.5))
             .border_1()
+            .on_layout(move |bounds: &Bounds<Points>| {
+                let w = bounds.size.width.0;
+                if (measured_w.get_untracked() - w).abs() > 0.5 {
+                    measured_w.set(w);
+                }
+            })
             .bg(move || {
-                if expanded_for_bg() {
-                    theme().foreground.opacity(0.07)
-                } else {
+                if !expanded_for_bg() {
                     match tone_for_bg() {
                         SessionFoldTone::Attention => tokens::ink(Ink::AttentionWash),
                         SessionFoldTone::Live => tokens::ink(Ink::LiveWash),
-                        SessionFoldTone::Neutral => theme().foreground.opacity(0.07),
+                        SessionFoldTone::Neutral => {
+                            if row_open() {
+                                theme().card.opacity(0.65)
+                            } else {
+                                theme().foreground.opacity(0.055)
+                            }
+                        }
                     }
+                } else if row_open() {
+                    theme().card.opacity(0.65)
+                } else {
+                    theme().foreground.opacity(0.055)
                 }
             })
             .border_color(move || {
-                if expanded_for_border() {
-                    theme().foreground.opacity(0.0)
-                } else {
+                if !expanded_for_border() {
                     match tone_for_border() {
-                        SessionFoldTone::Attention => tokens::ink(Ink::Attention).opacity(0.45),
+                        SessionFoldTone::Attention => tokens::ink(Ink::Attention).opacity(0.42),
                         SessionFoldTone::Live => tokens::ink(Ink::Live).opacity(0.28),
-                        SessionFoldTone::Neutral => theme().foreground.opacity(0.0),
+                        SessionFoldTone::Neutral => {
+                            if row_open() {
+                                tokens::ink(Ink::Live).opacity(0.18)
+                            } else {
+                                theme().foreground.opacity(0.10)
+                            }
+                        }
                     }
+                } else if row_open() {
+                    tokens::ink(Ink::Live).opacity(0.18)
+                } else {
+                    theme().foreground.opacity(0.10)
                 }
             })
             .text_color(move || {
-                if expanded_for_fg() {
-                    theme().muted_foreground
-                } else {
+                if !expanded_for_fg() {
                     match tone_for_fg() {
                         SessionFoldTone::Attention => tokens::ink(Ink::AttentionText),
                         SessionFoldTone::Live => tokens::ink(Ink::Live),
-                        SessionFoldTone::Neutral => theme().muted_foreground,
+                        SessionFoldTone::Neutral => {
+                            if row_open() {
+                                theme().foreground.opacity(0.85)
+                            } else {
+                                theme().muted_foreground
+                            }
+                        }
                     }
+                } else if row_open() {
+                    theme().foreground.opacity(0.85)
+                } else {
+                    theme().muted_foreground
                 }
             })
             .transition_colors()
@@ -136,6 +194,8 @@ pub(super) fn fold_toggle_button(key: &str, fold: SessionFold, fingers: bool) ->
                             SessionFoldTone::Live => tokens::ink(Ink::Live).opacity(0.18),
                             SessionFoldTone::Neutral => sidebar_row_wash(),
                         }
+                    } else if row_open() {
+                        theme().card
                     } else {
                         sidebar_row_wash()
                     }
@@ -161,13 +221,13 @@ pub(super) fn fold_toggle_button(key: &str, fold: SessionFold, fingers: bool) ->
                 Some(SharedString::from(format!("{verb} {n} {noun}{note}")))
             })
             .on_press(move || on_toggle())
-            .child(dot)
+            .child(lead)
             .child(
                 label(move || SharedString::from(count_for_text().to_string()), Type::Micro)
                     .tabular_nums()
                     .font_weight(STRONG),
             )
-            .child(icon_of(move || if expanded_for_icon() { Icon::ChevronDown } else { Icon::ChevronRight }, 11.0));
+            .child(icon_of(move || if expanded_for_icon() { Icon::ChevronDown } else { Icon::ChevronRight }, 10.5));
         if !is_desktop() {
             btn = btn.hit_slop(mobile_hit_slop(toggle_h, room::touch_target()));
         }

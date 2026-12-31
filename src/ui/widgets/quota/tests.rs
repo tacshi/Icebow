@@ -309,12 +309,31 @@ fn collapsed_strip_shows_three_providers_on_one_line_with_agy_gemini_five_hour()
     assert!(agy_ring.origin.x.0 + agy_ring.size.width.0 <= strip.origin.x.0 + strip.size.width.0);
     assert_eq!(app.screen().count("left").unwrap(), 0);
 
-    // Expand and verify Claude 5h (92%), Claude/GPT 5-hour (0%), and weekly limits appear in the expanded breakdown.
+    // Scheme B: each percentage sits centered directly beneath its ring.
+    let claude_pct = app.screen().layout("text:/^75%$/").unwrap().unwrap().bounds;
+    assert!(
+        claude_pct.origin.y.0 >= claude_ring.origin.y.0 + claude_ring.size.height.0 - 0.5,
+        "percentage should sit below its ring in the vertical gauge column: ring={claude_ring:?}, pct={claude_pct:?}"
+    );
+    let ring_cx = claude_ring.origin.x.0 + claude_ring.size.width.0 * 0.5;
+    let pct_cx = claude_pct.origin.x.0 + claude_pct.size.width.0 * 0.5;
+    assert!(
+        (ring_cx - pct_cx).abs() <= 1.5,
+        "percentage should center horizontally under its ring: ring_cx={ring_cx}, pct_cx={pct_cx}"
+    );
+
+    // Expand upward and verify breakdown opens ABOVE quota-toggle so the trigger stays anchored.
     app.press("id:quota-toggle").unwrap();
     app.wait_for("Claude/GPT \u{00b7} 5-hour").unwrap();
     app.wait_for("0%").unwrap();
     app.wait_for("92%").unwrap();
     assert_eq!(app.screen().count("Spent").unwrap(), 0, "expanded view should render 0% instead of Spent");
+    let detail_bounds = app.screen().layout("Claude/GPT \u{00b7} 5-hour").unwrap().unwrap().bounds;
+    let toggle_after = app.screen().layout("id:quota-toggle").unwrap().unwrap().bounds;
+    assert!(
+        detail_bounds.origin.y.0 + detail_bounds.size.height.0 <= toggle_after.origin.y.0 + 0.5,
+        "upward sidebar quota strip must expand breakdown above the trigger: detail={detail_bounds:?}, toggle={toggle_after:?}"
+    );
 }
 
 #[test]

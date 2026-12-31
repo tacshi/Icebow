@@ -8,7 +8,7 @@ use icebow_proto::{
 };
 use nsh_core::prelude::SharedString;
 
-use super::{member_display_name, member_is_active, member_state_label};
+use super::{PillTone, member_display_name, member_is_active, member_state_label};
 use crate::{
     host::Host,
     i18n::{tr, tr_args, tr_args_string, tr_string},
@@ -211,6 +211,25 @@ pub(super) fn primary_task_for<'a>(session: &SessionId, tasks: &'a [TeamTask]) -
         }
     }
     best_open.map(|(_, _, t)| t).or_else(|| best_done.map(|(_, _, t)| t))
+}
+
+/// Short `#N Status` label for `session`'s primary owned task, plus its semantic pill tone.
+pub(super) fn primary_task_badge(
+    session: &SessionId,
+    tasks: &[TeamTask],
+    owner_state: TeamMemberState,
+) -> Option<(String, PillTone)> {
+    let task = primary_task_for(session, tasks)?;
+    let tone = match task.status {
+        TeamTaskStatus::Doing if member_is_active(owner_state) => PillTone::Live,
+        TeamTaskStatus::Doing if matches!(owner_state, TeamMemberState::Stopped | TeamMemberState::Failed) => {
+            PillTone::Danger
+        }
+        TeamTaskStatus::Review => PillTone::Review,
+        TeamTaskStatus::Done => PillTone::Done,
+        _ => PillTone::Neutral,
+    };
+    Some((format!("#{} {}", task.id, task_status_name(task.status)), tone))
 }
 
 /// Short `#N Status` label for `session`'s primary owned task, plus whether it is actively running.

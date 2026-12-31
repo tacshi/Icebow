@@ -32,7 +32,8 @@ use crate::{
         SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Type, Variant, WherePicker, add_menu, afloat,
         afloat_surface, branch_mark, button, compact, context_nudge_reason, docked_todos, file_size, icon_of, ink,
         label, line_glider, merge_dictation, offer_list, offer_list_pinnable, place_mark, quota_subtitle_for, quoted,
-        session_place_chip, short_touch, small_icon_button, where_chip, where_chip_group, worktree_check,
+        scope_divider, session_place_chip, short_touch, small_icon_button, where_chip, where_chip_group,
+        worktree_check,
     },
     voice,
 };
@@ -72,8 +73,9 @@ fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .items_center()
-        .gap(px(CHIP_GAP))
+        .gap_0p5()
         .child(place)
+        .child(when(move || desk.current().can_branch(), scope_divider))
         .child(branching(desk));
     // What runs goes to a second line when it does not fit beside where the session runs, on a
     // tablet as on a computer. On a phone it goes under the capsule: see `phone_running`.
@@ -105,8 +107,9 @@ fn phone_new_session_scope(desk: Desk, gh: github::Open) -> impl IntoElement {
                 .px_1()
                 .overflow_hidden()
                 .items_center()
-                .gap(px(CHIP_GAP))
+                .gap_0p5()
                 .child(where_to_work(desk, gh))
+                .child(when(move || desk.current().can_branch(), scope_divider))
                 .child(branching(desk))
         },
     )

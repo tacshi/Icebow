@@ -19,7 +19,8 @@ pub(crate) use button::{
     frosted_interactive, glyph_tile, hint_on, hint_with_detail, icon_action_button, icon_button, icon_text_button,
     marked_tile_row, picked_tile_row, picker_button, pressable, provider_tile, sidebar_icon_button, sized_icon_button,
     sized_refresh_button, small_icon_button, small_icon_button_of, small_icon_button_sized, small_refresh_button,
-    tile_row, tool_button, update_button, waiting_foot_icon_button, waiting_icon_button, way_button,
+    stop_circle_button, tile_row, tool_button, update_button, waiting_foot_icon_button, waiting_icon_button,
+    way_button,
 };
 #[cfg(test)]
 pub(crate) use button::{nav_focus_surface, section_icon_button};
@@ -27,8 +28,8 @@ pub(crate) use button::{nav_focus_surface, section_icon_button};
 pub(crate) use chip::place_subtitle;
 pub(crate) use chip::{
     PullRequestChipStatus, Running, SidecarChipTone, branch_mark, check_option, computer_chip, computer_mark,
-    place_mark, place_subtitle_with_schedule, pull_request_chip, running_chip, session_place_chip, sidecar_chip,
-    suggestion, where_chip, where_chip_group, worktree_check,
+    place_mark, place_subtitle_with_schedule, pull_request_chip, running_chip, scope_divider, session_place_chip,
+    sidecar_chip, suggestion, where_chip, where_chip_group, worktree_check,
 };
 pub(crate) use devices::{
     Devices, Paired, RemoteKey, ScreenAction, ScreenInputMode, Secrets, device_picture, live_text_field, pairing,
@@ -90,11 +91,11 @@ pub(crate) use session::{
     ScheduledTurnContext, ScheduledTurnInfo, SessionFold, SessionFoldTone, SessionRow, SettlesWith, SidecarRowBadge,
     SidecarRowState, Spot, StartedCards, SwipeAct, SwipeTone, TeamBoardCards, TreeStep, TreeStepStatus, TreeTone,
     Waiting, asking_card, auto_collapse_hold, branch_status_mark, concise_outcome, disclosure_chevron,
-    errand_request_body, format_elapsed_ms, glance, glanced, grouped_rows, is_own_worktree_branch, live_clock_ms,
-    moved_line, moves_strip, nested_tree, offer_card, offering, on_its_way_card, picture, plan_name, plan_tile_bound,
-    questions_form, quiet_tree_card, request_card, row_card, should_park_side_for_glance, stall_warning_strip,
-    stayed_card, step_rail_list, steps_aside, stopped_strip, tree_divider, tree_header_glyph, tree_meta_text,
-    tree_row_divider, unfolded, waiting_list,
+    errand_request_body, format_elapsed_ms, glance, glanced, grouped_rows, inset_row_divider, inset_step_rail_list,
+    is_own_worktree_branch, live_clock_ms, moved_line, moves_strip, nested_tree, offer_card, offering, on_its_way_card,
+    picture, plan_name, plan_tile_bound, questions_form, quiet_panel_card, request_card, row_card,
+    should_park_side_for_glance, stall_warning_strip, stayed_card, step_rail_list, steps_aside, stopped_strip,
+    tree_divider, tree_header_glyph, tree_meta_text, unfolded, waiting_list,
 };
 pub(crate) use settings::{
     HostStatus, Part,

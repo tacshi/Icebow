@@ -54,6 +54,7 @@ pub enum Icon {
     TerminalFailed,
     Tool(ToolIcon),
     Stop,
+    StopFilled,
     Folder,
     Branch,
     File,
@@ -140,6 +141,7 @@ pub enum Icon {
     Shrink,
     StageExpand,
     StageDock,
+    StageHide,
     FitScreen,
     Fork,
     Rewind,
@@ -343,6 +345,9 @@ impl Icon {
             }
             Icon::Tool(tool) => Self::tool_header_body(tool),
             Icon::Stop => r#"<rect width="14" height="14" x="5" y="5" rx="2"/>"#,
+            Icon::StopFilled => {
+                r#"<rect stroke="none" fill="currentColor" width="14" height="14" x="5" y="5" rx="2.5"/>"#
+            }
             Icon::Folder => {
                 r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#
             }
@@ -535,6 +540,9 @@ impl Icon {
             }
             Icon::StageDock => {
                 r#"<rect width="18" height="16" x="3" y="4" rx="2"/><path d="M9 4v16"/><path d="m13 9 3 3-3 3"/>"#
+            }
+            Icon::StageHide => {
+                r#"<rect width="18" height="16" x="3" y="4" rx="2"/><path d="M15 4v16"/><path d="m8 9 3 3-3 3"/>"#
             }
             Icon::FitScreen => {
                 r#"<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>"#
@@ -783,6 +791,12 @@ pub fn icon_of(icon: impl Fn() -> Icon + 'static, size: f32) -> Svg {
     icon_of_inner(Box::new(icon), size)
 }
 
+pub fn icon_of_sized(icon: impl Fn() -> Icon + 'static, size: impl Fn(Icon) -> f32 + 'static) -> Svg {
+    let icon: std::rc::Rc<dyn Fn() -> Icon> = std::rc::Rc::new(icon);
+    let sized = std::rc::Rc::clone(&icon);
+    svg(move || icon().source()).size(move || px(size(sized()))).flex_shrink_0()
+}
+
 fn icon_of_inner(icon: Box<dyn Fn() -> Icon>, size: f32) -> Svg {
     svg(move || icon().source()).size(px(size)).flex_shrink_0()
 }
@@ -982,9 +996,16 @@ mod tests {
 
     #[test]
     fn stage_dock_icons_parse_as_valid_vector_drawings() {
-        for glyph in
-            [Icon::StageExpand, Icon::StageDock, Icon::EyeOff, Icon::Filter, Icon::History, Icon::Pause, Icon::MoveTo]
-        {
+        for glyph in [
+            Icon::StageExpand,
+            Icon::StageDock,
+            Icon::StageHide,
+            Icon::EyeOff,
+            Icon::Filter,
+            Icon::History,
+            Icon::Pause,
+            Icon::MoveTo,
+        ] {
             let markup = glyph.bar_symbol();
             let drawing = nsh_core::svg::drawing(&markup).expect("valid Stage dock vector drawing");
             assert!(!drawing.ops.is_empty(), "{glyph:?} should draw vector ops");
