@@ -6,8 +6,8 @@ use ghostty_vt::{
     terminal::{Event, Mode, Options, Point, PointCoordinate, Terminal},
 };
 use nsh_base::{
-    TerminalColor, TerminalCursor, TerminalEmulator, TerminalEmulatorEvent, TerminalLine, TerminalModes, TerminalRun,
-    TerminalSize, TerminalStyle,
+    TerminalColor, TerminalCursor, TerminalEmulator, TerminalEmulatorEvent, TerminalLine, TerminalModes,
+    TerminalMouseTracking, TerminalRun, TerminalSize, TerminalStyle,
 };
 
 use super::Restore;
@@ -234,6 +234,21 @@ impl Ghostty {
         }
         Some(style_of(style))
     }
+
+    /// The mouse events the program tracks, which the terminal writes in SGR form alone.
+    fn mouse_tracking(&self) -> Option<TerminalMouseTracking> {
+        let on = |mode| self.term.mode(mode).unwrap_or(false);
+        if !on(Mode::SGR_MOUSE) {
+            return None;
+        }
+        [
+            (Mode::ANY_MOUSE, TerminalMouseTracking::Move),
+            (Mode::BUTTON_MOUSE, TerminalMouseTracking::Drag),
+            (Mode::NORMAL_MOUSE, TerminalMouseTracking::Press),
+        ]
+        .into_iter()
+        .find_map(|(mode, tracks)| on(mode).then_some(tracks))
+    }
 }
 
 /// The background a cell was erased with. An erased cell holds no style, only the background of the
@@ -375,6 +390,7 @@ impl TerminalEmulator for Ghostty {
         modes.application_cursor = self.term.mode(Mode::DECCKM).unwrap_or(false);
         modes.bracketed_paste = self.term.mode(Mode::BRACKETED_PASTE).unwrap_or(false);
         modes.alternate_screen = self.term.active_screen().is_ok_and(|screen| screen == Screen::Alternate);
+        modes.mouse_tracking = self.mouse_tracking();
         modes
     }
 }
@@ -473,6 +489,32 @@ mod tests {
         assert!(emulator.modes().alternate_screen);
         emulator.feed(b"\x1b[?1049l");
         assert!(!emulator.modes().alternate_screen);
+    }
+
+    #[test]
+    fn a_program_tracks_the_mouse_until_it_stops_and_after_a_snapshot() {
+        use TerminalMouseTracking::{Drag, Move, Press};
+        let mut emulator = Ghostty::new(TerminalSize::new(10, 2), 10).unwrap();
+        for (output, tracked) in [
+            // Only the SGR form is written.
+            ("\x1b[?1000h", None),
+            ("\x1b[?1006h", Some(Press)),
+            ("\x1b[?1002h", Some(Drag)),
+            ("\x1b[?1003h", Some(Move)),
+            ("\x1b[?1003;1002;1000;1006l", None),
+            ("\x1b[?1002;1006h", Some(Drag)),
+            ("\x1bc", None),
+            ("\x1b[?1049h\x1b[?1003;1006h", Some(Move)),
+        ] {
+            emulator.feed(output.as_bytes());
+            assert_eq!(emulator.modes().mouse_tracking, tracked, "{output:?}");
+        }
+
+        // Attached (Rex) while the program runs.
+        let snapshot = ghostty_vt::snapshot::encode(&emulator.term).unwrap();
+        let mut client = Ghostty::new(TerminalSize::new(10, 2), 10).unwrap();
+        client.restore(snapshot.as_ref()).unwrap().unwrap();
+        assert_eq!(client.modes().mouse_tracking, Some(Move));
     }
 
     #[test]

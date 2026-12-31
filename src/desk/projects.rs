@@ -523,6 +523,25 @@ mod tests {
     }
 
     #[test]
+    fn a_session_is_in_the_project_of_its_folder_when_two_share_a_name() {
+        let known = ["/code/site", "/old/site"].map(|path| Project {
+            id: ProjectId(path.into()),
+            path: path.into(),
+            ..make_project("", "site", None, None, None)
+        });
+        let session = |paths: &[&str]| -> SessionSummary {
+            serde_json::from_value(serde_json::json!({
+                "id": "w1", "title": "Site", "state": "done", "says": "", "agent": "Codex",
+                "projects": ["site"], "project_paths": paths,
+            }))
+            .unwrap()
+        };
+        let first = |paths: &[&str]| of_session(&session(paths), &known)[0].path.clone();
+        assert_eq!(first(&["/old/site/"]), "/old/site");
+        assert_eq!(first(&[]), "/code/site");
+    }
+
+    #[test]
     fn a_computer_is_asked_only_for_a_repository_none_before_it_has() {
         let held = |repos: &[&str]| repos.iter().map(|r| SharedString::from((*r).to_owned())).collect::<Vec<_>>();
         let asked = needed([

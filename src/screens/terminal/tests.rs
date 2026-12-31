@@ -1489,3 +1489,79 @@ fn remote_terminal_failure_leaves_starting_state_and_untagged_open_binds_waiting
     assert_eq!(app.screen().count("id:terminal-error-state")?, 0);
     Ok(())
 }
+
+#[test]
+fn the_mouse_goes_to_the_program_of_a_shell_and_selects_in_an_agents() -> Result<(), Box<dyn std::error::Error>> {
+    use icebow_client::{Link, Update};
+    use icebow_proto::SessionId;
+    use nsh_core::{keymap::When, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn ShellBench() -> impl IntoElement {
+        bench(false)
+    }
+
+    #[component]
+    fn AgentBench() -> impl IntoElement {
+        bench(true)
+    }
+
+    fn bench(agent: bool) -> impl IntoElement {
+        crate::terminal::emulator::provide_for_host_shells();
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let root = std::env::temp_dir().join(format!("icebow-term-mouse-{agent}-{}", std::process::id()));
+            let home = root.join("mac");
+            let _ = std::fs::create_dir_all(&home);
+            let desk = Desk::test_with_homes(&[home]);
+            let mac = untracked(|| desk.hosts()[0]);
+            let session = SessionId("w1".into());
+            mac.shells().scope(Some(session.clone()));
+            mac.hear_for_test(Update::Link(Link::Connected));
+            let shell = Shell { agent, session: agent.then_some(session), ..shell("/tmp/icebow-work", None) };
+            let id = shell.id.clone();
+            mac.hear_for_test(Update::Terminals(vec![shell]));
+
+            let active = computed(move || mac);
+            let stage = Stage::new(crate::prefs::Prefs::start(root.clone()), signal(false));
+            stage.register(TerminalSurface::new(desk, active, |_| {}, |_| {}, |_| {}));
+            stage.open(SurfaceId::terminal());
+            // The terminal has the keyboard.
+            let anywhere = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
+            on_key_with("f7", anywhere, move |_| {
+                let data = b"\x1b[?1003;1006hmenu".to_vec();
+                mac.hear_for_test(Update::Output { terminal: id.clone(), data, fresh: false });
+            });
+            cleanup(move || {
+                mac.end();
+                let _ = std::fs::remove_dir_all(&root);
+            });
+
+            let surface = TerminalSurface::new(desk, active, |_| {}, |_| {}, |_| {});
+            let ctx = SurfaceContext {
+                stage,
+                presentation: computed(|| crate::stage::Presentation::Docked),
+                active: computed(|| true),
+                in_switcher: computed(|| false),
+                field: LineField::default(),
+            };
+            view().w(px(800.0)).h(px(500.0)).child(surface.body(ctx))
+        })
+    }
+
+    // What takes the mouse from the text, to tell the program of it.
+    let taken = |root: Root| -> Result<usize, Box<dyn std::error::Error>> {
+        let mut cfg = EngineConfig::new(root);
+        cfg.environment.os = Os::MacOs;
+        cfg.viewport = Size::new(Points(800.0), Points(500.0));
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("id:terminal-split-pane-1")?;
+        app.press_keys(&["f7"])?;
+        app.wait_for("text:/menu/")?;
+        Ok(app.screen().count("id:terminal-mouse")?)
+    };
+    assert_eq!(taken(Root::of::<ShellBench>())?, 1);
+    assert_eq!(taken(Root::of::<AgentBench>())?, 0);
+    Ok(())
+}

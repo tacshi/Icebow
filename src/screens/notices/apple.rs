@@ -1,5 +1,11 @@
 use crate::i18n::tr_string;
-use std::sync::{Mutex, Once, OnceLock, PoisonError};
+use std::{
+    path::PathBuf,
+    sync::{
+        Mutex, Once, OnceLock, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use block2::RcBlock;
 use icebow_proto::{
@@ -15,10 +21,10 @@ use objc2::{
     rc::Retained,
     runtime::{AnyClass, AnyObject},
 };
-use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSSet, NSString};
+use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSSet, NSString, NSURL};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use super::{ALLOW, Answers, DENY, Heard, Of, constant_time_eq_hex, local_notice_token};
+use super::{ALLOW, Answers, DENY, Heard, Of, constant_time_eq_hex, local_notice_token, picture};
 
 const ALLOWS: &str = "dev.icebow.app.allow";
 const DENIES: &str = "dev.icebow.app.deny";
@@ -166,7 +172,8 @@ impl ForeignNotificationHandler for Hears {
             Call::Choose { session, request, choice, override_agent: None, override_chosen: Vec::new() },
             || {
                 let says = tr_string("app.notices_android.icebow_could_not_reach_your_computer_ope");
-                post("unanswered", &tr_string("app.notices_android.your_answer_did_not_get_through"), &says, |_| {});
+                let title = tr_string("app.notices_android.your_answer_did_not_get_through");
+                post("unanswered", &title, &says, None, |_| {});
             },
         );
     }
@@ -218,7 +225,7 @@ pub(super) fn ask(notice: &Notification, answers: &Answers) -> bool {
     let keys: Vec<&NSString> = keys.iter().map(|key| &**key).collect();
     let values: Vec<&AnyObject> = values.iter().map(|value| value.as_ref()).collect();
     let info = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &values);
-    post(&notice.id, &notice.title, &notice.body, |content| {
+    post(&notice.id, &notice.title, &notice.body, picture(notice), |content| {
         // SAFETY: documented properties of `UNMutableNotificationContent`.
         unsafe {
             let () = msg_send![content, setCategoryIdentifier: &*text(ANSWERED_HERE)];
@@ -228,36 +235,102 @@ pub(super) fn ask(notice: &Notification, answers: &Answers) -> bool {
     })
 }
 
-/// Shows a notice of the app's own, not through NSH, with what `dress` adds to its content.
-fn post(id: &str, title: &str, body: &str, dress: impl FnOnce(&AnyObject)) -> bool {
-    let classes = (
-        center(),
-        AnyClass::get(c"UNMutableNotificationContent"),
-        AnyClass::get(c"UNNotificationRequest"),
-        AnyClass::get(c"UNNotificationSound"),
-    );
-    let (Some(center), Some(content), Some(request), Some(sound)) = classes else {
-        return false;
-    };
-    // SAFETY: documented classes, factory methods and properties of the
-    // UserNotifications framework, which the center being there has loaded.
-    unsafe {
+/// The PNG `picture` as an attachment, which shows as a thumbnail beside a notice's words, and its
+/// file, which the system takes for its own as it shows the notice.
+fn attached(picture: &[u8]) -> Result<(Retained<AnyObject>, PathBuf), String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let class = AnyClass::get(c"UNNotificationAttachment").ok_or("there are no attachments here")?;
+    let name = format!("icebow-notice-{}-{}.png", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let file = std::env::temp_dir().join(name);
+    std::fs::write(&file, picture).map_err(|why| why.to_string())?;
+    let url = NSURL::fileURLWithPath(&text(&file.to_string_lossy()));
+    let options: Option<&NSDictionary> = None;
+    // SAFETY: a documented factory method, which makes an identifier itself when given an empty one.
+    let made: Result<Retained<AnyObject>, Retained<NSError>> =
+        unsafe { msg_send![class, attachmentWithIdentifier: &*text(""), URL: &*url, options: options, error: _] };
+    made.map(|attachment| (attachment, file.clone())).map_err(|why| {
+        drop(std::fs::remove_file(&file));
+        why.localizedDescription().to_string()
+    })
+}
+
+/// A notice's request, and the same with a picture beside its words and the picture's file.
+struct Requests {
+    plain: Retained<AnyObject>,
+    pictured: Option<(Retained<AnyObject>, PathBuf)>,
+}
+
+/// The requests of a notice with what `dress` adds to its content; none where the system has no notices.
+fn requests(
+    id: &str,
+    title: &str,
+    body: &str,
+    picture: Option<&[u8]>,
+    dress: impl FnOnce(&AnyObject),
+) -> Option<Requests> {
+    let content = AnyClass::get(c"UNMutableNotificationContent")?;
+    let request = AnyClass::get(c"UNNotificationRequest")?;
+    let sound = AnyClass::get(c"UNNotificationSound")?;
+    // SAFETY: documented factory methods and properties of the UserNotifications framework, which
+    // its classes being there has loaded.
+    let content: Retained<AnyObject> = unsafe {
         let content: Retained<AnyObject> = msg_send![content, new];
         let () = msg_send![&*content, setTitle: &*text(title)];
         let () = msg_send![&*content, setBody: &*text(body)];
         let sound: Retained<AnyObject> = msg_send![sound, defaultSound];
         let () = msg_send![&*content, setSound: &*sound];
-        dress(&content);
+        content
+    };
+    dress(&content);
+    let asks = || -> Retained<AnyObject> {
         let trigger: Option<&AnyObject> = None;
-        let request: Retained<AnyObject> =
-            msg_send![request, requestWithIdentifier: &*text(id), content: &*content, trigger: trigger];
-        let done = RcBlock::new(|error: *mut NSError| {
-            if let Some(error) = error.as_ref() {
-                log::warn!("notices: a request was not shown: {}", error.localizedDescription());
-            }
-        });
-        let () = msg_send![&*center, addNotificationRequest: &*request, withCompletionHandler: &*done];
-    }
+        // SAFETY: a documented factory method. The request copies the content as it is now.
+        unsafe { msg_send![request, requestWithIdentifier: &*text(id), content: &*content, trigger: trigger] }
+    };
+    let plain = asks();
+    let pictured = picture.and_then(|picture| {
+        let (attachment, file) = attached(picture)
+            .inspect_err(|why| log::warn!("notices: a request shows without its picture: {why}"))
+            .ok()?;
+        // SAFETY: a documented property, which takes an array of attachments.
+        let () = unsafe { msg_send![&*content, setAttachments: &*NSArray::from_retained_slice(&[attachment])] };
+        Some((asks(), file))
+    });
+    Some(Requests { plain, pictured })
+}
+
+/// Asks `center` to show the notice of `request`, then tells `then` whether it took it.
+fn add(center: &AnyObject, request: &AnyObject, then: impl Fn(bool) + 'static) {
+    let done = RcBlock::new(move |error: *mut NSError| {
+        // SAFETY: null, or an error that lives as long as this call.
+        let refused = unsafe { error.as_ref() };
+        if let Some(why) = refused {
+            log::warn!("notices: a request was not shown: {}", why.localizedDescription());
+        }
+        then(refused.is_none());
+    });
+    // SAFETY: a documented method, for any thread. It keeps the block and calls it once, on a thread
+    // of its own: all `then` may hold of the framework is the center and a request, which never changes.
+    unsafe { msg_send![center, addNotificationRequest: request, withCompletionHandler: &*done] }
+}
+
+/// Shows a notice of the app's own, not through NSH, with `picture` beside its words and what
+/// `dress` adds to its content.
+fn post(id: &str, title: &str, body: &str, picture: Option<&[u8]>, dress: impl FnOnce(&AnyObject)) -> bool {
+    let Some(center) = center() else { return false };
+    let Some(Requests { plain, pictured }) = requests(id, title, body, picture, dress) else { return false };
+    let Some((pictured, file)) = pictured else {
+        add(&center, &plain, |_| {});
+        return true;
+    };
+    let again = center.clone();
+    add(&center, &pictured, move |shown| {
+        // The system moved it away, unless it refused the notice, which it may for the picture.
+        drop(std::fs::remove_file(&file));
+        if !shown {
+            add(&again, &plain, |_| {});
+        }
+    });
     true
 }
 
@@ -267,6 +340,39 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    const RTLD_LAZY: i32 = 1;
+
+    unsafe extern "C" {
+        fn dlopen(path: *const std::ffi::c_char, mode: i32) -> *mut std::ffi::c_void;
+    }
+
+    #[test]
+    fn a_projects_logo_goes_with_its_notice_as_a_file_of_its_own() {
+        let logo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let notice = Notification::new("session:w12:/Users/ada", "Tides", "Needs you");
+        assert_eq!(picture(&notice.clone().icon(String::new())), None);
+        let notice = notice.icon(logo.to_owned());
+        assert!(picture(&notice).unwrap().starts_with(b"\x89PNG"));
+
+        let framework = c"/System/Library/Frameworks/UserNotifications.framework/UserNotifications";
+        // SAFETY: a path that ends in a nul, of a system framework the app itself has through NSH.
+        assert!(!unsafe { dlopen(framework.as_ptr(), RTLD_LAZY) }.is_null());
+        let Requests { plain, pictured } = requests("n1", "Tides", "Needs you", picture(&notice), |_| {}).unwrap();
+        let (pictured, file) = pictured.unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), picture(&notice).unwrap());
+        std::fs::remove_file(file).unwrap();
+        // What is asked for if the system refuses the picture has none.
+        let attachments = |request: &AnyObject| -> usize {
+            // SAFETY: documented properties of a request and its content.
+            unsafe {
+                let content: Retained<AnyObject> = msg_send![request, content];
+                let attachments: Retained<NSArray> = msg_send![&*content, attachments];
+                attachments.count()
+            }
+        };
+        assert_eq!((attachments(&plain), attachments(&pictured)), (0, 1));
+    }
 
     #[test]
     fn screen_and_rex_push_presses_route_to_distinct_targets() {

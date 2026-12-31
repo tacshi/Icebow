@@ -52,7 +52,7 @@ use crate::{
             upload::{TerminalUploadSource, paste_clipboard, terminal_selection_menu, upload_and_insert},
         },
     },
-    terminal::emulator::RemoteTerminal,
+    terminal::emulator::{self, Mouse, RemoteTerminal},
     ui::{
         FoldPosture, Icon, MinimapPulse, PAGER_EDGE_CLAMP, SwipeRule, TerminalDockTab, TerminalMiniPane, Type,
         fold_posture, label, pager_edge_translate_x, pager_page_stride, pager_spring, panes, selection_menu,
@@ -1292,6 +1292,7 @@ fn phone_rex_pane(
         host.rex_write(send_key.0.clone(), send_key.1.clone(), send_key.2.clone(), bytes.as_bytes().to_vec());
     };
 
+    let mouse_key = pane_key.clone();
     let resize_key = pane_key.clone();
     let first_size = Cell::new(true);
     let term_test_id = format!("rex-terminal-{}", block_id);
@@ -1312,7 +1313,15 @@ fn phone_rex_pane(
         .px(px(8.0))
         .py(px(6.0))
         .on_data(move |data: &SharedString| {
+            let mouse = emulator::mouse(data);
+            if mouse == Some(Mouse::Passing) {
+                let (on, session, block) = mouse_key.clone();
+                return host.rex_write(on, session, block, data.as_bytes().to_vec());
+            }
             quiet_current_blocked();
+            if mouse.is_some() {
+                return send_bytes(data);
+            }
             let armed = modifiers.get_untracked();
             if !armed.is_empty() {
                 modifiers.set(keys::Modifiers::default());

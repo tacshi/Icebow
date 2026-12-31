@@ -35,7 +35,7 @@ use crate::{
         keys,
         upload::{TerminalUploadSource, paste_clipboard, terminal_selection_menu, upload_and_insert},
     },
-    terminal::emulator::RemoteTerminal,
+    terminal::emulator::{self, Mouse, RemoteTerminal},
     ui::{
         Icon, Ink, NavFocusable, Size, ToolIcon, Type, Variant, button, icon, ink, is_shell_command, label,
         looks_like_shell_prompt_title,
@@ -519,6 +519,7 @@ fn rex_split_pane(
         host.rex_write(send_key.0.clone(), send_key.1.clone(), send_key.2.clone(), bytes.as_bytes().to_vec());
     });
 
+    let mouse_key = pane_key.clone();
     let data_send = send_bytes;
     let data_focus = focus_this_pane.clone();
     let resize_key = pane_key.clone();
@@ -578,10 +579,18 @@ fn rex_split_pane(
         .px(px(pad_x))
         .py(px(pad_y))
         .on_data(move |data: &SharedString| {
+            let mouse = emulator::mouse(data);
+            if mouse == Some(Mouse::Passing) {
+                let (on, session, block) = mouse_key.clone();
+                return host.rex_write(on, session, block, data.as_bytes().to_vec());
+            }
             if !stage_slot.with_untracked(|s| s.active_focused) {
                 data_focus(false);
             }
             on_user_input();
+            if mouse.is_some() {
+                return data_send(data);
+            }
             let armed = modifiers.get_untracked();
             if !armed.is_empty() {
                 modifiers.set(keys::Modifiers::default());

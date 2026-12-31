@@ -166,10 +166,12 @@ impl Updates {
                 Ok(Some(Some(version))) => {
                     if worth_saying(asked, &version, &untracked(|| self.prefs.updates_skipped())) {
                         let tag = untracked(active_locale_tag);
-                        prompt_for_update(UpdatePromptOptions::default().locale(tag)).await;
+                        prompt_for_update(UpdatePromptOptions::default().locale(tag).quiet(!asked)).await;
                     }
                     if self.stage.get_untracked() == Stage::Looking {
-                        self.stage.set(Stage::Newest);
+                        // There is a newer release, though none was offered here: on a phone NSH offers it in
+                        // an alert of its own.
+                        self.stage.set(Stage::Unheard);
                     }
                 }
                 Err(why) => {

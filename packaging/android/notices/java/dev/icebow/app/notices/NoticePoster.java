@@ -7,6 +7,8 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.util.Log;
@@ -173,6 +175,7 @@ public final class NoticePoster {
         nm.notify(effectiveTag, NOTIFY_ID, builder.build());
     }
 
+    /** Shows a request of this device's own, with {@code picture}, a PNG or null, beside its words. */
     public static boolean postLocalAsk(
             Context context,
             String id,
@@ -183,7 +186,8 @@ public final class NoticePoster {
             String request,
             String allow,
             String deny,
-            String localToken) {
+            String localToken,
+            byte[] picture) {
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (!canPost(context, nm)) {
             return false;
@@ -231,6 +235,10 @@ public final class NoticePoster {
                         deny,
                         localToken,
                         effectiveTag));
+        Bitmap logo = picture != null ? BitmapFactory.decodeByteArray(picture, 0, picture.length) : null;
+        if (logo != null) {
+            builder.setLargeIcon(logo);
+        }
 
         nm.notify(effectiveTag, NOTIFY_ID, builder.build());
         return true;

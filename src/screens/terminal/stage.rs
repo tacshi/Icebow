@@ -31,8 +31,9 @@ use crate::{
     keybindings::NavZone,
     stage::{Stage, SurfaceId},
     terminal::{
-        Across, Divider, DraftGeometry, DropTarget, PaneId, Rect, Shells, Slot, Start, hit_test_drop_target,
-        hit_test_tab_drop_target,
+        Across, Divider, DraftGeometry, DropTarget, PaneId, Rect, Shells, Slot, Start,
+        emulator::{self, Mouse},
+        hit_test_drop_target, hit_test_tab_drop_target,
     },
     ui::{
         Icon, MinimapPulse, PAGER_EDGE_CLAMP, SwipeRule, TerminalDockTab, TerminalMiniPane, Type, icon, label,
@@ -377,7 +378,9 @@ fn shell_view(
 ) -> impl IntoElement {
     let is_local = shells.is_local(&id);
     if is_local {
-        crate::terminal::emulator::provide_for_local_shell();
+        emulator::provide_for_local_shell();
+    } else if untracked(|| shells.shell(&id)).is_some_and(|shell| shell.agent) {
+        emulator::provide_for_agent_shell();
     }
     let view_of = component_ref::<nsh_base::Terminal>();
     let mount_id = shells.mounted(&id, view_of);
@@ -534,12 +537,16 @@ fn shell_view(
                         if !s.shown || !untracked(|| shells.is_visible()) {
                             return;
                         }
-                        if !s.focused {
+                        let mouse = emulator::mouse(data);
+                        if mouse != Some(Mouse::Passing) && !s.focused {
                             autofocus_allowed.set(true);
                             shells.focus(s.pane);
                         }
                         if shells.shell(&typing).is_some_and(|shell| shell.agent) {
                             return;
+                        }
+                        if mouse.is_some() {
+                            return shells.typed(&typing, data);
                         }
                         let armed = modifiers.get_untracked();
                         if !armed.is_empty() {

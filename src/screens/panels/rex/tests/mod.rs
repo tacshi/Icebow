@@ -1,5 +1,6 @@
 mod blocked;
 mod layout_and_state;
+mod mouse;
 mod split_stage;
 mod swipe_and_sidebar;
 
