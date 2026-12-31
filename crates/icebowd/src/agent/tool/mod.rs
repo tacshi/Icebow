@@ -13,6 +13,7 @@ mod schema;
 mod settings;
 #[cfg(test)]
 mod tests;
+mod watching;
 
 use std::{
     io::{BufRead, Write},
@@ -24,6 +25,7 @@ use serde_json::{Value, json};
 
 pub(crate) use format::{format_elapsed, load_now, told_dev_server_started};
 pub(crate) use plugin_mcp::sync_plugin_tool_policies;
+pub(crate) use watching::WatchKind;
 
 pub(super) const SERVER: &str = "icebow";
 pub(super) const DISABLED_TOOLS_ENV: &str = "ICEBOW_DISABLED_TOOLS";
@@ -423,6 +425,11 @@ pub(super) fn user_auto_allow_target(call: &Value) -> Option<(String, String)> {
     let (mcp_name, _) = own_inner(call, true, plugin_mcp::can_user_auto_allow)?;
     let (plugin, tool) = icebow_proto::decode_plugin_tool_name(mcp_name)?;
     Some((plugin.to_owned(), tool.to_owned()))
+}
+
+/// What an agent may do unasked while it plans: what only reads, and watching what already runs.
+pub(super) fn auto_allow_while_planning(call: &Value) -> Option<&'static str> {
+    auto_allow_read_only(call).or_else(|| watching::only_watches(call))
 }
 
 const CALL_IDS: [&str; 1] = ["claudecode/toolUseId"];

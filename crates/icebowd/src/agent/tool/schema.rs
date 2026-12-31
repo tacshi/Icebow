@@ -690,16 +690,20 @@ fn board_schema() -> Value {
 fn watch_background_schema() -> Value {
     json!({
         "name": WATCH_BACKGROUND,
-        "description": "Watches a GitHub Actions run, or runs a command, in the background and wakes this session \
-                        when it ends. Use it for anything long, instead of polling or ending your turn with a promise \
-                        to go on.",
+        "description": "Wakes this session when something long ends, instead of polling or ending your turn with a \
+                        promise. Watching what already runs never asks the person; a `command` is started for you, \
+                        which may ask them.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "kind": {
                     "type": "string",
-                    "enum": ["workflow", "command"],
-                    "description": "\"workflow\" for a GitHub Actions run, \"command\" for a shell command here."
+                    "enum": ["workflow", "process", "command"],
+                    "description": "A GitHub Actions run, a process already running, or a shell command to start."
+                },
+                "pid": {
+                    "type": "integer",
+                    "description": "Process to watch, as one you started. Have it write output and exit code to a file."
                 },
                 "name": { "type": "string", "description": "Short label, e.g. \"Release v2026.12.1\"." },
                 "run_id": {

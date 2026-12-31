@@ -160,6 +160,7 @@ fn agent_local_call_allowlist_blocks_self_approval_and_host_mutation_while_allow
             name: String::new(),
             kind: String::new(),
             run_id: None,
+            pid: None,
             workflow: None,
             branch: None,
             repo: None,

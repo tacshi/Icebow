@@ -569,6 +569,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 name: maybe("name").unwrap_or_default(),
                 kind: maybe("kind").unwrap_or_default(),
                 run_id: given["run_id"].as_u64(),
+                pid: given["pid"].as_u64(),
                 workflow: maybe("workflow"),
                 branch: maybe("branch"),
                 repo: maybe("repo"),

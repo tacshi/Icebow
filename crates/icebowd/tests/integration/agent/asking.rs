@@ -436,7 +436,58 @@ fn a_request_goes_with_a_stop_and_with_the_host() {
 }
 
 #[test]
-fn an_always_to_a_background_watch_holds_for_later_watches_and_dev_servers_but_not_for_risky_commands() {
+fn watching_a_process_that_already_runs_is_never_asked_about_and_wakes_the_session_when_it_ends() {
+    let (home, _host, device, updates, storefront) = bench("watch-process");
+    device.send("Say hello", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+
+    let watch = |pid: u32| {
+        let call = Call::WatchBackground {
+            session: session.clone(),
+            name: "the release".into(),
+            kind: "process".into(),
+            run_id: None,
+            pid: Some(pid.into()),
+            workflow: None,
+            branch: None,
+            repo: None,
+            command: None,
+            cwd: None,
+            on_done: Some("Read the log".into()),
+            wake_on_done: true,
+            timeout_seconds: None,
+            stop: false,
+            task: None,
+        };
+        icebow_client::ask_once(&home, call).map_err(|why| why.to_string())
+    };
+
+    // It waits for its input to end.
+    let mut runs = std::process::Command::new(if cfg!(windows) { "more" } else { "cat" })
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = runs.id();
+    // Were the person asked, the call would wait for them, and then say so.
+    let watched = watch(pid).unwrap();
+    assert_eq!(watched["status"], "running", "{watched}");
+
+    drop(runs.stdin.take());
+    runs.wait().unwrap();
+    let woken = until(&updates, |update| match update {
+        Update::Message { text, .. } if text.contains("Background command finished") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(woken.contains("the release ended.") && woken.contains("Read the log"), "{woken}");
+
+    let gone = watch(pid).unwrap_err();
+    assert!(gone.contains(&format!("Process {pid} is not running")), "{gone}");
+}
+
+#[test]
+fn an_always_to_a_background_command_holds_for_later_ones_and_dev_servers_but_not_for_risky_commands() {
     let (home, _host, device, updates, storefront) = bench("always-watch");
     device.send("Say hello", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
@@ -448,6 +499,7 @@ fn an_always_to_a_background_watch_holds_for_later_watches_and_dev_servers_but_n
             name: String::new(),
             kind: "command".into(),
             run_id: None,
+            pid: None,
             workflow: None,
             branch: None,
             repo: None,
@@ -466,14 +518,10 @@ fn an_always_to_a_background_watch_holds_for_later_watches_and_dev_servers_but_n
     let first = watch("touch first.txt");
     let request = asked(&updates, &session);
     let offered: Vec<_> = request.choices.iter().map(|choice| (choice.name.as_str(), choice.kind)).collect();
-    let always = "Start watch, and let it run touch commands without asking, for the rest of this session";
+    let always = "Run, and let it run touch commands without asking, for the rest of this session";
     assert_eq!(
         offered,
-        [
-            ("Start watch", ChoiceKind::AllowOnce),
-            (always, ChoiceKind::AllowAlways),
-            ("Decline", ChoiceKind::RejectOnce)
-        ]
+        [("Run", ChoiceKind::AllowOnce), (always, ChoiceKind::AllowAlways), ("Decline", ChoiceKind::RejectOnce)]
     );
     assert!(device.choose(&session, &request.id, &request.choices[1].id));
     assert_eq!(first.join().unwrap().unwrap()["status"], "running");

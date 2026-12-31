@@ -5,7 +5,6 @@ pub(crate) mod editors;
 pub(crate) mod hardware;
 pub(crate) mod history;
 pub(crate) mod permissions;
-#[cfg(unix)]
 pub(crate) mod processes;
 pub(crate) mod program;
 pub(crate) mod screen;

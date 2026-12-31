@@ -39,7 +39,7 @@ pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;
 pub(crate) use tool::{
     ANON_CALL_PREFIX, FORGE_TOOLS, GITHUB_TOOLS, READ_PLUGIN_SKILL, REMOTE_JOB_TOOLS, REX_TOOLS, SIDECAR_ONLY_TOOLS,
-    format_elapsed, load_now, sync_plugin_tool_policies, told_dev_server_started,
+    WatchKind, format_elapsed, load_now, sync_plugin_tool_policies, told_dev_server_started,
 };
 
 /// How long an agent told to stop has to end its turn by itself.
