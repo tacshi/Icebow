@@ -124,8 +124,8 @@ async fn what_the_person_allowed_for_the_session_holds_for_commands_icebow_runs(
     assert_eq!(runner.review_command(&watch("cargo test -p icebowd")).await, Reviewed::Runs);
 
     let grant = offered(runner.review_command(&watch("docker build .")).await).expect("an always is offered");
-    assert!(grant.choice("Start watch").name.starts_with("Start watch, and let it run"));
-    assert!(grant.choice("Start watch").name.contains("docker build"));
+    assert!(grant.choice("Run").name.starts_with("Run, and let it run"));
+    assert!(grant.choice("Run").name.contains("docker build"));
     runner.asked(Ask::Allow(grant)).await.unwrap();
     assert!(
         matches!(&emitted.lock().unwrap()[..], [Did::Allowed(all)] if all[..] == [["docker", "build"]]),

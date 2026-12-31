@@ -738,12 +738,9 @@ mod tests {
             let sid = SessionId("w-watch".into());
             let req = Request {
                 id: "watch-perm-1".into(),
-                title: "Watch tests in the background?".into(),
+                title: "Run tests in the background?".into(),
                 what: Some("cargo test".into()),
-                choices: vec![
-                    offered("Start watch", ChoiceKind::AllowOnce),
-                    offered("Decline", ChoiceKind::RejectOnce),
-                ],
+                choices: vec![offered("Run", ChoiceKind::AllowOnce), offered("Decline", ChoiceKind::RejectOnce)],
                 plan: None,
                 questions: Vec::new(),
                 details: Vec::new(),
@@ -776,7 +773,7 @@ mod tests {
         config.environment.reduce_motion = true;
         let mut app = Headless::start(config).unwrap();
 
-        app.wait_for("text:Start watch").unwrap();
+        app.wait_for("text:Run").unwrap();
         // While in flight, CardPrimary is suppressed cleanly with no duplicate send or toast.
         app.press("id:fire").unwrap();
         app.wait_for("text:ran:false,trouble:").unwrap();

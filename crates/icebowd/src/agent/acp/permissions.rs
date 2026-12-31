@@ -165,7 +165,7 @@ fn unasked<'a>(
     roots: &[PathBuf],
 ) -> Option<&'a Value> {
     if planning {
-        tool::auto_allow_read_only(&params["toolCall"])?;
+        tool::auto_allow_while_planning(&params["toolCall"])?;
         return shape::allow_once(params);
     }
     if tool::auto_allow(&params["toolCall"]).is_some() {
@@ -630,6 +630,22 @@ mod tests {
         assert_eq!(auto_file_allow(&file_req("edit", &wt_file), &mode_opt("auto"), true, false, &roots), None);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn while_it_plans_watching_what_runs_is_unasked_but_starting_a_command_is_not() {
+        let allowed = Allowed::new(Vec::new());
+        let planning = |given: Value| {
+            let call = json!({
+                "toolCall": { "name": "mcp__icebow__watch_background", "kind": "other", "rawInput": given },
+                "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }]
+            });
+            unasked(&call, &allowed, false, true, always::Shell::Posix, &[]).is_some()
+        };
+        assert!(planning(json!({ "kind": "process", "pid": 42 })));
+        assert!(planning(json!({ "kind": "workflow", "branch": "main" })));
+        assert!(!planning(json!({ "kind": "command", "command": "make release" })));
+        assert!(!planning(json!({ "kind": "workflow", "stop": true })), "it would end running commands");
     }
 
     #[test]

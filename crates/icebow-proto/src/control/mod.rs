@@ -831,9 +831,9 @@ pub enum Call {
     TaskOutput { session: SessionId, task: String },
     #[serde(rename = "tasks.stop")]
     StopTask { session: SessionId, task: String },
-    /// Starts or stops a host-managed background watch (GitHub Actions workflow run or workspace
-    /// command) that surfaces in the session's Background Tasks and automatically wakes the session
-    /// when it finishes.
+    /// Starts or stops a host-managed background watch (a GitHub Actions workflow run, a process that
+    /// already runs, or a workspace command it starts) that surfaces in the session's Background Tasks
+    /// and automatically wakes the session when it finishes.
     #[serde(rename = "tasks.watch")]
     WatchBackground {
         session: SessionId,
@@ -843,6 +843,9 @@ pub enum Call {
         kind: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run_id: Option<u64>,
+        /// The process to watch, which already runs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pid: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workflow: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1,4 +1,4 @@
-//! Commands Icebow runs itself for a session's agent, as a background watch or a dev server. Each
+//! Commands Icebow runs itself for a session's agent, in the background or as a dev server. Each
 //! starts at once when the agent could run it unasked in a shell of its own, else once the person
 //! allows it on a card, which outlasts the call that asked.
 
@@ -36,7 +36,7 @@ const REVIEW: Duration = Duration::from_secs(20);
 pub(in crate::host::sessions) struct ToRun {
     pub command: HostCommand,
     pub title: String,
-    /// The card's yes, as "Start watch".
+    /// The card's yes, as "Run".
     pub yes: &'static str,
 }
 
@@ -321,7 +321,7 @@ pub(super) mod tests {
 
         async fn run(&self) -> Result<Value> {
             let command = HostCommand { line: "docker build .".into(), folder: self.home.clone(), serves: false };
-            let to_run = ToRun { command, title: "Watch the build in the background?".into(), yes: "Start watch" };
+            let to_run = ToRun { command, title: "Run the build in the background?".into(), yes: "Run" };
             let (starts, takes) = (self.starts.clone(), self.slow.1);
             let start = move |_| async move {
                 tokio::time::sleep(takes).await;
@@ -397,7 +397,7 @@ pub(super) mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_always_starts_it_and_reaches_the_agents_runner() {
         let scene = Scene::new("always", Reviewed::Asks(Some(docker_build())));
-        let (ran, ()) = tokio::join!(scene.run(), scene.choose("Start watch, and let it run"));
+        let (ran, ()) = tokio::join!(scene.run(), scene.choose("Run, and let it run"));
         assert_eq!(ran.unwrap()["status"], "running");
         assert_eq!(scene.starts(), 1);
         tokio::task::yield_now().await;
@@ -410,7 +410,7 @@ pub(super) mod tests {
         let gone_then_chosen = async {
             eventually(|| scene.waits().then_some(())).await;
             scene.host.sessions.live().remove(&scene.session);
-            scene.choose("Start watch, and let it run").await;
+            scene.choose("Run, and let it run").await;
         };
         let (ran, ()) = tokio::join!(scene.run(), gone_then_chosen);
         ran.unwrap();
@@ -422,7 +422,7 @@ pub(super) mod tests {
         let scene = Scene::new("late-yes", Reviewed::Asks(None));
         let answer = scene.run().await.unwrap();
         assert_eq!((answer["status"].as_str(), scene.starts(), scene.waits()), (Some("waiting"), 0, true));
-        scene.choose("Start watch").await;
+        scene.choose("Run").await;
         assert_eq!(scene.news().await, "(Icebow Approval)\nIt runs.");
         assert_eq!(scene.starts(), 1);
     }
@@ -449,7 +449,7 @@ pub(super) mod tests {
 
         let scene = Scene::slow("slow-start", Reviewed::Asks(None), (Duration::ZERO, Duration::from_secs(60)));
         let began = Instant::now();
-        let (ran, ()) = tokio::join!(scene.run(), scene.choose("Start watch"));
+        let (ran, ()) = tokio::join!(scene.run(), scene.choose("Run"));
         assert_eq!((ran.unwrap()["status"].as_str(), scene.starts()), (Some("waiting"), 0));
         assert!(began.elapsed() < CALL_WAITS + Duration::from_secs(1), "{:?}", began.elapsed());
         assert_eq!(scene.news().await, "(Icebow Approval)\nIt runs.");
