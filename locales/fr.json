@@ -3839,6 +3839,15 @@
         "about": "Dans les volets Terminal et Rex.",
         "title": "Clignotement du curseur terminal"
       },
+      "fonts": {
+        "cjk": "Police chinoise, japonaise et coréenne",
+        "default": "Par défaut",
+        "latin": "Police latine",
+        "mono": "Police du code et du terminal",
+        "no_match": "Aucune police correspondante",
+        "same_as_cjk": "Identique à la police CJK",
+        "search": "Rechercher des polices"
+      },
       "high_contrast": "Contraste élevé",
       "icon": {
         "frost": "Givre",

@@ -100,8 +100,8 @@ pub(crate) use settings::{
     HostStatus, Part,
     badges::{BadgeTone, badge, glyph_badge},
     choices::{
-        Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segment_tab, segment_track, segmented, segmented_named,
-        share_slider, swatches, touch_hit_slop, ways,
+        Pick, PickStyle, SearchPick, SegmentedStyle, Way, pick, scope_pick, searchable_pick, segment_tab,
+        segment_track, segmented, segmented_named, share_slider, swatches, touch_hit_slop, ways,
     },
     confirm_destructive,
     fields::{

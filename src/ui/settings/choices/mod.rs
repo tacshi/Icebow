@@ -1,6 +1,9 @@
 //! Single-choice selection controls for Settings: segmented bars, host scope switcher,
 //! icon swatches, radio option rows, and dropdown/system-menu pickers.
 
+mod searchable;
+pub use searchable::{SearchPick, searchable_pick};
+
 use crate::ui::room;
 use std::rc::Rc;
 

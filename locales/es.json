@@ -3839,6 +3839,15 @@
         "about": "En los paneles de Terminal y Rex.",
         "title": "Parpadeo del cursor de terminal"
       },
+      "fonts": {
+        "cjk": "Fuente para chino, japonés y coreano",
+        "default": "Predeterminada",
+        "latin": "Fuente latina",
+        "mono": "Fuente para código y terminal",
+        "no_match": "Ninguna fuente coincide",
+        "same_as_cjk": "Igual que la fuente CJK",
+        "search": "Buscar fuentes"
+      },
       "high_contrast": "Alto contraste",
       "icon": {
         "frost": "Escarcha",

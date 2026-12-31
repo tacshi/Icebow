@@ -3839,6 +3839,15 @@
         "about": "適用於終端機與 Rex 窗格。",
         "title": "終端機游標閃爍"
       },
+      "fonts": {
+        "cjk": "中日韓字體",
+        "default": "預設",
+        "latin": "西文字體",
+        "mono": "程式碼與終端機字體",
+        "no_match": "沒有符合的字體",
+        "same_as_cjk": "與中日韓字體相同",
+        "search": "搜尋字體"
+      },
       "high_contrast": "高對比",
       "icon": {
         "frost": "霜白",

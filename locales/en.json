@@ -3839,6 +3839,15 @@
         "about": "In Terminal and Rex panes.",
         "title": "Blink terminal cursor"
       },
+      "fonts": {
+        "cjk": "Chinese, Japanese and Korean font",
+        "default": "Default",
+        "latin": "Latin font",
+        "mono": "Code and terminal font",
+        "no_match": "No fonts match",
+        "same_as_cjk": "Same as CJK font",
+        "search": "Search fonts"
+      },
       "high_contrast": "High contrast",
       "icon": {
         "frost": "Frost",
