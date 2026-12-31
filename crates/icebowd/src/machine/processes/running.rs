@@ -86,12 +86,8 @@ mod tests {
         let program = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(own.program(), Some(program));
 
-        // It waits for its input to end.
-        let mut child = Command::new(if cfg!(windows) { "more" } else { "cat" })
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+        // It waits for its input to end, on every system.
+        let mut child = Command::new("sort").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
         let id = child.id();
         let process = Running::of(id).unwrap();
         assert!(!process.has_ended());

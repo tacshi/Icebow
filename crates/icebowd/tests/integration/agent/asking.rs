@@ -463,8 +463,8 @@ fn watching_a_process_that_already_runs_is_never_asked_about_and_wakes_the_sessi
         icebow_client::ask_once(&home, call).map_err(|why| why.to_string())
     };
 
-    // It waits for its input to end.
-    let mut runs = std::process::Command::new(if cfg!(windows) { "more" } else { "cat" })
+    // It waits for its input to end, on every system.
+    let mut runs = std::process::Command::new("sort")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .spawn()
