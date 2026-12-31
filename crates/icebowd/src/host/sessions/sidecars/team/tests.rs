@@ -978,7 +978,7 @@ async fn a_read_only_sidecar_changes_no_task_and_starts_no_team() {
 }
 
 #[test]
-fn apply_team_start_marks_planned_seeds_focus_tasks_and_rejects_child_member() {
+fn apply_team_start_gives_the_lead_its_models_and_rejects_child_member() {
     let (home, host, lead, member) = parent_and_child("start");
     let start = icebow_proto::TeamStart {
         members: vec![
@@ -992,29 +992,36 @@ fn apply_team_start_marks_planned_seeds_focus_tasks_and_rejects_child_member() {
                 focus: "Review sign-in diff".into(),
             },
             icebow_proto::TeamStartMember {
+                agent: "claude-agent-acp".into(),
+                agent_name: "Claude Code".into(),
+                model: Some("opus".into()),
+                ..Default::default()
+            },
+            icebow_proto::TeamStartMember {
                 agent: "opencode".into(),
                 agent_name: "OpenCode".into(),
-                model: None,
-                effort: None,
                 computer: Some("ROCKYPC".into()),
                 worktree: true,
-                focus: String::new(),
+                ..Default::default()
             },
         ],
     };
     let (prompt, moment) = host.sessions.apply_team_start(&lead, &start, false, true).unwrap();
-    assert_eq!(moment, "Started team \u{00b7} Claude Code, OpenCode");
-    assert!(prompt.contains("board task #1: Review sign-in diff"), "{prompt}");
-    assert!(prompt.contains("effort `high`"), "{prompt}");
-    assert!(prompt.contains("computer `ROCKYPC`"), "{prompt}");
-    assert!(prompt.contains("worktree `new`"), "{prompt}");
+    assert_eq!(moment, "Started team \u{00b7} Claude Code, OpenCode", "an agent with two models is named once");
+    for line in [
+        "- agent `claude-agent-acp` (Claude Code), model `sonnet`, effort `high` \u{2014} use it for: Review sign-in diff",
+        "- agent `claude-agent-acp` (Claude Code), model `opus`",
+        "- agent `opencode` (OpenCode), computer `ROCKYPC`",
+    ] {
+        assert!(prompt.lines().any(|said| said == line), "{line} is not in: {prompt}");
+    }
+    assert!(prompt.contains("Start them only with these"), "{prompt}");
+    assert!(prompt.contains("as many teammates as the work needs"), "{prompt}");
 
+    // What a model is for is a hint for the lead, which plans the tasks itself.
     let snap = host.sessions.team_snapshot_for(&lead).unwrap().unwrap();
-    assert_eq!(snap.tasks.len(), 1);
-    assert_eq!(snap.tasks[0].title, "Review sign-in diff");
-    assert_eq!(snap.tasks[0].details, "Claude Code \u{00b7} sonnet \u{00b7} high");
-    assert!(!snap.tasks[0].details.contains("Agent:"), "details must not carry hard-coded English labels");
-    assert_eq!(snap.tasks[0].status, TeamTaskStatus::Todo);
+    assert!(snap.tasks.is_empty(), "{:?}", snap.tasks);
+    assert!(host.shared.store().summary(&lead).unwrap().unwrap().team.is_some_and(|team| team.planned));
 
     // Child members cannot be promoted as a nested root.
     assert!(host.sessions.apply_team_start(&member, &icebow_proto::TeamStart::default(), true, true).is_err());
@@ -1025,32 +1032,17 @@ fn apply_team_start_marks_planned_seeds_focus_tasks_and_rejects_child_member() {
     assert_eq!(auto_moment, "Started team (Auto)");
     assert!(auto_prompt.contains("continue as the team lead"), "{auto_prompt}");
     assert!(auto_prompt.contains("start_session"), "{auto_prompt}");
-    let _ = std::fs::remove_dir_all(&home);
-}
+    assert!(!auto_prompt.contains("only with these"), "{auto_prompt}");
 
-#[test]
-fn apply_team_start_splits_focus_over_200_chars_instead_of_failing() {
-    let (home, host, lead, _) = parent_and_child("long-focus");
-    let long_focus = format!("Audit every endpoint carefully: {}", "word ".repeat(60));
-    assert!(long_focus.chars().count() > icebow_proto::MAX_TASK_TITLE_CHARS);
-    let start = icebow_proto::TeamStart {
-        members: vec![icebow_proto::TeamStartMember {
-            agent: "codex".into(),
-            agent_name: "Codex".into(),
-            model: Some("o3".into()),
-            effort: None,
-            computer: None,
-            worktree: true,
-            focus: long_focus.clone(),
-        }],
-    };
-    let (prompt, _) = host.sessions.apply_team_start(&lead, &start, false, true).unwrap();
-    assert!(prompt.contains("board task #1:"), "{prompt}");
-    let snap = host.sessions.team_snapshot_for(&lead).unwrap().unwrap();
-    assert_eq!(snap.tasks.len(), 1);
-    assert!(snap.tasks[0].title.chars().count() <= icebow_proto::MAX_TASK_TITLE_CHARS);
-    assert!(snap.tasks[0].title.ends_with('\u{2026}'));
-    assert!(snap.tasks[0].details.contains(long_focus.trim()));
+    // One that names neither an agent nor a model leaves the choice to the lead, as none at all does.
+    let nameless = icebow_proto::TeamStartMember { agent: " ".into(), focus: "Anything".into(), ..Default::default() };
+    let start = |member| icebow_proto::TeamStart { members: vec![member] };
+    let said = host.sessions.apply_team_start(&lead, &start(nameless), true, false).unwrap();
+    assert_eq!(said, (auto_prompt, auto_moment));
+    let only_model = icebow_proto::TeamStartMember { model: Some("opus".into()), ..Default::default() };
+    let (prompt, moment) = host.sessions.apply_team_start(&lead, &start(only_model), true, false).unwrap();
+    assert_eq!(moment, "Started team \u{00b7} opus");
+    assert!(prompt.lines().any(|line| line == "- model `opus`"), "{prompt}");
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -1097,10 +1089,7 @@ fn start_team_preserves_waiting_approval_card_and_activates_team_immediately() {
         host.sessions.asking.dismiss_shown(&lead).is_some(),
         "start_team must never dismiss a pending approval card"
     );
-    // Team and seeded task must already be live!
-    let snap = host.sessions.team_snapshot_for(&lead).unwrap().unwrap();
-    assert_eq!(snap.tasks.len(), 1);
-    assert_eq!(snap.tasks[0].title, "Check migrations");
+    // The team must already be live!
     let summary = host.shared.store().summary(&lead).unwrap().unwrap();
     assert!(summary.team.as_ref().is_some_and(|t| t.planned), "lead must immediately be marked planned");
     assert_eq!(summary.held.len(), 1);

@@ -7,9 +7,9 @@ use nsh_core::prelude::*;
 
 use super::agent::{active_composer_agent, active_model_name};
 use crate::{
-    desk::Desk,
+    desk::{Desk, TeamDraft, TeamDraftMember},
     host::Host,
-    i18n::said,
+    i18n::{said, tr},
     ui::{
         PhoneTeamState, Pick, TeamDraftBar, TeamMemberPick, TeamProviderChoice, TeamProviderHost, TeamRow,
         quota_subtitle_for, team_toggle_chip,
@@ -109,26 +109,54 @@ pub(in crate::screens::sessions) fn team_provider_choices(desk: Desk) -> Vec<Tea
     providers.into_iter().map(|(p, _)| p).collect()
 }
 
-fn pick_to_start_member(pick: &TeamMemberPick) -> TeamStartMember {
-    TeamStartMember {
-        agent: pick.agent_id.to_string(),
-        agent_name: pick.agent_name.to_string(),
-        model: pick.model.as_ref().map(|s| s.to_string()),
-        effort: pick.effort.as_ref().map(|s| s.to_string()),
-        computer: pick.computer.as_ref().map(|s| s.to_string()),
-        worktree: false,
-        focus: String::new(),
+/// The rows of `draft`, as the New Session strip and the mid-session setup panel show them.
+pub(in crate::screens::sessions) fn team_rows(draft: Signal<TeamDraft>) -> Vec<TeamRow> {
+    let row = |m: &TeamDraftMember| TeamRow {
+        uid: m.uid,
+        pick: TeamMemberPick {
+            agent_id: SharedString::from(m.spec.agent.clone()),
+            agent_name: SharedString::from(m.spec.agent_name.clone()),
+            model: m.spec.model.clone().map(SharedString::from),
+            model_name: m.model_name.clone().map(SharedString::from),
+            effort: m.spec.effort.clone().map(SharedString::from),
+            effort_name: m.effort_name.clone().map(SharedString::from),
+            computer: m.spec.computer.clone().map(SharedString::from),
+        },
+        focus: SharedString::from(m.spec.focus.clone()),
+    };
+    draft.with(|d| d.members.iter().map(row).collect())
+}
+
+/// Adds the model picked to `draft`.
+pub(in crate::screens::sessions) fn add_team_model(desk: Desk, draft: Signal<TeamDraft>, pick: TeamMemberPick) {
+    change_team_model(desk, draft, desk.next_team_member_uid(), pick);
+}
+
+/// Makes the model picked that of the row `uid` in `draft`, unless another row has it: the lead can
+/// use one row's model for several teammates, so a second would offer it nothing new.
+pub(in crate::screens::sessions) fn change_team_model(
+    desk: Desk,
+    draft: Signal<TeamDraft>,
+    uid: u64,
+    pick: TeamMemberPick,
+) {
+    let taken = |row: &TeamRow| row.uid != uid && row.pick.same_model(&pick);
+    if untracked(|| team_rows(draft)).iter().any(taken) {
+        desk.current().say(tr("app.line_team.model_already_there"));
+        return;
     }
-}
-
-pub(super) fn add_team_member_pick(desk: Desk, pick: TeamMemberPick) {
-    let spec = pick_to_start_member(&pick);
-    desk.add_team_member(spec, pick.model_name.map(|s| s.to_string()), pick.effort_name.map(|s| s.to_string()));
-}
-
-fn change_team_member_pick(desk: Desk, uid: u64, pick: TeamMemberPick) {
-    let spec = pick_to_start_member(&pick);
-    desk.update_team_member(uid, spec, pick.model_name.map(|s| s.to_string()), pick.effort_name.map(|s| s.to_string()));
+    let own = |s: SharedString| s.to_string();
+    let spec = TeamStartMember {
+        agent: own(pick.agent_id),
+        agent_name: own(pick.agent_name),
+        model: pick.model.map(own),
+        effort: pick.effort.map(own),
+        computer: pick.computer.map(own),
+        ..TeamStartMember::default()
+    };
+    let member =
+        TeamDraftMember { uid, spec, model_name: pick.model_name.map(own), effort_name: pick.effort_name.map(own) };
+    draft.update(|d| d.put(member));
 }
 
 fn lead_summary(desk: Desk) -> SharedString {
@@ -153,7 +181,7 @@ pub(in crate::screens::sessions) fn team_toggle(desk: Desk) -> impl IntoElement 
         move || {
             team_toggle_chip(
                 move || desk.team_mode_enabled(),
-                move || desk.team_draft().members.len(),
+                move || desk.team_draft().with(|d| d.members.len()),
                 move || desk.set_team_mode(!untracked(|| desk.team_mode_enabled())),
             )
         },
@@ -170,36 +198,16 @@ pub(in crate::screens::sessions) fn team_draft_strip(desk: Desk) -> impl IntoEle
     when(
         move || shown.get(),
         move || {
+            let draft = desk.team_draft();
             TeamDraftBar {
                 lead: move || lead_summary(desk),
-                can_branch: move || desk.current().can_branch(),
-                rows: move || {
-                    desk.team_draft()
-                        .members
-                        .into_iter()
-                        .map(|m| TeamRow {
-                            uid: m.uid,
-                            pick: TeamMemberPick {
-                                agent_id: SharedString::from(m.spec.agent),
-                                agent_name: SharedString::from(m.spec.agent_name),
-                                model: m.spec.model.map(SharedString::from),
-                                model_name: m.model_name.map(SharedString::from),
-                                effort: m.spec.effort.map(SharedString::from),
-                                effort_name: m.effort_name.map(SharedString::from),
-                                computer: m.spec.computer.map(SharedString::from),
-                            },
-                            worktree: m.spec.worktree,
-                            focus: SharedString::from(m.spec.focus),
-                        })
-                        .collect()
-                },
+                rows: move || team_rows(draft),
                 providers: move || team_provider_choices(desk),
                 on_close: move || desk.set_team_mode(false),
-                on_add: move |pick: TeamMemberPick| add_team_member_pick(desk, pick),
-                on_change: move |uid: u64, pick: TeamMemberPick| change_team_member_pick(desk, uid, pick),
-                on_toggle_worktree: move |uid: u64| desk.toggle_team_member_worktree(uid),
-                on_focus: move |uid: u64, focus: String| desk.set_team_member_focus(uid, focus),
-                on_remove: move |uid: u64| desk.remove_team_member(uid),
+                on_add: move |pick: TeamMemberPick| add_team_model(desk, draft, pick),
+                on_change: move |uid: u64, pick: TeamMemberPick| change_team_model(desk, draft, uid, pick),
+                on_focus: move |uid: u64, focus: String| draft.update(|d| d.set_focus(uid, &focus)),
+                on_remove: move |uid: u64| draft.update(|d| d.remove(uid)),
             }
             .build()
         },
@@ -212,10 +220,10 @@ pub(super) fn phone_team_state(desk: Desk) -> Option<PhoneTeamState> {
     if host.open_session().is_some() || !host.supports_board() {
         return None;
     }
-    let draft = desk.team_draft();
+    let (enabled, model_count) = desk.team_draft().with(|d| (d.enabled, d.members.len()));
     Some(PhoneTeamState {
-        enabled: draft.enabled,
-        member_count: draft.members.len(),
-        providers: if draft.enabled { team_provider_choices(desk) } else { Vec::new() },
+        enabled,
+        model_count,
+        providers: if enabled { team_provider_choices(desk) } else { Vec::new() },
     })
 }

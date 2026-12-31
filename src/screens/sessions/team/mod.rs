@@ -15,7 +15,7 @@ use nsh_core::{geometry::Axis, prelude::*};
 use super::super::github;
 use super::{composer::reply_bar, feed::opened_feed};
 use crate::{
-    desk::{Desk, TeamDraftMember},
+    desk::{Desk, TeamDraft},
     host::Host,
     keybindings::NavZone,
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
@@ -176,8 +176,8 @@ pub(crate) struct TeamSurface {
     task_draft: Signal<String>,
     /// The task whose details show.
     opened_task: Signal<Option<u32>>,
-    /// Teammates configured in the mid-session empty Team setup panel.
-    promote_members: Signal<Vec<TeamDraftMember>>,
+    /// The models chosen in the mid-session empty Team setup panel.
+    promote_draft: Signal<TeamDraft>,
     board_seen: Signal<Option<(SessionId, u64)>>,
     side_width: Signal<f32>,
 }
@@ -196,7 +196,7 @@ impl TeamSurface {
             long_posts: signal(BTreeSet::new()),
             task_draft: signal(String::new()),
             opened_task: signal(None),
-            promote_members: signal(Vec::new()),
+            promote_draft: signal(TeamDraft::default()),
             board_seen: signal(None),
             side_width: signal(wide::SIDE),
         }
@@ -963,8 +963,8 @@ impl Surface for TeamSurface {
         let field = ctx.field;
         let drafts = self.draft;
         let (board_filter, expanded_posts, long_posts) = (self.board_filter, self.expanded_posts, self.long_posts);
-        let (task_draft, opened_task, promote_members, auto_opened_tasks) =
-            (self.task_draft, self.opened_task, self.promote_members, self.auto_opened_tasks);
+        let (task_draft, opened_task, promote_draft, auto_opened_tasks) =
+            (self.task_draft, self.opened_task, self.promote_draft, self.auto_opened_tasks);
         let team = computed(move || Self::active_team(desk));
         let setup_target = computed(move || desk.team_setup_target());
         let opened = stored(None::<SessionId>);
@@ -973,7 +973,7 @@ impl Surface for TeamSurface {
             if active_team_target(desk).is_some() {
                 untracked(|| {
                     desk.clear_team_setup();
-                    promote_members.set(Vec::new());
+                    promote_draft.set(TeamDraft::default());
                 });
             }
         });
@@ -1113,7 +1113,7 @@ impl Surface for TeamSurface {
         let chosen = dynamic(move || {
             let shown = shown.get();
             untracked(move || match shown {
-                Shown::Setup(host, root) => setup::render_team_setup(desk, host, root, task_draft, promote_members),
+                Shown::Setup(host, root) => setup::render_team_setup(desk, host, root, task_draft, promote_draft),
                 Shown::Loading(target) => loading_team(target).into_element(),
                 Shown::Member(host, fm) => {
                     let feed = opened_feed(desk, host, fm.session.clone(), field, gh, true);

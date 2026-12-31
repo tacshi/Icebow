@@ -9,9 +9,9 @@ pub use quick_actions::{QuickAction, QuickActionKind, QuickActionsBar};
 pub use reply::{ReplyNames, SessionOffer, reply_field};
 pub use send_to::{SendToHint, SendToList, SendToRow};
 pub use team::{
-    TeamDraftBar, TeamMemberPick, TeamProviderChoice, TeamProviderHost, TeamRow, decode_teammate_add,
-    promote_team_button, team_member_rows, team_pick_chip, team_toggle_chip, teammate_add_menu_items,
-    teammate_picker_button,
+    TeamDraftBar, TeamMemberPick, TeamProviderChoice, TeamProviderHost, TeamRow, add_team_model_row,
+    decode_teammate_add, promote_team_button, team_member_rows, team_models, team_pick_chip, team_toggle_chip,
+    teammate_add_menu_items,
 };
 
 use crate::i18n::{Tr, tr};

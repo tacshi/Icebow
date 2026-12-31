@@ -1,9 +1,9 @@
-//! Inline New Session Team controls and shared teammate picker:
+//! Inline New Session Team controls and shared picker of the models a team's lead may use:
 //! - quiet `Team` toggle chip beside the agent picker (`team_toggle_chip`)
 //! - unified multi-computer provider/model/effort picker (`teammate_picker_button` & native menus)
 //! - collapsible Team draft strip in `Line.over` (desktop/tablet) and frosted floating strip above
 //!   the phone capsule (`TeamDraftBar`)
-//! - reusable teammate rows editor (`TeamMemberRows`) shared with the mid-session Team setup panel.
+//! - reusable editor of the chosen models (`team_member_rows`) shared with the mid-session Team setup panel.
 
 use std::rc::Rc;
 
@@ -38,7 +38,6 @@ const EDIT_MODEL: &str = "m";
 const EDIT_EFFORT: &str = "e";
 const EDIT_COMPUTER: &str = "c";
 const EDIT_AGENT: &str = "a";
-const EDIT_WORKTREE: &str = "wt";
 const EDIT_FOCUS: &str = "focus";
 const EDIT_REMOVE: &str = "rm";
 
@@ -93,6 +92,16 @@ impl TeamProviderHost {
         }
     }
 
+    /// `wanted` if this computer offers it, or else its default.
+    fn model_or_default(&self, wanted: Option<SharedString>) -> Option<SharedString> {
+        offered_or_default(wanted, &self.models, &self.default_model)
+    }
+
+    /// `wanted` if this computer offers it, or else its default.
+    fn effort_or_default(&self, wanted: Option<SharedString>) -> Option<SharedString> {
+        offered_or_default(wanted, &self.efforts, &self.default_effort)
+    }
+
     fn subtitle(&self) -> SharedString {
         let mut parts: Vec<&str> = Vec::new();
         if !self.default_model_name.is_empty() {
@@ -110,7 +119,14 @@ impl TeamProviderHost {
     }
 }
 
-/// One enabled provider available as a teammate across one or more connected computers.
+/// `wanted` if it is among `choices`, or if there are none to go by, or else `default`.
+fn offered_or_default(wanted: Option<SharedString>, choices: &[Pick], default: &SharedString) -> Option<SharedString> {
+    wanted
+        .filter(|w| !w.is_empty() && (choices.is_empty() || choices.iter().any(|p| p.key == *w)))
+        .or_else(|| (!default.is_empty()).then(|| default.clone()))
+}
+
+/// One enabled provider a team's lead can start teammates with, on one or more connected computers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeamProviderChoice {
     pub agent_id: SharedString,
@@ -167,7 +183,7 @@ impl TeamProviderChoice {
     }
 }
 
-/// One concrete teammate selection (provider, computer, model, and effort).
+/// One model for a team's lead to use: provider, computer, model, and effort.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TeamMemberPick {
     pub agent_id: SharedString,
@@ -180,6 +196,12 @@ pub struct TeamMemberPick {
 }
 
 impl TeamMemberPick {
+    /// Whether both offer the lead the same thing, so that one row is enough for them.
+    pub fn same_model(&self, other: &Self) -> bool {
+        (&self.agent_id, &self.model, &self.effort, &self.computer)
+            == (&other.agent_id, &other.model, &other.effort, &other.computer)
+    }
+
     /// Concise inline label: `Agent · Model · Effort · Computer`.
     pub fn summary_label(&self) -> SharedString {
         let mut parts: Vec<&str> = Vec::new();
@@ -200,13 +222,22 @@ impl TeamMemberPick {
     }
 }
 
-/// One teammate row shown inside [`TeamDraftBar`] or [`TeamMemberRows`].
+/// One model the lead may start teammates with, as shown by [`TeamDraftBar`] and [`team_member_rows`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeamRow {
     pub uid: u64,
     pub pick: TeamMemberPick,
-    pub worktree: bool,
+    /// What the lead is to use it for, if the person said.
     pub focus: SharedString,
+}
+
+/// How many models the lead may choose from, or that the choice is its own.
+pub fn team_models(count: usize) -> SharedString {
+    match count {
+        0 => tr("common.auto"),
+        1 => tr("app.line_team.one_model"),
+        n => tr_args("app.line_team.n_models", &[("n", &n)]),
+    }
 }
 
 fn encode_add_id(prefix: &str, agent_id: &str, computer: Option<&str>, model: Option<&str>) -> String {
@@ -241,8 +272,8 @@ pub fn decode_teammate_add(providers: &[TeamProviderChoice], encoded: &str) -> O
     })
 }
 
-/// Builds native platform menu rows for adding a teammate across all providers, computers, and
-/// models (reused by `PhoneComposerMenu`, `TeamDraftBar`, and the mid-session Team setup panel).
+/// Builds native platform menu rows for adding a model across all providers and computers
+/// (reused by `PhoneComposerMenu`, `TeamDraftBar`, and the mid-session Team setup panel).
 pub fn teammate_add_menu_items(providers: &[TeamProviderChoice], prefix: &str) -> Vec<MenuButtonItem> {
     providers
         .iter()
@@ -302,12 +333,11 @@ pub fn teammate_add_menu_items(providers: &[TeamProviderChoice], prefix: &str) -
         .collect()
 }
 
-/// Native platform menu for editing an existing teammate row on phones/tablets: Model, Effort,
-/// Computer, Change agent, Worktree toggle, Edit focus, and Remove.
+/// Native platform menu for editing a chosen model's row on phones/tablets: Model, Effort, Computer,
+/// Change agent, what to use it for, and Remove.
 fn teammate_edit_menu_items(
     providers: &[TeamProviderChoice],
     row: &TeamRow,
-    can_branch: bool,
     show_focus_toggle: bool,
 ) -> Vec<MenuButtonItem> {
     let mut sections = Vec::new();
@@ -398,32 +428,15 @@ fn teammate_edit_menu_items(
         sections.push(MenuButtonItem::section(row.pick.agent_name.clone(), config));
     }
 
-    let mut actions = Vec::new();
-    if can_branch {
-        actions.push(
-            MenuButtonItem::new(EDIT_WORKTREE, tr("app.line_team.new_worktree"))
-                .icon("arrow.triangle.branch")
-                .svg(Icon::Branch.bar_symbol())
-                .subtitle(if row.worktree {
-                    tr("app.line_team.new_worktree")
-                } else {
-                    tr("app.line_team.shared_folder")
-                })
-                .checked(row.worktree),
-        );
-    }
     if show_focus_toggle {
         let focus_sub = row.focus.trim();
-        let mut item = MenuButtonItem::new(EDIT_FOCUS, tr("app.line_team.edit_focus"))
+        let mut item = MenuButtonItem::new(EDIT_FOCUS, tr("app.line_team.use_for"))
             .icon("text.alignleft")
             .svg(Icon::Plan.bar_symbol());
         if !focus_sub.is_empty() {
             item = item.subtitle(focus_sub.to_owned());
         }
-        actions.push(item);
-    }
-    if !actions.is_empty() {
-        sections.push(MenuButtonItem::section("", actions));
+        sections.push(MenuButtonItem::section("", vec![item]));
     }
 
     sections.push(MenuButtonItem::section(
@@ -443,14 +456,9 @@ fn apply_edit_menu_action(
     row: &TeamRow,
     id: &str,
     on_pick: impl Fn(TeamMemberPick),
-    on_toggle_worktree: impl Fn(),
     on_edit_focus: impl Fn(),
     on_remove: impl Fn(),
 ) {
-    if id == EDIT_WORKTREE {
-        on_toggle_worktree();
-        return;
-    }
     if id == EDIT_FOCUS {
         on_edit_focus();
         return;
@@ -488,20 +496,9 @@ fn apply_edit_menu_action(
             let computer = (!val.is_empty()).then_some(val);
             if let Some(host) = provider.host_for(computer) {
                 next.computer = host.computer.clone();
-                // Keep model/effort if still valid on the new computer; otherwise adopt its defaults.
-                if let Some(m) = next.model.as_deref()
-                    && !host.models.is_empty()
-                    && !host.models.iter().any(|p| p.key.as_str() == m)
-                {
-                    next.model = (!host.default_model.is_empty()).then(|| host.default_model.clone());
-                }
+                next.model = host.model_or_default(next.model.take());
                 next.model_name = host.model_name_for(next.model.as_deref());
-                if let Some(e) = next.effort.as_deref()
-                    && !host.efforts.is_empty()
-                    && !host.efforts.iter().any(|p| p.key.as_str() == e)
-                {
-                    next.effort = (!host.default_effort.is_empty()).then(|| host.default_effort.clone());
-                }
+                next.effort = host.effort_or_default(next.effort.take());
                 next.effort_name = host.effort_name_for(next.effort.as_deref());
                 on_pick(next);
             }
@@ -523,28 +520,19 @@ fn square_touch_slop(size: f32) -> EdgeInsets {
 /// Quiet inline toggle chip beside the agent picker in the desktop/tablet Line composer.
 pub fn team_toggle_chip(
     enabled: impl Fn() -> bool + Copy + 'static,
-    member_count: impl Fn() -> usize + Copy + 'static,
+    model_count: impl Fn() -> usize + Copy + 'static,
     on_toggle: impl Fn() + Copy + 'static,
 ) -> AnyElement {
     let scale = press_scale(false);
     let height = room::small();
-    let suffix = move || -> SharedString {
-        if !enabled() {
-            return SharedString::default();
-        }
-        let n = member_count();
-        if n == 0 { tr("common.auto") } else { SharedString::from((n + 1).to_string()) }
-    };
+    let suffix = move || if enabled() { team_models(model_count()) } else { SharedString::default() };
     let spoken = move || {
         if !enabled() {
-            tr("app.line_team.start_as_a_team")
-        } else {
-            let n = member_count();
-            if n == 0 {
-                tr("app.line_team.team_mode_auto_on")
-            } else {
-                tr_args("app.line_team.team_mode_n_members_on", &[("n", &(n + 1))])
-            }
+            return tr("app.line_team.start_as_a_team");
+        }
+        match model_count() {
+            0 => tr("app.line_team.team_mode_auto_on"),
+            n => tr_args("app.line_team.team_mode_models_on", &[("models", &team_models(n))]),
         }
     };
     let tip_detail = move || {
@@ -611,7 +599,7 @@ pub fn team_toggle_chip(
                 .number_of_lines(1)
                 .style_when(enabled, |s| s.font_weight(STRONG)),
         )
-        // The strip above the field says who is on the team; in a narrow window, saying it here too
+        // The strip above the field says which models the team may use; in a narrow window, saying it here too
         // would put the chip under the send button.
         .child(when(
             move || enabled() && !room::compact(),
@@ -714,10 +702,11 @@ pub fn team_pick_chip(
     chip.into_element()
 }
 
-/// Shared desktop/mobile teammate picker trigger button supporting provider, computer, model, and
-/// reasoning effort selection with reactive checkmark tracking.
+/// Shared desktop/mobile picker of a model for the team, supporting provider, computer, model, and
+/// reasoning effort selection with reactive checkmark tracking. `taken` says whether another row has
+/// a model already.
 #[allow(clippy::too_many_arguments)]
-pub fn teammate_picker_button(
+fn teammate_picker_button(
     zone: NavZone,
     nav_col: u8,
     nav_order: u16,
@@ -727,6 +716,7 @@ pub fn teammate_picker_button(
     trigger_icon: impl Fn() -> Icon + Copy + 'static,
     spoken: impl Fn() -> SharedString + Copy + 'static,
     test_id: &str,
+    taken: impl Fn(&TeamMemberPick) -> bool + Copy + 'static,
     on_pick: impl Fn(TeamMemberPick) + Copy + 'static,
 ) -> AnyElement {
     let scale = press_scale(false);
@@ -751,7 +741,7 @@ pub fn teammate_picker_button(
             .child(label(trigger_label, Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1));
         let items = move || {
             let list = providers.get()();
-            vec![MenuButtonItem::section(tr("app.line_team.choose_teammate"), teammate_add_menu_items(&list, ""))]
+            vec![MenuButtonItem::section(tr("app.line_team.choose_model"), teammate_add_menu_items(&list, ""))]
         };
         let take = move |id: &str| {
             let list = untracked(|| providers.get()());
@@ -841,34 +831,35 @@ pub fn teammate_picker_button(
             provider.host_for(comp.as_deref()).cloned()
         });
 
-        let commit_selection = move |model_override: Option<SharedString>, close_after: bool| {
-            let Some(provider) = active_provider.get_untracked() else { return };
-            let Some(host) = active_host.get_untracked() else { return };
-            let cur = untracked(current);
-            let same_provider_host =
-                cur.as_ref().is_some_and(|c| c.agent_id == provider.agent_id && c.computer == host.computer);
-            let model = model_override
-                .or_else(|| same_provider_host.then(|| cur.as_ref().and_then(|c| c.model.clone())).flatten())
-                .filter(|m| !m.is_empty())
-                .or_else(|| (!host.default_model.is_empty()).then(|| host.default_model.clone()));
-            let model_name = host.model_name_for(model.as_deref());
-            let effort = draft_effort
-                .get_untracked()
-                .filter(|e| !e.is_empty() && (host.efforts.is_empty() || host.efforts.iter().any(|p| p.key == *e)))
-                .or_else(|| (!host.default_effort.is_empty()).then(|| host.default_effort.clone()));
-            let effort_name = host.effort_name_for(effort.as_deref());
-            if close_after {
-                listed.set(false);
-            }
-            on_pick(TeamMemberPick {
+        // `model`, or else the row's own, on the computer shown and with the effort shown.
+        let selection = move |model: Option<SharedString>| {
+            let provider = active_provider.get_untracked()?;
+            let host = active_host.get_untracked()?;
+            let own = untracked(current).filter(|c| c.agent_id == provider.agent_id).and_then(|c| c.model);
+            let model = host.model_or_default(model.or(own));
+            let effort = host.effort_or_default(draft_effort.get_untracked());
+            Some(TeamMemberPick {
+                model_name: host.model_name_for(model.as_deref()),
+                effort_name: host.effort_name_for(effort.as_deref()),
                 agent_id: provider.agent_id,
                 agent_name: provider.agent_name,
                 model,
-                model_name,
                 effort,
-                effort_name,
                 computer: host.computer,
-            });
+            })
+        };
+        let pick_model = move |model: Option<SharedString>| {
+            listed.set(false);
+            if let Some(pick) = selection(model) {
+                on_pick(pick);
+            }
+        };
+        // Another computer or effort goes to the row at once. When another row has that model already,
+        // it waits for the model picked next, which may be a different one.
+        let adjust_row = move || {
+            if let Some(pick) = selection(None).filter(|pick| !untracked(|| taken(pick))) {
+                on_pick(pick);
+            }
         };
 
         let provider_pills = when(
@@ -975,15 +966,9 @@ pub fn teammate_picker_button(
                                 if let Some(prov) = active_provider.get_untracked()
                                     && let Some(host) = prov.host_for(target.as_deref())
                                 {
-                                    let valid_eff = draft_effort
-                                        .get_untracked()
-                                        .filter(|e| host.efforts.iter().any(|p| p.key == *e))
-                                        .or_else(|| {
-                                            (!host.default_effort.is_empty()).then(|| host.default_effort.clone())
-                                        });
-                                    draft_effort.set(valid_eff);
+                                    draft_effort.set(host.effort_or_default(draft_effort.get_untracked()));
                                     if untracked(current).is_some_and(|c| c.agent_id == prov.agent_id) {
-                                        commit_selection(None, false);
+                                        adjust_row();
                                     }
                                 }
                             };
@@ -1043,16 +1028,21 @@ pub fn teammate_picker_button(
                 return view().into_element();
             };
             let provider_id = provider.agent_id.clone();
-            let host_comp = host.computer.clone();
+            let (pid, here) = (stored(provider_id.clone()), stored(host.clone()));
+            // The row, while the picker shows what it has.
+            let row_shown = move || {
+                current().filter(|c| {
+                    pid.with(|p| c.agent_id == *p)
+                        && here.with(|h| {
+                            c.computer == h.computer
+                                && h.effort_or_default(c.effort.clone()) == h.effort_or_default(draft_effort.get())
+                        })
+                })
+            };
             let default_model = host.default_model.clone();
             let quota_note = host.quota_note.clone();
             if host.models.is_empty() {
-                let pid_stored = stored(provider_id.clone());
-                let hc_stored = stored(host_comp.clone());
-                let is_chosen = move || {
-                    current()
-                        .is_some_and(|c| pid_stored.with(|p| c.agent_id == *p) && hc_stored.with(|h| c.computer == *h))
-                };
+                let is_chosen = move || row_shown().is_some();
                 let agent_name = provider.agent_name.clone();
                 let about = host.subtitle();
                 return row()
@@ -1063,9 +1053,9 @@ pub fn teammate_picker_button(
                         let agent_name = agent_name.clone();
                         move || Some(agent_name.clone())
                     })
-                    .on_press(move || commit_selection(None, true))
+                    .on_press(move || pick_model(None))
                     .nav_focus_scoped(zone, 2, 0, untracked(is_chosen), move || {
-                        commit_selection(None, true);
+                        pick_model(None);
                         true
                     })
                     .child(view().flex_shrink_0().child(icon(Icon::of_agent(&agent_name), 14.0)))
@@ -1100,15 +1090,10 @@ pub fn teammate_picker_button(
                     let model_name = m.name.clone();
                     let about = m.about.clone();
                     let is_default = !default_model.is_empty() && m.key == default_model;
-                    let pid = stored(provider_id.clone());
-                    let hc = stored(host_comp.clone());
                     let mk = stored(model_key.clone());
                     let dm = stored(default_model.clone());
                     let is_chosen = move || {
-                        current().is_some_and(|c| {
-                            if !pid.with(|p| c.agent_id == *p) || !hc.with(|h| c.computer == *h) {
-                                return false;
-                            }
+                        row_shown().is_some_and(|c| {
                             dm.with(|dm| {
                                 let cur_model = c.model.as_deref().unwrap_or(dm.as_str());
                                 mk.with(|mk| cur_model == mk.as_str())
@@ -1126,9 +1111,9 @@ pub fn teammate_picker_button(
                             let model_name = model_name.clone();
                             move || Some(model_name.clone())
                         })
-                        .on_press(move || commit_selection(Some(mk_press.clone()), true))
+                        .on_press(move || pick_model(Some(mk_press.clone())))
                         .nav_focus_scoped(zone, 2, order, untracked(is_chosen), move || {
-                            commit_selection(Some(mk_nav.clone()), true);
+                            pick_model(Some(mk_nav.clone()));
                             true
                         })
                         .child(
@@ -1211,7 +1196,7 @@ pub fn teammate_picker_button(
                         && untracked(current)
                             .is_some_and(|c| c.agent_id == prov.agent_id && c.computer == host.computer)
                     {
-                        commit_selection(None, false);
+                        adjust_row();
                     }
                 };
                 view()
@@ -1227,7 +1212,7 @@ pub fn teammate_picker_button(
         let width = if all_providers.with_untracked(|l| l.len() > 1) { CARD_W_MULTI } else { CARD_W_SOLO };
         let body = view()
             .gap_0p5()
-            .child(heading(tr("app.line_team.choose_teammate")))
+            .child(heading(tr("app.line_team.choose_model")))
             .child(provider_pills)
             .child(computer_pills)
             .child(models_list)
@@ -1264,17 +1249,21 @@ pub fn teammate_picker_button(
     .into_element()
 }
 
-/// Shared editable list of teammate rows (agent/model/effort/computer picker, optional worktree
-/// toggle, optional focus input, remove button) used by both [`TeamDraftBar`] and the mid-session
-/// Team setup panel.
-#[allow(clippy::too_many_arguments)]
+fn use_for_spoken(model: &str) -> SharedString {
+    SharedString::from(tr_args_string("app.line_team.what_to_use_for", &[("model", &model)]))
+}
+
+fn remove_spoken(model: &str) -> SharedString {
+    tr_args("app.line_team.remove_agent_from_team", &[("agent", &model)])
+}
+
+/// Shared editable list of the models a team's lead may use (agent/model/effort/computer picker,
+/// what to use it for, remove button), for both [`TeamDraftBar`] and the mid-session Team setup panel.
 pub fn team_member_rows(
     zone: NavZone,
-    can_branch: impl Fn() -> bool + Copy + 'static,
     rows: Memo<Vec<TeamRow>>,
     providers: Stored<Rc<dyn Fn() -> Vec<TeamProviderChoice>>>,
     on_change: impl Fn(u64, TeamMemberPick) + Copy + 'static,
-    on_toggle_worktree: impl Fn(u64) + Copy + 'static,
     on_focus: impl Fn(u64, String) + Copy + 'static,
     on_remove: impl Fn(u64) + Copy + 'static,
 ) -> AnyElement {
@@ -1285,26 +1274,8 @@ pub fn team_member_rows(
         let current_pick = move || Some(row_sig.with(|r| r.pick.clone()));
         let agent_label = move || row_sig.with(|r| r.pick.summary_label());
         let agent_icon = move || row_sig.with(|r| Icon::of_agent(&r.pick.agent_name));
-        let is_wt = move || row_sig.with(|r| r.worktree);
-        let wt_label = move || {
-            if is_wt() { tr("app.line_team.new_worktree") } else { tr("app.line_team.shared_folder") }
-        };
-        let wt_spoken = move || {
-            let who = row_sig.with(|r| r.pick.agent_name.clone());
-            let mode = wt_label();
-            SharedString::from(tr_args_string(
-                "app.line_team.worktree_for_agent_mode",
-                &[("agent", &who), ("mode", &mode)],
-            ))
-        };
-        let focus_spoken = move || {
-            let who = row_sig.with(|r| r.pick.agent_name.clone());
-            SharedString::from(tr_args_string("app.line_team.optional_focus_for_agent", &[("agent", &who)]))
-        };
-        let remove_spoken = move || {
-            let who = row_sig.with(|r| r.pick.agent_name.clone());
-            tr_args("app.line_team.remove_agent_from_team", &[("agent", &who)])
-        };
+        let focus_spoken = move || use_for_spoken(&agent_label());
+        let remove_spoken = move || remove_spoken(&agent_label());
         let scale = press_scale(false);
 
         let agent_btn = if !is_desktop() {
@@ -1339,20 +1310,12 @@ pub fn team_member_rows(
             let items = move || {
                 let list = providers.get()();
                 let r = row_sig.get();
-                teammate_edit_menu_items(&list, &r, can_branch(), false)
+                teammate_edit_menu_items(&list, &r, false)
             };
             let take = move |id: &str| {
                 let list = untracked(|| providers.get()());
                 let r = row_sig.get_untracked();
-                apply_edit_menu_action(
-                    &list,
-                    &r,
-                    id,
-                    move |pick| on_change(uid, pick),
-                    move || on_toggle_worktree(uid),
-                    || {},
-                    move || on_remove(uid),
-                );
+                apply_edit_menu_action(&list, &r, id, move |pick| on_change(uid, pick), || {}, move || on_remove(uid));
             };
             system_menu(agent_label, items, take, chip).test_id(&format!("team-member-agent-{uid}")).into_element()
         } else {
@@ -1366,41 +1329,10 @@ pub fn team_member_rows(
                 agent_icon,
                 agent_label,
                 &format!("team-member-agent-{uid}"),
+                move |pick| rows.with(|rows| rows.iter().any(|r| r.uid != uid && r.pick.same_model(pick))),
                 move |pick| on_change(uid, pick),
             )
         };
-
-        let wt_btn = when(can_branch, move || {
-            let touch = room::fingers();
-            let h = if touch { 32.0 } else { 24.0 };
-            nsh_base::button()
-                .h(px(h))
-                .when(touch, |b| b.hit_slop(touch_slop(h)))
-                .flex_row()
-                .flex_shrink_0()
-                .items_center()
-                .gap_1()
-                .px_1p5()
-                .rounded(crate::ui::paint::CORNER_SM)
-                .border_1()
-                .border_color(crate::ui::paint::BORDER)
-                .text_color(crate::ui::paint::MUTED_FG)
-                .transition_all()
-                .duration(INSTANT)
-                .ease_out()
-                .hover(|s| s.bg(crate::ui::paint::CARD).text_color(crate::ui::paint::FOREGROUND))
-                .active(move |s| s.scale(scale))
-                .focus_visible(focus_ring)
-                .test_id(&format!("team-member-worktree-{uid}"))
-                .accessibility_label(move || Some(wt_spoken()))
-                .on_press(move || on_toggle_worktree(uid))
-                .nav_focus_scoped(zone, 2, base_order + 2, false, move || {
-                    on_toggle_worktree(uid);
-                    true
-                })
-                .child(icon(Icon::Branch, 11.5))
-                .child(label(wt_label, Type::Micro).number_of_lines(1))
-        });
 
         let focus_field = input()
             .flex_1()
@@ -1411,7 +1343,7 @@ pub fn team_member_rows(
             .bg(|| theme().background.opacity(0.0))
             .focus(|s| s.bg(crate::ui::paint::CARD))
             .text_color(crate::ui::paint::FOREGROUND)
-            .placeholder(Tr("app.line_team.optional_focus_placeholder"))
+            .placeholder(Tr("app.line_team.use_for_optional"))
             .placeholder_color(|| color(theme().muted_foreground))
             .caret_color(|| color(theme().ring))
             .label(focus_spoken)
@@ -1437,7 +1369,6 @@ pub fn team_member_rows(
             .rounded(crate::ui::paint::CORNER_SM)
             .bg(|| theme().muted.opacity(0.55))
             .child(agent_btn)
-            .child(wt_btn)
             .child(focus_field)
             .child(remove_btn)
     };
@@ -1445,17 +1376,67 @@ pub fn team_member_rows(
     view().gap_1().child(each(move || rows.get(), |r: &TeamRow| r.uid, member_row)).into_element()
 }
 
+/// Button that picks another model for the team.
+fn add_team_model_button(
+    zone: NavZone,
+    nav_order: u16,
+    providers: Stored<Rc<dyn Fn() -> Vec<TeamProviderChoice>>>,
+    test_id: &'static str,
+    on_add: impl Fn(TeamMemberPick) + Copy + 'static,
+) -> impl IntoElement {
+    when(
+        move || !providers.get()().is_empty(),
+        move || {
+            teammate_picker_button(
+                zone,
+                2,
+                nav_order,
+                providers,
+                || None,
+                || tr("app.line_team.add_model"),
+                || Icon::Plus,
+                || tr("app.line_team.add_model"),
+                test_id,
+                |_| false,
+                on_add,
+            )
+        },
+    )
+}
+
+/// What goes under the chosen models: the button that adds one, and that each is good for several
+/// teammates.
+pub fn add_team_model_row(
+    zone: NavZone,
+    providers: Stored<Rc<dyn Fn() -> Vec<TeamProviderChoice>>>,
+    test_id: &'static str,
+    on_add: impl Fn(TeamMemberPick) + Copy + 'static,
+) -> AnyElement {
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .pt_0p5()
+        .child(add_team_model_button(zone, 900, providers, test_id, on_add))
+        .child(several_of_each())
+        .into_element()
+}
+
+fn several_of_each() -> impl IntoElement {
+    label(Tr("app.line_team.lead_can_start_several_of_each"), Type::Micro).text_color(crate::ui::paint::MUTED_FG)
+}
+
 /// Inline New Session Team strip rendered inside `Line.over` (desktop/tablet) or as a frosted
 /// floating pill above the phone capsule (`afloat`).
-pub struct TeamDraftBar<Lead, CanBranch, Rows, Providers, Close, Add, Change, ToggleWt, Focus, Remove> {
+pub struct TeamDraftBar<Lead, Rows, Providers, Close, Add, Change, Focus, Remove> {
     pub lead: Lead,
-    pub can_branch: CanBranch,
     pub rows: Rows,
     pub providers: Providers,
     pub on_close: Close,
     pub on_add: Add,
     pub on_change: Change,
-    pub on_toggle_worktree: ToggleWt,
     pub on_focus: Focus,
     pub on_remove: Remove,
 }
@@ -1466,41 +1447,35 @@ type FocusFn = Stored<Rc<dyn Fn(u64, String)>>;
 
 struct TeamDraftBarInner {
     lead: Stored<Rc<dyn Fn() -> SharedString>>,
-    can_branch: Stored<Rc<dyn Fn() -> bool>>,
     rows: Stored<Rc<dyn Fn() -> Vec<TeamRow>>>,
     providers: Stored<Rc<dyn Fn() -> Vec<TeamProviderChoice>>>,
     on_close: Stored<Rc<dyn Fn()>>,
     on_add: AddPickFn,
     on_change: ChangePickFn,
-    on_toggle_worktree: Stored<Rc<dyn Fn(u64)>>,
     on_focus: FocusFn,
     on_remove: Stored<Rc<dyn Fn(u64)>>,
 }
 
-impl<Lead, CanBranch, Rows, Providers, Close, Add, Change, ToggleWt, Focus, Remove>
-    TeamDraftBar<Lead, CanBranch, Rows, Providers, Close, Add, Change, ToggleWt, Focus, Remove>
+impl<Lead, Rows, Providers, Close, Add, Change, Focus, Remove>
+    TeamDraftBar<Lead, Rows, Providers, Close, Add, Change, Focus, Remove>
 where
     Lead: Fn() -> SharedString + 'static,
-    CanBranch: Fn() -> bool + 'static,
     Rows: Fn() -> Vec<TeamRow> + 'static,
     Providers: Fn() -> Vec<TeamProviderChoice> + 'static,
     Close: Fn() + 'static,
     Add: Fn(TeamMemberPick) + 'static,
     Change: Fn(u64, TeamMemberPick) + 'static,
-    ToggleWt: Fn(u64) + 'static,
     Focus: Fn(u64, String) + 'static,
     Remove: Fn(u64) + 'static,
 {
     pub fn build(self) -> AnyElement {
         build_team_draft_bar(TeamDraftBarInner {
             lead: stored(Rc::new(self.lead)),
-            can_branch: stored(Rc::new(self.can_branch)),
             rows: stored(Rc::new(self.rows)),
             providers: stored(Rc::new(self.providers)),
             on_close: stored(Rc::new(self.on_close)),
             on_add: stored(Rc::new(self.on_add)),
             on_change: stored(Rc::new(self.on_change)),
-            on_toggle_worktree: stored(Rc::new(self.on_toggle_worktree)),
             on_focus: stored(Rc::new(self.on_focus)),
             on_remove: stored(Rc::new(self.on_remove)),
         })
@@ -1508,28 +1483,15 @@ where
 }
 
 fn build_team_draft_bar(bar: TeamDraftBarInner) -> AnyElement {
-    let TeamDraftBarInner {
-        lead,
-        can_branch,
-        rows,
-        providers,
-        on_close,
-        on_add,
-        on_change,
-        on_toggle_worktree,
-        on_focus,
-        on_remove,
-    } = bar;
+    let TeamDraftBarInner { lead, rows, providers, on_close, on_add, on_change, on_focus, on_remove } = bar;
 
     let lead_text = move || lead.get()();
-    let can_branch_fn = move || can_branch.get()();
     let rows_memo = computed(move || rows.get()());
     let has_rows = computed(move || rows_memo.with(|r| !r.is_empty()));
     let has_providers = move || !providers.get()().is_empty();
     let close = move || on_close.get()();
     let add = move |pick: TeamMemberPick| on_add.get()(pick);
     let change = move |uid: u64, pick: TeamMemberPick| on_change.get()(uid, pick);
-    let toggle_wt = move |uid: u64| on_toggle_worktree.get()(uid);
     let set_focus = move |uid: u64, text: String| on_focus.get()(uid, text);
     let remove = move |uid: u64| on_remove.get()(uid);
 
@@ -1563,8 +1525,9 @@ fn build_team_draft_bar(bar: TeamDraftBarInner) -> AnyElement {
                     || None,
                     || tr("common.add"),
                     || Icon::Plus,
-                    || tr("app.line_team.add_teammate"),
+                    || tr("app.line_team.add_model"),
                     "team-add-member",
+                    |_| false,
                     add,
                 )
             }))
@@ -1586,200 +1549,154 @@ fn build_team_draft_bar(bar: TeamDraftBarInner) -> AnyElement {
             .child(when(
                 move || has_rows.get(),
                 move || {
-                    view().gap_1p5().child(each(
-                        move || rows_memo.get(),
-                        |r: &TeamRow| r.uid,
-                        move |r, _| {
-                            let uid = r.with_untracked(|row| row.uid);
-                            let summary = move || r.with(|row| row.pick.summary_label());
-                            let agent_icon = move || r.with(|row| Icon::of_agent(&row.pick.agent_name));
-                            let is_wt = move || r.with(|row| row.worktree);
-                            let remove_label = move || {
-                                let who = r.with(|row| row.pick.agent_name.clone());
-                                tr_args("app.line_team.remove_agent_from_team", &[("agent", &who)])
-                            };
-                            let focus_spoken = move || {
-                                let who = r.with(|row| row.pick.agent_name.clone());
-                                SharedString::from(tr_args_string(
-                                    "app.line_team.optional_focus_for_agent",
-                                    &[("agent", &who)],
-                                ))
-                            };
-                            let wt_spoken = move || {
-                                let who = r.with(|row| row.pick.agent_name.clone());
-                                let mode = if is_wt() {
-                                    tr("app.line_team.new_worktree")
-                                } else {
-                                    tr("app.line_team.shared_folder")
+                    view()
+                        .gap_1p5()
+                        .child(each(
+                            move || rows_memo.get(),
+                            |r: &TeamRow| r.uid,
+                            move |r, _| {
+                                let uid = r.with_untracked(|row| row.uid);
+                                let summary = move || r.with(|row| row.pick.summary_label());
+                                let agent_icon = move || r.with(|row| Icon::of_agent(&row.pick.agent_name));
+                                let remove_label = move || remove_spoken(&summary());
+                                let focus_spoken = move || use_for_spoken(&summary());
+                                let show_focus = computed(move || {
+                                    editing_focus.get() == Some(uid) || r.with(|row| !row.focus.is_empty())
+                                });
+                                let chip_h = 32.0;
+                                let chip_face = nsh_base::button()
+                                    .h(px(chip_h))
+                                    .hit_slop(touch_slop(chip_h))
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_2()
+                                    .rounded(crate::ui::paint::CORNER_SM)
+                                    .bg(crate::ui::paint::MUTED)
+                                    .text_color(crate::ui::paint::FOREGROUND)
+                                    .accessibility_label(move || Some(summary()))
+                                    .child(view().flex_shrink_0().child(icon_of(agent_icon, 12.5)))
+                                    .child(
+                                        label(summary, Type::Micro)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .number_of_lines(1)
+                                            .flex_shrink(1.0)
+                                            .min_w(px(0.0)),
+                                    )
+                                    .child(
+                                        view()
+                                            .flex_shrink_0()
+                                            .text_color(crate::ui::paint::MUTED_FG)
+                                            .child(icon(Icon::ChevronDown, 11.0)),
+                                    );
+                                let items = move || {
+                                    let list = providers.get()();
+                                    let row = r.get();
+                                    teammate_edit_menu_items(&list, &row, true)
                                 };
-                                SharedString::from(tr_args_string(
-                                    "app.line_team.worktree_for_agent_mode",
-                                    &[("agent", &who), ("mode", &mode)],
-                                ))
-                            };
-                            let show_focus = computed(move || {
-                                editing_focus.get() == Some(uid) || r.with(|row| !row.focus.is_empty())
-                            });
-                            let chip_h = 32.0;
-                            let chip_face = nsh_base::button()
-                                .h(px(chip_h))
-                                .hit_slop(touch_slop(chip_h))
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .px_2()
-                                .rounded(crate::ui::paint::CORNER_SM)
-                                .bg(crate::ui::paint::MUTED)
-                                .text_color(crate::ui::paint::FOREGROUND)
-                                .accessibility_label(move || Some(summary()))
-                                .child(view().flex_shrink_0().child(icon_of(agent_icon, 12.5)))
-                                .child(
-                                    label(summary, Type::Micro)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .number_of_lines(1)
-                                        .flex_shrink(1.0)
-                                        .min_w(px(0.0)),
-                                )
-                                .child(
-                                    view()
-                                        .flex_shrink_0()
-                                        .text_color(crate::ui::paint::MUTED_FG)
-                                        .child(icon(Icon::ChevronDown, 11.0)),
-                                );
-                            let items = move || {
-                                let list = providers.get()();
-                                let row = r.get();
-                                teammate_edit_menu_items(&list, &row, can_branch_fn(), true)
-                            };
-                            let take = move |id: &str| {
-                                let list = untracked(|| providers.get()());
-                                let row = r.get_untracked();
-                                apply_edit_menu_action(
-                                    &list,
-                                    &row,
-                                    id,
-                                    move |pick| change(uid, pick),
-                                    move || toggle_wt(uid),
-                                    move || {
-                                        editing_focus
-                                            .update(|cur| *cur = if *cur == Some(uid) { None } else { Some(uid) });
-                                    },
-                                    move || {
-                                        if editing_focus.get_untracked() == Some(uid) {
-                                            editing_focus.set(None);
-                                        }
-                                        remove(uid);
-                                    },
-                                );
-                            };
-                            let chip = system_menu(summary, items, take, chip_face)
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .test_id(&format!("team-member-agent-{uid}"));
-                            let wt_pill = when(can_branch_fn, move || {
-                                nsh_base::button()
+                                let take = move |id: &str| {
+                                    let list = untracked(|| providers.get()());
+                                    let row = r.get_untracked();
+                                    apply_edit_menu_action(
+                                        &list,
+                                        &row,
+                                        id,
+                                        move |pick| change(uid, pick),
+                                        move || {
+                                            editing_focus
+                                                .update(|cur| *cur = if *cur == Some(uid) { None } else { Some(uid) });
+                                        },
+                                        move || {
+                                            if editing_focus.get_untracked() == Some(uid) {
+                                                editing_focus.set(None);
+                                            }
+                                            remove(uid);
+                                        },
+                                    );
+                                };
+                                let chip = system_menu(summary, items, take, chip_face)
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .test_id(&format!("team-member-agent-{uid}"));
+                                let focus_toggle = nsh_base::button()
                                     .size(px(chip_h))
                                     .hit_slop(square_touch_slop(chip_h))
                                     .flex_shrink_0()
                                     .items_center()
                                     .justify_center()
                                     .rounded(crate::ui::paint::CORNER_SM)
-                                    .border_1()
                                     .style_with(move |s| {
-                                        if is_wt() {
-                                            s.bg(|| ink(Ink::LiveWash))
-                                                .border_color(|| ink(Ink::Live).opacity(0.35))
-                                                .text_color(crate::ui::paint::LIVE)
+                                        if show_focus.get() {
+                                            s.bg(crate::ui::paint::SELECTION).text_color(crate::ui::paint::FOREGROUND)
                                         } else {
-                                            s.bg(crate::ui::paint::MUTED)
-                                                .border_color(crate::ui::paint::BORDER)
-                                                .text_color(crate::ui::paint::MUTED_FG)
+                                            s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::MUTED_FG)
                                         }
                                     })
-                                    .selected(is_wt)
-                                    .accessibility_label(move || Some(wt_spoken()))
-                                    .test_id(&format!("team-member-worktree-{uid}"))
-                                    .on_press(move || toggle_wt(uid))
-                                    .child(icon(Icon::Branch, 13.0))
-                            });
-                            let focus_toggle = nsh_base::button()
-                                .size(px(chip_h))
-                                .hit_slop(square_touch_slop(chip_h))
-                                .flex_shrink_0()
-                                .items_center()
-                                .justify_center()
-                                .rounded(crate::ui::paint::CORNER_SM)
-                                .style_with(move |s| {
-                                    if show_focus.get() {
-                                        s.bg(crate::ui::paint::SELECTION).text_color(crate::ui::paint::FOREGROUND)
-                                    } else {
-                                        s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::MUTED_FG)
-                                    }
-                                })
-                                .accessibility_label(move || Some(focus_spoken()))
-                                .test_id(&format!("team-member-focus-toggle-{uid}"))
-                                .on_press(move || {
-                                    editing_focus.update(|cur| *cur = if *cur == Some(uid) { None } else { Some(uid) });
-                                })
-                                .child(icon(Icon::Plan, 13.0));
-                            let remove_btn = nsh_base::button()
-                                .size(px(chip_h))
-                                .hit_slop(square_touch_slop(chip_h))
-                                .flex_shrink_0()
-                                .items_center()
-                                .justify_center()
-                                .rounded(crate::ui::paint::CORNER_SM)
-                                .bg(crate::ui::paint::MUTED)
-                                .text_color(crate::ui::paint::MUTED_FG)
-                                .accessibility_label(move || Some(remove_label()))
-                                .test_id(&format!("team-member-remove-{uid}"))
-                                .on_press(move || {
-                                    if editing_focus.get_untracked() == Some(uid) {
-                                        editing_focus.set(None);
-                                    }
-                                    remove(uid);
-                                })
-                                .child(icon(Icon::Close, 12.5));
+                                    .accessibility_label(move || Some(focus_spoken()))
+                                    .test_id(&format!("team-member-focus-toggle-{uid}"))
+                                    .on_press(move || {
+                                        editing_focus
+                                            .update(|cur| *cur = if *cur == Some(uid) { None } else { Some(uid) });
+                                    })
+                                    .child(icon(Icon::Plan, 13.0));
+                                let remove_btn = nsh_base::button()
+                                    .size(px(chip_h))
+                                    .hit_slop(square_touch_slop(chip_h))
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(crate::ui::paint::CORNER_SM)
+                                    .bg(crate::ui::paint::MUTED)
+                                    .text_color(crate::ui::paint::MUTED_FG)
+                                    .accessibility_label(move || Some(remove_label()))
+                                    .test_id(&format!("team-member-remove-{uid}"))
+                                    .on_press(move || {
+                                        if editing_focus.get_untracked() == Some(uid) {
+                                            editing_focus.set(None);
+                                        }
+                                        remove(uid);
+                                    })
+                                    .child(icon(Icon::Close, 12.5));
 
-                            let focus_input = when(
-                                move || show_focus.get(),
-                                move || {
-                                    input()
-                                        .w_full()
-                                        .h(px(32.0))
-                                        .px_2()
-                                        .rounded(crate::ui::paint::CORNER_SM)
-                                        .bg(crate::ui::paint::CARD)
-                                        .border_1()
-                                        .border_color(crate::ui::paint::BORDER)
-                                        .text_color(crate::ui::paint::FOREGROUND)
-                                        .placeholder(Tr("app.line_team.optional_focus_placeholder"))
-                                        .placeholder_color(|| color(theme().muted_foreground))
-                                        .caret_color(|| color(theme().ring))
-                                        .label(focus_spoken)
-                                        .value(move || r.with(|row| row.focus.to_string()))
-                                        .on_change(move |v: &str| set_focus(uid, v.to_owned()))
-                                        .test_id(&format!("team-member-focus-{uid}"))
-                                },
-                            );
+                                let focus_input = when(
+                                    move || show_focus.get(),
+                                    move || {
+                                        input()
+                                            .w_full()
+                                            .h(px(32.0))
+                                            .px_2()
+                                            .rounded(crate::ui::paint::CORNER_SM)
+                                            .bg(crate::ui::paint::CARD)
+                                            .border_1()
+                                            .border_color(crate::ui::paint::BORDER)
+                                            .text_color(crate::ui::paint::FOREGROUND)
+                                            .placeholder(Tr("app.line_team.use_for_optional"))
+                                            .placeholder_color(|| color(theme().muted_foreground))
+                                            .caret_color(|| color(theme().ring))
+                                            .label(focus_spoken)
+                                            .value(move || r.with(|row| row.focus.to_string()))
+                                            .on_change(move |v: &str| set_focus(uid, v.to_owned()))
+                                            .test_id(&format!("team-member-focus-{uid}"))
+                                    },
+                                );
 
-                            view()
-                                .gap_1()
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(chip)
-                                        .child(wt_pill)
-                                        .child(focus_toggle)
-                                        .child(remove_btn),
-                                )
-                                .child(focus_input)
-                        },
-                    ))
+                                view()
+                                    .gap_1()
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(chip)
+                                            .child(focus_toggle)
+                                            .child(remove_btn),
+                                    )
+                                    .child(focus_input)
+                            },
+                        ))
+                        .child(several_of_each())
                 },
             ));
 
@@ -1822,23 +1739,6 @@ fn build_team_draft_bar(bar: TeamDraftBarInner) -> AnyElement {
                 }),
         );
 
-    let add_button = move |nav_order: u16| {
-        when(has_providers, move || {
-            teammate_picker_button(
-                NavZone::Session,
-                2,
-                nav_order,
-                providers,
-                || None,
-                || tr("app.line_team.add_teammate"),
-                || Icon::Plus,
-                || tr("app.line_team.add_teammate"),
-                "team-add-member",
-                add,
-            )
-        })
-    };
-
     let body = view()
         .px_3()
         .pb_1()
@@ -1861,7 +1761,7 @@ fn build_team_draft_bar(bar: TeamDraftBarInner) -> AnyElement {
                             .min_w(px(160.0))
                             .text_color(crate::ui::paint::MUTED_FG),
                     )
-                    .child(add_button(50))
+                    .child(add_team_model_button(NavZone::Session, 50, providers, "team-add-member", add))
             },
         ))
         .child(when(
@@ -1869,30 +1769,8 @@ fn build_team_draft_bar(bar: TeamDraftBarInner) -> AnyElement {
             move || {
                 view()
                     .gap_1()
-                    .child(team_member_rows(
-                        NavZone::Session,
-                        can_branch_fn,
-                        rows_memo,
-                        providers,
-                        change,
-                        toggle_wt,
-                        set_focus,
-                        remove,
-                    ))
-                    .child(
-                        view()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .pt_0p5()
-                            .child(add_button(900))
-                            .child(
-                                label(Tr("app.line_team.focus_is_optional"), Type::Micro)
-                                    .text_color(crate::ui::paint::MUTED_FG),
-                            ),
-                    )
+                    .child(team_member_rows(NavZone::Session, rows_memo, providers, change, set_focus, remove))
+                    .child(add_team_model_row(NavZone::Session, providers, "team-add-member", add))
             },
         ));
 

@@ -63,7 +63,8 @@ impl Drop for SendingGuard {
     }
 }
 
-/// One teammate configured in the inline New Session Team strip or mid-session setup panel.
+/// One model a team's lead may start teammates with, as many times as it needs, chosen in the
+/// inline New Session Team strip or mid-session setup panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TeamDraftMember {
     pub uid: u64,
@@ -74,8 +75,8 @@ pub(crate) struct TeamDraftMember {
     pub effort_name: Option<String>,
 }
 
-/// Inline Team mode configuration for New Session composition, shared with [`Host`] so failed
-/// sends restore it alongside the message draft.
+/// The models a team's lead may use (none leaves the choice to it). The one for New Session
+/// composition is shared with [`Host`] so failed sends restore it alongside the message draft.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TeamDraft {
     pub enabled: bool,
@@ -83,7 +84,30 @@ pub(crate) struct TeamDraft {
 }
 
 impl TeamDraft {
-    pub(crate) fn to_team_start(&self) -> icebow_proto::TeamStart {
+    /// Puts `member` in its row, keeping what that says to use it for, or in a new one.
+    pub(crate) fn put(&mut self, mut member: TeamDraftMember) {
+        match self.members.iter_mut().find(|m| m.uid == member.uid) {
+            Some(row) => {
+                member.spec.focus = std::mem::take(&mut row.spec.focus);
+                *row = member;
+            }
+            None => self.members.push(member),
+        }
+    }
+
+    pub(crate) fn set_focus(&mut self, uid: u64, focus: &str) {
+        if let Some(m) = self.members.iter_mut().find(|m| m.uid == uid) {
+            m.spec.focus = focus.chars().take(icebow_proto::MAX_TASK_TITLE_CHARS).collect();
+        }
+    }
+
+    pub(crate) fn remove(&mut self, uid: u64) {
+        self.members.retain(|m| m.uid != uid);
+    }
+
+    /// What goes to the host. `can_branch`, whether the work is in a repository, is for older hosts,
+    /// which take from each row whether to use a new worktree instead of leaving it to the lead.
+    pub(crate) fn to_team_start(&self, can_branch: bool) -> icebow_proto::TeamStart {
         icebow_proto::TeamStart {
             members: self
                 .members
@@ -91,6 +115,7 @@ impl TeamDraft {
                 .map(|m| {
                     let mut spec = m.spec.clone();
                     spec.focus = spec.focus.trim().to_owned();
+                    spec.worktree = can_branch;
                     spec
                 })
                 .collect(),

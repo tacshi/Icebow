@@ -161,7 +161,8 @@ pub struct TeamSnapshot {
     pub updated_ms: u64,
 }
 
-/// One teammate requested when starting or promoting a team from the composer or Team panel.
+/// One model chosen when starting or promoting a team from the composer or Team panel, which its
+/// lead may start any number of teammates with.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamStartMember {
     /// Provider ID or name (e.g. `"claude-agent-acp"`, `"codex"`).
@@ -179,10 +180,11 @@ pub struct TeamStartMember {
     /// Optional paired computer name (`None` means the lead's computer).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
-    /// `true` to isolate in a fresh git worktree (`worktree: "new"`), `false` to share (`"share"`).
+    /// Whether the work is in a repository. Only older hosts read it, as whether the one teammate they
+    /// take this for gets a new git worktree; newer ones leave that to the lead, for each task.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub worktree: bool,
-    /// Optional task/focus hint; empty lets the lead decide how to split work.
+    /// What the lead is to use it for; empty leaves that to the lead.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub focus: String,
 }
@@ -191,7 +193,7 @@ pub struct TeamStartMember {
 /// promoting an existing solo session into a team.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamStart {
-    /// Optional explicit teammates. Empty means Auto (the lead plans tasks and chooses teammates).
+    /// The only models the lead may start teammates with. Empty means Auto (the lead chooses).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<TeamStartMember>,
 }

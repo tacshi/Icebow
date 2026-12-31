@@ -22,7 +22,7 @@ use nsh_core::file_dialog::FileFilter;
 use nsh_core::prelude::*;
 use web_time::SystemTime;
 
-use super::{Desk, Listed};
+use super::{Desk, Listed, TeamDraft};
 use crate::{
     drafts::{DraftAttachment, LineOf, RemoteAttachment, Reply},
     host::{Host, Pointed},
@@ -915,9 +915,9 @@ impl Desk {
         host.send_with_team(text, pointed, mentioned_ids);
     }
 
-    /// Current inline New Session Team draft.
-    pub(crate) fn team_draft(&self) -> crate::host::TeamDraft {
-        self.shared.team_draft().get()
+    /// The inline New Session Team draft.
+    pub(crate) fn team_draft(&self) -> Signal<TeamDraft> {
+        self.shared.team_draft()
     }
 
     /// Whether inline Team mode is currently enabled for New Session composition (and supported by
@@ -936,64 +936,6 @@ impl Desk {
             *next = next.saturating_add(1);
             id
         })
-    }
-
-    pub(crate) fn add_team_member(
-        &self,
-        mut spec: icebow_proto::TeamStartMember,
-        model_name: Option<String>,
-        effort_name: Option<String>,
-    ) {
-        let uid = self.next_team_member_uid();
-        spec.worktree = untracked(|| self.current().can_branch());
-        spec.focus.clear();
-        self.shared.team_draft().update(|d| {
-            d.enabled = true;
-            d.members.push(crate::host::TeamDraftMember { uid, spec, model_name, effort_name });
-        });
-    }
-
-    pub(crate) fn update_team_member(
-        &self,
-        uid: u64,
-        spec: icebow_proto::TeamStartMember,
-        model_name: Option<String>,
-        effort_name: Option<String>,
-    ) {
-        self.shared.team_draft().update(|d| {
-            if let Some(m) = d.members.iter_mut().find(|m| m.uid == uid) {
-                m.spec.agent = spec.agent;
-                m.spec.agent_name = spec.agent_name;
-                m.spec.model = spec.model;
-                m.model_name = model_name;
-                m.spec.effort = spec.effort;
-                m.effort_name = effort_name;
-                m.spec.computer = spec.computer;
-            }
-        });
-    }
-
-    pub(crate) fn toggle_team_member_worktree(&self, uid: u64) {
-        self.shared.team_draft().update(|d| {
-            if let Some(m) = d.members.iter_mut().find(|m| m.uid == uid) {
-                m.spec.worktree = !m.spec.worktree;
-            }
-        });
-    }
-
-    pub(crate) fn set_team_member_focus(&self, uid: u64, focus: String) {
-        let bounded: String = focus.chars().take(icebow_proto::MAX_TASK_TITLE_CHARS).collect();
-        self.shared.team_draft().update(|d| {
-            if let Some(m) = d.members.iter_mut().find(|m| m.uid == uid) {
-                m.spec.focus = bounded;
-            }
-        });
-    }
-
-    pub(crate) fn remove_team_member(&self, uid: u64) {
-        self.shared.team_draft().update(|d| {
-            d.members.retain(|m| m.uid != uid);
-        });
     }
 
     /// Resolves the root `(Host, SessionId)` of the live team for the currently open session, if
@@ -1083,12 +1025,13 @@ impl Desk {
         }
     }
 
-    /// Promotes the currently open solo session into a team with optional explicit teammates.
-    pub(crate) fn promote_open_session_to_team(&self, members: Vec<icebow_proto::TeamStartMember>) -> bool {
+    /// Promotes the currently open solo session into a team that may use the models in `draft`.
+    pub(crate) fn promote_open_session_to_team(&self, draft: &TeamDraft) -> bool {
         let Some((host, sid)) = untracked(|| self.can_start_team_in_open_session()) else {
             return false;
         };
-        host.promote_to_team(&sid, icebow_proto::TeamStart { members })
+        let can_branch = untracked(|| host.open_session_can_branch());
+        host.promote_to_team(&sid, draft.to_team_start(can_branch))
     }
 
     /// Sends what was said about the plan open on `host`, which sends its agent back to planning

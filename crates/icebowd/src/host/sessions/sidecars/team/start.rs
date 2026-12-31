@@ -1,11 +1,11 @@
 //! Starting a new session in Team mode and promoting an ongoing solo session into a team lead
-//! (`Call::StartTeam`), including safe focus splitting, language-neutral task details, and
-//! approval-preserving prompt queueing.
+//! (`Call::StartTeam`), including the models the person lets it use and approval-preserving prompt
+//! queueing.
 
 use std::{sync::Arc, time::Instant};
 
 use anyhow::{Result, bail};
-use icebow_proto::{Item, SessionId, SessionState, StepDetail, StepKind, TeamStart, TeamStartMember, TeamTaskEdit};
+use icebow_proto::{Item, SessionId, SessionState, StepDetail, StepKind, TeamStart, TeamStartMember};
 use serde_json::{Value, json};
 
 use super::super::super::{QueueMode, Sent, Sessions, recover};
@@ -26,9 +26,8 @@ impl Sessions {
         Ok(())
     }
 
-    /// Initializes or promotes `session` as an explicit team lead, seeds any teammates' explicit
-    /// focuses as initial `Todo` tasks on the team board, emits the updated `Frame::Team`, and
-    /// returns `(lead_instructions, localized_moment_text)`.
+    /// Initializes or promotes `session` as an explicit team lead, emits the updated `Frame::Team`,
+    /// and returns `(lead_instructions, localized_moment_text)`.
     pub(in crate::host::sessions) fn apply_team_start(
         &self,
         session: &SessionId,
@@ -41,33 +40,19 @@ impl Sessions {
             self.shared.tell(Change::Shell(ev));
         }
 
-        let mut seeded: Vec<(Option<u32>, &TeamStartMember)> = Vec::with_capacity(start.members.len());
-        for member in &start.members {
-            let focus = member.focus.trim();
-            let task_id = if !focus.is_empty() {
-                let (title, overflow) = Self::split_focus_for_task(focus);
-                let details = Self::seeded_task_details(member, overflow);
-                let edit = TeamTaskEdit { title: Some(title), details, ..TeamTaskEdit::default() };
-                Some(self.edit_task(session, None, &edit)?.task.id)
-            } else {
-                None
-            };
-            seeded.push((task_id, member));
-        }
-
         let _ = self.show_team(session);
         let moment = Self::team_start_moment(start);
         if record_moment {
             self.moment(session, &moment);
         }
 
-        let prompt = Self::format_team_start_prompt(&seeded, promoting);
+        let prompt = Self::format_team_start_prompt(start, promoting);
         Ok((prompt, moment))
     }
 
-    /// Promotes an existing solo session into a team lead: marks it planned, seeds explicit focus
-    /// tasks onto the board, emits `Frame::Team`, and delivers or queues lead instructions without
-    /// ever dismissing an open approval, permission, plan, or question card.
+    /// Promotes an existing solo session into a team lead: marks it planned, emits `Frame::Team`, and
+    /// delivers or queues lead instructions without ever dismissing an open approval, permission,
+    /// plan, or question card.
     pub(in crate::host) fn start_team(
         self: &Arc<Self>,
         session: &SessionId,
@@ -206,19 +191,15 @@ impl Sessions {
     /// Host timeline sentence for starting or promoting a team, matched by `host.*` in the app's
     /// locale catalogs (`host.started_team_auto` / `host.started_team_members`).
     fn team_start_moment(start: &TeamStart) -> String {
-        let names: Vec<&str> = start
-            .members
-            .iter()
-            .filter_map(|m| {
-                let n = m.agent_name.trim();
-                if !n.is_empty() {
-                    Some(n)
-                } else {
-                    let a = m.agent.trim();
-                    (!a.is_empty()).then_some(a)
-                }
-            })
-            .collect();
+        let mut names: Vec<&str> = Vec::new();
+        for member in &start.members {
+            // One agent may be there with several models.
+            if let Some(name) = Self::offered_name(member)
+                && !names.contains(&name)
+            {
+                names.push(name);
+            }
+        }
         if names.is_empty() {
             "Started team (Auto)".to_owned()
         } else {
@@ -231,112 +212,61 @@ impl Sessions {
         Item::Step { text: moment.to_owned(), moment: true, detail: Some(detail) }
     }
 
-    fn clamp_utf8_bytes(s: &str, max_bytes: usize) -> &str {
-        if s.len() <= max_bytes {
-            return s;
-        }
-        let mut end = max_bytes;
-        while end > 0 && !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        &s[..end]
+    /// What to call what `member` offers: its agent, or else its model. One with neither says nothing
+    /// about what to start.
+    fn offered_name(member: &TeamStartMember) -> Option<&str> {
+        let model = member.model.as_deref().unwrap_or_default();
+        [member.agent_name.as_str(), member.agent.as_str(), model]
+            .into_iter()
+            .map(str::trim)
+            .find(|name| !name.is_empty())
     }
 
-    /// Splits a teammate focus string into a valid task title (`<= MAX_TASK_TITLE_CHARS`) and
-    /// optional full-text overflow for `details`, so long focuses never fail session creation.
-    fn split_focus_for_task(focus: &str) -> (String, Option<String>) {
-        let max_chars = icebow_proto::MAX_TASK_TITLE_CHARS;
-        if focus.chars().count() <= max_chars {
-            return (focus.to_owned(), None);
-        }
-        let prefix: String = focus.chars().take(max_chars.saturating_sub(1)).collect();
-        let trimmed = match prefix.rfind(char::is_whitespace) {
-            Some(pos) if prefix[pos..].chars().count() <= 40 && pos > 0 => prefix[..pos].trim_end(),
-            _ => prefix.trim_end(),
-        };
-        let title = format!("{trimmed}\u{2026}");
-        let overflow = Self::clamp_utf8_bytes(focus, icebow_proto::MAX_TASK_DETAILS_BYTES).to_owned();
-        (title, Some(overflow))
-    }
-
-    /// Builds language-neutral task details (proper-noun agent/model/effort/computer metadata plus
-    /// any truncated focus overflow), avoiding hard-coded English field labels.
-    fn seeded_task_details(member: &TeamStartMember, overflow_focus: Option<String>) -> Option<String> {
-        let mut meta: Vec<&str> = Vec::new();
-        let label = if !member.agent_name.trim().is_empty() { member.agent_name.trim() } else { member.agent.trim() };
-        if !label.is_empty() {
-            meta.push(label);
-        }
-        if let Some(model) = member.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-            meta.push(model);
-        }
-        if let Some(effort) = member.effort.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
-            meta.push(effort);
-        }
-        if let Some(computer) = member.computer.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-            meta.push(computer);
-        }
-        let meta_line = meta.join(" \u{00b7} ");
-        let combined = match (overflow_focus, meta_line.is_empty()) {
-            (Some(full), false) => format!("{full}\n\n{meta_line}"),
-            (Some(full), true) => full,
-            (None, false) => meta_line,
-            (None, true) => return None,
-        };
-        Some(Self::clamp_utf8_bytes(&combined, icebow_proto::MAX_TASK_DETAILS_BYTES).to_owned())
-    }
-
-    /// Formats concise, structured instructions appended to the lead agent's turn prompt when the
-    /// user starts a session in Team mode or promotes a solo session into a team.
-    fn format_team_start_prompt(seeded: &[(Option<u32>, &TeamStartMember)], promoting: bool) -> String {
+    /// Instructions appended to the lead agent's turn prompt when the user starts a session in Team
+    /// mode or promotes a solo session into a team.
+    fn format_team_start_prompt(start: &TeamStart, promoting: bool) -> String {
         let intro = if promoting {
             "Team mode enabled on this session: continue as the team lead using the context already gathered here."
         } else {
             "Team mode: you are the team lead for this request."
         };
-        if seeded.is_empty() {
-            return format!(
-                "{intro} Inspect what is needed, break work into tasks on the shared team `board` (`action: \"task\"`), \
-                 and start teammate sessions with `start_session` (passing `task` and using `worktree: \"new\"` whenever \
-                 teammates edit files in parallel). Coordinate findings on the `board` and synthesize the final result."
-            );
-        }
-        let mut lines = vec![format!("{intro} Coordinate the requested teammates using `board` and `start_session`:")];
-        for (idx, (task_id, m)) in seeded.iter().enumerate() {
-            let mut parts = Vec::new();
-            let agent = if !m.agent.trim().is_empty() { m.agent.trim() } else { m.agent_name.trim() };
-            if !agent.is_empty() {
-                if !m.agent_name.trim().is_empty() && m.agent_name.trim() != agent {
-                    parts.push(format!("agent `{}` ({})", agent, m.agent_name.trim()));
-                } else {
-                    parts.push(format!("agent `{agent}`"));
-                }
-            }
-            if let Some(model) = m.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                parts.push(format!("model `{model}`"));
-            }
-            if let Some(effort) = m.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                parts.push(format!("effort `{effort}`"));
-            }
-            if let Some(computer) = m.computer.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                parts.push(format!("computer `{computer}`"));
-            }
-            parts.push(format!("worktree `{}`", if m.worktree { "new" } else { "share" }));
-            let focus = m.focus.trim();
-            let task_note = match (task_id, focus.is_empty()) {
-                (Some(id), _) => format!(" — board task #{id}: {focus} (pass `task: {id}` to `start_session`)"),
-                (None, false) => format!(" — focus: {focus}"),
-                (None, true) => {
-                    " — decide its task on the board first, then hand it over with `start_session`".to_owned()
-                }
-            };
-            lines.push(format!("{}. {}{}", idx + 1, parts.join(", "), task_note));
-        }
-        lines.push(
-            "Use `board` (`action: \"task\"`) for any additional subtasks or dependencies, hand tasks to teammates with \
-             `start_session`, and report progress clearly."
-                .to_owned(),
+        let plan = format!(
+            "{intro} Inspect what is needed, break work into tasks on the shared team `board` (`action: \"task\"`), \
+             and start teammate sessions with `start_session` (passing `task` and using `worktree: \"new\"` whenever \
+             teammates edit files in parallel). Coordinate findings on the `board` and synthesize the final result."
         );
-        lines.join("\n")
+        let offered = start.members.iter().filter(|member| Self::offered_name(member).is_some());
+        let models: Vec<String> = offered.map(Self::model_line).collect();
+        if models.is_empty() {
+            return plan;
+        }
+        format!(
+            "{plan}\n\nThe person chose what teammates may run on. Start them only with these, passing the values as \
+             written; use each for as many teammates as the work needs, several at once if that helps, or for none:\n\
+             {}\nIf none of these can take a task, ask the person before using anything else.",
+            models.join("\n")
+        )
+    }
+
+    /// One model the lead may start teammates with: the `start_session` arguments, and what the
+    /// person said to use it for.
+    fn model_line(member: &TeamStartMember) -> String {
+        let (id, name) = (member.agent.trim(), member.agent_name.trim());
+        let mut parts = Vec::new();
+        match (id, name) {
+            ("", "") => {}
+            ("", agent) | (agent, "") => parts.push(format!("agent `{agent}`")),
+            (id, name) if id == name => parts.push(format!("agent `{id}`")),
+            (id, name) => parts.push(format!("agent `{id}` ({name})")),
+        }
+        for (argument, value) in [("model", &member.model), ("effort", &member.effort), ("computer", &member.computer)]
+        {
+            if let Some(value) = value.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+                parts.push(format!("{argument} `{value}`"));
+            }
+        }
+        let focus = member.focus.trim();
+        let used_for = if focus.is_empty() { String::new() } else { format!(" \u{2014} use it for: {focus}") };
+        format!("- {}{used_for}", parts.join(", "))
     }
 }

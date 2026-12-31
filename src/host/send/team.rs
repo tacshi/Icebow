@@ -41,13 +41,14 @@ impl Host {
     pub(super) fn wire_or_fallback_team(
         &self,
         starts: bool,
+        can_branch: bool,
         team_draft: Option<&TeamDraft>,
         text: &mut String,
     ) -> Option<icebow_proto::TeamStart> {
         if !starts {
             return None;
         }
-        let team = team_draft.map(TeamDraft::to_team_start)?;
+        let team = team_draft?.to_team_start(can_branch);
         if self.supports_team_start.get_untracked() {
             return Some(team);
         }
@@ -96,10 +97,12 @@ fn fallback_team_prompt(team: &icebow_proto::TeamStart, promoting: bool) -> Stri
     } else {
         "Work as a team lead using the team board (`board`) and `start_session`."
     };
+    let plan = "Plan tasks on the board and start teammates as needed, with `worktree: \"new\"` for those that edit files \
+                in parallel.";
     if team.members.is_empty() {
-        return format!("{lead} Plan tasks on the board and spin up teammates as needed.");
+        return format!("{lead} {plan}");
     }
-    let parts: Vec<String> = team
+    let models: Vec<String> = team
         .members
         .iter()
         .map(|m| {
@@ -114,14 +117,15 @@ fn fallback_team_prompt(team: &icebow_proto::TeamStart, promoting: bool) -> Stri
             if let Some(comp) = m.computer.as_deref().filter(|s| !s.trim().is_empty()) {
                 desc.push_str(&format!(" on {comp}"));
             }
-            if m.worktree {
-                desc.push_str(" [new worktree]");
-            }
             if !m.focus.trim().is_empty() {
-                desc.push_str(&format!(": {}", m.focus.trim()));
+                desc.push_str(&format!(", for {}", m.focus.trim()));
             }
             desc
         })
         .collect();
-    format!("{lead} Coordinate these teammates: {}.", parts.join("; "))
+    format!(
+        "{lead} {plan} Start teammates only with these, each as many times as the work needs: {}. If \
+         none of these can take a task, ask the person first.",
+        models.join("; ")
+    )
 }

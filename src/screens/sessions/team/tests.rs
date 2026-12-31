@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use icebow_client::{By, Step, Update};
-use icebow_proto::{BoardPost, Question, Request, SessionState, SessionSummary, SessionTeam, Task, TeamStartMember};
+use icebow_proto::{BoardPost, Question, Request, SessionState, SessionSummary, SessionTeam, Task};
 use nsh_core::platform::Os;
 use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
 use nsh_testing::Headless;
@@ -10,7 +10,11 @@ use super::{
     super::{inbox::gone, tests::mk_step},
     *,
 };
-use crate::{host::take_asked, screens::panels::requests::asks, ui::LineField};
+use crate::{
+    host::take_asked,
+    screens::{panels::requests::asks, sessions::composer::team::add_team_model},
+    ui::{LineField, TeamMemberPick},
+};
 
 pub(super) fn sample_snapshot() -> TeamSnapshot {
     TeamSnapshot {
@@ -1232,6 +1236,19 @@ fn team_button_closes_and_reopens_panel_on_teammate_and_archived_lead_sessions()
     app.wait_for("id:team-roster").unwrap();
 }
 
+/// A Claude Code model on the other computer, as picked for a team.
+fn model_pick(model: &str, name: &str) -> TeamMemberPick {
+    TeamMemberPick {
+        agent_id: "claude-agent-acp".into(),
+        agent_name: "Claude Code".into(),
+        model: Some(model.to_owned().into()),
+        model_name: Some(name.to_owned().into()),
+        effort: Some("high".into()),
+        effort_name: Some("High".into()),
+        computer: Some("ROCKYPC".into()),
+    }
+}
+
 #[test]
 fn failed_send_preserves_team_draft_and_focus_bounds_through_desk() {
     #[component]
@@ -1243,29 +1260,21 @@ fn failed_send_preserves_team_draft_and_focus_bounds_through_desk() {
         host.hear_for_test(Update::SupportsBoard(true));
         host.hear_for_test(Update::SupportsTeamStart(true));
         desk.set_team_mode(true);
-        desk.add_team_member(
-            TeamStartMember {
-                agent: "claude-agent-acp".into(),
-                agent_name: "Claude Code".into(),
-                model: Some("opus".into()),
-                effort: Some("high".into()),
-                computer: Some("ROCKYPC".into()),
-                worktree: true,
-                focus: String::new(),
-            },
-            Some("Opus".into()),
-            Some("High".into()),
-        );
+        let draft = desk.team_draft();
+        let opus = || model_pick("opus", "Opus");
+        add_team_model(desk, draft, opus());
+        add_team_model(desk, draft, opus());
+        assert_eq!(untracked(|| draft.with(|d| d.members.len())), 1, "one row lets the lead start several");
         let overlong = "x".repeat(icebow_proto::MAX_TASK_TITLE_CHARS + 50);
-        desk.set_team_member_focus(1, overlong);
-        let clamped = untracked(|| desk.team_draft().members[0].spec.focus.chars().count());
+        draft.update(|d| d.set_focus(1, &overlong));
+        let clamped = untracked(|| draft.with(|d| d.members[0].spec.focus.chars().count()));
         assert_eq!(clamped, icebow_proto::MAX_TASK_TITLE_CHARS);
 
         // Bind the Line draft to this host, send into outgoing, then fail via Update::Unsent.
         desk.drafts().speak_to(host.line_of());
         desk.send("Ship search".into());
         assert!(host.fail_latest_send_for_test("Connection lost"), "expected pending outgoing send");
-        let restored = untracked(|| desk.team_draft());
+        let restored = draft.get_untracked();
         assert!(restored.enabled, "failed send must restore team mode");
         assert_eq!(restored.members.len(), 1);
         assert_eq!(restored.members[0].spec.agent, "claude-agent-acp");
@@ -1380,18 +1389,17 @@ fn real_desk_inline_team_composer_supports_model_effort_computer_and_reactive_pi
         })));
 
         let draft_summary = move || {
-            let d = desk.team_draft();
+            let d = desk.team_draft().get();
             let parts: Vec<String> = d
                 .members
                 .iter()
                 .map(|m| {
                     format!(
-                        "{}|{}|{}|{}|wt={}|{}",
+                        "{}|{}|{}|{}|{}",
                         m.spec.agent,
                         m.spec.model.as_deref().unwrap_or(""),
                         m.spec.effort.as_deref().unwrap_or(""),
                         m.spec.computer.as_deref().unwrap_or("local"),
-                        m.spec.worktree,
                         m.spec.focus
                     )
                 })
@@ -1429,34 +1437,63 @@ fn real_desk_inline_team_composer_supports_model_effort_computer_and_reactive_pi
     app.wait_for("id:team-picker-computer-ROCKYPC").unwrap();
     app.press("id:team-picker-computer-ROCKYPC").unwrap();
     app.press("id:team-picker-model-opus").unwrap();
-    app.wait_for("text:on=true:claude-agent-acp|opus|high|ROCKYPC|wt=true|").unwrap();
+    app.wait_for("text:on=true:claude-agent-acp|opus|high|ROCKYPC|").unwrap();
 
     // Change that row to Codex / o3, then reopen picker and verify Codex/o3 is selected (Bug 6).
     app.press("id:team-member-agent-1").unwrap();
     app.wait_for("id:team-agent-picker").unwrap();
     app.press("id:team-picker-provider-codex-acp").unwrap();
     app.press("id:team-picker-model-o3").unwrap();
-    app.wait_for("text:on=true:codex-acp|o3||local|wt=true|").unwrap();
+    app.wait_for("text:on=true:codex-acp|o3||local|").unwrap();
 
     app.press("id:team-member-agent-1").unwrap();
     app.wait_for("id:team-picker-model-o3").unwrap();
     // Close popover by re-clicking model o3.
     app.press("id:team-picker-model-o3").unwrap();
 
-    // Toggle worktree and type optional focus directly through real Desk state.
-    app.press("id:team-member-worktree-1").unwrap();
+    // A row keeps its model on another computer. A computer that would make it the same as another row
+    // waits for the model picked next.
+    let codex = "text:on=true:codex-acp|o3||local|";
+    let mut add = |computer: &str| {
+        app.press("id:team-add-member").unwrap();
+        app.wait_for("id:team-agent-picker").unwrap();
+        app.press(&format!("id:team-picker-computer-{computer}")).unwrap();
+        app.press("id:team-picker-model-opus").unwrap();
+    };
+    add("ROCKYPC");
+    add("RockyMac");
+    let opus_twice = format!("{codex};claude-agent-acp|opus|high|ROCKYPC|;claude-agent-acp|opus|high|local|");
+    app.wait_for(&opus_twice).unwrap();
+    app.press("id:team-member-agent-3").unwrap();
+    app.wait_for("id:team-agent-picker").unwrap();
+    app.press("id:team-picker-computer-ROCKYPC").unwrap();
+    app.wait_for(&opus_twice).unwrap();
+    assert!(!app.screen().selected("id:team-picker-model-opus").unwrap(), "the row does not have what is shown");
+    app.press("id:team-picker-model-sonnet").unwrap();
+    app.wait_for(&format!("{codex};claude-agent-acp|opus|high|ROCKYPC|;claude-agent-acp|sonnet|high|ROCKYPC|"))
+        .unwrap();
+    app.press("id:team-member-agent-2").unwrap();
+    app.wait_for("id:team-agent-picker").unwrap();
+    app.press("id:team-picker-computer-RockyMac").unwrap();
+    app.wait_for(&format!("{codex};claude-agent-acp|opus|high|local|;claude-agent-acp|sonnet|high|ROCKYPC|")).unwrap();
+    app.press("id:team-picker-model-opus").unwrap();
+    app.press("id:team-member-remove-3").unwrap();
+    app.press("id:team-member-remove-2").unwrap();
+    app.wait_for(codex).unwrap();
+
+    // Say what to use it for directly through real Desk state.
     app.type_text("id:team-member-focus-1", "Write integration tests").unwrap();
-    app.wait_for("text:on=true:codex-acp|o3||local|wt=false|Write integration tests").unwrap();
+    app.wait_for("text:on=true:codex-acp|o3||local|Write integration tests").unwrap();
 
     // Remove returns to Auto mode and close turns Team off.
     app.press("id:team-member-remove-1").unwrap();
-    app.wait_for("text:Auto — lead plans tasks and picks teammates").unwrap();
+    app.wait_for("text:Auto — lead plans tasks and picks models").unwrap();
     app.press("id:team-strip-close").unwrap();
     app.wait_for("text:on=false:").unwrap();
 }
 
 #[test]
-fn phone_floating_team_strip_fits_narrow_viewport_with_worktree_focus_and_touch_controls() {
+fn phone_floating_team_strip_fits_narrow_viewport_with_focus_and_touch_controls() {
     use icebow_client::Link;
     use icebow_proto::{AgentOffer, HostSettings, Project, ProjectId};
 
@@ -1496,19 +1533,7 @@ fn phone_floating_team_strip_fits_narrow_viewport_with_worktree_focus_and_touch_
             ..HostSettings::default()
         })));
         desk.set_team_mode(true);
-        desk.add_team_member(
-            TeamStartMember {
-                agent: "claude-agent-acp".into(),
-                agent_name: "Claude Code".into(),
-                model: Some("sonnet".into()),
-                effort: Some("high".into()),
-                computer: Some("ROCKYPC".into()),
-                worktree: true,
-                focus: String::new(),
-            },
-            Some("Sonnet".into()),
-            Some("High".into()),
-        );
+        add_team_model(desk, desk.team_draft(), model_pick("sonnet", "Sonnet"));
 
         view().flex_1().p_3().justify_end().child(super::super::composer::team::team_draft_strip(desk))
     }
@@ -1521,7 +1546,6 @@ fn phone_floating_team_strip_fits_narrow_viewport_with_worktree_focus_and_touch_
     app.wait_for("id:team-draft-strip").unwrap();
     // Phone chip displays agent + model + effort + computer (not just agent name).
     app.wait_for("text:Claude Code · Sonnet · High · ROCKYPC").unwrap();
-    app.wait_for("id:team-member-worktree-1").unwrap();
     app.wait_for("id:team-member-focus-toggle-1").unwrap();
     app.wait_for("id:team-member-remove-1").unwrap();
 
@@ -1537,10 +1561,8 @@ fn phone_floating_team_strip_fits_narrow_viewport_with_worktree_focus_and_touch_
     app.type_text("id:team-member-focus-1", "Check API types").unwrap();
     assert_eq!(app.screen().input_text("id:team-member-focus-1").unwrap(), Some("Check API types"));
 
-    // Toggle worktree and remove teammate.
-    app.press("id:team-member-worktree-1").unwrap();
     app.press("id:team-member-remove-1").unwrap();
-    app.wait_for("text:Auto — lead plans tasks and picks teammates").unwrap();
+    app.wait_for("text:Auto — lead plans tasks and picks models").unwrap();
     app.press("id:team-strip-close").unwrap();
     assert!(app.screen().layout("id:team-draft-strip").unwrap().is_none());
 }
