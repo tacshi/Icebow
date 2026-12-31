@@ -33,7 +33,7 @@ pub(crate) fn device_name() -> String {
     icebow_link::machine_name().unwrap_or_else(|| fallback_device_name().to_owned())
 }
 
-pub(super) fn this_computer() -> SharedString {
+pub(crate) fn this_computer() -> SharedString {
     tr(if cfg!(target_os = "macos") {
         "app.host_types.this_mac"
     } else if cfg!(windows) {

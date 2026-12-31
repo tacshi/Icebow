@@ -34,39 +34,31 @@ fn member_outcome_line(member: &TeamMember) -> Option<SharedString> {
     None
 }
 
+/// What follows the task chip on a row's second line: how the member's work came out, or else its
+/// agent, branch and computer.
 fn member_subtitle_view(member: impl Fn() -> TeamMember + Copy + 'static) -> AnyElement {
     dynamic(move || {
         let m = member();
         if let Some(outcome) = member_outcome_line(&m) {
             let is_failed = status::is_failed(status::effective_state(&m));
-            return label(outcome, Type::Meta)
-                .number_of_lines(1)
-                .min_w(px(0.0))
-                .style_with(move |s| {
-                    if is_failed {
-                        s.text_color(crate::ui::paint::DESTRUCTIVE)
-                    } else {
-                        s.text_color(crate::ui::paint::MUTED_FG)
-                    }
-                })
-                .into_element();
+            let outcome = label(outcome, Type::Meta).number_of_lines(1).flex_1().min_w(px(0.0)).style_with(move |s| {
+                if is_failed {
+                    s.text_color(crate::ui::paint::DESTRUCTIVE)
+                } else {
+                    s.text_color(crate::ui::paint::MUTED_FG)
+                }
+            });
+            return vec![outcome.into_element()];
         }
-        let items = member_meta_items(&m);
-        if items.is_empty() {
-            return view().into_element();
-        }
-        view().flex_row().flex_wrap().items_center().gap_1().children(items).into_element()
+        member_meta_items(&m)
     })
-    .into_element()
 }
 
 fn member_task_chip(sid: Stored<SessionId>, is_active: Memo<bool>, tasks_list: Memo<Vec<TeamTask>>) -> AnyElement {
     let badge = computed(move || tasks_list.with(|t| status::primary_task_tag(&sid.get(), t, is_active.get())));
-    dynamic(move || match badge.get() {
-        Some((text, live)) => untracked(move || tinted_chip(SharedString::from(text), live).into_element()),
-        None => view().into_element(),
+    dynamic(move || {
+        badge.get().map(|(text, live)| untracked(move || tinted_chip(SharedString::from(text), live).mr(px(2.0))))
     })
-    .into_element()
 }
 
 /// Shared roster row for both the pinned Lead session (`is_lead = true`) and each child member.
@@ -182,10 +174,9 @@ fn team_roster_branch(
                                 .min_w(px(0.0))
                                 .flex_shrink(1.0),
                         )
-                        .child(identity_tag)
-                        .child(task_chip),
+                        .child(identity_tag),
                 )
-                .child(subtitle),
+                .child(view().flex_row().flex_wrap().items_center().gap_1().child(task_chip).child(subtitle)),
         )
         .child(
             view()

@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use icebow_client::{By, Step, Update};
 use icebow_proto::{BoardPost, Question, Request, SessionState, SessionSummary, SessionTeam, Task};
@@ -11,7 +11,7 @@ use super::{
     *,
 };
 use crate::{
-    host::take_asked,
+    host::{take_asked, this_computer},
     screens::{panels::requests::asks, sessions::composer::team::add_team_model},
     ui::{LineField, TeamMemberPick},
 };
@@ -625,7 +625,7 @@ fn lead_row_and_open_tasks_footer_stay_live_while_children_wait() {
         let mut snap = sample_snapshot();
         for member in &mut snap.members {
             member.state = TeamMemberState::Waiting;
-            member.activity = "Task complete on branch.".into();
+            member.activity = format!("Task complete on {}.", member.session.0);
             member.request_title = None;
             member.tasks.clear();
         }
@@ -665,6 +665,7 @@ fn lead_row_and_open_tasks_footer_stay_live_while_children_wait() {
             settled: false,
             turns: 3,
             says: says.into(),
+            agent: "Claude Code".into(),
             team: team_meta(true),
             ..gone(&root)
         };
@@ -725,6 +726,14 @@ fn lead_row_and_open_tasks_footer_stay_live_while_children_wait() {
     app.wait_for("text:Viewing").unwrap();
     app.wait_for("text:#2 Doing").unwrap();
     app.wait_for("text:#1 Done").unwrap();
+    // A task chip shares the line under the title with the agent, or with how the work came out.
+    for (chip, beside) in [("text:#2 Doing", "text:Claude Code"), ("text:#1 Done", "text:Task complete on w-fe.")] {
+        let [chip, beside] = [chip, beside].map(|at| app.screen().layout(at).unwrap().unwrap().bounds);
+        let middle = |y: f32, height: f32| y + height / 2.0;
+        let apart = middle(chip.origin.y.0, chip.size.height.0) - middle(beside.origin.y.0, beside.size.height.0);
+        assert!(apart.abs() < 1.5, "the chip and its line are {apart} apart");
+        assert!(chip.origin.x.0 + chip.size.width.0 < beside.origin.x.0);
+    }
     app.wait_for("id:team-tab-tasks-live").unwrap();
     app.wait_for("id:team-roster-open-tasks").unwrap();
 
@@ -1290,6 +1299,16 @@ fn failed_send_preserves_team_draft_and_focus_bounds_through_desk() {
     app.wait_for("text:put-back-ok").unwrap();
 }
 
+/// Picks `model` in the open picker, and waits until the picker has faded out, so that the next one to
+/// open is the only one there.
+fn pick_model(app: &mut Headless, model: &str) {
+    app.press(&format!("id:team-picker-model-{model}")).unwrap();
+    app.wait_until("the picker closing", Duration::from_secs(5), |screen| {
+        screen.matches("id:team-agent-picker") == Ok(false)
+    })
+    .unwrap();
+}
+
 #[test]
 fn real_desk_inline_team_composer_supports_model_effort_computer_and_reactive_picker() {
     use icebow_client::Link;
@@ -1436,32 +1455,33 @@ fn real_desk_inline_team_composer_supports_model_effort_computer_and_reactive_pi
     app.wait_for("id:team-agent-picker").unwrap();
     app.wait_for("id:team-picker-computer-ROCKYPC").unwrap();
     app.press("id:team-picker-computer-ROCKYPC").unwrap();
-    app.press("id:team-picker-model-opus").unwrap();
+    pick_model(&mut app, "opus");
     app.wait_for("text:on=true:claude-agent-acp|opus|high|ROCKYPC|").unwrap();
 
     // Change that row to Codex / o3, then reopen picker and verify Codex/o3 is selected (Bug 6).
     app.press("id:team-member-agent-1").unwrap();
     app.wait_for("id:team-agent-picker").unwrap();
     app.press("id:team-picker-provider-codex-acp").unwrap();
-    app.press("id:team-picker-model-o3").unwrap();
+    pick_model(&mut app, "o3");
     app.wait_for("text:on=true:codex-acp|o3||local|").unwrap();
 
     app.press("id:team-member-agent-1").unwrap();
     app.wait_for("id:team-picker-model-o3").unwrap();
     // Close popover by re-clicking model o3.
-    app.press("id:team-picker-model-o3").unwrap();
+    pick_model(&mut app, "o3");
 
     // A row keeps its model on another computer. A computer that would make it the same as another row
     // waits for the model picked next.
     let codex = "text:on=true:codex-acp|o3||local|";
+    let here = this_computer();
     let mut add = |computer: &str| {
         app.press("id:team-add-member").unwrap();
         app.wait_for("id:team-agent-picker").unwrap();
         app.press(&format!("id:team-picker-computer-{computer}")).unwrap();
-        app.press("id:team-picker-model-opus").unwrap();
+        pick_model(&mut app, "opus");
     };
     add("ROCKYPC");
-    add("RockyMac");
+    add(&here);
     let opus_twice = format!("{codex};claude-agent-acp|opus|high|ROCKYPC|;claude-agent-acp|opus|high|local|");
     app.wait_for(&opus_twice).unwrap();
     app.press("id:team-member-agent-3").unwrap();
@@ -1469,14 +1489,14 @@ fn real_desk_inline_team_composer_supports_model_effort_computer_and_reactive_pi
     app.press("id:team-picker-computer-ROCKYPC").unwrap();
     app.wait_for(&opus_twice).unwrap();
     assert!(!app.screen().selected("id:team-picker-model-opus").unwrap(), "the row does not have what is shown");
-    app.press("id:team-picker-model-sonnet").unwrap();
+    pick_model(&mut app, "sonnet");
     app.wait_for(&format!("{codex};claude-agent-acp|opus|high|ROCKYPC|;claude-agent-acp|sonnet|high|ROCKYPC|"))
         .unwrap();
     app.press("id:team-member-agent-2").unwrap();
     app.wait_for("id:team-agent-picker").unwrap();
-    app.press("id:team-picker-computer-RockyMac").unwrap();
+    app.press(&format!("id:team-picker-computer-{here}")).unwrap();
     app.wait_for(&format!("{codex};claude-agent-acp|opus|high|local|;claude-agent-acp|sonnet|high|ROCKYPC|")).unwrap();
-    app.press("id:team-picker-model-opus").unwrap();
+    pick_model(&mut app, "opus");
     app.press("id:team-member-remove-3").unwrap();
     app.press("id:team-member-remove-2").unwrap();
     app.wait_for(codex).unwrap();
