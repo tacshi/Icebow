@@ -2519,7 +2519,7 @@
     "all_projects": "모든 프로젝트",
     "kind": {
       "issues": "이슈",
-      "pull_requests": "풀 리퀘스트"
+      "pull_requests": "PR"
     },
     "state": {
       "open": "열림"

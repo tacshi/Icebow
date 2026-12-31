@@ -2519,7 +2519,7 @@
     "all_projects": "All projects",
     "kind": {
       "issues": "Issues",
-      "pull_requests": "Pull requests"
+      "pull_requests": "PRs"
     },
     "state": {
       "open": "Open"
