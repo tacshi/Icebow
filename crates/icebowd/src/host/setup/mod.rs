@@ -59,6 +59,7 @@ const COMMAND: &str = "command";
 const GUARDIAN: &str = "guardian";
 const GUARDIAN_AT: &str = "guardian-at";
 const KEEP_AWAKE: &str = "keep_awake";
+const KEEP_DISPLAY_AWAKE: &str = "keep_display_awake";
 const ALLOW_TUNNELS: &str = "allow_tunnels";
 const AUTO_FAILOVER: &str = "auto_failover";
 const AUTO_FAILOVER_AT: &str = "auto-failover-at";
@@ -1129,7 +1130,9 @@ impl Setup {
             own_words: theirs.own().to_owned(),
             guardian: self.guardian(),
             keep_awake: self.keep_awake(),
+            keep_display_awake: self.keep_display_awake(),
             awake_now: self.wake.active(),
+            display_awake_now: self.wake.display_active(),
             allow_tunnels: self.allow_tunnels(),
             // The host adds it, as it does its plugins.
             schedules: None,
@@ -1285,6 +1288,10 @@ impl Setup {
         self.setting(KEEP_AWAKE).and_then(|v| KeepAwake::parse(&v)).unwrap_or_default()
     }
 
+    pub(super) fn keep_display_awake(&self) -> bool {
+        self.setting(KEEP_DISPLAY_AWAKE).is_some_and(|v| v == "true" || v == "1" || v == "on")
+    }
+
     /// Re-evaluates whether this host should hold an OS idle-sleep assertion.
     /// Returns `true` if the live assertion state changed.
     pub(super) fn sync_wake(&self) -> bool {
@@ -1300,7 +1307,12 @@ impl Setup {
             KeepAwake::Always => (true, None),
             KeepAwake::WhileBusy => self.busy_deadline(),
         };
-        (self.wake.set(want), recheck)
+        let changed = self.wake.set(want, self.keep_display_awake());
+        let recheck = match (recheck, self.wake.display_recheck()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        (changed, recheck)
     }
 
     /// Whether a session is running, about to retry, holding a running background task, or

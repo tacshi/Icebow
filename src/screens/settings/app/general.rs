@@ -19,20 +19,27 @@ use crate::{
         Icon, NavFocusable, Pick, PickStyle, RowIconTone, STRONG, SegmentedStyle, Size, Type, Variant, button,
         confirm_destructive, group_of, label, mono, on_a_computer, pick, quiet_kept_field, row_button,
         row_ghost_icon_button, rule, segmented, setting, setting_with_status, share_slider, swatches, toggle,
+        toggle_when,
     },
 };
 
-fn wake_status(mode: KeepAwake, awake_now: bool, active: usize) -> SharedString {
-    match (mode, awake_now) {
-        (KeepAwake::Off, _) => SharedString::default(),
-        (KeepAwake::Always, true) => tr("settings.general.keep_awake.status_always_on"),
-        (KeepAwake::Always, false) => tr("settings.general.keep_awake.status_always_waiting"),
-        (KeepAwake::WhileBusy, true) if active == 1 => tr("settings.general.keep_awake.status_busy_one"),
-        (KeepAwake::WhileBusy, true) if active > 1 => {
+fn wake_status(mode: KeepAwake, awake_now: bool, display_awake_now: bool, active: usize) -> SharedString {
+    match (mode, awake_now, display_awake_now) {
+        (KeepAwake::Off, _, _) => SharedString::default(),
+        (KeepAwake::Always, true, true) => tr("settings.general.keep_awake.status_always_on_display"),
+        (KeepAwake::Always, true, false) => tr("settings.general.keep_awake.status_always_on"),
+        (KeepAwake::Always, false, _) => tr("settings.general.keep_awake.status_always_waiting"),
+        (KeepAwake::WhileBusy, true, true) if active == 1 => tr("settings.general.keep_awake.status_busy_one_display"),
+        (KeepAwake::WhileBusy, true, true) if active > 1 => {
+            tr_args("settings.general.keep_awake.status_busy_many_display", &[("count", &active)])
+        }
+        (KeepAwake::WhileBusy, true, true) => tr("settings.general.keep_awake.status_busy_display"),
+        (KeepAwake::WhileBusy, true, false) if active == 1 => tr("settings.general.keep_awake.status_busy_one"),
+        (KeepAwake::WhileBusy, true, false) if active > 1 => {
             tr_args("settings.general.keep_awake.status_busy_many", &[("count", &active)])
         }
-        (KeepAwake::WhileBusy, true) => tr("settings.general.keep_awake.status_busy"),
-        (KeepAwake::WhileBusy, false) => tr("settings.general.keep_awake.status_idle"),
+        (KeepAwake::WhileBusy, true, false) => tr("settings.general.keep_awake.status_busy"),
+        (KeepAwake::WhileBusy, false, _) => tr("settings.general.keep_awake.status_idle"),
     }
 }
 
@@ -181,7 +188,9 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
             );
 
         let keep_awake = move || own.settings().map(|settings| settings.keep_awake).unwrap_or_default();
+        let keep_display_awake = move || own.settings().is_some_and(|settings| settings.keep_display_awake);
         let awake_now = move || own.settings().is_some_and(|settings| settings.awake_now);
+        let display_awake_now = move || own.settings().is_some_and(|settings| settings.display_awake_now);
         let modes = vec![
             ("off", None, Tr("settings.general.keep_awake.off")),
             ("while_busy", None, Tr("settings.general.keep_awake.while_busy")),
@@ -198,9 +207,27 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
             Tr("settings.general.keep_awake.title"),
             Tr("settings.general.keep_awake.about"),
             awake_now,
-            move || wake_status(keep_awake(), awake_now(), active_sessions(own)),
+            move || wake_status(keep_awake(), awake_now(), display_awake_now(), active_sessions(own)),
             sleep_control,
             crate::ui::compact(),
+        );
+        let display_sleep_about = move || {
+            if keep_awake() == KeepAwake::Off {
+                tr("settings.general.keep_display_awake.off_about")
+            } else {
+                tr("settings.general.keep_display_awake.about")
+            }
+        };
+        let display_sleep_row = setting(
+            Tr("settings.general.keep_display_awake.title"),
+            display_sleep_about,
+            toggle_when(
+                Tr("settings.general.keep_display_awake.title"),
+                move || keep_awake() != KeepAwake::Off,
+                keep_display_awake,
+                move |on| own.set("keep_display_awake", if on { "true" } else { "false" }),
+            ),
+            false,
         );
 
         view()
@@ -209,6 +236,8 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
             .child(hardware_row)
             .child(rule())
             .child(sleep_row)
+            .child(rule())
+            .child(display_sleep_row)
             .child(is_desktop().then(rule))
     });
 

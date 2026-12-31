@@ -51,6 +51,7 @@ pub(crate) struct TrayLabels {
     pub keep_awake_off: String,
     pub keep_awake_while_busy: String,
     pub keep_awake_always: String,
+    pub keep_display_awake: String,
     pub open_icebow: String,
     pub new_session: String,
     pub settings: String,
@@ -58,7 +59,7 @@ pub(crate) struct TrayLabels {
 }
 
 impl TrayLabels {
-    pub(crate) fn current(keep_awake: KeepAwake) -> Self {
+    pub(crate) fn current(keep_awake: KeepAwake, keep_display_awake: bool) -> Self {
         let keep_awake_off = crate::i18n::tr_string("settings.general.keep_awake.off");
         let keep_awake_while_busy = crate::i18n::tr_string("settings.general.keep_awake.while_busy");
         let keep_awake_always = crate::i18n::tr_string("settings.general.keep_awake.always");
@@ -67,12 +68,18 @@ impl TrayLabels {
             KeepAwake::WhileBusy => &keep_awake_while_busy,
             KeepAwake::Always => &keep_awake_always,
         };
+        let keep_awake_title = if keep_awake != KeepAwake::Off && keep_display_awake {
+            crate::i18n::tr_args_string("tray.keep_awake_with_display", &[("mode", active_mode)])
+        } else {
+            crate::i18n::tr_args_string("tray.keep_awake", &[("mode", active_mode)])
+        };
         Self {
             quota: crate::i18n::tr_string("widgets.quota.title"),
-            keep_awake_title: crate::i18n::tr_args_string("tray.keep_awake", &[("mode", active_mode)]),
+            keep_awake_title,
             keep_awake_off,
             keep_awake_while_busy,
             keep_awake_always,
+            keep_display_awake: crate::i18n::tr_string("settings.general.keep_display_awake.title"),
             open_icebow: crate::i18n::tr_string("tray.open_icebow"),
             new_session: crate::i18n::tr_string("tray.new_session"),
             settings: crate::i18n::tr_string("tray.settings"),
@@ -98,6 +105,7 @@ pub(crate) struct TrayState {
     pub sessions: Vec<TraySession>,
     pub quotas: Vec<TrayQuota>,
     pub keep_awake: KeepAwake,
+    pub keep_display_awake: bool,
     pub has_own_host: bool,
     pub locale: String,
     pub labels: TrayLabels,
@@ -119,6 +127,7 @@ pub(crate) enum TrayAction {
     NewSession,
     OpenSettings { section: Option<&'static str> },
     SetKeepAwake(KeepAwake),
+    SetKeepDisplayAwake(bool),
     Quit,
 }
 
@@ -284,6 +293,7 @@ pub(crate) fn compute_state_with_limit(
     max_sessions: usize,
 ) -> TrayState {
     let keep_awake = settings.map(|s| s.keep_awake).unwrap_or_default();
+    let keep_display_awake = settings.is_some_and(|s| s.keep_display_awake);
     let agents = settings.map(|s| s.agents.as_slice()).unwrap_or(&[]);
     compute_state_with_agents(
         visible,
@@ -291,6 +301,7 @@ pub(crate) fn compute_state_with_limit(
         connected,
         has_own_host,
         keep_awake,
+        keep_display_awake,
         agents,
         sessions,
         now_ms,
@@ -309,6 +320,7 @@ pub(crate) fn compute_state_with_agents(
     connected: bool,
     has_own_host: bool,
     keep_awake: KeepAwake,
+    keep_display_awake: bool,
     agents: &[AgentOffer],
     sessions: &[(PathBuf, SessionSummary)],
     now_ms: f64,
@@ -382,9 +394,10 @@ pub(crate) fn compute_state_with_agents(
         sessions: menu_sessions,
         quotas,
         keep_awake,
+        keep_display_awake,
         has_own_host,
         locale: crate::i18n::active_locale_tag(),
-        labels: TrayLabels::current(keep_awake),
+        labels: TrayLabels::current(keep_awake, keep_display_awake),
     }
 }
 
@@ -457,6 +470,7 @@ mod tests {
         ];
         let settings = HostSettings {
             keep_awake: KeepAwake::Always,
+            keep_display_awake: true,
             agents: vec![AgentOffer {
                 id: "claude".into(),
                 name: "Claude Code".into(),
@@ -486,6 +500,11 @@ mod tests {
         assert!(state.sessions[0].attention);
         assert_eq!(state.sessions[1].id.0, "w3");
         assert_eq!(state.keep_awake, KeepAwake::Always);
+        assert!(state.keep_display_awake);
+        assert_eq!(state.labels.keep_awake_title, "Keep awake: Always \u{00b7} Display");
+        assert_eq!(state.labels.keep_display_awake, "Keep display awake");
+        assert_eq!(TrayLabels::current(KeepAwake::Off, true).keep_awake_title, "Keep awake: Off");
+        assert_eq!(TrayLabels::current(KeepAwake::WhileBusy, false).keep_awake_title, "Keep awake: While busy");
         assert_eq!(state.quotas.len(), 1);
         assert_eq!(state.quotas[0].name, "Claude Code");
         assert!(state.quotas[0].summary.starts_with("72%"), "{}", state.quotas[0].summary);

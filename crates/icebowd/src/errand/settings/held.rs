@@ -247,6 +247,7 @@ mod tests {
         };
         let set = |key: &str, value: &str| Call::Set { key: key.into(), value: value.into() };
         assert_eq!(told(&settings, "keep_awake", "always"), set("keep_awake", "always"));
+        assert_eq!(told(&settings, "keep_display_awake", "true"), set("keep_display_awake", "true"));
         assert_eq!(told(&settings, "agent-disabled:Codex", "true"), set("agent-disabled:codex-acp", "true"));
         assert_eq!(
             told(&settings, "agent-installed:codex-acp", "true"),

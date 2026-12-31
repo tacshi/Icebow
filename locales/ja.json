@@ -4156,17 +4156,26 @@
         "title": "ハードウェアとエージェント用メモ"
       },
       "keep_awake": {
-        "about": "ディスプレイは引き続きスリープする場合があります。「実行中のみ」は作業中と、応答待ちから15分間スリープを防ぎます。",
+        "about": "このコンピュータのスリープを防ぎます。「実行中のみ」は作業中と、応答待ちから15分間スリープを防ぎます。",
         "always": "常に",
         "off": "オフ",
         "status_always_on": "スリープ防止中 · 常にオン。",
+        "status_always_on_display": "システムとディスプレイのスリープを防止中 · 常にオン。",
         "status_always_waiting": "常にオン · ホストのウェイク要求を待機中。",
         "status_busy": "作業の実行中はスリープを防止します。",
+        "status_busy_display": "作業の実行中はシステムとディスプレイのスリープを防止します。",
         "status_busy_many": "スリープ防止中 · %{count} 件のセッションが稼働中。",
+        "status_busy_many_display": "システムとディスプレイのスリープを防止中 · %{count} 件のセッションが稼働中。",
         "status_busy_one": "スリープ防止中 · 1 件のセッションが稼働中。",
+        "status_busy_one_display": "システムとディスプレイのスリープを防止中 · 1 件のセッションが稼働中。",
         "status_idle": "待機中 · セッション実行中はスリープを防止します。",
         "title": "スリープを防止",
         "while_busy": "実行中のみ"
+      },
+      "keep_display_awake": {
+        "about": "スリープ防止の有効中、ディスプレイの暗転やスリープも防ぎます。",
+        "off_about": "ディスプレイのスリープを防ぐには、上の「スリープを防止」を有効にしてください。",
+        "title": "ディスプレイのスリープを防止"
       },
       "language": {
         "title": "言語"
@@ -4994,6 +5003,7 @@
   },
   "tray": {
     "keep_awake": "スリープを防止: %{mode}",
+    "keep_awake_with_display": "スリープを防止: %{mode} · ディスプレイ",
     "new_session": "新規セッション…",
     "open_icebow": "Icebow を開く",
     "quit_icebow": "Icebow を終了",

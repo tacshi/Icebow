@@ -238,6 +238,20 @@ fn build_menu(mtm: MainThreadMarker, target: &TrayTarget, state: &TrayState) -> 
             entry.setState(if state.keep_awake == mode { NSControlStateValueOn } else { NSControlStateValueOff });
             sub.addItem(&entry);
         }
+        sub.addItem(&NSMenuItem::separatorItem(mtm));
+        let display_entry = if state.keep_awake == KeepAwake::Off {
+            info_item(mtm, &state.labels.keep_display_awake)
+        } else {
+            action_item(
+                mtm,
+                target,
+                &mut actions,
+                &state.labels.keep_display_awake,
+                TrayAction::SetKeepDisplayAwake(!state.keep_display_awake),
+            )
+        };
+        display_entry.setState(if state.keep_display_awake { NSControlStateValueOn } else { NSControlStateValueOff });
+        sub.addItem(&display_entry);
         parent.setSubmenu(Some(&sub));
         menu.addItem(&parent);
     }

@@ -431,6 +431,7 @@ pub(super) fn of_computer(settings: &HostSettings, projects: &[Project], compute
         one("name", &settings.name),
         one("machine_note", &settings.machine.note),
         one("keep_awake", settings.keep_awake.as_str()),
+        one("keep_display_awake", yes_no(settings.keep_display_awake)),
         one("agent", &settings.agent),
         one("command", &settings.command),
         one("prefer_global_agents", yes_no(settings.prefers_global_agents())),
@@ -717,6 +718,7 @@ pub(super) mod tests {
             instructions => "instruction:", "instruction-off:", "instruction-deleted:";
             own_words => "own-words";
             keep_awake => "keep_awake";
+            keep_display_awake => "keep_display_awake";
             github_disabled => "github";
             bring_in_new => "bring_in_new";
             pinned_dock => "pinned_dock";
@@ -735,7 +737,8 @@ pub(super) mod tests {
             web;
             // What is so there, or what goes on.
             checked_ms; updating; taking; options; commands; asking; unheard; tailnet; host_id; build; system; home;
-            awake_now; bringing; supports_plugins; plugin_sync_states; built_in_plugins; failed_sign_ins; oauth_apps;
+            awake_now; display_awake_now; bringing; supports_plugins; plugin_sync_states; built_in_plugins;
+            failed_sign_ins; oauth_apps;
             builtin_oauth_providers; tz_offset_mins;
         };
         for (field, keys) in all {

@@ -4156,17 +4156,26 @@
         "title": "Hardware y nota para agentes"
       },
       "keep_awake": {
-        "about": "La pantalla aún puede entrar en reposo. Si está ocupado mantiene el equipo activo mientras ejecuta trabajo y durante 15 minutos mientras espera tu respuesta.",
+        "about": "Evita que este equipo entre en reposo. Si está ocupado lo mantiene activo mientras ejecuta trabajo y durante 15 minutos mientras espera tu respuesta.",
         "always": "Siempre",
         "off": "Desactivado",
         "status_always_on": "Manteniendo activo · Siempre encendido.",
+        "status_always_on_display": "Manteniendo el sistema y la pantalla activos · Siempre encendido.",
         "status_always_waiting": "Siempre encendido · Esperando al host.",
         "status_busy": "Mantiene el sistema activo mientras hay trabajo en curso.",
+        "status_busy_display": "Mantiene el sistema y la pantalla activos mientras hay trabajo en curso.",
         "status_busy_many": "Manteniendo activo · %{count} sesiones activas.",
+        "status_busy_many_display": "Manteniendo el sistema y la pantalla activos · %{count} sesiones activas.",
         "status_busy_one": "Manteniendo activo · 1 sesión activa.",
+        "status_busy_one_display": "Manteniendo el sistema y la pantalla activos · 1 sesión activa.",
         "status_idle": "Inactivo · Mantiene el equipo activo mientras haya sesiones en curso.",
         "title": "Mantener despierto",
         "while_busy": "Si está ocupado"
+      },
+      "keep_display_awake": {
+        "about": "También evita que la pantalla se atenúe o entre en reposo mientras Mantener despierto está activo.",
+        "off_about": "Activa Mantener despierto arriba para evitar que la pantalla entre en reposo.",
+        "title": "Mantener pantalla activa"
       },
       "language": {
         "title": "Idioma"
@@ -4994,6 +5003,7 @@
   },
   "tray": {
     "keep_awake": "Mantener despierto: %{mode}",
+    "keep_awake_with_display": "Mantener despierto: %{mode} · Pantalla",
     "new_session": "Nueva sesión…",
     "open_icebow": "Abrir Icebow",
     "quit_icebow": "Salir de Icebow",

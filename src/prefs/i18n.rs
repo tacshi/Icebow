@@ -627,7 +627,7 @@ mod tests {
                     .gap_2()
                     .child(crate::ui::fold("sessions.group.settled", || 2, || true, || {}, view()))
                     .child(text(move || {
-                        SharedString::from(TrayLabels::current(icebow_proto::KeepAwake::WhileBusy).open_icebow)
+                        SharedString::from(TrayLabels::current(icebow_proto::KeepAwake::WhileBusy, false).open_icebow)
                     }))
                     .child(
                         nsh_base::button()

@@ -337,6 +337,9 @@ pub static SETTINGS: &[Setting] = &[
     computer("general", "keep_awake", "Keep awake", KEEP_AWAKE)
         .about("Whether the computer is kept from sleeping.")
         .usual("while_busy"),
+    computer("general", "keep_display_awake", "Keep display awake", SWITCH)
+        .about("Whether the display is also kept from sleeping whenever Keep awake is active.")
+        .usual("false"),
     computer("agent", "agent", "Default agent", line(256))
         .about("The agent new sessions start with: an agent's id, or auto for the first that is ready.")
         .usual("auto")
@@ -608,6 +611,11 @@ mod tests {
         let clean = |key: &str, value: &str| setting(key).unwrap().0.clean(value);
         assert_eq!(clean("auto_failover", " On "), Ok("true".to_owned()));
         assert_eq!(clean("keep_awake", "busy"), Ok("while_busy".to_owned()));
+        assert_eq!(clean("keep_display_awake", "on"), Ok("true".to_owned()));
+        assert_eq!(
+            clean("keep_display_awake", "always"),
+            Err("Keep display awake must be on or off, not always.".to_owned())
+        );
         assert_eq!(clean("appearance", "DARK"), Ok("dark".to_owned()));
         assert_eq!(clean("machine_note", " two \n words "), Ok("two words".to_owned()));
         assert_eq!(clean("failover_order", "a, b,,a"), Ok("a,b".to_owned()));
