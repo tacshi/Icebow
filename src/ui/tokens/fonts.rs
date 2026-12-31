@@ -101,7 +101,7 @@ fn split_first_family(stack: &str) -> Option<(&str, &str)> {
 
 /// Quotes and escapes a single installed family name so it survives `nsh_core::for_each_font_family`
 /// and `nsh_core::css_font_families` even with commas, quotes, backslashes, or CSS generic names.
-fn quote_family(name: &str) -> String {
+pub(crate) fn quote_family(name: &str) -> String {
     let mut out = String::with_capacity(name.len() + 2);
     out.push('"');
     for c in name.chars().filter(|c| !c.is_control()) {

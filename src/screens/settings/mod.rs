@@ -93,7 +93,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         "settings.nav.appearance",
         Icon::Contrast,
         None,
-        "appearance theme light dark system app icon look colours quota strip usage terminal cursor blink text size",
+        "appearance theme light dark system app icon look colours quota strip usage terminal cursor blink text size font fonts typeface latin cjk monospace code 字体 字體 フォント 글꼴 fuente police",
     ));
     if is_desktop() {
         parts.push(part(

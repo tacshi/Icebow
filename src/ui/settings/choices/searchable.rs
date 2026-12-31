@@ -694,13 +694,7 @@ fn searchable_sheet(
             .presentation(ModalPresentation::FormSheet)
             .detents(vec![SheetDetent::Medium, SheetDetent::Large])
             .grabber(true)
-            .on_cancel(move || {
-                if !query.with_untracked(String::is_empty) {
-                    query.set(String::new());
-                } else {
-                    close();
-                }
-            })
+            .on_cancel(close)
             .child(stack(page, None::<View>))
     };
     view()

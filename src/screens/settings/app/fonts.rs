@@ -1,6 +1,9 @@
 //! Choosing the fonts Icebow's words are drawn in.
 
-use std::{future::Future, sync::OnceLock};
+use std::{
+    future::Future,
+    sync::{Mutex, PoisonError},
+};
 
 use icebow_ground::{IN_BROWSER, fonts::Installed, off_thread};
 use nsh_core::{platform::Os, prelude::*};
@@ -9,19 +12,29 @@ use crate::{
     desk::Desk,
     i18n::{Tr, l, tr},
     prefs::{Fonts, LatinFont},
-    ui::{SearchPick, rule, searchable_pick, setting},
+    ui::{SearchPick, quote_family, rule, searchable_pick, setting},
 };
 
 const DEFAULT_KEY: &str = "default";
 const SAME_AS_CJK_KEY: &str = "same_as_cjk";
 const FAMILY_PREFIX: &str = "family:";
 
-static INSTALLED: OnceLock<Vec<Installed>> = OnceLock::new();
+/// The fonts found last, shown at once while they are looked for again.
+static FOUND: Mutex<Vec<Installed>> = Mutex::new(Vec::new());
 
 #[derive(Clone, PartialEq, Eq)]
 enum FontList {
     Loading,
     Loaded(Vec<Installed>),
+}
+
+impl FontList {
+    fn fonts(&self) -> &[Installed] {
+        match self {
+            FontList::Loading => &[],
+            FontList::Loaded(fonts) => fonts,
+        }
+    }
 }
 
 fn family_key(family: &str) -> SharedString {
@@ -32,20 +45,10 @@ fn display_name(font: &Installed) -> SharedString {
     if font.name.is_empty() { font.family.clone().into() } else { font.name.clone().into() }
 }
 
-fn css_family(family: &str) -> SharedString {
-    if !family.contains('\'') {
-        format!("'{family}'").into()
-    } else if !family.contains('"') {
-        format!("\"{family}\"").into()
-    } else {
-        format!("'{}'", family.replace('\'', "")).into()
-    }
-}
-
 fn installed_pick(font: &Installed) -> SearchPick {
     SearchPick::new(family_key(&font.family), display_name(font))
         .search(font.family.clone())
-        .font_family(css_family(&font.family))
+        .font_family(quote_family(&font.family))
 }
 
 fn family_label(family: &SharedString, installed: &[Installed]) -> SharedString {
@@ -130,21 +133,24 @@ pub(super) fn font_rows(desk: Desk) -> impl IntoElement {
     if IN_BROWSER || os() == Os::Android {
         return font_rows_state(desk, signal(FontList::Loaded(Vec::new()))).into_element();
     }
-    if let Some(cached) = INSTALLED.get() {
-        return font_rows_state(desk, signal(FontList::Loaded(cached.clone()))).into_element();
-    }
-    font_rows_loading(desk, || async {
-        off_thread(|| INSTALLED.get_or_init(icebow_ground::fonts::installed).clone()).await.unwrap_or_default()
+    let found = FOUND.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let list = signal(if found.is_empty() { FontList::Loading } else { FontList::Loaded(found) });
+    font_rows_loading(desk, list, || async {
+        let look = || {
+            let fonts = icebow_ground::fonts::installed();
+            FOUND.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&fonts);
+            fonts
+        };
+        off_thread(look).await.unwrap_or_default()
     })
     .into_element()
 }
 
-fn font_rows_loading<F, Fut>(desk: Desk, load: F) -> impl IntoElement
+fn font_rows_loading<F, Fut>(desk: Desk, list: Signal<FontList>, load: F) -> impl IntoElement
 where
     F: FnOnce() -> Fut + 'static,
     Fut: Future<Output = Vec<Installed>> + 'static,
 {
-    let list = signal(FontList::Loading);
     drop(spawn(async move {
         let loaded = load().await;
         let _ = list.try_set(FontList::Loaded(loaded));
@@ -169,18 +175,12 @@ fn font_rows_state(desk: Desk, list: Signal<FontList>) -> impl IntoElement {
                 l("settings.appearance.fonts.no_match"),
                 move || {
                     let current = prefs.fonts();
-                    list.with(|state| match state {
-                        FontList::Loading => latin_choices(&current, &[]),
-                        FontList::Loaded(items) => latin_choices(&current, items),
-                    })
+                    list.with(|list| latin_choices(&current, list.fonts()))
                 },
                 move || latin_key(&prefs.fonts()),
                 move || {
                     let current = prefs.fonts();
-                    list.with(|state| match state {
-                        FontList::Loading => latin_label(&current, &[]),
-                        FontList::Loaded(items) => latin_label(&current, items),
-                    })
+                    list.with(|list| latin_label(&current, list.fonts()))
                 },
                 || false,
                 move |key| prefs.set_fonts(apply_latin(prefs.fonts(), key)),
@@ -190,26 +190,15 @@ fn font_rows_state(desk: Desk, list: Signal<FontList>) -> impl IntoElement {
                 l("settings.appearance.fonts.cjk"),
                 l("settings.appearance.fonts.search"),
                 l("settings.appearance.fonts.no_match"),
-                move || {
-                    list.with(|state| match state {
-                        FontList::Loading => cjk_choices(&[]),
-                        FontList::Loaded(items) => cjk_choices(items),
-                    })
-                },
+                move || list.with(|list| cjk_choices(list.fonts())),
                 move || optional_key(prefs.fonts().cjk.as_ref()),
                 move || {
                     let current = prefs.fonts();
-                    list.with(|state| match state {
-                        FontList::Loading => optional_label(current.cjk.as_ref(), &[]),
-                        FontList::Loaded(items) => optional_label(current.cjk.as_ref(), items),
-                    })
+                    list.with(|list| optional_label(current.cjk.as_ref(), list.fonts()))
                 },
                 || false,
                 move |key| {
-                    let next = list.with_untracked(|state| match state {
-                        FontList::Loading => apply_cjk(prefs.fonts(), key, &[]),
-                        FontList::Loaded(items) => apply_cjk(prefs.fonts(), key, items),
-                    });
+                    let next = list.with_untracked(|list| apply_cjk(prefs.fonts(), key, list.fonts()));
                     prefs.set_fonts(next);
                 },
             );
@@ -218,19 +207,11 @@ fn font_rows_state(desk: Desk, list: Signal<FontList>) -> impl IntoElement {
                 l("settings.appearance.fonts.mono"),
                 l("settings.appearance.fonts.search"),
                 l("settings.appearance.fonts.no_match"),
-                move || {
-                    list.with(|state| match state {
-                        FontList::Loading => mono_choices(&[]),
-                        FontList::Loaded(items) => mono_choices(items),
-                    })
-                },
+                move || list.with(|list| mono_choices(list.fonts())),
                 move || optional_key(prefs.fonts().mono.as_ref()),
                 move || {
                     let current = prefs.fonts();
-                    list.with(|state| match state {
-                        FontList::Loading => optional_label(current.mono.as_ref(), &[]),
-                        FontList::Loaded(items) => optional_label(current.mono.as_ref(), items),
-                    })
+                    list.with(|list| optional_label(current.mono.as_ref(), list.fonts()))
                 },
                 || false,
                 move |key| prefs.set_fonts(apply_mono(prefs.fonts(), key)),
@@ -250,7 +231,7 @@ fn font_rows_state(desk: Desk, list: Signal<FontList>) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use std::sync::{
-        Arc, Mutex,
+        Arc, OnceLock,
         atomic::{AtomicUsize, Ordering},
     };
 
@@ -309,18 +290,6 @@ mod tests {
         config.environment.reduce_motion = true;
         config.viewport = nsh_core::Size::new(Points(720.0), Points(640.0));
         Headless::start(config).unwrap()
-    }
-
-    #[test]
-    fn css_family_quotes_names_for_nsh_font_family_parser() {
-        let stack = format!("{}, Geist, system-ui, sans-serif", css_family("PingFang SC"));
-        let parsed: Vec<_> = nsh_core::font_families(&stack).collect();
-        assert_eq!(parsed.first(), Some(&nsh_core::FamilyName::Named("PingFang SC")));
-        assert!(parsed.contains(&nsh_core::FamilyName::System));
-
-        let with_quote = format!("{}, sans-serif", css_family("Reader's Sans"));
-        let parsed_quote: Vec<_> = nsh_core::font_families(&with_quote).collect();
-        assert_eq!(parsed_quote.first(), Some(&nsh_core::FamilyName::Named("Reader's Sans")));
     }
 
     #[test]
@@ -590,7 +559,9 @@ mod tests {
                     .w_full()
                     .test_id("card")
                     .child(view().h(px(40.0)).test_id("above").child(text("Text size")))
-                    .child(font_rows_loading(desk, move || async move { rx.await.unwrap_or_default() }))
+                    .child(font_rows_loading(desk, signal(FontList::Loading), move || async move {
+                        rx.await.unwrap_or_default()
+                    }))
             })
         }
 
