@@ -3,9 +3,11 @@ mod fonts;
 pub(crate) mod i18n;
 pub(crate) mod keybindings;
 mod palette;
+mod speech;
 pub(crate) use backdrop::{BACKDROP_TYPES, Backdrop, NoBackdrop, chosen_backdrop};
 pub(crate) use fonts::{Fonts, LatinFont, chosen_fonts, clean_family};
 pub(crate) use palette::{Palette, chosen_palette};
+pub(crate) use speech::RecognizerKey;
 
 use std::{
     collections::HashMap,
@@ -41,6 +43,8 @@ const LOCAL_HOST: &str = "local_host";
 const REMOTE_EDITOR: &str = "remote_editor";
 const REMOTE_EDITOR_NAME: &str = "remote_editor_name";
 const REMOTE_EDITOR_URI: &str = "remote_editor_uri";
+const SPEECH_RECOGNIZER: &str = "speech_recognizer";
+const SPEECH_COMPUTER: &str = "speech_computer";
 const SSH_HOST: &str = "ssh_host";
 const PREVIEW_TUNNELS: &str = "preview_tunnels";
 const MUTED: &str = "muted";
@@ -608,6 +612,8 @@ struct Chosen {
     stage_split: Option<f32>,
     tray_icon: bool,
     local_host: Option<LocalHost>,
+    recognizer: Option<RecognizerKey>,
+    recognizer_computer: String,
     remote_editor: Option<RemoteEditor>,
     custom_editor_name: String,
     custom_editor_uri: String,
@@ -652,6 +658,8 @@ impl Default for Chosen {
             stage_split: None,
             tray_icon: true,
             local_host: None,
+            recognizer: None,
+            recognizer_computer: String::new(),
             remote_editor: None,
             custom_editor_name: String::new(),
             custom_editor_uri: String::new(),
@@ -731,6 +739,8 @@ impl Chosen {
                 (REMOTE_EDITOR, editor) => chosen.remote_editor = RemoteEditor::from_key(editor),
                 (REMOTE_EDITOR_NAME, name) => chosen.custom_editor_name = name.to_owned(),
                 (REMOTE_EDITOR_URI, uri) => chosen.custom_editor_uri = uri.to_owned(),
+                (SPEECH_RECOGNIZER, key) => chosen.recognizer = RecognizerKey::from_key(key),
+                (SPEECH_COMPUTER, host_id) => chosen.recognizer_computer = host_id.trim().to_owned(),
                 (SSH_HOST, pair) => {
                     if let Some((host_id, ssh)) = pair.split_once('\t')
                         && !host_id.trim().is_empty()
@@ -876,6 +886,12 @@ impl Chosen {
         }
         if !self.custom_editor_uri.trim().is_empty() {
             out.push_str(&format!("{REMOTE_EDITOR_URI}={}\n", clean_line(self.custom_editor_uri.trim())));
+        }
+        if let Some(recognizer) = &self.recognizer {
+            out.push_str(&format!("{SPEECH_RECOGNIZER}={recognizer}\n"));
+        }
+        if !self.recognizer_computer.is_empty() {
+            out.push_str(&format!("{SPEECH_COMPUTER}={}\n", clean_line(&self.recognizer_computer)));
         }
         let mut ssh: Vec<(&String, &String)> = self.ssh_hosts.iter().collect();
         ssh.sort_by(|a, b| a.0.cmp(b.0));
@@ -1188,6 +1204,28 @@ impl Prefs {
 
     pub(crate) fn set_local_host(&self, on: bool) {
         self.keep(|chosen| chosen.local_host = Some(if on { LocalHost::On } else { LocalHost::Off }));
+    }
+
+    /// The recognizer of a plugin that makes out what is dictated here, or none for the device's own.
+    pub(crate) fn recognizer(&self) -> Option<RecognizerKey> {
+        self.chosen.with(|chosen| chosen.recognizer.clone())
+    }
+
+    /// Has `recognizer` make out what is dictated here, on whichever computer has it.
+    pub(crate) fn set_recognizer(&self, recognizer: Option<RecognizerKey>) {
+        self.keep(|chosen| {
+            chosen.recognizer = recognizer;
+            chosen.recognizer_computer = String::new();
+        });
+    }
+
+    /// The host id of the only computer whose recognizer is used, or empty for any that has it.
+    pub(crate) fn recognizer_computer(&self) -> String {
+        self.chosen.with(|chosen| chosen.recognizer_computer.clone())
+    }
+
+    pub(crate) fn set_recognizer_computer(&self, host_id: &str) {
+        self.keep(|chosen| chosen.recognizer_computer = host_id.trim().to_owned());
     }
 
     pub(crate) fn remote_editor(&self) -> Option<RemoteEditor> {
@@ -1537,6 +1575,8 @@ mod tests {
                     stage_split: Some(0.62),
                     tray_icon: false,
                     local_host: Some(LocalHost::Off),
+                    recognizer: RecognizerKey::from_key("ears:sharp"),
+                    recognizer_computer: "studio-1".to_owned(),
                     remote_editor: Some(RemoteEditor::Zed),
                     custom_editor_name: "VSCodium".to_owned(),
                     custom_editor_uri: "vscodium://vscode-remote/ssh-remote+{host}{path}{line}".to_owned(),
@@ -1614,6 +1654,8 @@ mod tests {
                 stage_split: None,
                 tray_icon: true,
                 local_host: None,
+                recognizer: None,
+                recognizer_computer: String::new(),
                 remote_editor: None,
                 custom_editor_name: String::new(),
                 custom_editor_uri: String::new(),

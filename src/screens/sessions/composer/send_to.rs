@@ -258,7 +258,7 @@ impl SendTo {
         if self.chosen().is_some_and(|offer| !self.models_of(&offer).is_empty()) {
             hints.push(hint(right, tr("app.line_send_to.models")));
         }
-        if let Some(on) = remote.as_ref().filter(|_| voice::available_to_remotes()) {
+        if let Some(on) = remote.as_ref().filter(|_| voice::available()) {
             let adds = match self.sends.get() {
                 Some(ForAnother::Draft) => "app.line_send_to.add_words",
                 _ => "app.line_send_to.add_a_focus",

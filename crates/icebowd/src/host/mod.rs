@@ -58,6 +58,7 @@ pub(crate) use self::{
     apps::App,
     asking::CallerAnswer,
     bridge::wrap_untrusted_plugin_output,
+    plugins::{SpeechAsk, SpeechGiven},
     sessions::MOST_HOPS,
     shared::{Awaited, Change, Screen, schedule_book::words as schedule_words, wait_user_steer},
 };

@@ -715,6 +715,28 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         error: String,
     },
+    /// Has `recognizer` of `plugin` turn into text what this app sends as `Call::SpeechSound`, in
+    /// place of any dictation of its own that is still going on. All that comes of it, also that it
+    /// cannot begin, is told as `Frame::Speech`.
+    #[serde(rename = "speech.start")]
+    StartSpeech {
+        /// What the app calls it.
+        dictation: String,
+        plugin: String,
+        recognizer: String,
+        /// The language of the app, such as `zh-Hans`.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        language: String,
+    },
+    /// The next piece of the sound of `dictation` (see `SPEECH_RATE`).
+    #[serde(rename = "speech.sound")]
+    SpeechSound { dictation: String, data: Bytes },
+    /// The person is done: the recognizer has heard all of `dictation`.
+    #[serde(rename = "speech.finish")]
+    FinishSpeech { dictation: String },
+    /// Nothing more is wanted of `dictation`.
+    #[serde(rename = "speech.cancel")]
+    CancelSpeech { dictation: String },
     #[serde(rename = "devices.remove")]
     RemoveDevice { device: DeviceId },
     #[serde(rename = "devices.name")]

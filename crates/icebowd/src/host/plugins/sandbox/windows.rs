@@ -34,6 +34,9 @@
 //!   **Not covered:** a native binary with `filesystem: "worktree_*"` and network, which an
 //!   AppContainer could not let into user repositories without changing their ACLs, can read
 //!   whatever the user can outside `<ICEBOW_HOME>`.
+//! - **Microphone, not covered:** Both the AppContainer and the restricted token could record when
+//!   tried on Windows 11, without any capability for it. Only a Node.js under its Permission Model
+//!   cannot, as it neither loads native code nor starts programs.
 //! - **Hardened Job Object & Handle Hygiene:** Assigns the suspended child to a Job Object with
 //!   `KILL_ON_JOB_CLOSE`, `DIE_ON_UNHANDLED_EXCEPTION`, and all eight `JOB_OBJECT_UILIMIT_*`
 //!   restrictions, restricting inherited handles to the three stdio pipes.
@@ -192,6 +195,7 @@ for (const m of ['node:child_process', 'child_process']) {
   for (const fn of ['spawn', 'exec', 'execFile', 'fork', 'spawnSync', 'execSync', 'execFileSync']) {
     cp[fn] = denySync;
   }
+  cp.ChildProcess.prototype.spawn = denySync;
 }
 for (const m of ['node:worker_threads', 'worker_threads']) {
   try {
@@ -1045,6 +1049,27 @@ pub(super) fn reads_user_files(program: &str, permissions: &PermissionsSpec, plu
         && permissions.network.is_allowed()
         && resolve_program(program, &strip_verbatim_prefix(plugin_dir), &BTreeMap::new())
             .is_ok_and(|resolved| !is_node_exe(&resolved) && !is_batch_script(&resolved))
+}
+
+/// Whether `spawn_sandboxed` would start `program` with nothing to keep it from the microphone. What
+/// it refuses to start records nothing. The two plugins of Icebow's own that may start other programs
+/// from a limited Node.js are not told of.
+pub(super) fn can_record(program: &str, permissions: &PermissionsSpec, plugin_dir: &Path) -> bool {
+    let mode = FsMode::parse(&permissions.filesystem);
+    // By its name, as the Node.js that Icebow downloads is not where programs are looked for. Without
+    // the Permission Model only a script keeps it from starting others, which is no wall.
+    if is_node_exe(Path::new(program)) {
+        return mode == FsMode::Host;
+    }
+    let Ok(resolved) = resolve_program(program, &strip_verbatim_prefix(plugin_dir), &BTreeMap::new()) else {
+        return false;
+    };
+    match mode {
+        FsMode::Host => permissions.network.is_allowed(),
+        _ if is_batch_script(&resolved) => false,
+        FsMode::None => is_system_accessible_exe(&resolved, plugin_dir),
+        FsMode::WorktreeRead | FsMode::WorktreeWrite => permissions.network.is_allowed(),
+    }
 }
 
 fn is_sensitive_windows_user_entry(name: &str) -> bool {

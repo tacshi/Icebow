@@ -1,6 +1,6 @@
 ---
 name: icebow-plugins
-description: 'Author, test, and propose Icebow host plugins (`icebow-plugin.json` + `icebow-plugin/1` stdio JSON-RPC + `"tier": "mcp"` bridges). Use whenever creating or modifying plugins in `~/.icebow/plugins/`, `plugins/`, Stage Canvases (`window.icebow.call`), `/spells`, `@prefix:` context sources, durable schedules, sessions on a schedule (`scheduled_sessions`), custom providers/quotas, custom file openers, or calling `propose_plugin`.'
+description: 'Author, test, and propose Icebow host plugins (`icebow-plugin.json` + `icebow-plugin/1` stdio JSON-RPC + `"tier": "mcp"` bridges). Use whenever creating or modifying plugins in `~/.icebow/plugins/`, `plugins/`, Stage Canvases (`window.icebow.call`), `/spells`, `@prefix:` context sources, durable schedules, sessions on a schedule (`scheduled_sessions`), custom providers/quotas, custom file openers, speech recognizers for dictation (`recognizers`), or calling `propose_plugin`.'
 ---
 
 # Icebow Plugins
@@ -36,7 +36,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
     "env": { "LOG_LEVEL": "info" },
     "secret_env": { "SERVICE_API_KEY": "SERVICE_API_KEY" }
   },
-  "inject": ["canvas", "dock", "haptics", "audio", "auth", "approvals", "tools", "sources", "triggers", "providers", "sessions.read", "sessions.wake", "schedules", "jobs", "storage", "secrets"],
+  "inject": ["canvas", "dock", "haptics", "audio", "speech", "auth", "approvals", "tools", "sources", "triggers", "providers", "sessions.read", "sessions.wake", "schedules", "jobs", "storage", "secrets"],
   "permissions": {
     "network": ["*"],
     "filesystem": "none",
@@ -50,6 +50,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
   "canvases": [{ "id": "panel", "title": "My Panel", "file": "ui/panel.html", "focus": "passive", "state": {} }],
   "dock": [{ "id": "panel", "label": "My Panel", "icon": "sparkles", "canvas": "panel" }],
   "openers": [{ "id": "stage-view", "name": "Inspect in My Panel", "canvas": "panel" }],
+  "recognizers": [{ "id": "large", "name": "Whisper large", "languages": ["en", "zh", "ja"] }],
   "commands": [{ "name": "my-spell", "description": "Run custom workflow", "hint": "<arg>" }],
   "skills": "skills",
   "sources": [{ "prefix": "myitem", "label": "My Items", "placeholder": "Search items..." }],
@@ -88,6 +89,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
 - **`inject`:** `notices` and `mesh` pass manifest validation but no host method sits behind them yet; do not declare them.
 - **`config[].per_computer`:** Settings sync between paired computers. `"per_computer": true` keeps a value on each computer instead, for what belongs to one of them, such as a tunnel or a path. `Settings -> Plugins` then shows the setting once for each computer.
 - **`sources[].prefix`:** `2..=24` chars, starts with `a-z`, not `w`, `file`, `session`, `role`, `agent`, `icebow`, `host`. Source item IDs must be `1..=64` ASCII chars (`a-zA-Z0-9-_.:/`).
+- **`recognizers`:** Up to 8, `subprocess` tier with `"speech"` in `inject`. See [Speech Recognizers](#speech-recognizers-recognizers). `languages` is optional: leave it out for one that takes any.
 - **Bundled skills (`"skills"`):** Optional relative directory (works in all tiers, no `inject` needed) containing `<name>/SKILL.md` subdirectories (plus optional sibling UTF-8 reference files). Each `SKILL.md` starts with YAML frontmatter (`name` matching the folder slug, non-empty `description` ≤ 1 KB). Icebow appends a compact `<plugin_skills>` index (`<plugin>/<skill>: <description>`) to main-session agent spawn instructions (skipped for `@role` sidecars) and exposes a read-only, auto-allowed `read_plugin_skill` MCP tool (`{ plugin, skill, path? }`) only while at least one enabled plugin declares skills. Limits: `SKILL.md` and each reference file ≤ 64 KB, ≤ 16 skills per plugin, no symlinks, no `scripts/` execution.
 - **Sibling assets (`file`, `prompt`):** Must be clean relative paths inside the plugin folder (no `..` or symlinks).
 - **Binary network & sandbox isolation:** `permissions.network` accepts `false`/`[]` (network blocked) or `true`/`["*"]` (unrestricted network); per-host lists are rejected. On macOS a plugin without network also cannot ask any system service but the one for user accounts, so programs that need another one (the pasteboard, `trustd`, `cfprefsd`) must do without it. Plugin subprocesses run with `env_clear()` and cannot access `<ICEBOW_HOME>` (`icebowd.sock`, `state.sqlite*`, `plugins/secrets`), OS Keychain IPC, or user credential dotfiles.
@@ -131,6 +133,7 @@ Newline-delimited JSON-RPC 2.0 over `stdin` / `stdout` (`stderr` logs to `host.l
 - `plugin.hook` (`{ seq, event, session?, payload, at_ms }`) — durable `Seq` post-hook for the events named in `"hooks"` (see below)
 - `plugin.canvas_event` (`{ session, canvas, action, payload }`) — sent when a Canvas this plugin opened calls `window.icebow.emit(action, payload)`; `subprocess` tier only
 - `plugin.trigger` (`{ id, scheduled_ms, fired_ms, payload }`) — durable cron/interval fire
+- `plugin.speech.start`, `plugin.speech.sound`, `plugin.speech.finish`, `plugin.speech.cancel` — see [Speech Recognizers](#speech-recognizers-recognizers)
 - `plugin.config_changed` (`{ config }`), `plugin.host_changed` (`{ owns_host }`), `plugin.connector_changed` (`{ provider, accounts }`) & `plugin.shutdown` (`{}`)
 
 ### Hook Events (`"hooks"`)
@@ -164,6 +167,7 @@ Spell names exactly: the manifest does not validate them, so a misspelled hook n
 - `"dock"`: `dock.set_badge` (`{ id, count?, dot?, tone?, clear? }` on a declared `dock[].id`; cleared automatically on disable/crash/reload)
 - `"haptics"`: `haptics.play` (`{ target?: "auto" | "device" | "controller" | "all", style?: string, events?: [{ kind?: "transient" | "continuous" | "selection" | "success" | "warning" | "error", at_ms?, duration_ms?, intensity?, sharpness?, low_frequency?, high_frequency? }], intensity?, sharpness?, duration_ms?, low_frequency?, high_frequency? }` — plays arbitrary multi-event haptic timelines up to 128 events / 30 s or shorthand styles across connected device UI haptics over `icebow/2` and desktop game controllers), `haptics.set_trigger` (`{ side?: "left" | "right" | "both", mode?: "off" | "feedback" | "slope" | "weapon" | "vibration" | "zones" | "raw", start_position?, end_position?, strength?, start_strength?, end_strength?, frequency?, zone_strengths?: [0..1; <=10], raw_bytes?: [u8; <=11] }` — DualSense adaptive triggers on macOS; returns `controller_handled: false` on Windows/Linux), `haptics.stop` (`{ target? }`), `haptics.status` (`{}` -> live connected UI client & game controller capability flags). Controller support: macOS supports CoreHaptics for Xbox/DualSense/Switch Pro plus raw DualSense USB/Bluetooth rumble & adaptive triggers; Windows supports XInput rumble for Xbox controllers; Linux relays device haptics over `icebow/2`. Rate-limited to 60 commands / 10 s per plugin; physical actuators are shared (last writer wins per actuator), while `haptics.stop` and disable/reload/crash unwinds only reset actuators owned by that plugin.
 - `"audio"`: `audio.play` (`{ data?: <base64> | file?: <path inside the plugin's data folder>, session?, device?, title?, volume?: 0..1, rate?: 0.5..2, queue? }` -> `{ play_id, device, state }`) plays a sound on one device: the one called `device` (`"here"` is this computer), else the one the person last wrote to `session` from, else this computer or the only device Icebow is open on. Pass `session` whenever the sound belongs to one. With Icebow open on several other devices and none of these to go by (after a restart of the host, or in a scheduled session), it fails and names the devices, so let the person choose a `device` in the plugin's config. `data` is for sounds of up to 1 MB, as one message may hold 2 MB: write a larger one to the data folder (`ICEBOW_PLUGIN_DATA_DIR`) and pass `file`. It replaces what plays there, also of other plugins, unless `queue: true` has it wait its turn, which is how to speak a long text piece by piece. MP3, M4A and WAV play everywhere, AAC, FLAC and Ogg on most devices; 16 MB per sound, at most 32 sounds and 32 MB waiting per plugin. `audio.stop` (`{ play_id? }`, all of the plugin's without one) and `audio.status` (`{}` -> `{ plays: [{ play_id, device, state, error? }] }`, `state` being `waiting | playing | ended | stopped | failed`). The person sees the plugin's name and `title` with a Stop button, and dictating stops all sound, with what comes meanwhile waiting until it is over. Sound also stops when the device's headphones are unplugged, a call comes in, or its link to the host is lost. Sounds go on when the plugin's process exits and stop when it is disabled, reloaded or removed. A phone plays only while Icebow is open on it, and Linux ignores `rate`
+- `"speech"`: `speech.partial`, `speech.status` — see [Speech Recognizers](#speech-recognizers-recognizers)
 - `"auth"`: `auth.list_accounts` (`{ auth_id }`), `auth.get_token` (`{ auth_id, account_id?, scopes? }` — returns `{ account_id, access_token, credential, expires_at_ms, scopes }`, where `credential` is `"oauth"` for `Authorization: Bearer <token>` or `"api_key"` for a personal API key formatted per provider, e.g. bare `Authorization: <key>` for Linear, `X-Figma-Token: <key>` for Figma, `Authorization: Bot <key>` for Discord, `Authorization: Basic <base64(email:token)>` for Atlassian Cloud (or `Bearer` without `:`), and `Bearer` for Notion/Slack; refresh tokens stay on host)
 - `"approvals"`: `sessions.request_approval` (`{ session, title, summary?, fields?, confirm_label?, cancel_label?, wait_secs? }`)
 - `"tools"`: `tools.register`
@@ -173,6 +177,26 @@ Spell names exactly: the manifest does not validate them, so a misspelled hook n
 - `"triggers"`: `triggers.schedule` (`{ id, every_secs? | cron?, payload? }`), `triggers.cancel`, `triggers.list`
 - `"schedules"`: `schedules.set` (one of `scheduled_sessions`, with `request` rather than `prompt`; also takes `project` and `once: "YYYY-MM-DD HH:MM"`; adds it, or changes the one of that `id`), `schedules.remove` (`{ id }`), `schedules.list` (each with `on`, `when`, `next_ms` and its last 5 `runs`), `schedules.start` (`{ id }`, only one that is on; counts toward the wakes per minute). Those in the manifest can only be changed there
 - `"providers"`: `providers.report_quota` (`{ agent, quota: { windows: [...], credits?: ... } }`)
+
+## Speech Recognizers (`"recognizers"`)
+
+Turn what the person dictates in Icebow into text. Icebow has the microphone, its permission, the mic button and the message box; the plugin gets sound and gives back text. A recognizer is used only once the person chooses it in `Settings -> General -> Speech recognizer`, on each device for itself. `plugins/speech-server` is the simplest example.
+
+All sound is mono, 16-bit little-endian PCM at 16 kHz, in base64, about a tenth of a second at a time.
+
+| Host -> plugin | Answer |
+| --- | --- |
+| `plugin.speech.start` (`{ dictation, recognizer, language }`, `language` being the app's, such as `zh-Hans`) | anything, within 10 s, or an error that the person is shown. The sound follows the answer, so answer at once and load a model meanwhile |
+| `plugin.speech.sound` (`{ dictation, data }`) | none: it has no `id` |
+| `plugin.speech.finish` (`{ dictation }`) | `{ text }`, all that was said, within 60 s, or an error |
+| `plugin.speech.cancel` (`{ dictation }`) | none. Forget the dictation: neither its sound nor its text is wanted |
+
+- `speech.partial` (`{ dictation, text }` -> `{ wanted }`) shows text while the person speaks: all of it so far, not only what is new. Optional. `wanted` is `false` once the dictation is over.
+- `speech.status` (`{ recognizer, state: "ready" | "preparing" | "unavailable", percent?, why? }`) says whether the recognizer can be used, and Settings shows it. One that never says so counts as ready, and what was said is forgotten when the process exits.
+- **Failing:** throw an error with a sentence the person can act on. Dictation stops, shows it, and offers the device's own recognition; it never changes to another by itself.
+- **Limits:** 4 dictations at once per host, each up to 10 minutes and then finished as if the person had; 32 KB of text. A plugin more than a minute behind with the sound is given up on.
+- **Loading:** the host starts the process ahead of time. Set `"persistent": true` for a model that takes seconds to load.
+- Never write the sound to disk or a log. Do not open the microphone yourself: macOS and Linux refuse it, and on Windows the approval warns the person of any program that could.
 
 ## Timeline Cards (`sessions.post_card`)
 

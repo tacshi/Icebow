@@ -27,12 +27,12 @@ use crate::{
     timeline,
     ui::{
         AUTO_MACHINE_KEY, BranchChoice, BranchMenu, Choosing, Computer, ContextMeter, ContextNudgeBar, ContextSnapshot,
-        Emblem, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker, NavFocusable, Offer,
-        OfferPin, PhoneComposerMenu, Place, ReplyNames, SessionContextPicker, SessionOffer, SessionPlace,
-        SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Type, Variant, WherePicker, add_menu, afloat,
-        afloat_surface, branch_mark, button, compact, context_nudge_reason, docked_todos, file_size, icon_of, ink,
-        label, line_glider, merge_dictation, offer_list, offer_list_pinnable, place_mark, quota_subtitle_for, quoted,
-        scope_divider, session_place_chip, short_touch, small_icon_button, where_chip, where_chip_group,
+        Dictating, Emblem, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker, NavFocusable,
+        Offer, OfferPin, PhoneComposerMenu, Place, ReplyNames, SessionContextPicker, SessionOffer, SessionPlace,
+        SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Talk, Type, Variant, WherePicker, add_menu,
+        afloat, afloat_surface, branch_mark, button, compact, context_nudge_reason, docked_todos, file_size, icon_of,
+        ink, label, line_glider, merge_dictation, offer_list, offer_list_pinnable, place_mark, quota_subtitle_for,
+        quoted, scope_divider, session_place_chip, short_touch, small_icon_button, where_chip, where_chip_group,
         worktree_check,
     },
     voice,
@@ -788,6 +788,7 @@ pub(super) fn bar(
     let auto_send_pending = signal(false);
     let nudge_visible = signal(false);
     let voice_run_id = stored(0_u64);
+    let dictating_by = Dictating::new();
     let pre_voice_draft: Stored<Option<String>> = stored(None);
     let kb = desk.keybindings();
     let send_to = SendTo::new(desk, field);
@@ -998,14 +999,23 @@ pub(super) fn bar(
                             remote_source.set(None);
                             break;
                         }
-                        voice::Event::Error(why) => {
+                        failed @ (voice::Event::Error(_) | voice::Event::ChosenFailed { .. }) => {
                             listening.set(false);
                             starting.set(false);
                             finishing.set(false);
                             remote_hands_free.set(false);
                             voice_level.set(0.0);
                             remote_source.set(None);
-                            host().say(why);
+                            match failed {
+                                voice::Event::ChosenFailed { by, why } => dictating_by.offer_own(&by, why, move || {
+                                    // A remote's button has to be held again.
+                                    if !from_remote {
+                                        desk.keybindings().dispatch_action(ActionId::ComposerTalk);
+                                    }
+                                }),
+                                voice::Event::Error(why) => host().say(why.words()),
+                                _ => {}
+                            }
                             break;
                         }
                     }
@@ -1029,7 +1039,7 @@ pub(super) fn bar(
         });
     };
 
-    if is_desktop() && voice::available_to_remotes() {
+    if is_desktop() && voice::available() {
         let computer_mic = || {
             tr(if cfg!(target_os = "windows") {
                 "app.sessions_composer.pc_mic"
@@ -1066,50 +1076,33 @@ pub(super) fn bar(
                     }));
                 });
 
-                match voice::start_pcm_stream(16_000.0, fwd_rx) {
-                    Ok(events) => {
-                        remote_source.set(Some(said(mic_label)));
-                        drive_voice(events, prefix.clone(), true, run_id);
-                        voice_owner.run(|| {
-                            drop(spawn(async move {
-                                timer(std::time::Duration::from_millis(450)).await;
-                                if got_audio.load(std::sync::atomic::Ordering::Relaxed)
-                                    || (!remote_holding.get_untracked() && !remote_hands_free.get_untracked())
-                                    || voice_run_id.with(|cur| *cur != run_id)
-                                {
-                                    return;
-                                }
-                                kb.stop_external_mic_pcm();
-                                voice::stop();
-                                let fallback_id = voice_run_id.with(|id| {
-                                    *id = id.wrapping_add(1);
-                                    *id
-                                });
-                                if let Ok(mac_events) = voice::start() {
-                                    remote_source.set(Some(computer_mic()));
-                                    drive_voice(mac_events, prefix, true, fallback_id);
-                                }
-                            }));
-                        });
-                        return;
-                    }
-                    Err(_) => {
+                remote_source.set(Some(said(mic_label)));
+                drive_voice(dictating_by.start(voice::Source::Remote(fwd_rx)), prefix.clone(), true, run_id);
+                voice_owner.run(|| {
+                    drop(spawn(async move {
+                        timer(std::time::Duration::from_millis(450)).await;
+                        if got_audio.load(std::sync::atomic::Ordering::Relaxed)
+                            || (!remote_holding.get_untracked() && !remote_hands_free.get_untracked())
+                            || voice_run_id.with(|cur| *cur != run_id)
+                            // It has ended by itself, as when it failed.
+                            || remote_source.get_untracked().is_none()
+                        {
+                            return;
+                        }
                         kb.stop_external_mic_pcm();
-                    }
-                }
+                        let fallback_id = voice_run_id.with(|id| {
+                            *id = id.wrapping_add(1);
+                            *id
+                        });
+                        remote_source.set(Some(computer_mic()));
+                        drive_voice(dictating_by.start_over(voice::Source::Microphone), prefix, true, fallback_id);
+                    }));
+                });
+                return;
             }
 
-            match voice::start() {
-                Ok(events) => {
-                    remote_source.set(Some(computer_mic()));
-                    drive_voice(events, prefix, true, run_id);
-                }
-                Err(why) => {
-                    remote_holding.set(false);
-                    remote_hands_free.set(false);
-                    host().say(why);
-                }
-            }
+            remote_source.set(Some(computer_mic()));
+            drive_voice(dictating_by.start(voice::Source::Microphone), prefix, true, run_id);
         };
 
         let on_mic_press = move || {
@@ -1277,7 +1270,7 @@ pub(super) fn bar(
     let show_line =
         move || host().has_host() && !welcoming() && (!phone || host().shown_session().is_some() || composing.get());
     let line = when(show_line, move || {
-        let talk_rc: Option<Rc<dyn Fn()>> = voice::available().then(|| {
+        let talk_rc: Option<Rc<dyn Fn()>> = voice::available_here().then(|| {
             Rc::new(move || {
                 if listening.get_untracked() {
                     if finishing.get_untracked() {
@@ -1300,13 +1293,7 @@ pub(super) fn bar(
                     *id = id.wrapping_add(1);
                     *id
                 });
-                match voice::start() {
-                    Ok(events) => drive_voice(events, prefix, false, run_id),
-                    Err(why) => {
-                        let _ = pre_voice_draft.replace(None);
-                        host().say(why);
-                    }
-                }
+                drive_voice(dictating_by.start(voice::Source::Microphone), prefix, false, run_id);
             }) as Rc<dyn Fn()>
         });
         if let Some(talk_action) = talk_rc.clone() {
@@ -1486,7 +1473,12 @@ pub(super) fn bar(
         kb.register_action(ActionId::ComposerSendTo, choose_who);
         // Back (<) cancels hands-free dictation, pending auto-send, or a freshly dictated/accepted draft.
         kb.register_action(crate::keybindings::ActionId::NavDismiss, dismiss_remote_composer);
-        let on_talk: Option<Box<dyn Fn()>> = talk_rc.map(|rc| Box::new(move || rc()) as Box<dyn Fn()>);
+        let talk = talk_rc.map(|talk| Talk {
+            on_talk: Box::new(move || talk()),
+            listening,
+            level: voice_level,
+            waits: Box::new(move || desk.dictation_waits()),
+        });
         let built = Line {
             draft: desk.drafts().draft(),
             quotes: desk.drafts().quotes(),
@@ -1515,9 +1507,7 @@ pub(super) fn bar(
             field,
             ready: move || host().can_send(),
             on_send: send_now,
-            on_talk,
-            talking: voice::available().then_some(listening),
-            voice_level: voice::available().then_some(voice_level),
+            talk,
             stop: Some(Stop {
                 going: Box::new(going),
                 on_stop: Box::new(move || {

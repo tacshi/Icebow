@@ -152,6 +152,12 @@ pub enum Frame {
     PluginHaptic(PluginHapticCommand),
     /// Has this one app play a plugin's sound, or stop it (`"inject": ["audio"]`).
     PluginAudio(crate::PluginAudioCommand),
+    /// Tells this one app what a plugin's recognizer made of its `dictation` (`Call::StartSpeech`).
+    Speech {
+        dictation: String,
+        #[serde(flatten)]
+        news: crate::SpeechNews,
+    },
     Bye {
         reason: String,
     },

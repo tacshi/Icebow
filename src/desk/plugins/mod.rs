@@ -3,6 +3,7 @@
 //! slots cleanly into core screens.
 
 mod audio;
+pub(crate) mod speech;
 pub(crate) mod tv_remote;
 
 use std::path::Path;

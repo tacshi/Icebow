@@ -3,6 +3,7 @@ mod claim;
 mod permission;
 mod screen;
 mod simulator;
+mod speech;
 mod web;
 
 pub use audio::{AudioKind, AudioPace, AudioPlay, AudioState, MAX_AUDIO_BYTES, PluginAudioCommand};
@@ -13,4 +14,5 @@ pub use screen::{
     PointerPhase, Prompt,
 };
 pub use simulator::{Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, System, Touch};
+pub use speech::{PluginRecognizer, RecognizerState, SPEECH_RATE, SpeechNews};
 pub use web::WebDoor;

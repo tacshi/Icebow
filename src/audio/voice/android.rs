@@ -1,12 +1,9 @@
 //! Native Android speech-to-text dictation using `android.speech.SpeechRecognizer`
 //! and a Rust-backed `android.speech.RecognitionListener` proxy.
 
-use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-    thread,
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
 };
 
 use nsh::{
@@ -15,14 +12,16 @@ use nsh::{
         errors::Result as JniResult,
         objects::{GlobalRef, JObject, JObjectArray, JString, JValue},
     },
-    permissions::{self, Permission},
     proxy::{self, Proxy},
 };
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use super::Event;
+use super::{
+    Event, NOT_HERE, NOT_STARTED, Source, Trouble,
+    hearing::{Hearing, TimeLeft},
+};
+use crate::audio::microphone;
 
-const RECORD_AUDIO: &str = "android.permission.RECORD_AUDIO";
 const RECOGNITION_LISTENER: &str = "android.speech.RecognitionListener";
 const ACTION_RECOGNIZE_SPEECH: &str = "android.speech.action.RECOGNIZE_SPEECH";
 const EXTRA_LANGUAGE_MODEL: &str = "android.speech.extra.LANGUAGE_MODEL";
@@ -43,103 +42,83 @@ const ERROR_INSUFFICIENT_PERMISSIONS: i32 = 9;
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
+/// What is there of a recognition on Android's main thread, which alone may use it.
 struct Active {
     generation: u64,
     recognizer: GlobalRef,
-    _listener: Proxy,
-    tx: UnboundedSender<Event>,
-    finishing: bool,
+    listener: Proxy,
 }
 
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
-static FINISHING_GEN: AtomicU64 = AtomicU64::new(0);
 /// Completed proxies kept alive until the next main-thread post so a proxy
 /// is never dropped re-entrantly inside its own callback.
 static FINISHED_PROXIES: Mutex<Vec<Proxy>> = Mutex::new(Vec::new());
 
-pub(super) fn start() -> Result<UnboundedReceiver<Event>, String> {
-    let (tx, rx) = mpsc::unbounded_channel();
-    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-
-    match permissions::state(RECORD_AUDIO) {
-        Ok(Permission::Granted) => {
-            post_to_main(move |env| start_on_main(env, generation, tx));
-        }
-        Ok(Permission::Default) => {
-            let asked = permissions::request(&[RECORD_AUDIO]);
-            let _ = thread::Builder::new().name("icebow-voice-ask".into()).spawn(move || {
-                let answer = futures_executor::block_on(asked);
-                if GENERATION.load(Ordering::SeqCst) != generation {
-                    return;
+/// Android's recognizer listens to the microphone by itself, and to nothing else.
+pub(super) async fn dictate(hearing: Hearing) -> Result<Event, Trouble> {
+    let Hearing { source: Source::Microphone, mut finish, tell } = hearing else {
+        return Err(Trouble::Known("app.dictation.own_microphone_only"));
+    };
+    microphone::allowed().await?;
+    let (mut recognition, mut events) = Recognition::start();
+    let mut time_left = TimeLeft::default();
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Some(event @ (Event::Final(_) | Event::Stopped | Event::Error(_))) => return Ok(event),
+                Some(event) => {
+                    let _ = tell.send(event);
                 }
-                if matches!(answer.as_deref(), Ok([Permission::Granted])) {
-                    post_to_main(move |env| start_on_main(env, generation, tx));
-                } else {
-                    let _ = tx.send(Event::Error(
-                        "Allow Microphone access in Android Settings to dictate into the message box.".to_owned(),
-                    ));
-                }
-            });
-        }
-        _ => {
-            let _ = tx.send(Event::Error(
-                "Allow Microphone access in Android Settings to dictate into the message box.".to_owned(),
-            ));
+                None => return Ok(Event::Stopped),
+            },
+            _ = finish.wait_for(|finish| *finish), if !time_left.finishing() => {
+                recognition.finish();
+                time_left.finish();
+            }
+            () = time_left.over() => return Ok(Event::Stopped),
         }
     }
-
-    Ok(rx)
 }
 
-pub(super) fn finish() {
-    let generation = GENERATION.load(Ordering::SeqCst);
-    FINISHING_GEN.store(generation, Ordering::SeqCst);
-    post_to_main(move |env| finish_on_main(env, generation));
-}
+/// One recognition, over when this is dropped. What is asked of it is done in that order.
+struct Recognition(u64);
 
-pub(super) fn stop() {
-    GENERATION.fetch_add(1, Ordering::SeqCst);
-    post_to_main(|env| stop_on_main(env, true));
-}
-
-fn finish_on_main(env: &mut JNIEnv<'_>, generation: u64) {
-    let mut should_stop_now = false;
-    let mut started_finishing = false;
-    if let Ok(mut slot) = ACTIVE.lock()
-        && let Some(active) = slot.as_mut().filter(|a| a.generation == generation)
-    {
-        if active.finishing {
-            should_stop_now = true;
-        } else {
-            active.finishing = true;
-            started_finishing = true;
-            let _ = env.call_method(active.recognizer.as_obj(), "stopListening", "()V", &[]);
-            let _ = env.exception_clear();
-        }
-    }
-    if should_stop_now {
-        stop_on_main(env, true);
-        return;
-    }
-    if started_finishing {
-        let _ = thread::Builder::new().name("icebow-voice-finish".into()).spawn(move || {
-            thread::sleep(std::time::Duration::from_millis(1500));
-            let still_finishing = ACTIVE
-                .lock()
-                .ok()
-                .is_some_and(|slot| slot.as_ref().is_some_and(|a| a.generation == generation && a.finishing));
-            if still_finishing {
-                post_to_main(move |env| {
-                    let matches = ACTIVE
-                        .lock()
-                        .ok()
-                        .is_some_and(|slot| slot.as_ref().is_some_and(|a| a.generation == generation && a.finishing));
-                    if matches {
-                        stop_on_main(env, true);
-                    }
-                });
+impl Recognition {
+    fn start() -> (Self, UnboundedReceiver<Event>) {
+        let (tx, events) = unbounded_channel();
+        let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+        post_to_main(move |env| {
+            // One that another takes the place of may not have been dropped yet.
+            let before = ACTIVE.lock().ok().and_then(|slot| slot.as_ref().map(|active| active.generation));
+            if let Some(before) = before {
+                end(env, before);
+            }
+            if let Err(why) = begin_listening(env, generation, tx.clone()) {
+                let _ = env.exception_clear();
+                let _ = tx.send(Event::Error(why));
             }
         });
+        (Self(generation), events)
+    }
+
+    /// Has it make out what it has heard, and hear no more.
+    fn finish(&mut self) {
+        let generation = self.0;
+        post_to_main(move |env| {
+            if let Ok(slot) = ACTIVE.lock()
+                && let Some(active) = slot.as_ref().filter(|active| active.generation == generation)
+            {
+                let _ = env.call_method(active.recognizer.as_obj(), "stopListening", "()V", &[]);
+                let _ = env.exception_clear();
+            }
+        });
+    }
+}
+
+impl Drop for Recognition {
+    fn drop(&mut self) {
+        let generation = self.0;
+        post_to_main(move |env| end(env, generation));
     }
 }
 
@@ -193,22 +172,10 @@ fn post_to_main(task: impl FnOnce(&mut JNIEnv<'_>) + Send + 'static) {
     }
 }
 
-fn start_on_main(env: &mut JNIEnv<'_>, generation: u64, tx: UnboundedSender<Event>) {
-    if GENERATION.load(Ordering::SeqCst) != generation {
-        return;
-    }
-    stop_on_main(env, false);
-
-    if let Err(why) = begin_listening(env, generation, tx.clone()) {
-        let _ = env.exception_clear();
-        let _ = tx.send(Event::Error(why));
-    }
-}
-
-fn begin_listening(env: &mut JNIEnv<'_>, generation: u64, tx: UnboundedSender<Event>) -> Result<(), String> {
+fn begin_listening(env: &mut JNIEnv<'_>, generation: u64, tx: UnboundedSender<Event>) -> Result<(), Trouble> {
     let raw_ctx = ndk_context::android_context().context();
     if raw_ctx.is_null() {
-        return Err("Android context is unavailable.".to_owned());
+        return Err(NOT_STARTED);
     }
     let context = unsafe { JObject::from_raw(raw_ctx.cast()) };
 
@@ -225,7 +192,7 @@ fn begin_listening(env: &mut JNIEnv<'_>, generation: u64, tx: UnboundedSender<Ev
             false
         });
     if !available {
-        return Err("Speech recognition is not available on this device.".to_owned());
+        return Err(NOT_HERE);
     }
 
     let recognizer_obj = env
@@ -236,19 +203,18 @@ fn begin_listening(env: &mut JNIEnv<'_>, generation: u64, tx: UnboundedSender<Ev
             &[JValue::Object(&context)],
         )
         .and_then(|v| v.l())
-        .map_err(|_| "Could not start speech recognition.".to_owned())?;
+        .map_err(|_| NOT_STARTED)?;
     if recognizer_obj.is_null() {
-        return Err("Could not start speech recognition.".to_owned());
+        return Err(NOT_STARTED);
     }
-    let recognizer =
-        env.new_global_ref(&recognizer_obj).map_err(|_| "Could not retain speech recognizer.".to_owned())?;
+    let recognizer = env.new_global_ref(&recognizer_obj).map_err(|_| NOT_STARTED)?;
 
     let tx_cb = tx.clone();
     let listener = proxy::implement(env, &[RECOGNITION_LISTENER], move |env, method, args| {
         handle_listener(env, generation, &tx_cb, method, args);
         Ok(None)
     })
-    .map_err(|_| "Could not create speech recognition listener.".to_owned())?;
+    .map_err(|_| NOT_STARTED)?;
 
     env.call_method(
         recognizer.as_obj(),
@@ -256,17 +222,15 @@ fn begin_listening(env: &mut JNIEnv<'_>, generation: u64, tx: UnboundedSender<Ev
         "(Landroid/speech/RecognitionListener;)V",
         &[JValue::Object(listener.as_obj())],
     )
-    .map_err(|_| "Could not attach speech recognition listener.".to_owned())?;
+    .map_err(|_| NOT_STARTED)?;
 
-    let action = env.new_string(ACTION_RECOGNIZE_SPEECH).map_err(|_| "Could not prepare speech intent.".to_owned())?;
+    let action = env.new_string(ACTION_RECOGNIZE_SPEECH).map_err(|_| NOT_STARTED)?;
     let intent = env
         .new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)])
-        .map_err(|_| "Could not prepare speech intent.".to_owned())?;
+        .map_err(|_| NOT_STARTED)?;
 
-    put_string_extra(env, &intent, EXTRA_LANGUAGE_MODEL, LANGUAGE_MODEL_FREE_FORM)
-        .map_err(|_| "Could not configure speech recognition.".to_owned())?;
-    put_bool_extra(env, &intent, EXTRA_PARTIAL_RESULTS, true)
-        .map_err(|_| "Could not configure partial speech results.".to_owned())?;
+    put_string_extra(env, &intent, EXTRA_LANGUAGE_MODEL, LANGUAGE_MODEL_FREE_FORM).map_err(|_| NOT_STARTED)?;
+    put_bool_extra(env, &intent, EXTRA_PARTIAL_RESULTS, true).map_err(|_| NOT_STARTED)?;
     if let Ok(pkg) = env.call_method(&context, "getPackageName", "()Ljava/lang/String;", &[]).and_then(|v| v.l())
         && !pkg.is_null()
         && let Ok(pkg_str) = env.get_string(&JString::from(pkg))
@@ -276,7 +240,7 @@ fn begin_listening(env: &mut JNIEnv<'_>, generation: u64, tx: UnboundedSender<Ev
     let _ = env.exception_clear();
 
     if let Ok(mut slot) = ACTIVE.lock() {
-        *slot = Some(Active { generation, recognizer: recognizer.clone(), _listener: listener, tx, finishing: false });
+        *slot = Some(Active { generation, recognizer: recognizer.clone(), listener });
     }
 
     if env
@@ -284,12 +248,8 @@ fn begin_listening(env: &mut JNIEnv<'_>, generation: u64, tx: UnboundedSender<Ev
         .is_err()
     {
         let _ = env.exception_clear();
-        stop_on_main(env, false);
-        return Err("Could not start listening from the microphone.".to_owned());
-    }
-
-    if FINISHING_GEN.load(Ordering::SeqCst) == generation {
-        finish_on_main(env, generation);
+        end(env, generation);
+        return Err(NOT_STARTED);
     }
 
     Ok(())
@@ -336,7 +296,7 @@ fn handle_listener(
             } else {
                 let _ = tx.send(Event::Stopped);
             }
-            stop_on_main(env, false);
+            end(env, generation);
         }
         "onError" => {
             let code = env
@@ -346,32 +306,15 @@ fn handle_listener(
                 .and_then(|obj| env.call_method(&obj, "intValue", "()I", &[]).and_then(|v| v.i()).ok())
                 .unwrap_or(0);
             let _ = env.exception_clear();
-            match code {
-                ERROR_SPEECH_TIMEOUT | ERROR_NO_MATCH => {
-                    let _ = tx.send(Event::Stopped);
-                }
-                ERROR_INSUFFICIENT_PERMISSIONS => {
-                    let _ = tx.send(Event::Error(
-                        "Allow Microphone access in Android Settings to dictate into the message box.".to_owned(),
-                    ));
-                }
-                ERROR_NETWORK_TIMEOUT | ERROR_NETWORK => {
-                    let _ = tx.send(Event::Error("Speech recognition could not reach the network.".to_owned()));
-                }
-                ERROR_AUDIO => {
-                    let _ = tx.send(Event::Error("Could not read audio from the microphone.".to_owned()));
-                }
-                ERROR_RECOGNIZER_BUSY => {
-                    let _ = tx.send(Event::Error("Speech recognition is busy. Try again in a moment.".to_owned()));
-                }
-                ERROR_CLIENT => {
-                    let _ = tx.send(Event::Stopped);
-                }
-                _ => {
-                    let _ = tx.send(Event::Error("Speech recognition stopped.".to_owned()));
-                }
-            }
-            stop_on_main(env, false);
+            let _ = tx.send(match code {
+                ERROR_SPEECH_TIMEOUT | ERROR_NO_MATCH | ERROR_CLIENT => Event::Stopped,
+                ERROR_INSUFFICIENT_PERMISSIONS => Event::Error(microphone::android::NOT_ALLOWED),
+                ERROR_NETWORK_TIMEOUT | ERROR_NETWORK => Event::Error(Trouble::Known("app.dictation.no_network")),
+                ERROR_AUDIO => Event::Error(Trouble::Known("app.dictation.microphone_not_opened")),
+                ERROR_RECOGNIZER_BUSY => Event::Error(Trouble::Known("app.dictation.recognition_busy")),
+                _ => Event::Error(Trouble::Known("app.dictation.recognition_stopped")),
+            });
+            end(env, generation);
         }
         _ => {}
     }
@@ -435,23 +378,14 @@ fn put_bool_extra(env: &mut JNIEnv<'_>, intent: &JObject<'_>, key: &str, value: 
     Ok(())
 }
 
-fn stop_on_main(env: &mut JNIEnv<'_>, notify: bool) {
-    let active = ACTIVE.lock().ok().and_then(|mut slot| slot.take());
+fn end(env: &mut JNIEnv<'_>, generation: u64) {
+    let active = ACTIVE.lock().ok().and_then(|mut slot| slot.take_if(|active| active.generation == generation));
     let Some(active) = active else { return };
-
-    if notify {
-        let _ = env.call_method(active.recognizer.as_obj(), "stopListening", "()V", &[]);
-    } else {
-        let _ = env.call_method(active.recognizer.as_obj(), "cancel", "()V", &[]);
-    }
-    let _ = env.exception_clear();
-    let _ = env.call_method(active.recognizer.as_obj(), "destroy", "()V", &[]);
-    let _ = env.exception_clear();
-
-    if notify {
-        let _ = active.tx.send(Event::Stopped);
+    for last in ["cancel", "destroy"] {
+        let _ = env.call_method(active.recognizer.as_obj(), last, "()V", &[]);
+        let _ = env.exception_clear();
     }
     if let Ok(mut done) = FINISHED_PROXIES.lock() {
-        done.push(active._listener);
+        done.push(active.listener);
     }
 }

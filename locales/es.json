@@ -134,6 +134,34 @@
       "the_computers_screen": "La pantalla del equipo",
       "the_simulators_screen": "La pantalla del simulador"
     },
+    "dictation": {
+      "allow_microphone_android": "Permite el acceso al micrófono en los ajustes de Android para dictar en el cuadro de mensaje.",
+      "allow_microphone_ios": "Permite el acceso al micrófono en Ajustes de iOS para dictar en el cuadro de mensaje.",
+      "allow_microphone_mac": "Permite el acceso al micrófono en Ajustes del Sistema → Privacidad y seguridad para dictar.",
+      "allow_microphone_windows": "Windows no pudo abrir el micrófono. Revisa Configuración → Privacidad y seguridad → Micrófono.",
+      "allow_recognition_ios": "Permite el reconocimiento de voz en Ajustes de iOS para dictar en el cuadro de mensaje.",
+      "allow_recognition_mac": "Permite el reconocimiento de voz en Ajustes del Sistema → Privacidad y seguridad para dictar.",
+      "failed_title": "No se pudo dictar con %{name}",
+      "lost": "Se perdió la conexión con %{name}.",
+      "microphone_changing": "El micrófono está cambiando. Inténtalo de nuevo en un momento.",
+      "microphone_not_opened": "No se pudo escuchar el micrófono.",
+      "model_not_loaded": "Icebow no pudo cargar su reconocimiento de voz. A partir de ahora se usa el de Windows.",
+      "no_microphone": "Este dispositivo no tiene ningún micrófono que usar.",
+      "no_network": "El reconocimiento de voz no pudo conectarse a la red.",
+      "not_connected": "No hay conectado ningún ordenador que lo tenga.",
+      "own_microphone_only": "Android solo puede reconocer lo que oye el micrófono de este dispositivo.",
+      "preparing": "Todavía se está preparando.",
+      "preparing_percent": "Todavía se está preparando (%{percent} %).",
+      "recognition_busy": "El reconocimiento de voz está ocupado. Inténtalo de nuevo en un momento.",
+      "recognition_not_here": "El reconocimiento de voz no está disponible en este dispositivo.",
+      "recognition_not_in_language": "El reconocimiento de voz no está disponible en tu idioma.",
+      "recognition_not_now": "El reconocimiento de voz no está disponible en este momento.",
+      "recognition_not_started": "No se pudo iniciar el reconocimiento de voz.",
+      "recognition_not_started_windows": "Windows no pudo iniciar el reconocimiento de voz. Comprueba que haya un idioma de voz instalado en Configuración → Hora e idioma → Voz.",
+      "recognition_stopped": "El reconocimiento de voz se detuvo.",
+      "unavailable": "Ahora mismo no se puede usar.",
+      "use_own": "Usar el de este dispositivo"
+    },
     "drawing_flowchart": {
       "flowchart_said": "Diagrama de flujo: %{said}",
       "flowchart_title_said": "Diagrama de flujo %{title}: %{said}"
@@ -3294,6 +3322,29 @@
       "description": "Lista canales de Slack, lee y busca mensajes, publica avisos y responde al instante a menciones @ y mensajes directos mediante Socket Mode.",
       "name": "Canales y mensajes de Slack"
     },
+    "speech-server": {
+      "config": {
+        "address": {
+          "description": "Dónde recibe el servidor las grabaciones, como http://127.0.0.1:8000/v1 o https://api.openai.com/v1. Todo lo que dictes con él se envía allí.",
+          "label": "Dirección"
+        },
+        "language": {
+          "description": "Un código como en, zh o ja. Déjalo vacío para que el servidor lo deduzca de lo que dices.",
+          "label": "Idioma en el que hablas"
+        },
+        "model": {
+          "description": "El modelo que usa el servidor, con el nombre por el que lo conoce.",
+          "label": "Modelo"
+        }
+      },
+      "description": "Convierte en texto lo que dictas en un servidor de voz propio, como Whisper en este ordenador, o en un servicio con la misma API que la de OpenAI.",
+      "name": "Servidor de voz",
+      "recognizers": {
+        "server": {
+          "name": "Servidor de voz"
+        }
+      }
+    },
     "tv-remote": {
       "config": {
         "background_mode": {
@@ -4197,6 +4248,17 @@
         "unavailable": "No disponible actualmente",
         "unpin": "Desfijar"
       },
+      "speech": {
+        "about": "Convierte en texto lo que dictas en este dispositivo.",
+        "any_computer": "Cualquiera que lo tenga",
+        "computer": "El reconocimiento de voz se ejecuta en",
+        "languages": "%{count} idiomas",
+        "offline": "Sin acceso a internet",
+        "on": "En %{name}",
+        "online": "Puede enviar el sonido por internet",
+        "own": "El de este dispositivo",
+        "title": "Reconocimiento de voz"
+      },
       "spelling": {
         "title": "Revisar ortografía y gramática"
       },
@@ -4537,7 +4599,7 @@
         "mcp_http_note_connectors": "Se conecta mediante Streamable HTTP y se sincroniza con tus otros equipos. Las credenciales del conector adjunto permanecen en el Keychain de cada equipo.",
         "mcp_http_note_no_connectors": "Se conecta mediante Streamable HTTP y se sincroniza con tus otros equipos. Añade cuentas en Ajustes → Conectores para autenticar servidores privados.",
         "mcp_name_a11y": "Nombre del complemento MCP",
-        "mcp_reads_files_note": "Este servidor podrá leer cualquier archivo que tú puedas leer, no solo tus proyectos, porque Windows no puede limitarlo. Añádelo solo si confías en él. Los servidores ejecutados con `node` se limitan a tus proyectos.",
+        "mcp_reads_files_note": "Este servidor podrá leer cualquier archivo que tú puedas leer, no solo tus proyectos, y grabar con el micrófono, porque Windows no puede limitarlo. Añádelo solo si confías en él. Los servidores ejecutados con `node` se limitan a tus proyectos.",
         "mcp_stdio_note": "Se ejecuta localmente y se sincroniza con tus otros equipos. Los secretos permanecen en el Keychain de cada equipo.",
         "mcp_transport_a11y": "Transporte MCP",
         "mcp_url_a11y": "URL del servidor MCP remoto",
@@ -4624,6 +4686,7 @@
       "open_stage": "Abrir panel lateral",
       "open_stage_named": "Abrir panel lateral: %{name}",
       "reads_files": "En %{hosts}, este plugin puede leer cualquier archivo que tú puedas leer, no solo tus proyectos. Consérvalo solo si confías en él.",
+      "records": "En %{hosts}, este plugin puede grabar con el micrófono, ya que Windows no puede impedírselo. Consérvalo solo si confías en él.",
       "reconnect_name": "Reconectar %{name}",
       "reload": "Recargar",
       "reload_plugin": "Recargar complemento",

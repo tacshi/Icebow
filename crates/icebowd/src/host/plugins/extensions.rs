@@ -26,7 +26,7 @@ use super::{
         DeclaredOpener, DeclaredProvider, MANIFEST_FILE, PluginManifest, PluginSource, SCHEDULES, is_safe_relative,
     },
     runtime::subprocess::PluginApprovalPrompt,
-    sandbox,
+    sandbox::Unasked,
     triggers::now_unix_ms,
 };
 use crate::machine::vault::SecretVault;
@@ -451,6 +451,7 @@ fn placeholder_manifest(id: &str) -> PluginManifest {
         auth: Vec::new(),
         forges: Vec::new(),
         providers: Vec::new(),
+        recognizers: Vec::new(),
         skills: None,
         resolved_skills: Vec::new(),
         shipped_schedules: Vec::new(),
@@ -689,8 +690,8 @@ pub(crate) fn build_plugin_save_request(
         "Sandbox permissions: network={net} \u{00b7} filesystem={}",
         describe_fs_mode(&m.permissions.filesystem)
     ));
-    if sandbox::reads_user_files(&m.runtime.command, &m.permissions, &staged.dir) {
-        lines.push(format!("\u{26a0} {}", sandbox::READS_USER_FILES));
+    for access in Unasked::of(&m.runtime.command, &m.permissions, &staged.dir).beyond(Unasked::default()) {
+        lines.push(format!("\u{26a0} {access}"));
     }
     if !m.permissions.secrets.is_empty() {
         lines.push(format!("Secrets requested: {}", m.permissions.secrets.join(", ")));
@@ -732,6 +733,13 @@ pub(crate) fn build_plugin_save_request(
         if m.interceptors.iter().any(|ic| ic == "worktree.setup" || ic == "agent.spawn.before") {
             lines.push("\u{26a0} Spawn/worktree interceptors can inject `PLUGIN_*` env, instructions, and tool filters into agents.".to_owned());
         }
+    }
+    if !m.recognizers.is_empty() {
+        let online = match m.permissions.network.is_allowed() {
+            true => "It can use the internet, and so could send that elsewhere.",
+            false => "It has no internet access.",
+        };
+        lines.push(format!("\u{26a0} Hears what you dictate, if you choose it as your speech recognizer. {online}"));
     }
     if m.inject.iter().any(|c| c == "sessions.wake") {
         lines.push("\u{26a0} `sessions.wake` can create or message sessions and post timeline cards.".to_owned());

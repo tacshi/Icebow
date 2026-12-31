@@ -17,7 +17,7 @@ use std::{
 use anyhow::Result;
 use icebow_proto::{
     AppAct, BoardPost, Canvas, CanvasScope, Event, PluginAudioCommand, PluginHapticCommand, PreviewCommand,
-    RexListSnapshot, Seq, SessionId, TeamSnapshot,
+    RexListSnapshot, Seq, SessionId, SpeechNews, TeamSnapshot,
 };
 use tokio::sync::broadcast;
 
@@ -89,6 +89,12 @@ pub(crate) enum Change {
     PluginAudio {
         connection: u64,
         command: PluginAudioCommand,
+    },
+    /// For the app of one connection alone: what came of its `dictation`.
+    Speech {
+        connection: u64,
+        dictation: String,
+        news: SpeechNews,
     },
     /// Internal signal emitted when the person sends a mid-turn steer to a running session, so
     /// blocking wait tools (`run_on_computer`, `wait_for_session`, `consult`, `claim`) yield back

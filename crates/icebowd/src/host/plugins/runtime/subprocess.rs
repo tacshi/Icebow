@@ -32,12 +32,12 @@ use tokio::{
 
 use super::super::{
     connectors::HostConnectors,
-    manifest::{PermissionsSpec, SCHEDULES},
+    manifest::{PermissionsSpec, SCHEDULES, SPEECH},
     sandbox::{self, SandboxPaths, SpawnConfig},
     scope::{EffectScope, MAX_CONCURRENT_PLUGIN_JOBS, PluginStorage},
     triggers::{ScheduleSpec, Schedules, min_interval_secs, now_unix_ms},
 };
-use super::{audio::PluginSounds, schedules::KeptSchedules};
+use super::{audio::PluginSounds, dictations::PluginSpeech, schedules::KeptSchedules};
 use crate::{
     host::schedule_words,
     machine::{terminals::job::Tree, vault::SecretVault},
@@ -64,6 +64,12 @@ pub(in crate::host::plugins) enum RpcCallError {
     App(String),
     /// Process spawn, handshake, pipe EOF, crash, or timeout error (counts toward breaker).
     Transport(String),
+}
+
+impl RpcCallError {
+    pub(in crate::host::plugins) fn timed_out(plugin: &str, method: &str, after: Duration) -> Self {
+        Self::Transport(format!("Plugin `{plugin}` timed out after {}ms on `{method}`.", after.as_millis()))
+    }
 }
 
 impl fmt::Display for RpcCallError {
@@ -526,10 +532,38 @@ pub(in crate::host::plugins) struct HostContext {
     /// The schedules of `schedules.*`, which start sessions.
     pub(in crate::host::plugins) kept: KeptSchedules,
     pub(in crate::host::plugins) sounds: Arc<PluginSounds>,
+    pub(in crate::host::plugins) speech: Arc<PluginSpeech>,
     pub(in crate::host::plugins) pgids: PgidRegistry,
 }
 
 type PendingMap = Mutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, RpcCallError>>>>;
+
+/// One message for a process, and whom to tell once it is written.
+struct Line {
+    text: String,
+    written: Option<oneshot::Sender<()>>,
+}
+
+/// What is written to a process, in the order it is given.
+#[derive(Clone)]
+struct ToProcess(mpsc::UnboundedSender<Line>);
+
+impl ToProcess {
+    /// Whether it will be written, as far as is known.
+    fn send(&self, message: &Value) -> bool {
+        self.0.send(Line { text: format!("{message}\n"), written: None }).is_ok()
+    }
+
+    /// Whether it was written, which takes until the process has room for it.
+    async fn write(&self, message: &Value) -> bool {
+        let (written, done) = oneshot::channel();
+        self.0.send(Line { text: format!("{message}\n"), written: Some(written) }).is_ok() && done.await.is_ok()
+    }
+}
+
+fn notification(method: &str, params: &Value) -> Value {
+    json!({ "jsonrpc": "2.0", "method": method, "params": params })
+}
 
 /// Supervises one running `icebow-plugin/1` subprocess and its bidirectional JSON-RPC 2.0 stream.
 pub(in crate::host::plugins) struct PluginProcess {
@@ -541,7 +575,7 @@ pub(in crate::host::plugins) struct PluginProcess {
     alive: Arc<AtomicBool>,
     exited: tokio::sync::watch::Receiver<bool>,
     next_id: AtomicU64,
-    stdin_tx: mpsc::UnboundedSender<String>,
+    stdin: ToProcess,
     pending: Arc<PendingMap>,
 }
 
@@ -587,16 +621,20 @@ impl PluginProcess {
         let stderr = spawned.stderr;
         let mut child_handle = spawned.handle;
 
-        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
+        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<Line>();
+        let to_process = ToProcess(stdin_tx);
         let alive = Arc::new(AtomicBool::new(true));
         let (exit_tx, exited) = tokio::sync::watch::channel(false);
         let pending: Arc<PendingMap> = Arc::new(Mutex::new(HashMap::new()));
 
         tokio::spawn(async move {
             let mut writer = stdin;
-            while let Some(line) = stdin_rx.recv().await {
-                if writer.write_all(line.as_bytes()).await.is_err() || writer.flush().await.is_err() {
+            while let Some(Line { text, written }) = stdin_rx.recv().await {
+                if writer.write_all(text.as_bytes()).await.is_err() || writer.flush().await.is_err() {
                     break;
+                }
+                if let Some(written) = written {
+                    let _ = written.send(());
                 }
             }
         });
@@ -626,7 +664,7 @@ impl PluginProcess {
         // concurrent `canvas.update` / `storage.set` callbacks while waiting for OAuth or user taps.
         let (host_req_tx, mut host_req_rx) = mpsc::channel::<Value>(HOST_REQ_QUEUE_CAP);
         let worker_ctx = ctx.clone();
-        let worker_reply_tx = stdin_tx.clone();
+        let worker_reply_tx = to_process.clone();
         tokio::spawn(async move {
             while let Some(frame) = host_req_rx.recv().await {
                 let method = frame["method"].as_str().unwrap_or_default();
@@ -635,14 +673,14 @@ impl PluginProcess {
                     let tx = worker_reply_tx.clone();
                     tokio::spawn(async move {
                         if let Some(reply) = handle_host_request_async(&c, &frame).await {
-                            let _ = tx.send(format!("{reply}\n"));
+                            tx.send(&reply);
                         }
                     });
                 } else {
                     let c = worker_ctx.clone();
                     if let Ok(Some(reply)) = tokio::task::spawn_blocking(move || handle_host_request(&c, &frame)).await
                     {
-                        let _ = worker_reply_tx.send(format!("{reply}\n"));
+                        worker_reply_tx.send(&reply);
                     }
                 }
             }
@@ -650,12 +688,13 @@ impl PluginProcess {
 
         let read_alive = alive.clone();
         let read_pending = pending.clone();
-        let reply_tx = stdin_tx.clone();
+        let reply_tx = to_process.clone();
         let read_tree = tree.clone();
         let read_pgids = ctx.pgids.clone();
         let read_plugin_id = ctx.plugin_id.clone();
         let read_scope = ctx.scope.clone();
         let read_bridge = ctx.bridge.clone();
+        let read_speech = ctx.speech.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             let mut buf = Vec::with_capacity(4096);
@@ -668,7 +707,7 @@ impl PluginProcess {
                         if let Some(id) = cut_request_id(&buf) {
                             let most = MAX_STDOUT_LINE_BYTES / 1024 / 1024;
                             let why = format!("The request is larger than the {most} MB that one message may hold.");
-                            let _ = reply_tx.send(format!("{}\n", rpc_err(id, -32600, why)));
+                            reply_tx.send(&rpc_err(id, -32600, why));
                         }
                         continue;
                     }
@@ -686,7 +725,7 @@ impl PluginProcess {
                                 && let Some(id) = rejected.get("id").cloned()
                             {
                                 let busy = rpc_err(id, -32005, "Too many concurrent host requests in flight.".into());
-                                let _ = reply_tx.send(format!("{busy}\n"));
+                                reply_tx.send(&busy);
                             }
                         } else if let Some(id) = frame["id"].as_u64() {
                             let sender = read_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
@@ -716,7 +755,7 @@ impl PluginProcess {
                 let mut scope = read_scope.lock().unwrap_or_else(|p| p.into_inner());
                 (scope.clear_dock_badges(), scope.take_haptics_active())
             };
-            if cleared_badges {
+            if read_speech.forget() | cleared_badges {
                 read_bridge.on_settings_changed();
             }
             if let Some(target) = active_haptics {
@@ -738,7 +777,7 @@ impl PluginProcess {
             alive,
             exited,
             next_id: AtomicU64::new(1),
-            stdin_tx,
+            stdin: to_process,
             pending,
         });
 
@@ -790,7 +829,7 @@ impl PluginProcess {
             "method": method,
             "params": params,
         });
-        if self.stdin_tx.send(format!("{payload}\n")).is_err() {
+        if !self.stdin.send(&payload) {
             return Err(RpcCallError::Transport(format!("Could not write to plugin `{}` stdin.", self.plugin_id)));
         }
 
@@ -810,12 +849,19 @@ impl PluginProcess {
                     self.plugin_id
                 )))
             }
-            Err(_) => Err(RpcCallError::Transport(format!(
-                "Plugin `{}` timed out after {}ms on `{method}`.",
-                self.plugin_id,
-                timeout.as_millis()
-            ))),
+            Err(_) => Err(RpcCallError::timed_out(&self.plugin_id, method, timeout)),
         }
+    }
+
+    /// Tells the plugin something that it does not answer.
+    pub(in crate::host::plugins) fn notify(&self, method: &str, params: &Value) {
+        self.stdin.send(&notification(method, params));
+    }
+
+    /// As [`notify`](Self::notify), but waits until the process has room for it, so that what a slow one
+    /// has yet to take stays with the caller. Gives whether there still is a process to take it.
+    pub(in crate::host::plugins) async fn hand_over(&self, method: &str, params: &Value) -> bool {
+        self.stdin.write(&notification(method, params)).await
     }
 
     pub(in crate::host::plugins) fn terminate(&self) {
@@ -857,6 +903,7 @@ fn required_capability(method: &str) -> Option<&'static str> {
         "dock.set_badge" => Some("dock"),
         "haptics.play" | "haptics.set_trigger" | "haptics.stop" | "haptics.status" => Some("haptics"),
         "audio.play" | "audio.stop" | "audio.status" => Some("audio"),
+        "speech.partial" | "speech.status" => Some(SPEECH),
         "auth.list_accounts" | "auth.get_token" => Some("auth"),
         "sessions.request_approval" => Some("approvals"),
         "tools.register" => Some("tools"),
@@ -1327,6 +1374,7 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
         "audio.play" | "audio.stop" | "audio.status" => {
             ctx.sounds.answer(method, params, |session, device| ctx.bridge.speaker(session, device))
         }
+        "speech.partial" | "speech.status" => ctx.speech.answer(method, params, || ctx.bridge.on_settings_changed()),
         "tools.register" => {
             let name = params["name"].as_str().context("`tools.register` requires `name`")?.trim();
             let description = params["description"].as_str().unwrap_or_default().to_owned();

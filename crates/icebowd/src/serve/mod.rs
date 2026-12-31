@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use icebow_link::{Hears, LocalDoor, Says};
 use icebow_proto::{
     Answer, Bytes, Call, DeviceId, Event, Feature, Frame, Hello, NO_POSTS, Reader, Seq, SessionId, Shell, TeamSnapshot,
@@ -18,7 +18,7 @@ use tokio::{
 
 use crate::{
     errand::{self, Asked, AskedJob, Errands},
-    host::{Change, Host, RexBlockKey, RexHubEvent, RexStreamGuard, Screen},
+    host::{Change, Host, RexBlockKey, RexHubEvent, RexStreamGuard, Screen, SpeechAsk, SpeechGiven},
     machine::terminals::{Out, Terminals},
     machine::{
         permissions,
@@ -1154,6 +1154,11 @@ impl Connection {
         self.agent_peer || self.peer_pid.is_some_and(|pid| self.host.is_agent_peer_pid(pid))
     }
 
+    /// The number of the app that this connection is, which neither an agent nor a plugin can be.
+    fn dictating_app(&self) -> Result<u64> {
+        self.app.context("Only an Icebow app can dictate.")
+    }
+
     fn check_access(&self) -> Result<()> {
         if self.is_plugin_peer() {
             bail!("Plugin subprocesses cannot access the host control socket.")
@@ -1611,6 +1616,22 @@ impl Connection {
                 let heard = self.app.is_some_and(|app| self.host.app_played(app, &play, state, &error));
                 Ok(json!({ "accepted": heard }))
             }
+            Call::StartSpeech { dictation, plugin, recognizer, language } => {
+                self.host.app_dictates(self.dictating_app()?, SpeechAsk { dictation, plugin, recognizer, language });
+                Ok(Value::Null)
+            }
+            Call::SpeechSound { dictation, data } => {
+                let goes_on = self.host.app_said(self.dictating_app()?, &dictation, SpeechGiven::Sound(data));
+                Ok(json!({ "accepted": goes_on }))
+            }
+            Call::FinishSpeech { dictation } => {
+                let goes_on = self.host.app_said(self.dictating_app()?, &dictation, SpeechGiven::Finish);
+                Ok(json!({ "accepted": goes_on }))
+            }
+            Call::CancelSpeech { dictation } => {
+                self.host.app_unsaid(self.dictating_app()?, &dictation);
+                Ok(Value::Null)
+            }
             Call::PreviewStatus { open, .. } => {
                 self.host.set_preview_open(&mut self.preview_open, open);
                 Ok(Value::Null)
@@ -1854,6 +1875,11 @@ impl Connection {
             Change::PluginAudio { connection, command } => {
                 if self.app == Some(connection) {
                     self.send(&Frame::PluginAudio(command)).await?;
+                }
+            }
+            Change::Speech { connection, dictation, news } => {
+                if self.app == Some(connection) {
+                    self.send(&Frame::Speech { dictation, news }).await?;
                 }
             }
             Change::UserSteered { .. } => {}

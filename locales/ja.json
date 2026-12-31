@@ -134,6 +134,34 @@
       "the_computers_screen": "コンピュータの画面",
       "the_simulators_screen": "シミュレータの画面"
     },
+    "dictation": {
+      "allow_microphone_android": "メッセージ欄に音声入力するには、Android の設定でマイクへのアクセスを許可してください。",
+      "allow_microphone_ios": "メッセージ欄に音声入力するには、iOS の設定でマイクへのアクセスを許可してください。",
+      "allow_microphone_mac": "音声入力するには、システム設定 → プライバシーとセキュリティでマイクへのアクセスを許可してください。",
+      "allow_microphone_windows": "Windows でマイクを開けませんでした。設定 → プライバシーとセキュリティ → マイクを確認してください。",
+      "allow_recognition_ios": "メッセージ欄に音声入力するには、iOS の設定で音声認識を許可してください。",
+      "allow_recognition_mac": "音声入力するには、システム設定 → プライバシーとセキュリティで音声認識を許可してください。",
+      "failed_title": "%{name} で音声入力できませんでした",
+      "lost": "%{name} との接続が切れました。",
+      "microphone_changing": "マイクを切り替えています。少し待ってからもう一度お試しください。",
+      "microphone_not_opened": "マイクの音声を取得できませんでした。",
+      "model_not_loaded": "Icebow の音声認識を読み込めませんでした。今後は Windows の音声認識を使用します。",
+      "no_microphone": "このデバイスには使用できるマイクがありません。",
+      "no_network": "音声認識がネットワークに接続できませんでした。",
+      "not_connected": "これを備えたコンピュータが接続されていません。",
+      "own_microphone_only": "Android が認識できるのは、このデバイスのマイクの音声だけです。",
+      "preparing": "まだ準備中です。",
+      "preparing_percent": "まだ準備中です（%{percent}%）。",
+      "recognition_busy": "音声認識は使用中です。少し待ってからもう一度お試しください。",
+      "recognition_not_here": "このデバイスでは音声認識を利用できません。",
+      "recognition_not_in_language": "お使いの言語では音声認識を利用できません。",
+      "recognition_not_now": "現在、音声認識を利用できません。",
+      "recognition_not_started": "音声認識を開始できませんでした。",
+      "recognition_not_started_windows": "Windows で音声認識を開始できませんでした。設定 → 時刻と言語 → 音声認識で音声言語がインストールされているか確認してください。",
+      "recognition_stopped": "音声認識が停止しました。",
+      "unavailable": "現在は使えません。",
+      "use_own": "この端末の音声認識を使う"
+    },
     "drawing_flowchart": {
       "flowchart_said": "フローチャート: %{said}",
       "flowchart_title_said": "フローチャート %{title}: %{said}"
@@ -3294,6 +3322,29 @@
       "description": "Slack のチャンネル一覧取得、メッセージの閲覧・検索・投稿に加え、Socket Mode 経由で @メンションや DM に即座に返信します。",
       "name": "Slack チャンネル & メッセージ"
     },
+    "speech-server": {
+      "config": {
+        "address": {
+          "description": "サーバーが録音を受け取る場所です（例: http://127.0.0.1:8000/v1、https://api.openai.com/v1）。これを使って音声入力した内容はすべてそこへ送信されます。",
+          "label": "アドレス"
+        },
+        "language": {
+          "description": "en、zh、ja などのコードです。空欄にすると、話した内容からサーバーが判断します。",
+          "label": "話す言語"
+        },
+        "model": {
+          "description": "サーバーが使うモデルです。サーバー側での名前を入力します。",
+          "label": "モデル"
+        }
+      },
+      "description": "このコンピュータの Whisper など自分の音声認識サーバー、または OpenAI と同じ API を持つサービスで、音声入力した内容を文字にします。",
+      "name": "音声認識サーバー",
+      "recognizers": {
+        "server": {
+          "name": "音声認識サーバー"
+        }
+      }
+    },
     "tv-remote": {
       "config": {
         "background_mode": {
@@ -4197,6 +4248,17 @@
         "unavailable": "現在は利用できません",
         "unpin": "ピン留め解除"
       },
+      "speech": {
+        "about": "この端末で音声入力した内容を文字にします。",
+        "any_computer": "これを備えたどれでも",
+        "computer": "音声認識を実行するコンピュータ",
+        "languages": "%{count} 言語",
+        "offline": "インターネット接続なし",
+        "on": "%{name} で実行",
+        "online": "音声をインターネットに送信できます",
+        "own": "この端末のもの",
+        "title": "音声認識"
+      },
       "spelling": {
         "title": "スペルと文法をチェック"
       },
@@ -4537,7 +4599,7 @@
         "mcp_http_note_connectors": "Streamable HTTP で接続し、他のコンピュータにも同期されます。紐付けたコネクタの認証情報は各コンピュータの Keychain に保持されます。",
         "mcp_http_note_no_connectors": "Streamable HTTP で接続し、他のコンピュータにも同期されます。プライベートサーバーを認証するには「設定 → コネクタ」でアカウントを追加してください。",
         "mcp_name_a11y": "MCP プラグイン名",
-        "mcp_reads_files_note": "Windows では制限できないため、このサーバーはプロジェクトだけでなく、あなたが読めるすべてのファイルを読み取れます。信頼できる場合にのみ追加してください。`node` で実行するサーバーはプロジェクト内に制限されます。",
+        "mcp_reads_files_note": "Windows では制限できないため、このサーバーはプロジェクトだけでなく、あなたが読めるすべてのファイルを読み取り、マイクで録音することもできます。信頼できる場合にのみ追加してください。`node` で実行するサーバーはプロジェクト内に制限されます。",
         "mcp_stdio_note": "ローカルで実行され、他のコンピュータにも同期されます。シークレットは各コンピュータの Keychain に保持されます。",
         "mcp_transport_a11y": "MCP トランスポート",
         "mcp_url_a11y": "リモート MCP サーバー URL",
@@ -4624,6 +4686,7 @@
       "open_stage": "サイドパネルを開く",
       "open_stage_named": "サイドパネルを開く: %{name}",
       "reads_files": "%{hosts} では、このプラグインはプロジェクトだけでなく、あなたが読めるすべてのファイルを読み取れます。信頼できる場合にのみ残してください。",
+      "records": "%{hosts} では、Windows が拒否できないため、このプラグインはマイクで録音できます。信頼できる場合にのみ残してください。",
       "reconnect_name": "%{name} に再接続",
       "reload": "再読み込み",
       "reload_plugin": "プラグインを再読み込み",

@@ -10,6 +10,7 @@ mod mcp_app;
 mod node;
 mod remote;
 mod schedules;
+mod speech;
 mod sync;
 
 use icebow_proto::{Canvas, CanvasFocus, PluginProposalAction};

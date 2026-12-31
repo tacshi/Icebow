@@ -102,9 +102,7 @@ fn a_long_model_name_on_a_phone_shrinks_inside_the_line_without_pushing_send_out
             field: LineField::default(),
             ready: || true,
             on_send: |_| {},
-            on_talk: None,
-            talking: None,
-            voice_level: None,
+            talk: None,
             stop: None,
             over: Vec::new(),
             has_files: None,
@@ -155,9 +153,7 @@ fn on_ipad_software_return_adds_a_new_line_and_magic_keyboard_enter_sends() {
             field,
             ready: || true,
             on_send: move |words| sent.set(words),
-            on_talk: None,
-            talking: None,
-            voice_level: None,
+            talk: None,
             stop: None,
             over: Vec::new(),
             has_files: None,
@@ -290,9 +286,7 @@ fn on_ipad_software_return_picks_the_chosen_mention_instead_of_adding_a_line() {
             field,
             ready: || true,
             on_send: move |words| sent.set(words),
-            on_talk: None,
-            talking: None,
-            voice_level: None,
+            talk: None,
             stop: None,
             over: vec![over.into_element()],
             has_files: None,
@@ -360,15 +354,18 @@ fn phone_line_toggles_voice_dictation_and_keeps_dictated_draft_for_send() {
             field: LineField::default(),
             ready: || true,
             on_send: move |words| sent.set(words),
-            on_talk: Some(Box::new(move || {
-                if listening.get_untracked() {
-                    listening.set(false);
-                } else {
-                    listening.set(true);
-                }
-            })),
-            talking: Some(listening),
-            voice_level: Some(voice_level),
+            talk: Some(Talk {
+                on_talk: Box::new(move || {
+                    if listening.get_untracked() {
+                        listening.set(false);
+                    } else {
+                        listening.set(true);
+                    }
+                }),
+                listening,
+                level: voice_level,
+                waits: Box::new(|| None),
+            }),
             stop: None,
             over: Vec::new(),
             has_files: None,
@@ -457,40 +454,43 @@ fn phone_voice_task_spawned_from_talk_press_survives_talk_button_unmount() {
             field: LineField::default(),
             ready: || true,
             on_send: |_| {},
-            on_talk: Some(Box::new(move || {
-                if listening.get_untracked() {
-                    if let Some(tx) = TX_SLOT.get().and_then(|m| m.lock().unwrap().clone()) {
-                        let _ = tx.send(crate::voice::Event::Final("hello from iphone".to_owned()));
-                        let _ = tx.send(crate::voice::Event::Stopped);
-                    }
-                    return;
-                }
-                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-                *TX_SLOT.get().unwrap().lock().unwrap() = Some(tx);
-                // Spawn without explicitly capturing an outer owner — Line must run `on_talk`
-                // under its own stable owner so unmounting the Talk button does not cancel it.
-                drop(spawn(async move {
-                    while let Some(ev) = rx.recv().await {
-                        match ev {
-                            crate::voice::Event::Started => listening.set(true),
-                            crate::voice::Event::Downloading { .. } => {}
-                            crate::voice::Event::Level(level) => voice_level.set(level),
-                            crate::voice::Event::Partial(text) => draft.set(text),
-                            crate::voice::Event::Final(text) => {
-                                draft.set(text);
-                                listening.set(false);
-                            }
-                            crate::voice::Event::Stopped => {
-                                listening.set(false);
-                                break;
-                            }
-                            crate::voice::Event::Error(_) => break,
+            talk: Some(Talk {
+                on_talk: Box::new(move || {
+                    if listening.get_untracked() {
+                        if let Some(tx) = TX_SLOT.get().and_then(|m| m.lock().unwrap().clone()) {
+                            let _ = tx.send(crate::voice::Event::Final("hello from iphone".to_owned()));
+                            let _ = tx.send(crate::voice::Event::Stopped);
                         }
+                        return;
                     }
-                }));
-            })),
-            talking: Some(listening),
-            voice_level: Some(voice_level),
+                    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                    *TX_SLOT.get().unwrap().lock().unwrap() = Some(tx);
+                    // Spawn without explicitly capturing an outer owner — Line must run `on_talk`
+                    // under its own stable owner so unmounting the Talk button does not cancel it.
+                    drop(spawn(async move {
+                        while let Some(ev) = rx.recv().await {
+                            match ev {
+                                crate::voice::Event::Started => listening.set(true),
+                                crate::voice::Event::Downloading { .. } => {}
+                                crate::voice::Event::Level(level) => voice_level.set(level),
+                                crate::voice::Event::Partial(text) => draft.set(text),
+                                crate::voice::Event::Final(text) => {
+                                    draft.set(text);
+                                    listening.set(false);
+                                }
+                                crate::voice::Event::Stopped => {
+                                    listening.set(false);
+                                    break;
+                                }
+                                crate::voice::Event::ChosenFailed { .. } | crate::voice::Event::Error(_) => break,
+                            }
+                        }
+                    }));
+                }),
+                listening,
+                level: voice_level,
+                waits: Box::new(|| None),
+            }),
             stop: None,
             over: Vec::new(),
             has_files: None,
@@ -586,9 +586,12 @@ fn phone_talk_beside_stop_matches_stop_size_and_fits_narrow_width() {
             field: LineField::default(),
             ready: || true,
             on_send: |_| {},
-            on_talk: Some(Box::new(|| {})),
-            talking: Some(signal(false)),
-            voice_level: Some(signal(0.0_f32)),
+            talk: Some(Talk {
+                on_talk: Box::new(|| {}),
+                listening: signal(false),
+                level: signal(0.0_f32),
+                waits: Box::new(|| None),
+            }),
             stop: Some(Stop { going: Box::new(|| true), on_stop: Box::new(|| {}) }),
             over: Vec::new(),
             has_files: None,
@@ -655,9 +658,7 @@ fn bare_files_enable_send_without_text() {
                     assert!(words.is_empty());
                     sent.update(|count| *count += 1);
                 },
-                on_talk: None,
-                talking: None,
-                voice_level: None,
+                talk: None,
                 stop: None,
                 over: Vec::new(),
                 has_files: Some(Box::new(move || has_files.get())),
@@ -726,9 +727,7 @@ fn desktop_clicking_tab_hint_and_double_clicking_blank_composer_accept_predictio
                 field,
                 ready: || true,
                 on_send: move |words| sent.set(words),
-                on_talk: None,
-                talking: None,
-                voice_level: None,
+                talk: None,
                 stop: None,
                 over: Vec::new(),
                 has_files: None,
@@ -840,9 +839,7 @@ fn sending_accepted_prediction_immediately_switches_to_working_placeholder() {
                     sending.set(true);
                     sent.set(words);
                 },
-                on_talk: None,
-                talking: None,
-                voice_level: None,
+                talk: None,
                 stop: None,
                 over: Vec::new(),
                 has_files: None,
@@ -898,9 +895,7 @@ fn fast_typing_before_enter_does_not_lose_trailing_characters() {
                 field,
                 ready: || true,
                 on_send: move |words| sent.set(words),
-                on_talk: None,
-                talking: None,
-                voice_level: None,
+                talk: None,
                 stop: None,
                 over: Vec::new(),
                 has_files: None,
@@ -980,9 +975,7 @@ fn tv_remote_preset_shows_remote_right_hint_on_ghost_prediction() {
                 field,
                 ready: || true,
                 on_send: |_| {},
-                on_talk: None,
-                talking: None,
-                voice_level: None,
+                talk: None,
                 stop: None,
                 over: Vec::new(),
                 has_files: None,
@@ -1082,9 +1075,12 @@ fn phone_capsule_matches_tools_dock_height_with_external_plus_and_compact_action
             field: LineField::default(),
             ready: || true,
             on_send: |_| {},
-            on_talk: Some(Box::new(|| {})),
-            talking: Some(signal(false)),
-            voice_level: Some(signal(0.0_f32)),
+            talk: Some(Talk {
+                on_talk: Box::new(|| {}),
+                listening: signal(false),
+                level: signal(0.0_f32),
+                waits: Box::new(|| None),
+            }),
             stop: Some(Stop { going: Box::new(|| true), on_stop: Box::new(|| {}) }),
             over: Vec::new(),
             has_files: None,
@@ -1188,9 +1184,12 @@ fn phone_capsule_voice_dictation_keeps_tools_height_and_sends() {
             field: LineField::default(),
             ready: || true,
             on_send: move |words| sent.set(words),
-            on_talk: Some(Box::new(move || listening.update(|v| *v = !*v))),
-            talking: Some(listening),
-            voice_level: Some(signal(0.5_f32)),
+            talk: Some(Talk {
+                on_talk: Box::new(move || listening.update(|v| *v = !*v)),
+                listening,
+                level: signal(0.5_f32),
+                waits: Box::new(|| None),
+            }),
             stop: None,
             over: Vec::new(),
             has_files: None,
@@ -1256,9 +1255,12 @@ fn phone_capsule_quote_banner_is_concentric_and_aligned_with_capsule_actions() {
             field: LineField::default(),
             ready: || true,
             on_send: |_| {},
-            on_talk: Some(Box::new(|| {})),
-            talking: Some(signal(false)),
-            voice_level: Some(signal(0.0_f32)),
+            talk: Some(Talk {
+                on_talk: Box::new(|| {}),
+                listening: signal(false),
+                level: signal(0.0_f32),
+                waits: Box::new(|| None),
+            }),
             stop: None,
             over: Vec::new(),
             has_files: None,
@@ -1325,5 +1327,65 @@ fn phone_capsule_quote_banner_is_concentric_and_aligned_with_capsule_actions() {
             (collapsed.size.height.0 - expected_h).abs() < 0.5,
             "os={os:?}: collapsed capsule height must return to {expected_h}pt, got {collapsed:?}"
         );
+    }
+}
+
+#[test]
+fn a_computer_shows_talk_beside_send_and_says_while_it_can_not_be_used() {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn DesktopLine() -> impl IntoElement {
+        let waits = signal(Some(SharedString::from("It's still getting ready (40%).")));
+        let pressed = signal(0);
+        let line = move || {
+            Line {
+                draft: signal("Fix the build".to_owned()),
+                quotes: signal(Vec::new()),
+                predicts: || None,
+                asks: || "Say what you want\u{2026}",
+                field: LineField::default(),
+                ready: || true,
+                on_send: |_| {},
+                talk: Some(Talk {
+                    on_talk: Box::new(move || {
+                        pressed.update(|pressed| *pressed += 1);
+                        waits.set(None);
+                    }),
+                    listening: signal(false),
+                    level: signal(0.0_f32),
+                    waits: Box::new(move || waits.get()),
+                }),
+                stop: None,
+                over: Vec::new(),
+                has_files: None,
+                on_files: None,
+                on_choose_files: None,
+                takes_return: None,
+                naming: None,
+                picture_at: None,
+                spell_check: None,
+            }
+            .build(None::<View>, None::<View>, None::<View>)
+        };
+        let presses = move || text(move || format!("pressed:{}", pressed.get()));
+        nsh_core::element::desktop::window()
+            .id("main")
+            .open(true)
+            .content(move || view().size_full().p_4().child(line()).child(presses()))
+    }
+
+    for os in [Os::MacOs, Os::Windows] {
+        let mut config = EngineConfig::new(Root::of::<DesktopLine>());
+        config.environment.os = os;
+        config.viewport = Size::new(Points(1000.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:Send").unwrap();
+        // It can still be pressed, which says what else there is to do.
+        app.press("label:Talk \u{00b7} It's still getting ready (40%).").unwrap();
+        app.wait_for("text:pressed:1").unwrap();
+        app.wait_for("label:Talk").unwrap();
     }
 }

@@ -35,6 +35,8 @@ use crate::{
 
 /// The `inject` capability to keep schedules among the person's own.
 pub(super) const SCHEDULES: &str = "schedules";
+/// The `inject` capability to turn what the person dictates into text.
+pub(super) const SPEECH: &str = "speech";
 pub(super) const MANIFEST_FILE: &str = "icebow-plugin.json";
 const STATE_FILE: &str = "state.json";
 
@@ -47,6 +49,7 @@ const KNOWN_INTERCEPTORS: &[&str] = &[
     "permission.classify",
 ];
 
+const MAX_RECOGNIZERS: usize = 8;
 const KNOWN_FS_MODES: &[&str] = &["none", "worktree_read", "worktree_write", "host"];
 const KNOWN_CAPABILITIES: &[&str] = &[
     "canvas",
@@ -68,6 +71,7 @@ const KNOWN_CAPABILITIES: &[&str] = &[
     "storage",
     "secrets",
     SCHEDULES,
+    SPEECH,
 ];
 
 const BUILTIN_FORGE_HOSTS: &[&str] = &["github.com", "gitlab.com", "codeberg.org", "bitbucket.org"];
@@ -553,6 +557,16 @@ pub(super) struct DeclaredProvider {
     pub(super) secret_env: BTreeMap<String, String>,
 }
 
+/// Something in the plugin that turns speech into text, for the person to choose in Settings.
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct DeclaredRecognizer {
+    pub(super) id: String,
+    pub(super) name: String,
+    /// The languages it knows, for the person to read. Empty when it takes any.
+    #[serde(default)]
+    pub(super) languages: Vec<String>,
+}
+
 fn default_forge_pr_term() -> String {
     "PR".to_owned()
 }
@@ -683,6 +697,8 @@ pub(super) struct PluginManifest {
     pub(super) forges: Vec<DeclaredForge>,
     #[serde(default)]
     pub(super) providers: Vec<DeclaredProvider>,
+    #[serde(default)]
+    pub(super) recognizers: Vec<DeclaredRecognizer>,
     #[serde(default)]
     pub(super) skills: Option<String>,
     #[serde(skip)]
@@ -1059,6 +1075,7 @@ impl PluginManifest {
                 bail!("Plugin `{}` `dock` item `{}` references undeclared canvas `{}`.", self.id, item.id, item.canvas);
             }
         }
+        self.validate_recognizers()?;
         let mut seen_providers = BTreeSet::new();
         for prov in &self.providers {
             if !valid_plugin_id(&prov.id) || prov.name.trim().is_empty() {
@@ -1204,6 +1221,38 @@ impl PluginManifest {
             }
         }
         Ok(())
+    }
+
+    fn validate_recognizers(&self) -> Result<()> {
+        if self.recognizers.is_empty() {
+            return Ok(());
+        }
+        if self.tier != PluginTier::Subprocess || !self.can(SPEECH) {
+            bail!("Plugin `{}` needs the `subprocess` tier and `{SPEECH}` in `inject` for `recognizers`.", self.id);
+        }
+        if self.recognizers.len() > MAX_RECOGNIZERS {
+            bail!("Plugin `{}` declares more than {MAX_RECOGNIZERS} `recognizers`.", self.id);
+        }
+        let mut seen = BTreeSet::new();
+        for one in &self.recognizers {
+            let name = one.name.trim().chars().count();
+            if !valid_plugin_tool_name(&one.id) || !(1..=40).contains(&name) {
+                bail!(
+                    "Plugin `{}` declares invalid recognizer `{}` (needs valid slug `id` and 1..=40 char `name`).",
+                    self.id,
+                    one.id
+                );
+            }
+            if !seen.insert(&one.id) {
+                bail!("Plugin `{}` declares duplicate recognizer `{}`.", self.id, one.id);
+            }
+        }
+        Ok(())
+    }
+
+    /// The names of its recognizers, for a sentence.
+    pub(super) fn recognizer_names(&self) -> String {
+        self.recognizers.iter().map(|one| one.name.trim()).collect::<Vec<_>>().join(", ")
     }
 
     /// The icon the plugin names, or that of its first dock item.

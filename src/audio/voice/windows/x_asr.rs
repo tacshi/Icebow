@@ -6,8 +6,10 @@ use std::{path::Path, sync::OnceLock};
 use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig, OnlineStream};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::sound::{Session, Sound};
-use crate::voice::Event;
+use crate::{
+    audio::{SAMPLE_RATE, Sound},
+    voice::{Event, Trouble},
+};
 
 /// Kept once loaded, which takes some seconds. Holds `None` if it can't be.
 static RECOGNIZER: OnceLock<Option<OnlineRecognizer>> = OnceLock::new();
@@ -23,37 +25,39 @@ pub(super) fn speaks(language: u16) -> bool {
     !failed && (primary == ENGLISH || matches!(language, CHINESE_IN_CHINA | CHINESE_IN_SINGAPORE))
 }
 
-/// Listens until told to finish or stop, and returns the event that ends the dictation.
-pub(super) fn dictate(mut sound: Sound, model: &Path, session: &Session, tx: &UnboundedSender<Event>) -> Event {
-    let _ = tx.send(Event::Started);
+/// Makes out `sound` to its end, and returns the event that ends the dictation.
+pub(super) fn make_out(
+    mut sound: Sound,
+    model: &Path,
+    tell: &UnboundedSender<Event>,
+    called_off: &dyn Fn() -> bool,
+) -> Event {
     std::thread::scope(|threads| {
         // What is said while it loads is kept, and made out as soon as it has.
         let loading = threads.spawn(|| RECOGNIZER.get_or_init(|| load(model)).as_ref());
         let mut waiting = Vec::new();
         let mut speech = None;
         let mut said = String::new();
-        while let Some(samples) = sound.next() {
+        while let Some(samples) = sound.blocking_recv() {
             waiting.extend(samples);
             if speech.is_none() {
                 speech = RECOGNIZER.get().and_then(Option::as_ref).map(Speech::new);
             }
             if let Some(speech) = &speech {
-                let now = speech.hear(sound.sample_rate, &std::mem::take(&mut waiting));
+                let now = speech.hear(&std::mem::take(&mut waiting));
                 if now != said {
                     said.clone_from(&now);
-                    let _ = tx.send(Event::Partial(now));
+                    let _ = tell.send(Event::Partial(now));
                 }
             }
         }
-        if session.cancelled() || tx.is_closed() {
+        if called_off() {
             return Event::Stopped;
         }
         let Some(recognizer) = loading.join().ok().flatten() else {
-            return Event::Error(
-                "Icebow couldn't load its speech recognition. Windows' own is used from now on.".to_owned(),
-            );
+            return Event::Error(Trouble::Known("app.dictation.model_not_loaded"));
         };
-        Event::Final(speech.unwrap_or_else(|| Speech::new(recognizer)).end(sound.sample_rate, &waiting))
+        Event::Final(speech.unwrap_or_else(|| Speech::new(recognizer)).end(&waiting))
     })
 }
 
@@ -84,15 +88,15 @@ impl<'a> Speech<'a> {
     }
 
     /// Takes more of it, and returns all that has been made out so far.
-    fn hear(&self, sample_rate: u32, samples: &[f32]) -> String {
-        self.stream.accept_waveform(sample_rate as i32, samples);
+    fn hear(&self, samples: &[f32]) -> String {
+        self.stream.accept_waveform(SAMPLE_RATE as i32, samples);
         self.text()
     }
 
     /// Takes the last of it. The model needs to hear some quiet after the last word.
-    fn end(self, sample_rate: u32, samples: &[f32]) -> String {
-        self.stream.accept_waveform(sample_rate as i32, samples);
-        self.stream.accept_waveform(sample_rate as i32, &vec![0.0; sample_rate as usize]);
+    fn end(self, samples: &[f32]) -> String {
+        self.stream.accept_waveform(SAMPLE_RATE as i32, samples);
+        self.stream.accept_waveform(SAMPLE_RATE as i32, &vec![0.0; SAMPLE_RATE as usize]);
         self.stream.input_finished();
         self.text()
     }

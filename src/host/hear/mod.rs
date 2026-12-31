@@ -365,6 +365,13 @@ impl Host {
             }
             Update::PluginHaptic(command) => self.hear_plugin_haptic(command),
             Update::PluginAudio(command) => self.sounds.update(|asked| asked.commands.push(command)),
+            Update::Speech { dictation, news } => self.dictated.with(|now| {
+                if let Some((of, tell)) = now
+                    && *of == dictation
+                {
+                    let _ = tell.send(news);
+                }
+            }),
             Update::SidecarInvoked { parent, child, host, handle, .. } => {
                 self.hear_role_invoked(parent, child, host, handle)
             }
@@ -528,6 +535,7 @@ impl Host {
         self.activity.set(HostActivity::default());
         // The host has given up on these, and can stop none of them any more.
         self.sounds.set(AskedSounds::afresh());
+        self.dictated.replace(None);
         self.hush(|_| true);
         self.answering.let_go();
         self.pending_artifact_open.replace(None);

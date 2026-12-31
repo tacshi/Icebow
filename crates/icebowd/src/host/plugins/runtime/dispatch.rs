@@ -17,8 +17,8 @@ use icebow_proto::{
 use serde_json::{Value, json};
 
 use super::super::{
-    CallGuard, HostBridge, PluginManager, PluginSlot, PluginVerdict, SlotBackend, SpawnInterceptPatch,
-    TurnInterceptPatch, WorktreeSetupPatch,
+    HostBridge, PluginManager, PluginSlot, PluginVerdict, SlotBackend, SpawnInterceptPatch, TurnInterceptPatch,
+    WorktreeSetupPatch,
     intercept::{
         CLASSIFY_INTERCEPT_TIMEOUT, COMPACT_INTERCEPT_TIMEOUT, CompactInterceptPatch, SPAWN_INTERCEPT_TIMEOUT,
         TURN_INTERCEPT_TIMEOUT, WORKTREE_SETUP_TIMEOUT, WORKTREE_TEARDOWN_TIMEOUT, parse_verdict,
@@ -27,6 +27,7 @@ use super::super::{
     triggers::{Schedules, now_unix_ms},
 };
 use super::{
+    calls::CallGuard,
     mcp_bridge::{self, McpBridgeProcess, McpToolUi, StreamableHttpMcpClient},
     subprocess::{CALL_TIMEOUT, CanvasUpsert, HOOK_TIMEOUT, RpcCallError},
 };

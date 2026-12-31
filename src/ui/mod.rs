@@ -58,7 +58,7 @@ pub(crate) use line::{
     MoveTiming, Offer, OfferPin, PhoneComposerMenu, PhoneTeamState, PickedRemoteFile, Place, QuickAction,
     QuickActionKind, QuickActionsBar, RemoteFilePicker, ReplyNames, SendToHint, SendToList, SendToRow,
     SessionContextPicker, SessionOffer, SessionPlace, Shown, SidecarAccessPicker, SidecarBlockedBar,
-    SidecarOptionChoice, SidecarRouteBar, Stop, Taker, TeamDraftBar, TeamMemberPick, TeamProviderChoice,
+    SidecarOptionChoice, SidecarRouteBar, Stop, Taker, Talk, TeamDraftBar, TeamMemberPick, TeamProviderChoice,
     TeamProviderHost, TeamRow, WherePicker, add_menu, add_team_model_row, afloat, afloat_surface, agent_tag, along_row,
     context_nudge_reason, file_size, just_chat_row, offer_list, offer_list_pinnable, promote_team_button, quotes_going,
     team_member_rows, team_pick_chip, team_toggle_chip, this_device_label,
@@ -130,7 +130,7 @@ pub(crate) use tokens::{
     take_the_systems_colours,
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split, introduced, product_name};
-pub(crate) use widgets::dictation::{Heard, held_mic, merge_dictation};
+pub(crate) use widgets::dictation::{Dictating, Heard, held_mic, merge_dictation};
 pub(crate) use widgets::github::{
     GH_READING, GhCheckLogState, GhDetailTab, GhFact, GhRow, GitHubTone, LiveText, MoreItem, ReviewThreadEntry,
     gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer, gh_detail_foot, gh_detail_head,

@@ -17,6 +17,7 @@ use crate::{
     presence,
     ui::on_a_computer,
     updates::{Stage, updates},
+    voice,
 };
 
 const LOOKS: [(&str, Appearance); 3] =
@@ -112,6 +113,21 @@ fn settings(desk: Desk) -> Vec<SettingNow> {
     if updates().is_some_and(|updates| on_a_computer() && updates.stage() != Stage::NotHere) {
         all.push(yes("updates_auto", prefs.updates_auto()));
     }
+    if voice::available() {
+        let offered = desk.offered_recognizers();
+        let chosen = prefs.recognizer();
+        let having = offered.iter().filter(|one| Some(&one.key) == chosen.as_ref()).flat_map(|one| one.computers());
+        let ids = having.filter_map(|host| Some(host.stable_host_id()?.0));
+        let or_none = |choices: Vec<String>| [String::new()].into_iter().chain(choices).collect();
+        all.push(SettingNow {
+            choices: or_none(offered.iter().map(|one| one.key.to_string()).collect()),
+            ..one("speech_recognizer", &chosen.as_ref().map(ToString::to_string).unwrap_or_default())
+        });
+        all.push(SettingNow {
+            choices: or_none(ids.collect()),
+            ..one("speech_computer", &prefs.recognizer_computer())
+        });
+    }
     all.extend(prefs.pinned().iter().map(|(agent, model)| yes(&format!("pinned-model:{agent}:{model}"), true)));
     if is_desktop() {
         let presets = keys.plugin_presets();
@@ -185,6 +201,23 @@ fn set(desk: Desk, elsewhere: bool, change: &SettingChange) -> Result<(), String
         "notifications" => prefs.set_notifications(on),
         "preview_tunnels" => prefs.set_preview_tunnels(on),
         "updates_auto" => updates().ok_or_else(none_such)?.set_automatic(on),
+        // Choosing the same again would forget the computer it runs on.
+        "speech_recognizer" if prefs.recognizer().is_some_and(|key| key.to_string() == value) => {}
+        "speech_recognizer" => {
+            let key = desk.offered_recognizers().into_iter().map(|one| one.key).find(|key| key.to_string() == value);
+            if key.is_none() && !value.is_empty() {
+                return Err(none_such());
+            }
+            prefs.set_recognizer(key);
+        }
+        "speech_computer" => {
+            let chosen = prefs.recognizer().and_then(|key| desk.offered_recognizer(&key));
+            let has_it = chosen.is_some_and(|one| one.computers().any(|host| host.is_known_as(value)));
+            if !has_it && !value.is_empty() && value != prefs.recognizer_computer() {
+                return Err(format!("No connected computer {value} has the chosen speech recognizer."));
+            }
+            prefs.set_recognizer_computer(value);
+        }
         "remote_editor" => {
             let editor =
                 (!value.is_empty()).then(|| RemoteEditor::from_key(value).ok_or_else(none_such)).transpose()?;

@@ -46,6 +46,7 @@ test:
 	node --test services/push/test.mjs
 	node --test services/auth/test.mjs
 	node --test plugins/mobile-ota.test.mjs
+	node --test plugins/speech-server.test.mjs
 
 pr: check test
 

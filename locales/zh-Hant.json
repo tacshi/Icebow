@@ -134,6 +134,34 @@
       "the_computers_screen": "電腦螢幕",
       "the_simulators_screen": "模擬器螢幕"
     },
+    "dictation": {
+      "allow_microphone_android": "要在訊息框中聽寫，請在 Android 設定中允許使用麥克風。",
+      "allow_microphone_ios": "要在訊息框中聽寫，請在 iOS 設定中允許使用麥克風。",
+      "allow_microphone_mac": "要使用聽寫，請在系統設定 → 隱私權與安全性中允許使用麥克風。",
+      "allow_microphone_windows": "Windows 無法開啟麥克風。請檢查設定 → 隱私權與安全性 → 麥克風。",
+      "allow_recognition_ios": "要在訊息框中聽寫，請在 iOS 設定中允許語音辨識。",
+      "allow_recognition_mac": "要使用聽寫，請在系統設定 → 隱私權與安全性中允許語音辨識。",
+      "failed_title": "無法用 %{name} 聽寫",
+      "lost": "與 %{name} 的連線已中斷。",
+      "microphone_changing": "麥克風正在切換。請稍後再試。",
+      "microphone_not_opened": "無法使用麥克風收聽。",
+      "model_not_loaded": "Icebow 無法載入其語音辨識。從現在起將使用 Windows 內建的語音辨識。",
+      "no_microphone": "本裝置沒有可用的麥克風。",
+      "no_network": "語音辨識無法連上網路。",
+      "not_connected": "沒有已連線的電腦裝有它。",
+      "own_microphone_only": "Android 只能辨識本裝置內建麥克風聽到的內容。",
+      "preparing": "它還在準備中。",
+      "preparing_percent": "它還在準備中（%{percent}%）。",
+      "recognition_busy": "語音辨識忙碌中。請稍後再試。",
+      "recognition_not_here": "本裝置上無法使用語音辨識。",
+      "recognition_not_in_language": "語音辨識不支援你的語言。",
+      "recognition_not_now": "語音辨識現在無法使用。",
+      "recognition_not_started": "無法啟動語音辨識。",
+      "recognition_not_started_windows": "Windows 無法啟動語音辨識。請檢查設定 → 時間與語言 → 語音中是否已安裝語音語言。",
+      "recognition_stopped": "語音辨識已停止。",
+      "unavailable": "它現在無法使用。",
+      "use_own": "改用此裝置內建的"
+    },
     "drawing_flowchart": {
       "flowchart_said": "流程圖：%{said}",
       "flowchart_title_said": "流程圖 %{title}：%{said}"
@@ -3294,6 +3322,29 @@
       "description": "列出 Slack 頻道、讀取與搜尋訊息、發送更新，並透過 Socket Mode 即時回覆 @提及與私訊。",
       "name": "Slack 頻道與訊息"
     },
+    "speech-server": {
+      "config": {
+        "address": {
+          "description": "伺服器接收錄音的位址，例如 http://127.0.0.1:8000/v1 或 https://api.openai.com/v1。用它聽寫的所有內容都會傳送到那裡。",
+          "label": "位址"
+        },
+        "language": {
+          "description": "語言代碼，例如 en、zh 或 ja。留空則由伺服器依你說的內容判斷。",
+          "label": "你說的語言"
+        },
+        "model": {
+          "description": "伺服器使用的模型，請填寫它在伺服器上的名稱。",
+          "label": "模型"
+        }
+      },
+      "description": "用你自己的語音辨識伺服器（例如本機上的 Whisper），或與 OpenAI 介面相同的服務，將你聽寫的內容轉成文字。",
+      "name": "語音辨識伺服器",
+      "recognizers": {
+        "server": {
+          "name": "語音辨識伺服器"
+        }
+      }
+    },
     "tv-remote": {
       "config": {
         "background_mode": {
@@ -4197,6 +4248,17 @@
         "unavailable": "目前無法使用",
         "unpin": "取消釘選"
       },
+      "speech": {
+        "about": "將你在此裝置上聽寫的內容轉成文字。",
+        "any_computer": "任何裝有它的電腦",
+        "computer": "語音辨識執行於",
+        "languages": "%{count} 種語言",
+        "offline": "無法存取網際網路",
+        "on": "在 %{name} 上執行",
+        "online": "可能會透過網際網路傳送聲音",
+        "own": "此裝置內建",
+        "title": "語音辨識"
+      },
       "spelling": {
         "title": "檢查拼字和文法"
       },
@@ -4537,7 +4599,7 @@
         "mcp_http_note_connectors": "透過 Streamable HTTP 連線並同步至你的其他電腦。關聯的連接器憑證僅儲存在各台電腦的 Keychain 中。",
         "mcp_http_note_no_connectors": "透過 Streamable HTTP 連線並同步至你的其他電腦。若需驗證私有伺服器，請到「設定 → 連接器」新增帳號。",
         "mcp_name_a11y": "MCP 外掛名稱",
-        "mcp_reads_files_note": "Windows 無法限制此伺服器，因此它能讀取你可以讀取的任何檔案，而不僅是你的專案。請僅在信任它時新增。使用 `node` 執行的伺服器只能讀取你的專案。",
+        "mcp_reads_files_note": "Windows 無法限制此伺服器，因此它能讀取你可以讀取的任何檔案，而不僅是你的專案，還能用麥克風錄音。請僅在信任它時新增。使用 `node` 執行的伺服器只能讀取你的專案。",
         "mcp_stdio_note": "於本機執行並同步至你的其他電腦。密鑰僅儲存在各台電腦的 Keychain 中。",
         "mcp_transport_a11y": "MCP 傳輸方式",
         "mcp_url_a11y": "遠端 MCP 伺服器 URL",
@@ -4624,6 +4686,7 @@
       "open_stage": "開啟側邊面板",
       "open_stage_named": "開啟側邊面板：%{name}",
       "reads_files": "在 %{hosts} 上，此外掛能讀取你可以讀取的任何檔案，而不僅是你的專案。請僅在信任它時保留。",
+      "records": "在 %{hosts} 上，此外掛能用麥克風錄音，因為 Windows 無法阻止它。請僅在信任它時保留。",
       "reconnect_name": "重新連線 %{name}",
       "reload": "重新載入",
       "reload_plugin": "重新載入外掛",

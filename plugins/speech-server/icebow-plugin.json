@@ -1,0 +1,52 @@
+{
+  "id": "speech-server",
+  "name": "Speech Server",
+  "version": "0.1.0",
+  "description": "Turns what you dictate into text on a speech server of your own, such as Whisper on this computer, or on a service with the same API as OpenAI's.",
+  "icon": "chat",
+  "icebow": ">=0.1.0",
+  "tier": "subprocess",
+  "runtime": {
+    "command": ["node", "server.mjs"],
+    "persistent": false
+  },
+  "inject": ["speech", "secrets"],
+  "permissions": {
+    "network": true,
+    "filesystem": "none",
+    "secrets": ["SPEECH_SERVER_KEY"]
+  },
+  "recognizers": [{ "id": "server", "name": "Speech Server" }],
+  "config": [
+    {
+      "key": "address",
+      "label": "Address",
+      "description": "Where the server takes recordings, such as http://127.0.0.1:8000/v1 or https://api.openai.com/v1. All that you dictate with it is sent there.",
+      "kind": "string",
+      "default_value": "",
+      "per_computer": true
+    },
+    {
+      "key": "model",
+      "label": "Model",
+      "description": "The model the server uses, by the name the server knows it by.",
+      "kind": "string",
+      "default_value": "whisper-1",
+      "per_computer": true
+    },
+    {
+      "key": "language",
+      "label": "Language you speak",
+      "description": "A code such as en, zh or ja. Leave empty to let the server tell from what you say.",
+      "kind": "string",
+      "default_value": ""
+    }
+  ],
+  "secrets": [
+    {
+      "key": "SPEECH_SERVER_KEY",
+      "label": "API key",
+      "description": "Only for a server that asks for one."
+    }
+  ]
+}

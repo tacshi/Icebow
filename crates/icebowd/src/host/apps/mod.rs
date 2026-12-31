@@ -1,5 +1,5 @@
 //! The apps connected to this host, one of which it may ask to tell or change its own settings, to
-//! open a page of them, or to play a plugin's sound.
+//! open a page of them, or to play a plugin's sound, and which may dictate to a plugin.
 
 mod asked;
 mod preview;
@@ -19,7 +19,11 @@ use icebow_proto::{AppAct, AudioState, DeviceId, SessionId, SettingNow};
 pub(super) use preview::PreviewHub;
 
 use self::asked::Asked;
-use super::{Host, shared::Change};
+use super::{
+    Host,
+    plugins::{SpeechAsk, SpeechGiven},
+    shared::Change,
+};
 
 const ANSWERING: Duration = Duration::from_secs(10);
 
@@ -91,7 +95,7 @@ impl Host {
 
     pub(crate) fn app_closed(&self, connection: u64) {
         held(&self.apps.open).retain(|app| app.connection != connection);
-        self.plugins.speaker_gone(connection);
+        self.plugins.app_gone(connection);
     }
 
     pub(crate) fn wrote_from(&self, session: SessionId, device: Option<&DeviceId>) {
@@ -173,7 +177,21 @@ impl Host {
 
     /// Takes note that the app `connection` was too slow to hear all it was told.
     pub(crate) fn app_missed(&self, connection: u64) {
-        self.plugins.speaker_missed(connection);
+        self.plugins.app_missed(connection);
+    }
+
+    /// Begins the dictation `ask` of the app `connection`.
+    pub(crate) fn app_dictates(&self, connection: u64, ask: SpeechAsk) {
+        self.plugins.begin_speech(connection, ask);
+    }
+
+    /// Takes in what the app `connection` has for its `dictation`, and says whether that goes on.
+    pub(crate) fn app_said(&self, connection: u64, dictation: &str, given: SpeechGiven) -> bool {
+        self.plugins.give_speech(connection, dictation, given)
+    }
+
+    pub(crate) fn app_unsaid(&self, connection: u64, dictation: &str) {
+        self.plugins.cancel_speech(connection, dictation);
     }
 }
 

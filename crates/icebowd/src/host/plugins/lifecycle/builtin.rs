@@ -98,6 +98,15 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
             bundled_file!("mobile-ota", "skills/release/SKILL.md"),
         ],
     },
+    BundledPlugin {
+        id: "speech-server",
+        seeded: false,
+        files: &[
+            bundled_file!("speech-server", "icebow-plugin.json"),
+            bundled_file!("speech-server", "server.mjs"),
+            SDK,
+        ],
+    },
     BundledPlugin { id: "tv-remote", seeded: false, files: &[bundled_file!("tv-remote", "icebow-plugin.json")] },
 ];
 

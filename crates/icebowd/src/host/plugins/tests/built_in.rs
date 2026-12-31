@@ -12,7 +12,7 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnectors::open(&tmp).unwrap()).unwrap();
 
     let catalog = mgr.built_in_catalog();
-    assert_eq!(catalog.len(), 10);
+    assert_eq!(catalog.len(), 11);
     assert!(
         !catalog
             .iter()

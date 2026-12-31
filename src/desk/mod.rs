@@ -411,6 +411,7 @@ impl Desk {
         desk.watch_role_invocations();
         desk.watch_sidecars();
         desk.follow_moves();
+        desk.dictates_by_choice();
         desk
     }
 
@@ -598,6 +599,7 @@ impl Desk {
         desk.watch_role_invocations();
         desk.watch_sidecars();
         desk.follow_moves();
+        desk.dictates_by_choice();
         desk.watch_drafts();
         desk.watch_shared_config();
         desk.watch_hosts();
