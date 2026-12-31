@@ -1,7 +1,6 @@
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::*;
-use crate::host::plugins::manifest::NetworkPermission;
+use super::{super::network::NetworkPermission, *};
 
 #[test]
 fn parses_node_permission_flag_across_node_versions() {
@@ -131,12 +130,7 @@ process.exit(0);
     )
     .unwrap();
 
-    let perms = PermissionsSpec {
-        network: NetworkPermission::Blocked,
-        filesystem: "none".into(),
-        secrets: Vec::new(),
-        auth: Vec::new(),
-    };
+    let perms = SandboxPolicy { network: &NetworkPermission::Blocked, filesystem: "none" };
     let roots = vec![icebow_home.join("worktrees")];
     let paths = SandboxPaths {
         icebow_home: &icebow_home,
@@ -157,8 +151,9 @@ process.exit(0);
         current_dir: &plugin_dir,
         env: &env,
         extra_env: &extra,
-        permissions: &perms,
+        permissions: perms,
         paths: &paths,
+        proxy: None,
     };
     let mut child = spawn_sandboxed(&cfg).expect("spawn node escape probe");
     let mut stdout_text = String::new();
@@ -272,12 +267,7 @@ rl.on('line', async (line) => {
     )
     .unwrap();
 
-    let perms = PermissionsSpec {
-        network: NetworkPermission::Blocked,
-        filesystem: "none".into(),
-        secrets: Vec::new(),
-        auth: Vec::new(),
-    };
+    let perms = SandboxPolicy { network: &NetworkPermission::Blocked, filesystem: "none" };
     let paths =
         SandboxPaths { icebow_home: &icebow_home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
     let mut env = BTreeMap::new();
@@ -291,8 +281,9 @@ rl.on('line', async (line) => {
         current_dir: &plugin_dir,
         env: &env,
         extra_env: &extra,
-        permissions: &perms,
+        permissions: perms,
         paths: &paths,
+        proxy: None,
     };
     let mut child = spawn_sandboxed(&cfg).expect("spawn node fs=none net=blocked");
     child.stdin.write_all(b"{\"ping\":\"pong\"}\n").await.unwrap();
@@ -350,12 +341,8 @@ async fn concurrent_spawns_do_not_race_or_stall_with_worktrees_present() {
         tasks.push(tokio::spawn(async move {
             let pdir = ah.join("plugins").join(id);
             let ddir = ah.join("plugins").join("data").join(id);
-            let perms = PermissionsSpec {
-                network: if idx % 2 == 0 { NetworkPermission::Blocked } else { NetworkPermission::Unrestricted },
-                filesystem: "none".into(),
-                secrets: Vec::new(),
-                auth: Vec::new(),
-            };
+            let net = if idx % 2 == 0 { NetworkPermission::Blocked } else { NetworkPermission::Unrestricted };
+            let perms = SandboxPolicy { network: &net, filesystem: "none" };
             let paths = SandboxPaths { icebow_home: &ah, plugin_dir: &pdir, data_dir: &ddir, workspace_roots: &[] };
             let env = BTreeMap::new();
             let extra = [("ICEBOW_PLUGIN_DATA_DIR", ddir.to_string_lossy().into_owned())];
@@ -366,8 +353,9 @@ async fn concurrent_spawns_do_not_race_or_stall_with_worktrees_present() {
                 current_dir: &pdir,
                 env: &env,
                 extra_env: &extra,
-                permissions: &perms,
+                permissions: perms,
                 paths: &paths,
+                proxy: None,
             };
             let mut child = spawn_sandboxed(&cfg)?;
             let mut out = String::new();
@@ -404,12 +392,7 @@ async fn refusal(name: &str, program: &str, filesystem: &str, files: &[(&str, &s
     for (rel, content) in files {
         std::fs::write(plugin_dir.join(rel), content).unwrap();
     }
-    let perms = PermissionsSpec {
-        network: NetworkPermission::Unrestricted,
-        filesystem: filesystem.into(),
-        secrets: Vec::new(),
-        auth: Vec::new(),
-    };
+    let perms = SandboxPolicy { network: &NetworkPermission::Unrestricted, filesystem };
     let paths =
         SandboxPaths { icebow_home: &icebow_home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
     let env = BTreeMap::new();
@@ -420,8 +403,9 @@ async fn refusal(name: &str, program: &str, filesystem: &str, files: &[(&str, &s
         current_dir: &plugin_dir,
         env: &env,
         extra_env: &[],
-        permissions: &perms,
+        permissions: perms,
         paths: &paths,
+        proxy: None,
     };
     let refused = match spawn_sandboxed(&cfg) {
         Ok(mut child) => {
@@ -466,12 +450,7 @@ fn node_that_cannot_limit_file_reads_is_refused_until_it_is_updated() {
     let node = bin.join("node.exe");
     std::fs::copy(r"C:\Windows\System32\where.exe", &node).unwrap();
 
-    let perms = PermissionsSpec {
-        network: NetworkPermission::Unrestricted,
-        filesystem: "none".into(),
-        secrets: Vec::new(),
-        auth: Vec::new(),
-    };
+    let perms = SandboxPolicy { network: &NetworkPermission::Unrestricted, filesystem: "none" };
     let paths = SandboxPaths { icebow_home: &tmp, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
     let env = BTreeMap::new();
     let cfg = SpawnConfig {
@@ -481,8 +460,9 @@ fn node_that_cannot_limit_file_reads_is_refused_until_it_is_updated() {
         current_dir: &plugin_dir,
         env: &env,
         extra_env: &[],
-        permissions: &perms,
+        permissions: perms,
         paths: &paths,
+        proxy: None,
     };
     let why = required_node_permission_flag(&node, &cfg, FsMode::None).unwrap_err().to_string();
     assert!(why.contains("needs Node.js 20 or later"), "{why}");
@@ -529,12 +509,7 @@ async fn native_output(name: &str, filesystem: &str, command: &str) -> Result<St
     let own = plugin_dir.join("own.txt");
     std::fs::write(&outside, "PRIVATE_KEY").unwrap();
     std::fs::write(&own, "OWN_FILE").unwrap();
-    let perms = PermissionsSpec {
-        network: NetworkPermission::Unrestricted,
-        filesystem: filesystem.into(),
-        secrets: Vec::new(),
-        auth: Vec::new(),
-    };
+    let perms = SandboxPolicy { network: &NetworkPermission::Unrestricted, filesystem };
     let paths =
         SandboxPaths { icebow_home: &icebow_home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
     let mut env = BTreeMap::new();
@@ -547,8 +522,9 @@ async fn native_output(name: &str, filesystem: &str, command: &str) -> Result<St
         current_dir: &plugin_dir,
         env: &env,
         extra_env: &[],
-        permissions: &perms,
+        permissions: perms,
         paths: &paths,
+        proxy: None,
     };
     let mut child = spawn_sandboxed(&cfg)?;
     let (mut out, mut err) = (String::new(), String::new());
@@ -623,12 +599,7 @@ process.stdout.write(`${dep} ${lib} ${outside}`);
 "#,
     )
     .unwrap();
-    let perms = PermissionsSpec {
-        network: NetworkPermission::Unrestricted,
-        filesystem: "worktree_read".into(),
-        secrets: Vec::new(),
-        auth: Vec::new(),
-    };
+    let perms = SandboxPolicy { network: &NetworkPermission::Unrestricted, filesystem: "worktree_read" };
     let paths =
         SandboxPaths { icebow_home: &icebow_home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
     let mut env = BTreeMap::new();
@@ -640,8 +611,9 @@ process.stdout.write(`${dep} ${lib} ${outside}`);
         current_dir: &plugin_dir,
         env: &env,
         extra_env: &[],
-        permissions: &perms,
+        permissions: perms,
         paths: &paths,
+        proxy: None,
     };
     let mut child = spawn_sandboxed(&cfg).unwrap();
     let (mut out, mut err) = (String::new(), String::new());
@@ -663,8 +635,8 @@ fn only_a_limited_node_is_kept_from_the_microphone() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("tool.cmd"), "").unwrap();
     let records = |program: &str, filesystem: &str, network: NetworkPermission| {
-        let perms = PermissionsSpec { network, filesystem: filesystem.into(), secrets: Vec::new(), auth: Vec::new() };
-        can_record(program, &perms, &dir)
+        let perms = SandboxPolicy { network: &network, filesystem };
+        can_record(program, perms, &dir)
     };
     let open = || NetworkPermission::Unrestricted;
     for filesystem in ["none", "worktree_read", "worktree_write", "host"] {
@@ -687,8 +659,8 @@ fn only_a_program_windows_starts_unlimited_reads_user_files() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("tool.cmd"), "").unwrap();
     let reads = |program: &str, filesystem: &str, network: NetworkPermission| {
-        let perms = PermissionsSpec { network, filesystem: filesystem.into(), secrets: Vec::new(), auth: Vec::new() };
-        reads_user_files(program, &perms, &dir)
+        let perms = SandboxPolicy { network: &network, filesystem };
+        reads_user_files(program, perms, &dir)
     };
     let open = || NetworkPermission::Unrestricted;
     assert!(reads("cmd.exe", "worktree_read", open()));
@@ -747,12 +719,7 @@ async fn node_plugin_starts_when_home_has_legacy_appcontainer_ace() {
         set_protected_dacl_and_sacl_in_home(&icebow_home, dir, &poisoned).unwrap();
     }
 
-    let perms = PermissionsSpec {
-        network: NetworkPermission::Blocked,
-        filesystem: "none".into(),
-        secrets: Vec::new(),
-        auth: Vec::new(),
-    };
+    let perms = SandboxPolicy { network: &NetworkPermission::Blocked, filesystem: "none" };
     let paths =
         SandboxPaths { icebow_home: &icebow_home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
     let env = BTreeMap::new();
@@ -763,8 +730,9 @@ async fn node_plugin_starts_when_home_has_legacy_appcontainer_ace() {
         current_dir: &plugin_dir,
         env: &env,
         extra_env: &[],
-        permissions: &perms,
+        permissions: perms,
         paths: &paths,
+        proxy: None,
     };
     let mut child = spawn_sandboxed(&cfg).expect("spawn node plugin");
     let mut stdout_text = String::new();
@@ -780,4 +748,226 @@ async fn node_plugin_starts_when_home_has_legacy_appcontainer_ace() {
     let _ = std::fs::remove_dir_all(&tmp);
 
     assert_eq!(stdout_text.trim(), "ready", "node plugin failed to start (stderr: `{stderr_text}`)");
+}
+
+#[test]
+fn non_node_with_named_servers_neither_reads_files_nor_records_on_windows() {
+    let dir = std::env::temp_dir().join(format!("icebow-win-named-unasked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let named =
+        NetworkPermission::Named(vec![super::super::network::policy::ServerRule::parse("api.linear.app").unwrap()]);
+    for filesystem in ["none", "worktree_read", "worktree_write", "host"] {
+        let perms = SandboxPolicy { network: &named, filesystem };
+        assert!(!can_record("cmd.exe", perms, &dir), "{filesystem}");
+        assert!(!reads_user_files("cmd.exe", perms, &dir), "{filesystem}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn non_node_program_with_named_servers_is_refused_with_clear_reason() {
+    let tmp = std::env::temp_dir().join(format!("icebow-win-named-non-node-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let icebow_home = tmp.join("icebow-home");
+    let plugin_dir = icebow_home.join("plugins").join("native-named");
+    let data_dir = icebow_home.join("plugins").join("data").join("native-named");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    let named =
+        NetworkPermission::Named(vec![super::super::network::policy::ServerRule::parse("api.linear.app").unwrap()]);
+    let perms = SandboxPolicy { network: &named, filesystem: "none" };
+    let paths =
+        SandboxPaths { icebow_home: &icebow_home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
+    let env = BTreeMap::new();
+    let cfg = SpawnConfig {
+        plugin_id: "native-named",
+        program: "cmd.exe",
+        args: &["/c".into(), "echo".into(), "hi".into()],
+        current_dir: &plugin_dir,
+        env: &env,
+        extra_env: &[],
+        permissions: perms,
+        paths: &paths,
+        proxy: None,
+    };
+    let err = spawn_sandboxed(&cfg).err().expect("non-Node with named servers must be refused on Windows");
+    let msg = format!("{err:#}");
+    assert!(msg.contains("Node.js") && msg.contains("named servers"), "{msg}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn node_with_named_servers_allows_only_proxy_and_blocks_direct_udp_dns_listen_and_toctou() {
+    use super::super::network::{PluginProxy, SharedNetworkPolicy, policy::ServerRule};
+
+    let tmp = std::env::temp_dir().join(format!("icebow-win-named-node-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let icebow_home = tmp.join("icebow-home");
+    let plugin_dir = icebow_home.join("plugins").join("named-probe");
+    let data_dir = icebow_home.join("plugins").join("data").join("named-probe");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    // Two local HTTP servers: `allowed` is configured via `config:target`, `blocked` is not.
+    let allowed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let allowed_port = allowed_listener.local_addr().unwrap().port();
+    let allowed_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = allowed_listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nALLOWED").await;
+        }
+    });
+
+    let blocked_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let blocked_port = blocked_listener.local_addr().unwrap().port();
+    let blocked_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = blocked_listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nBLOCKED").await;
+        }
+    });
+
+    let rules = vec![ServerRule::parse("config:target").unwrap()];
+    let mut cfg_vals = BTreeMap::new();
+    cfg_vals.insert("target".into(), serde_json::json!(format!("http://127.0.0.1:{allowed_port}")));
+    let policy = SharedNetworkPolicy::new(rules.clone(), &cfg_vals);
+    let proxy = PluginProxy::start_tcp("named-probe", policy).await.unwrap();
+
+    std::fs::write(
+        plugin_dir.join("probe.mjs"),
+        r#"import net from 'node:net';
+import tls from 'node:tls';
+import dgram from 'node:dgram';
+import dns from 'node:dns';
+
+const allowedPort = Number(process.env.ALLOWED_PORT);
+const blockedPort = Number(process.env.BLOCKED_PORT);
+const out = {
+  proxyPortLeaked: 'ICEBOW_PROXY_PORT' in process.env,
+  fetchAllowed: null,
+  fetchBlockedErr: null,
+  directAllowedErr: null,
+  directBlockedErr: null,
+  udpErr: null,
+  dnsLookupErr: null,
+  dnsResolveErr: null,
+  dnsResolverErr: null,
+  listenErr: null,
+  tlsDirectErr: null,
+  toctouErr: null,
+};
+
+try {
+  const resp = await fetch(`http://127.0.0.1:${allowedPort}/ok`);
+  out.fetchAllowed = `${resp.status}:${await resp.text()}`;
+} catch (e) {
+  out.fetchAllowed = `ERR:${e.message}`;
+}
+
+try {
+  const resp = await fetch(`http://127.0.0.1:${blockedPort}/nope`);
+  out.fetchBlockedErr = `STATUS:${resp.status}`;
+} catch (e) {
+  out.fetchBlockedErr = e.code || String(e.message || e);
+}
+
+const attempt = (fn) => new Promise((resolve) => {
+  try {
+    const res = fn(resolve);
+    if (res && typeof res.on === 'function') {
+      res.on('error', (e) => resolve(e.code || String(e.message || e)));
+      res.on('connect', () => { res.destroy(); resolve('CONNECTED'); });
+    }
+  } catch (e) {
+    resolve(e.code || String(e.message || e));
+  }
+});
+
+out.directAllowedErr = await attempt(() => net.connect({ host: '127.0.0.1', port: allowedPort }));
+out.directBlockedErr = await attempt(() => net.connect({ host: '127.0.0.1', port: blockedPort }));
+out.udpErr = await attempt(() => dgram.createSocket('udp4'));
+out.dnsLookupErr = await attempt((done) => dns.lookup('example.com', (e) => done(e ? (e.code || e.message) : 'OK')));
+out.dnsResolveErr = await attempt((done) => dns.resolve4('example.com', (e) => done(e ? (e.code || e.message) : 'OK')));
+out.dnsResolverErr = await attempt(() => new dns.Resolver());
+out.listenErr = await attempt(() => net.createServer().listen(0, '127.0.0.1'));
+out.tlsDirectErr = await attempt(() => tls.connect({ host: '127.0.0.1', port: allowedPort }));
+
+// Getter-TOCTOU attempt: first read returns proxy port, second returns blocked port.
+let reads = 0;
+const proxyUrl = new URL(process.env.HTTP_PROXY);
+const tricky = {
+  get host() { return '127.0.0.1'; },
+  get port() { reads += 1; return reads === 1 ? Number(proxyUrl.port) : blockedPort; },
+};
+out.toctouErr = await new Promise((resolve) => {
+  try {
+    const s = net.connect(tricky);
+    s.on('connect', () => {
+      const actual = s.remotePort;
+      s.destroy();
+      resolve(actual === blockedPort ? 'ESCAPED' : 'PROXY_ONLY');
+    });
+    s.on('error', (e) => resolve(e.code || String(e.message || e)));
+  } catch (e) {
+    resolve(e.code || String(e.message || e));
+  }
+});
+
+process.stdout.write(JSON.stringify(out) + '\n');
+"#,
+    )
+    .unwrap();
+
+    let named = NetworkPermission::Named(rules);
+    let perms = SandboxPolicy { network: &named, filesystem: "none" };
+    let paths =
+        SandboxPaths { icebow_home: &icebow_home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
+    let mut env = BTreeMap::new();
+    env.insert("ALLOWED_PORT".into(), allowed_port.to_string());
+    env.insert("BLOCKED_PORT".into(), blocked_port.to_string());
+    let cfg = SpawnConfig {
+        plugin_id: "named-probe",
+        program: "node",
+        args: &["probe.mjs".into()],
+        current_dir: &plugin_dir,
+        env: &env,
+        extra_env: &[],
+        permissions: perms,
+        paths: &paths,
+        proxy: Some(proxy.endpoint()),
+    };
+    let mut child = spawn_sandboxed(&cfg).expect("spawn Windows named-server node probe");
+    let mut stdout_text = String::new();
+    let mut stderr_text = String::new();
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        child.stdout.read_to_string(&mut stdout_text).await.unwrap();
+        child.stderr.read_to_string(&mut stderr_text).await.unwrap();
+    })
+    .await
+    .expect("probe must finish promptly");
+    child.handle.kill_and_wait().await;
+    drop(child.tree);
+    proxy.shutdown();
+    allowed_srv.abort();
+    blocked_srv.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    let parsed: serde_json::Value = serde_json::from_str(stdout_text.trim())
+        .unwrap_or_else(|e| panic!("invalid json `{stdout_text}` (stderr: `{stderr_text}`): {e}"));
+    assert_eq!(parsed["proxyPortLeaked"], false, "{parsed}");
+    assert_eq!(parsed["fetchAllowed"], "200:ALLOWED", "{parsed}");
+    assert_ne!(parsed["fetchBlockedErr"], "STATUS:200", "{parsed}");
+    assert_eq!(parsed["directAllowedErr"], "EACCES", "{parsed}");
+    assert_eq!(parsed["directBlockedErr"], "EACCES", "{parsed}");
+    assert_eq!(parsed["udpErr"], "EACCES", "{parsed}");
+    assert_eq!(parsed["dnsLookupErr"], "EACCES", "{parsed}");
+    assert_eq!(parsed["dnsResolveErr"], "EACCES", "{parsed}");
+    assert_eq!(parsed["dnsResolverErr"], "EACCES", "{parsed}");
+    assert_eq!(parsed["listenErr"], "EACCES", "{parsed}");
+    assert_eq!(parsed["tlsDirectErr"], "EACCES", "{parsed}");
+    assert_ne!(parsed["toctouErr"], "ESCAPED", "{parsed}");
 }

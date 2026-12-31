@@ -41,6 +41,7 @@ impl Connected {
         let path = dir.join(MANIFEST_FILE);
         let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         manifest["runtime"]["env"] = json!({ env_key: self.base });
+        manifest["permissions"]["network"] = json!(["*"]);
         std::fs::write(&path, manifest.to_string()).unwrap();
         self.mgr.add_from_dir(&dir).await.unwrap();
     }
@@ -300,6 +301,7 @@ async fn discord_gateway_bridge_wakes_authorized_mentions_and_relays_replies_and
     builtin::stage("discord", &dir).unwrap();
     let manifest_path = dir.join(MANIFEST_FILE);
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["permissions"]["network"] = json!(["*"]);
     manifest["runtime"]["env"] = json!({
         "DISCORD_API_URL": api_base,
         "DISCORD_GATEWAY_URL": ws_url,
@@ -422,6 +424,7 @@ async fn slack_socket_mode_bridge_acks_dedupes_wakes_and_relays_thread_replies()
     builtin::stage("slack", &dir).unwrap();
     let manifest_path = dir.join(MANIFEST_FILE);
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["permissions"]["network"] = json!(["*"]);
     manifest["runtime"]["env"] = json!({
         "SLACK_API_URL": api_base,
         "SLACK_SOCKET_URL": ws_url,
@@ -622,6 +625,7 @@ async fn discord_bridge_hardening_fixes_leaks_429_chunks_failed_turns_mentions_t
     builtin::stage("discord", &dir).unwrap();
     let manifest_path = dir.join(MANIFEST_FILE);
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["permissions"]["network"] = json!(["*"]);
     manifest["runtime"]["env"] = json!({
         "DISCORD_API_URL": api_base,
         "DISCORD_GATEWAY_URL": ws_url,
@@ -883,6 +887,10 @@ async fn discord_oauth_token_surfaces_trouble_when_listening_enabled() {
     let mgr = PluginManager::open(&home, Arc::new(FakeBridge::default()), shared, conns).unwrap();
     let dir = tmp.join("discord");
     builtin::stage("discord", &dir).unwrap();
+    let manifest_path = dir.join(MANIFEST_FILE);
+    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["permissions"]["network"] = json!(["*"]);
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
     mgr.add_from_dir(&dir).await.unwrap();
 
     mgr.set_config("discord", "allowed_user_ids", json!("111")).await.unwrap();
@@ -949,6 +957,7 @@ async fn slack_bridge_hardening_fixes_leaks_429_failed_turn_allowed_channels_and
     builtin::stage("slack", &dir).unwrap();
     let manifest_path = dir.join(MANIFEST_FILE);
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["permissions"]["network"] = json!(["*"]);
     manifest["runtime"]["env"] = json!({
         "SLACK_API_URL": api_base,
         "SLACK_SOCKET_URL": ws_url,
@@ -1101,6 +1110,7 @@ async fn discord_muse_hybrid_combines_general_chats_and_isolates_project_mention
     builtin::stage("discord", &dir).unwrap();
     let manifest_path = dir.join(MANIFEST_FILE);
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["permissions"]["network"] = json!(["*"]);
     manifest["runtime"]["env"] = json!({
         "DISCORD_API_URL": api_base,
         "DISCORD_GATEWAY_URL": ws_url,
@@ -1271,6 +1281,7 @@ async fn discord_muse_routing_handles_withdrawn_message_self_wake_and_cross_thre
     builtin::stage("discord", &dir).unwrap();
     let manifest_path = dir.join(MANIFEST_FILE);
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["permissions"]["network"] = json!(["*"]);
     manifest["runtime"]["env"] = json!({
         "DISCORD_API_URL": api_base,
         "DISCORD_GATEWAY_URL": ws_url,
@@ -1484,6 +1495,7 @@ async fn slack_muse_routing_handles_withdrawn_message_and_cross_thread_question(
     builtin::stage("slack", &dir).unwrap();
     let manifest_path = dir.join(MANIFEST_FILE);
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["permissions"]["network"] = json!(["*"]);
     manifest["runtime"]["env"] = json!({
         "SLACK_API_URL": api_base,
         "SLACK_SOCKET_URL": ws_url,
@@ -1691,6 +1703,7 @@ async fn discord_shows_the_steps_of_its_own_turns_in_one_message_until_the_reply
     builtin::stage("discord", &dir).unwrap();
     let manifest_path = dir.join(MANIFEST_FILE);
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["permissions"]["network"] = json!(["*"]);
     manifest["runtime"]["env"] = json!({
         "DISCORD_API_URL": api_base,
         "DISCORD_GATEWAY_URL": ws_url,

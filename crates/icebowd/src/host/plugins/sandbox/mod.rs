@@ -24,8 +24,11 @@
 //!   not even in an AppContainer: only a Node.js whose files are limited cannot record, as it
 //!   neither loads native code nor starts programs. [`Unasked`] tells the user.
 
+pub(crate) mod network;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_preload;
 
 use std::{
     collections::BTreeMap,
@@ -40,7 +43,6 @@ use tokio::{
     process::Command,
 };
 
-use super::manifest::PermissionsSpec;
 use crate::machine::terminals::job::Tree;
 
 pub(in crate::host::plugins) const SANDBOX_ENV: &str = "ICEBOW_PLUGIN_SANDBOX";
@@ -187,16 +189,22 @@ pub(in crate::host::plugins) struct SandboxPaths<'a> {
     pub(in crate::host::plugins) workspace_roots: &'a [PathBuf],
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(in crate::host::plugins) struct SandboxPolicy<'a> {
+    pub(in crate::host::plugins) network: &'a network::NetworkPermission,
+    pub(in crate::host::plugins) filesystem: &'a str,
+}
+
 pub(in crate::host::plugins) struct SpawnConfig<'a> {
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub(in crate::host::plugins) plugin_id: &'a str,
     pub(in crate::host::plugins) program: &'a str,
     pub(in crate::host::plugins) args: &'a [String],
     pub(in crate::host::plugins) current_dir: &'a Path,
     pub(in crate::host::plugins) env: &'a BTreeMap<String, String>,
     pub(in crate::host::plugins) extra_env: &'a [(&'a str, String)],
-    pub(in crate::host::plugins) permissions: &'a PermissionsSpec,
+    pub(in crate::host::plugins) permissions: SandboxPolicy<'a>,
     pub(in crate::host::plugins) paths: &'a SandboxPaths<'a>,
+    pub(in crate::host::plugins) proxy: Option<&'a network::ProxyEndpoint>,
 }
 
 pub(in crate::host::plugins) type ChildStdin = Box<dyn AsyncWrite + Unpin + Send>;
@@ -284,7 +292,7 @@ pub(in crate::host::plugins) struct Unasked {
 impl Unasked {
     /// What a plugin run by `command` gets.
     #[cfg_attr(not(windows), allow(unused_variables))]
-    pub(in crate::host::plugins) fn of(command: &[String], permissions: &PermissionsSpec, plugin_dir: &Path) -> Self {
+    pub(in crate::host::plugins) fn of(command: &[String], permissions: SandboxPolicy<'_>, plugin_dir: &Path) -> Self {
         #[cfg(windows)]
         if let Some(program) = command.first() {
             return Self {
@@ -379,6 +387,13 @@ pub(in crate::host::plugins) fn configure_clean_child_env(
 /// Spawns a plugin subprocess inside the platform OS sandbox (or unsandboxed only when
 /// `ICEBOW_PLUGIN_SANDBOX=off` is explicitly set).
 pub(in crate::host::plugins) fn spawn_child(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
+    if cfg.permissions.network.is_named() && cfg.proxy.is_none() {
+        bail!(
+            "Plugin `{}` lists named servers in `permissions.network`, but its local proxy is not running; refusing to start with open network.",
+            cfg.plugin_id
+        );
+    }
+
     #[cfg(windows)]
     if !sandbox_disabled_by_env() {
         if !windows::is_available() {
@@ -389,12 +404,13 @@ pub(in crate::host::plugins) fn spawn_child(cfg: &SpawnConfig<'_>) -> Result<Spa
         return windows::spawn_sandboxed(cfg);
     }
 
-    let wrapped = wrap_command(cfg.program, cfg.args, cfg.permissions, cfg.paths)?;
+    let wrapped = wrap_command(cfg.plugin_id, cfg.program, cfg.args, cfg.permissions, cfg.paths, cfg.proxy)?;
     let mut cmd = Command::new(&wrapped.program);
     configure_clean_child_env(&mut cmd, cfg.env, cfg.paths.workspace_roots);
     for (k, v) in cfg.extra_env {
         cmd.env(k, v);
     }
+    apply_named_proxy_env(&mut cmd, cfg.permissions, cfg.proxy);
     cmd.args(&wrapped.args)
         .current_dir(cfg.current_dir)
         .stdin(Stdio::piped())
@@ -444,11 +460,50 @@ pub(in crate::host::plugins) fn spawn_child(cfg: &SpawnConfig<'_>) -> Result<Spa
     })
 }
 
+const PROXY_OVERRIDE_ENV_KEYS: &[&str] = &[
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "NODE_USE_ENV_PROXY",
+    "ICEBOW_PROXY_PORT",
+    "ICEBOW_PROXY_TOKEN",
+];
+
+fn apply_named_proxy_env(cmd: &mut Command, permissions: SandboxPolicy<'_>, proxy: Option<&network::ProxyEndpoint>) {
+    if !permissions.network.is_named() {
+        return;
+    }
+    for key in PROXY_OVERRIDE_ENV_KEYS {
+        cmd.env_remove(key);
+    }
+    match proxy {
+        Some(network::ProxyEndpoint::Tcp { port, token }) => {
+            let url = network::ProxyEndpoint::proxy_url_for_port(*port, token);
+            for key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+                cmd.env(key, &url);
+            }
+            cmd.env("NODE_USE_ENV_PROXY", "1");
+        }
+        #[cfg(unix)]
+        Some(network::ProxyEndpoint::Unix { token, .. }) => {
+            cmd.env(network::forwarder::FORWARDER_TOKEN_ENV, token);
+        }
+        None => {}
+    }
+}
+
 fn wrap_command(
+    plugin_id: &str,
     program: &str,
     args: &[String],
-    permissions: &PermissionsSpec,
+    permissions: SandboxPolicy<'_>,
     paths: &SandboxPaths<'_>,
+    proxy: Option<&network::ProxyEndpoint>,
 ) -> Result<SandboxCommand> {
     if sandbox_disabled_by_env() {
         return Ok(SandboxCommand { program: program.to_owned(), args: args.to_vec(), sandboxed: false });
@@ -458,11 +513,13 @@ fn wrap_command(
     {
         if macos_seatbelt_available() {
             let user_home = std::env::var_os("HOME").map(PathBuf::from).or_else(crate::projects::home_dir);
-            let profile = build_macos_sbpl(permissions, paths, user_home.as_deref());
+            let proxy_port = proxy.and_then(network::ProxyEndpoint::tcp_port);
+            let profile = build_macos_sbpl(permissions, paths, user_home.as_deref(), proxy_port)?;
             let mut wrapped = vec!["-p".to_owned(), profile, program.to_owned()];
             wrapped.extend(args.iter().cloned());
             return Ok(SandboxCommand { program: "/usr/bin/sandbox-exec".to_owned(), args: wrapped, sandboxed: true });
         }
+        let _ = plugin_id;
         bail!(
             "Plugin OS sandbox (`sandbox-exec`) is unavailable in this environment; refusing to run unsandboxed unless `{SANDBOX_ENV}=off` is set explicitly."
         );
@@ -473,8 +530,16 @@ fn wrap_command(
         if let Some(bwrap) = linux_bwrap_path() {
             let user_home = std::env::var_os("HOME").map(PathBuf::from).or_else(crate::projects::home_dir);
             let xdg_runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-            let wrapped =
-                build_linux_bwrap_args(program, args, permissions, paths, user_home.as_deref(), xdg_runtime.as_deref());
+            let wrapped = build_linux_bwrap_args(
+                plugin_id,
+                program,
+                args,
+                permissions,
+                paths,
+                user_home.as_deref(),
+                xdg_runtime.as_deref(),
+                proxy,
+            )?;
             return Ok(SandboxCommand {
                 program: bwrap.to_string_lossy().into_owned(),
                 args: wrapped,
@@ -488,7 +553,7 @@ fn wrap_command(
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = (program, args, permissions, paths);
+        let _ = (plugin_id, program, args, permissions, paths, proxy);
         bail!(
             "Plugin OS sandboxing is not supported on this operating system; set `{SANDBOX_ENV}=off` explicitly to allow unsandboxed plugin execution."
         );
@@ -584,11 +649,12 @@ fn allow_ancestor_metadata(rules: &mut String, base: &Path, child: &Path) {
 /// Builds a macOS Seatbelt SBPL profile enforcing `permissions`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(in crate::host::plugins) fn build_macos_sbpl(
-    permissions: &PermissionsSpec,
+    permissions: SandboxPolicy<'_>,
     paths: &SandboxPaths<'_>,
     user_home: Option<&Path>,
-) -> String {
-    let fs_mode = FsMode::parse(&permissions.filesystem);
+    proxy_port: Option<u16>,
+) -> Result<String> {
+    let fs_mode = FsMode::parse(permissions.filesystem);
     if fs_mode != FsMode::None && paths.icebow_home.is_dir() {
         let _ = std::fs::create_dir_all(paths.icebow_home.join("worktrees"));
     }
@@ -599,7 +665,7 @@ pub(in crate::host::plugins) fn build_macos_sbpl(
     let mut rules = String::from("(version 1)\n(allow default)\n");
 
     // 1. Always block Keychain CLI, LaunchServices / AppleEvents / launchctl sandbox escapes,
-    //    and SecurityServer / secd / LocalAuthentication / pasteboard Mach services.
+    //    and microphone/camera devices.
     rules.push_str("(deny appleevent-send)\n(deny lsopen)\n");
     rules.push_str(
         "(deny process-exec\n  \
@@ -608,37 +674,46 @@ pub(in crate::host::plugins) fn build_macos_sbpl(
            (literal \"/usr/bin/osascript\")\n  \
            (literal \"/bin/launchctl\"))\n",
     );
-    rules.push_str(
-        "(deny mach-lookup\n  \
-           (global-name \"com.apple.SecurityServer\")\n  \
-           (global-name \"com.apple.securityd\")\n  \
-           (global-name \"com.apple.securityd.xpc\")\n  \
-           (global-name \"com.apple.securityd.general\")\n  \
-           (global-name \"com.apple.securityd.ckks\")\n  \
-           (global-name \"com.apple.secd\")\n  \
-           (global-name \"com.apple.CoreAuthentication.agent\")\n  \
-           (global-name \"com.apple.coreservices.launchservicesd\")\n  \
-           (global-name \"com.apple.coreservices.appleevents\")\n  \
-           (global-name \"com.apple.lsd.open\")\n  \
-           (global-name \"com.apple.lsd.openurl\")\n  \
-           (global-name \"com.apple.lsd.modifydb\")\n  \
-           (global-name \"com.apple.dock.server\")\n  \
-           (global-name \"com.apple.pasteboard.1\"))\n",
-    );
     rules.push_str("(deny device-microphone)\n(deny device-camera)\n");
 
-    // 2. Network isolation when `permissions.network` is blocked, and unconditional local AF_UNIX socket block
-    //    (allowing only `/var/run/mDNSResponder` for DNS resolution when network is permitted).
-    //    `network*` covers only the plugin's own connections: macOS services such as `nsurlsessiond` and
-    //    `dnssd.service` download and look up names for whoever asks. So without network, no service may
-    //    be asked but the one that tells a program who its user is (`os.userInfo()`, `getpwuid`).
-    if !permissions.network.is_allowed() {
+    // 2. Network & Mach-service isolation:
+    //    - `Blocked` / `Named`: deny all network AND deny all `mach-lookup` (closing network-capable
+    //      XPC daemons such as `nsurlsessiond`, `trustd`, `WebKit.Networking`, and `dnssd.service`),
+    //      allowing only `com.apple.system.opendirectoryd.libinfo` so `getpwuid`/`os.userInfo()` work.
+    //      For `Named`, open ONLY IPv4 TCP outbound to `localhost:<proxy_port>` (Seatbelt requires
+    //      `"localhost:<port>"`, rejecting literal `"127.0.0.1:<port>"`).
+    //    - `Unrestricted`: deny Keychain/LaunchServices/Dock/Pasteboard Mach services and local
+    //      AF_UNIX sockets except mDNSResponder while leaving networking and TLS trust open.
+    if permissions.network.is_blocked() || permissions.network.is_named() {
         rules.push_str(
             "(deny network*)\n\
              (deny mach-lookup)\n\
              (allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))\n",
         );
+        if permissions.network.is_named() {
+            let Some(port) = proxy_port.filter(|&p| p > 0) else {
+                bail!("Named-server sandbox profile requires a local proxy port.");
+            };
+            rules.push_str(&format!("(allow network-outbound (remote tcp4 \"localhost:{port}\"))\n"));
+        }
     } else {
+        rules.push_str(
+            "(deny mach-lookup\n  \
+               (global-name \"com.apple.SecurityServer\")\n  \
+               (global-name \"com.apple.securityd\")\n  \
+               (global-name \"com.apple.securityd.xpc\")\n  \
+               (global-name \"com.apple.securityd.general\")\n  \
+               (global-name \"com.apple.securityd.ckks\")\n  \
+               (global-name \"com.apple.secd\")\n  \
+               (global-name \"com.apple.CoreAuthentication.agent\")\n  \
+               (global-name \"com.apple.coreservices.launchservicesd\")\n  \
+               (global-name \"com.apple.coreservices.appleevents\")\n  \
+               (global-name \"com.apple.lsd.open\")\n  \
+               (global-name \"com.apple.lsd.openurl\")\n  \
+               (global-name \"com.apple.lsd.modifydb\")\n  \
+               (global-name \"com.apple.dock.server\")\n  \
+               (global-name \"com.apple.pasteboard.1\"))\n",
+        );
         rules.push_str("(deny network-outbound (remote unix-socket))\n");
         rules.push_str(
             "(allow network-outbound\n  \
@@ -803,7 +878,7 @@ pub(in crate::host::plugins) fn build_macos_sbpl(
         }
     }
 
-    rules
+    Ok(rules)
 }
 
 fn push_tmpfs_with_canonical(wrapped: &mut Vec<String>, dir: &Path) {
@@ -836,15 +911,18 @@ fn push_devnull_with_canonical(wrapped: &mut Vec<String>, file: &Path) {
 /// modes (including `host`), masking `<ICEBOW_HOME>`, credential dirs/dotfiles (and their symlink
 /// targets), developer dirs under `filesystem: "none"`, and D-Bus Secret Service.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
 pub(in crate::host::plugins) fn build_linux_bwrap_args(
+    plugin_id: &str,
     program: &str,
     args: &[String],
-    permissions: &PermissionsSpec,
+    permissions: SandboxPolicy<'_>,
     paths: &SandboxPaths<'_>,
     user_home: Option<&Path>,
     xdg_runtime_dir: Option<&Path>,
-) -> Vec<String> {
-    let fs_mode = FsMode::parse(&permissions.filesystem);
+    proxy: Option<&network::ProxyEndpoint>,
+) -> Result<Vec<String>> {
+    let fs_mode = FsMode::parse(permissions.filesystem);
     if fs_mode != FsMode::None && paths.icebow_home.is_dir() {
         let _ = std::fs::create_dir_all(paths.icebow_home.join("worktrees"));
     }
@@ -868,7 +946,7 @@ pub(in crate::host::plugins) fn build_linux_bwrap_args(
     ];
     if fs_mode != FsMode::Host && Path::new("/run").is_dir() {
         wrapped.extend(["--tmpfs".to_owned(), "/run".to_owned()]);
-        if permissions.network.is_allowed() && Path::new("/run/systemd/resolve").is_dir() {
+        if permissions.network.is_unrestricted() && Path::new("/run/systemd/resolve").is_dir() {
             wrapped.extend([
                 "--ro-bind".to_owned(),
                 "/run/systemd/resolve".to_owned(),
@@ -984,20 +1062,47 @@ pub(in crate::host::plugins) fn build_linux_bwrap_args(
         }
     }
 
-    if !permissions.network.is_allowed() {
+    if !permissions.network.is_unrestricted() {
         wrapped.push("--unshare-net".to_owned());
+    }
+
+    if permissions.network.is_named() {
+        #[cfg(unix)]
+        if let Some(network::ProxyEndpoint::Unix { socket_path, forwarder_exe, .. }) = proxy {
+            const SANDBOX_SOCK: &str = "/tmp/.icebow-proxy.sock";
+            const SANDBOX_FWD: &str = "/tmp/.icebow-proxy-fwd";
+            wrapped.extend([
+                "--bind".to_owned(),
+                socket_path.to_string_lossy().into_owned(),
+                SANDBOX_SOCK.to_owned(),
+                "--ro-bind".to_owned(),
+                forwarder_exe.to_string_lossy().into_owned(),
+                SANDBOX_FWD.to_owned(),
+                "--".to_owned(),
+                SANDBOX_FWD.to_owned(),
+                "plugin-proxy-forward".to_owned(),
+                SANDBOX_SOCK.to_owned(),
+                "--".to_owned(),
+                program.to_owned(),
+            ]);
+            wrapped.extend(args.iter().cloned());
+            return Ok(wrapped);
+        }
+        let _ = proxy;
+        bail!(
+            "Plugin `{plugin_id}` lists named servers in `permissions.network`, but the Linux proxy socket or forwarder executable could not be prepared; refusing to run with open network."
+        );
     }
 
     wrapped.push("--".to_owned());
     wrapped.push(program.to_owned());
     wrapped.extend(args.iter().cloned());
-    wrapped
+    Ok(wrapped)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::host::plugins::manifest::NetworkPermission;
+    use super::{network::NetworkPermission, *};
 
     #[test]
     fn sbpl_and_bwrap_isolate_control_socket_icebow_home_keychain_and_dotfiles() {
@@ -1018,49 +1123,54 @@ mod tests {
             std::fs::write(xdg.join(socket), "").unwrap();
         }
 
-        let perms = PermissionsSpec {
-            network: NetworkPermission::Blocked,
-            filesystem: "none".into(),
-            secrets: Vec::new(),
-            auth: Vec::new(),
-        };
+        let perms = SandboxPolicy { network: &NetworkPermission::Blocked, filesystem: "none" };
         let paths = SandboxPaths {
             icebow_home: &icebow_home,
             plugin_dir: &plugin_dir,
             data_dir: &data_dir,
             workspace_roots: &[],
         };
-        let profile = build_macos_sbpl(&perms, &paths, Some(&fake_home));
+        let profile = build_macos_sbpl(perms, &paths, Some(&fake_home), None).unwrap();
 
         assert!(profile.contains("(deny network*)"));
+        assert!(profile.contains("(deny mach-lookup)\n"));
+        assert!(profile.contains("(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))"));
         assert!(profile.contains("(deny appleevent-send)"));
+        assert!(profile.contains("(deny lsopen)"));
         assert!(profile.contains("icebowd.sock"));
         assert!(profile.contains("/usr/bin/security"));
         assert!(profile.contains("/usr/bin/open"));
         assert!(profile.contains("/usr/bin/osascript"));
         assert!(profile.contains("/bin/launchctl"));
-        assert!(profile.contains("com.apple.SecurityServer"));
-        assert!(profile.contains("com.apple.secd"));
-        assert!(profile.contains("com.apple.coreservices.launchservicesd"));
         assert!(profile.contains(".ssh"));
         assert!(profile.contains(".netrc"));
         assert!(profile.contains(".bashrc"));
         assert!(profile.contains("Library/LaunchAgents"));
 
-        let host_fs_perms = PermissionsSpec {
-            network: NetworkPermission::Blocked,
-            filesystem: "host".into(),
-            secrets: Vec::new(),
-            auth: Vec::new(),
-        };
+        let open_profile = build_macos_sbpl(
+            SandboxPolicy { network: &NetworkPermission::Unrestricted, filesystem: "none" },
+            &paths,
+            Some(&fake_home),
+            None,
+        )
+        .unwrap();
+        assert!(open_profile.contains("(deny lsopen)"));
+        assert!(open_profile.contains("com.apple.SecurityServer"));
+        assert!(open_profile.contains("com.apple.secd"));
+        assert!(open_profile.contains("com.apple.coreservices.launchservicesd"));
+
+        let host_fs_perms = SandboxPolicy { network: &NetworkPermission::Blocked, filesystem: "host" };
         let bwrap_args = build_linux_bwrap_args(
+            "demo",
             "node",
             &["server.mjs".into()],
-            &host_fs_perms,
+            host_fs_perms,
             &paths,
             Some(&fake_home),
             Some(&xdg),
-        );
+            None,
+        )
+        .unwrap();
         assert!(
             bwrap_args.contains(&"--unshare-net".to_owned()),
             "Linux filesystem:host must still enforce --unshare-net"
@@ -1078,19 +1188,14 @@ mod tests {
         // `<ICEBOW_HOME>` and sensitive dotfiles/dirs must still be masked AFTER `$HOME` is opened!
         let home_as_root = vec![fake_home.clone(), icebow_home.join("worktrees/w1/repo")];
         std::fs::create_dir_all(&home_as_root[1]).unwrap();
-        let wt_perms = PermissionsSpec {
-            network: NetworkPermission::Blocked,
-            filesystem: "worktree_read".into(),
-            secrets: Vec::new(),
-            auth: Vec::new(),
-        };
+        let wt_perms = SandboxPolicy { network: &NetworkPermission::Blocked, filesystem: "worktree_read" };
         let home_root_paths = SandboxPaths {
             icebow_home: &icebow_home,
             plugin_dir: &plugin_dir,
             data_dir: &data_dir,
             workspace_roots: &home_as_root,
         };
-        let sbpl_home_ws = build_macos_sbpl(&wt_perms, &home_root_paths, Some(&fake_home));
+        let sbpl_home_ws = build_macos_sbpl(wt_perms, &home_root_paths, Some(&fake_home), None).unwrap();
         let allow_fake_home_pos = sbpl_home_ws.find("user-home\"))\n").expect("workspace root opened");
         let deny_icebow_home_pos =
             sbpl_home_ws.rfind("(deny file-read* file-write* (subpath").expect("deny rules emitted");
@@ -1100,13 +1205,16 @@ mod tests {
         );
 
         let bwrap_home_ws = build_linux_bwrap_args(
+            "demo",
             "node",
             &["server.mjs".into()],
-            &wt_perms,
+            wt_perms,
             &home_root_paths,
             Some(&fake_home),
             Some(&xdg),
-        );
+            None,
+        )
+        .unwrap();
         let ro_home_idx = bwrap_home_ws.iter().position(|a| a.ends_with("user-home")).unwrap();
         let tmpfs_icebow_idx = bwrap_home_ws.iter().position(|a| a.ends_with("icebow-home")).unwrap();
         let tmpfs_ssh_idx = bwrap_home_ws.iter().position(|a| a.ends_with(".ssh")).unwrap();
@@ -1127,20 +1235,15 @@ mod tests {
         let paths =
             SandboxPaths { icebow_home: &home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
         for filesystem in ["none", "worktree_write", "host"] {
-            let perms = PermissionsSpec {
-                network: NetworkPermission::Blocked,
-                filesystem: filesystem.into(),
-                secrets: Vec::new(),
-                auth: Vec::new(),
-            };
-            let sbpl = build_macos_sbpl(&perms, &paths, None);
+            let perms = SandboxPolicy { network: &NetworkPermission::Blocked, filesystem };
+            let sbpl = build_macos_sbpl(perms, &paths, None, None).unwrap();
             let sealed = format!("(deny file-read* file-write* (subpath \"{}\"))", sbpl_escape(&home));
             let opened = format!("(subpath \"{}\")", sbpl_escape(&runtimes));
             let rules: Vec<&str> = sbpl.lines().filter(|line| line.contains(&opened)).collect();
             assert_eq!(rules, [format!("(allow file-read* {opened})")], "{filesystem}");
             assert!(sbpl.find(&sealed).unwrap() < sbpl.find(&opened).unwrap(), "{filesystem}");
 
-            let bwrap = build_linux_bwrap_args("node", &[], &perms, &paths, None, None);
+            let bwrap = build_linux_bwrap_args("p", "node", &[], perms, &paths, None, None, None).unwrap();
             let at = |path: &Path| bwrap.iter().position(|arg| *arg == path.to_string_lossy()).unwrap();
             assert!(at(&home) < at(&runtimes), "{filesystem}");
             assert_eq!(bwrap[at(&runtimes) - 1], "--ro-bind", "{filesystem}");
@@ -1167,19 +1270,14 @@ mod tests {
         // 1. Bare `<ICEBOW_HOME>/worktrees` in `workspace_roots` must be created and re-opened after
         //    `<ICEBOW_HOME>` is masked in `worktree_read` / `worktree_write`.
         let roots = vec![icebow_home.join("worktrees"), external_proj.clone()];
-        let wt_read = PermissionsSpec {
-            network: NetworkPermission::Blocked,
-            filesystem: "worktree_read".into(),
-            secrets: Vec::new(),
-            auth: Vec::new(),
-        };
+        let wt_read = SandboxPolicy { network: &NetworkPermission::Blocked, filesystem: "worktree_read" };
         let paths = SandboxPaths {
             icebow_home: &icebow_home,
             plugin_dir: &plugin_dir,
             data_dir: &data_dir,
             workspace_roots: &roots,
         };
-        let sbpl_wt = build_macos_sbpl(&wt_read, &paths, Some(&fake_home));
+        let sbpl_wt = build_macos_sbpl(wt_read, &paths, Some(&fake_home), None).unwrap();
         assert!(icebow_home.join("worktrees").is_dir(), "worktrees dir should be created automatically");
         let canon_ah = canonical_or_clean(&icebow_home);
         let canon_wt = canon_ah.join("worktrees");
@@ -1191,20 +1289,25 @@ mod tests {
             sbpl_wt.rfind(&format!("(allow file-read* (subpath \"{esc_wt}\"))")).expect("worktrees root re-opened");
         assert!(allow_wt_pos > deny_ah_pos, "SBPL must re-open <ICEBOW_HOME>/worktrees AFTER masking <ICEBOW_HOME>");
 
-        let bwrap_wt = build_linux_bwrap_args("node", &["server.mjs".into()], &wt_read, &paths, Some(&fake_home), None);
+        let bwrap_wt = build_linux_bwrap_args(
+            "demo",
+            "node",
+            &["server.mjs".into()],
+            wt_read,
+            &paths,
+            Some(&fake_home),
+            None,
+            None,
+        )
+        .unwrap();
         let mask_ah_idx = bwrap_wt.iter().position(|a| a == &icebow_home.to_string_lossy()).unwrap();
         let reopen_wt_idx =
             bwrap_wt.iter().rposition(|a| a == &canon_wt.to_string_lossy()).expect("bwrap re-mounts worktrees root");
         assert!(reopen_wt_idx > mask_ah_idx, "bwrap must re-mount <ICEBOW_HOME>/worktrees AFTER --tmpfs <ICEBOW_HOME>");
 
         // 2. `filesystem: "none"` must mask `$HOME/Code`, `$HOME/Projects`, and configured project roots.
-        let fs_none = PermissionsSpec {
-            network: NetworkPermission::Blocked,
-            filesystem: "none".into(),
-            secrets: Vec::new(),
-            auth: Vec::new(),
-        };
-        let sbpl_none = build_macos_sbpl(&fs_none, &paths, Some(&fake_home));
+        let fs_none = SandboxPolicy { network: &NetworkPermission::Blocked, filesystem: "none" };
+        let sbpl_none = build_macos_sbpl(fs_none, &paths, Some(&fake_home), None).unwrap();
         let canon_home = canonical_or_clean(&fake_home);
         let canon_ext = canonical_or_clean(&external_proj);
         let esc_home = sbpl_escape_str(&canon_home.to_string_lossy());
@@ -1223,8 +1326,17 @@ mod tests {
             std::os::unix::fs::symlink(stow.join("ssh"), fake_home.join(".ssh")).unwrap();
             std::os::unix::fs::symlink(stow.join("netrc"), fake_home.join(".netrc")).unwrap();
 
-            let bwrap_none =
-                build_linux_bwrap_args("node", &["server.mjs".into()], &fs_none, &paths, Some(&fake_home), None);
+            let bwrap_none = build_linux_bwrap_args(
+                "demo",
+                "node",
+                &["server.mjs".into()],
+                fs_none,
+                &paths,
+                Some(&fake_home),
+                None,
+                None,
+            )
+            .unwrap();
             let canon_stow_ssh = std::fs::canonicalize(stow.join("ssh")).unwrap().to_string_lossy().into_owned();
             let canon_stow_netrc = std::fs::canonicalize(stow.join("netrc")).unwrap().to_string_lossy().into_owned();
             assert!(
@@ -1274,12 +1386,7 @@ mod tests {
         std::fs::create_dir_all(&session_wt).unwrap();
         std::fs::write(session_wt.join("README.md"), "hello worktree").unwrap();
 
-        let perms = PermissionsSpec {
-            network: NetworkPermission::Unrestricted,
-            filesystem: "none".into(),
-            secrets: Vec::new(),
-            auth: Vec::new(),
-        };
+        let perms = SandboxPolicy { network: &NetworkPermission::Unrestricted, filesystem: "none" };
         let roots = vec![icebow_home.join("worktrees")];
         let paths = SandboxPaths {
             icebow_home: &icebow_home,
@@ -1287,7 +1394,7 @@ mod tests {
             data_dir: &data_dir,
             workspace_roots: &roots,
         };
-        let profile = build_macos_sbpl(&perms, &paths, Some(&fake_home));
+        let profile = build_macos_sbpl(perms, &paths, Some(&fake_home), None).unwrap();
 
         // Plugin's own file and ~/.nvm toolchain file are readable under filesystem: "none":
         let ok = std::process::Command::new("/usr/bin/sandbox-exec")
@@ -1320,13 +1427,8 @@ mod tests {
 
         // Under `worktree_read`, `<ICEBOW_HOME>/worktrees/w1/my-repo/README.md` IS readable while
         // `icebowd.local` remains denied!
-        let wt_read_perms = PermissionsSpec {
-            network: NetworkPermission::Blocked,
-            filesystem: "worktree_read".into(),
-            secrets: Vec::new(),
-            auth: Vec::new(),
-        };
-        let wt_profile = build_macos_sbpl(&wt_read_perms, &paths, Some(&fake_home));
+        let wt_read_perms = SandboxPolicy { network: &NetworkPermission::Blocked, filesystem: "worktree_read" };
+        let wt_profile = build_macos_sbpl(wt_read_perms, &paths, Some(&fake_home), None).unwrap();
         let ok_wt = std::process::Command::new("/usr/bin/sandbox-exec")
             .args(["-p", &wt_profile, "/bin/cat"])
             .arg(session_wt.join("README.md"))
@@ -1423,15 +1525,20 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let paths = SandboxPaths { icebow_home: &tmp, plugin_dir: &tmp, data_dir: &tmp, workspace_roots: &[] };
 
-        for (network, online) in [(NetworkPermission::Blocked, false), (NetworkPermission::Unrestricted, true)] {
-            let perms = PermissionsSpec { network, filesystem: "none".into(), secrets: Vec::new(), auth: Vec::new() };
-            let profile = build_macos_sbpl(&perms, &paths, None);
+        let named = NetworkPermission::Named(vec![network::policy::ServerRule::parse("api.linear.app").unwrap()]);
+        for (network, proxy_port, online) in [
+            (NetworkPermission::Blocked, None, false),
+            (named, Some(45678), false),
+            (NetworkPermission::Unrestricted, None, true),
+        ] {
+            let perms = SandboxPolicy { network: &network, filesystem: "none" };
+            let profile = build_macos_sbpl(perms, &paths, None, proxy_port).unwrap();
             let sealed = Sealed::under(&profile);
-            assert!(sealed.refuses(c"lsopen"), "online={online}: may open links in other apps");
-            assert!(sealed.refuses_service(c"com.apple.SecurityServer"), "online={online}: reaches the Keychain");
+            assert!(sealed.refuses(c"lsopen"), "{network:?}: may open links in other apps");
+            assert!(sealed.refuses_service(c"com.apple.SecurityServer"), "{network:?}: reaches the Keychain");
             assert!(
                 !sealed.refuses_service(c"com.apple.system.opendirectoryd.libinfo"),
-                "online={online}: cannot look up who the user is"
+                "{network:?}: cannot look up who the user is"
             );
             for name in [
                 c"com.apple.dnssd.service",
@@ -1440,13 +1547,13 @@ mod tests {
                 c"com.apple.trustd.agent",
                 c"com.apple.WebKit.Networking",
             ] {
-                assert_eq!(!sealed.refuses_service(name), online, "online={online}: {name:?}");
+                assert_eq!(!sealed.refuses_service(name), online, "{network:?}: {name:?}");
             }
             let who = std::process::Command::new("/usr/bin/sandbox-exec")
                 .args(["-p", &profile, "/usr/bin/id", "-un"])
                 .output()
                 .unwrap();
-            assert!(who.status.success() && !who.stdout.is_empty(), "online={online}: {who:?}");
+            assert!(who.status.success() && !who.stdout.is_empty(), "{network:?}: {who:?}");
         }
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -1460,13 +1567,8 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("icebow-sbx-mic-{}", std::process::id()));
         let paths = SandboxPaths { icebow_home: &tmp, plugin_dir: &tmp, data_dir: &tmp, workspace_roots: &[] };
         for filesystem in ["none", "host"] {
-            let perms = PermissionsSpec {
-                network: NetworkPermission::Unrestricted,
-                filesystem: filesystem.into(),
-                secrets: Vec::new(),
-                auth: Vec::new(),
-            };
-            let sealed = Sealed::under(&build_macos_sbpl(&perms, &paths, None));
+            let perms = SandboxPolicy { network: &NetworkPermission::Unrestricted, filesystem };
+            let sealed = Sealed::under(&build_macos_sbpl(perms, &paths, None, None).unwrap());
             for device in [c"device-microphone", c"device-camera"] {
                 assert!(sealed.refuses(device), "{filesystem}: {device:?}");
             }
@@ -1607,12 +1709,7 @@ process.stdout.write(JSON.stringify(result) + '\n');
 
         let host_target = tmp.join("host-escape.txt");
         let repo_target = user_repo.join("repo-tamper.txt");
-        let perms = PermissionsSpec {
-            network: NetworkPermission::Unrestricted,
-            filesystem: "worktree_write".into(),
-            secrets: Vec::new(),
-            auth: Vec::new(),
-        };
+        let perms = SandboxPolicy { network: &NetworkPermission::Unrestricted, filesystem: "worktree_write" };
         let roots = vec![user_repo.clone()];
         let paths = SandboxPaths {
             icebow_home: &icebow_home,
@@ -1633,8 +1730,9 @@ process.stdout.write(JSON.stringify(result) + '\n');
             current_dir: &plugin_dir,
             env: &env,
             extra_env: &extra_env,
-            permissions: &perms,
+            permissions: perms,
             paths: &paths,
+            proxy: None,
         };
         let mut child = windows::spawn_sandboxed(&cfg).expect("spawn windows sandboxed probe");
         assert!(child.sandboxed);

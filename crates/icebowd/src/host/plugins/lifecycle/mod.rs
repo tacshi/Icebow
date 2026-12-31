@@ -131,6 +131,7 @@ impl PluginManager {
     ) -> Result<PluginSummary> {
         let slot = self.get_slot(id)?;
         let normalized = slot.storage.set_config_value(&slot.manifest.config, key, value)?;
+        slot.refresh_network_policy();
         let source = self.resolved_source(&slot);
         let own_host_id = self.own_host_id();
         {

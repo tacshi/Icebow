@@ -11,7 +11,7 @@
   },
   "inject": ["tools", "sources", "auth"],
   "permissions": {
-    "network": true,
+    "network": ["api.notion.com"],
     "filesystem": "none",
     "auth": ["notion"]
   },

@@ -885,6 +885,7 @@ async fn bundled_azure_devops_plugin_handles_three_segment_repos_git_diff_and_mu
     builtin::stage("azure-devops", &staged).unwrap();
     let manifest_path = staged.join(MANIFEST_FILE);
     let mut manifest_json: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest_json["permissions"]["network"] = json!(["*"]);
     manifest_json["runtime"]["env"] =
         json!({ "AZURE_DEVOPS_API_URL": mock_base, "AZURE_DEVOPS_VSSPS_URL": format!("{mock_base}/vssps") });
     std::fs::write(&manifest_path, serde_json::to_string_pretty(&manifest_json).unwrap()).unwrap();
@@ -953,5 +954,72 @@ async fn bundled_azure_devops_plugin_handles_three_segment_repos_git_diff_and_mu
     assert!(patch_body.contains("\"mergeCommitMessage\":\"Tides (#17)\""), "{patch_body}");
 
     mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn azure_devops_stops_following_sign_in_redirect_and_reports_missing_organization() {
+    let home = std::env::temp_dir().join(format!("icebow-ado-redirect-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+
+    // Trap server simulating login.microsoftonline.com: must never receive any connection.
+    let trap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_addr = trap_listener.local_addr().unwrap();
+    let trap_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let trap_hits_srv = trap_hits.clone();
+    let trap_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = trap_listener.accept().await {
+            trap_hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nLOGIN").await;
+        }
+    });
+
+    // VSSPS mock responds with 302 Found redirecting to the sign-in trap server.
+    let vssps_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let vssps_addr = vssps_listener.local_addr().unwrap();
+    let vssps_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = vssps_listener.accept().await {
+            let _ = whole_request(&mut sock).await;
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{trap_addr}/common/oauth2/authorize\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let staged = home.join("ado-redirect-src");
+    builtin::stage("azure-devops", &staged).unwrap();
+    let manifest_path = staged.join(MANIFEST_FILE);
+    let mut manifest_json: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest_json["permissions"]["network"] = json!(["*"]);
+    manifest_json["runtime"]["env"] = json!({
+        "AZURE_DEVOPS_API_URL": format!("http://{vssps_addr}"),
+        "AZURE_DEVOPS_VSSPS_URL": format!("http://{vssps_addr}/vssps")
+    });
+    std::fs::write(&manifest_path, serde_json::to_string_pretty(&manifest_json).unwrap()).unwrap();
+
+    let shared = Shared::open(&home).unwrap();
+    let forges = ForgeConnectors::open(&home).unwrap();
+    let connectors = HostConnectors::open(&home).unwrap();
+    connectors.add_key("azure-devops", "ado-org-scoped-pat", Some("Ada")).unwrap();
+    let mgr = PluginManager::open(&home, Arc::new(FakeBridge::default()), shared, connectors).unwrap();
+    mgr.attach_forges(forges.clone());
+    mgr.add_from_dir(&staged).await.unwrap();
+
+    let registry = ForgeRegistry::new(forges);
+    registry.attach_plugin_bridge(mgr.clone());
+    let host_wide = ForgeRemote { kind: ForgeKind::Plugin, host: "dev.azure.com".into(), repo: String::new() };
+    let err = registry.list_repos(ForgeCtx::at(&home, &host_wide), "", 20).await.unwrap_err();
+    assert!(format!("{err:#}").contains("Enter your Azure DevOps organization"), "{err:#}");
+    assert_eq!(
+        trap_hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "azure-devops plugin must not follow 302 redirects to sign-in servers"
+    );
+
+    mgr.shutdown().await;
+    vssps_srv.abort();
+    trap_srv.abort();
     let _ = std::fs::remove_dir_all(&home);
 }

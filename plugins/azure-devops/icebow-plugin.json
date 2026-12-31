@@ -12,7 +12,7 @@
   },
   "inject": ["forge", "auth"],
   "permissions": {
-    "network": ["*"],
+    "network": ["dev.azure.com", "app.vssps.visualstudio.com"],
     "filesystem": "none",
     "auth": ["azure-devops"]
   },

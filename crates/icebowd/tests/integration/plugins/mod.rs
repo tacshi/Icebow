@@ -63,7 +63,7 @@ fn host_installs_and_runs_bundled_and_fixture_plugins_end_to_end() {
         agent: None,
         agents: Vec::new(),
         editors: Vec::new(),
-        tool: None,
+        tool: Some(icebowd::Program::At(env!("CARGO_BIN_EXE_icebowd").into())),
         link: false,
         relays: None,
     })
@@ -181,6 +181,7 @@ fn host_installs_and_runs_bundled_and_fixture_plugins_end_to_end() {
     let mut linear_manifest: Value =
         serde_json::from_str(&std::fs::read_to_string(linear_dir.join("icebow-plugin.json")).unwrap()).unwrap();
     linear_manifest["runtime"]["env"] = json!({ "LINEAR_API_URL": mock_linear_url });
+    linear_manifest["permissions"]["network"] = json!(["*"]);
     std::fs::write(linear_dir.join("icebow-plugin.json"), serde_json::to_string_pretty(&linear_manifest).unwrap())
         .unwrap();
 
@@ -379,7 +380,7 @@ rl.on('line', (line) => {
         agent: Some(vec!["node".into(), dummy_agent.to_string_lossy().into_owned()]),
         agents: Vec::new(),
         editors: Vec::new(),
-        tool: None,
+        tool: Some(icebowd::Program::At(env!("CARGO_BIN_EXE_icebowd").into())),
         link: false,
         relays: None,
     })
@@ -670,7 +671,7 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
             agent: None,
             agents: Vec::new(),
             editors: Vec::new(),
-            tool: None,
+            tool: Some(icebowd::Program::At(env!("CARGO_BIN_EXE_icebowd").into())),
             link: false,
             relays: None,
         })

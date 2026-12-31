@@ -3,6 +3,22 @@ use icebow_proto::{Bytes, PluginRecognizer, RecognizerState, SpeechNews};
 use super::*;
 use crate::common::{connected, device, home, host, until};
 
+/// Starts a host wired with the real `icebowd` binary as `tool` so Linux `bwrap --unshare-net`
+/// named-server plugins run `icebowd plugin-proxy-forward` rather than the test runner executable.
+fn host_with_tool(home: &Path, pace_ms: u64) -> icebowd::Running {
+    icebowd::start(Config {
+        home: home.to_path_buf(),
+        pace: Duration::from_millis(pace_ms),
+        agent: None,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: Some(icebowd::Program::At(env!("CARGO_BIN_EXE_icebowd").into())),
+        link: false,
+        relays: Some(icebow_link::Relays::Off),
+    })
+    .unwrap()
+}
+
 const PLUGIN: &str = r#"import { hostCall, serve } from './sdk.mjs';
 
 let heard = 0;
@@ -102,7 +118,7 @@ fn speech_server() -> String {
 fn icebows_speech_server_plugin_dictates_on_the_server_the_person_set() {
     let home = home("plugin-speech-server");
     configure_plugin_host(&home);
-    let running = host(&home, 1);
+    let running = host_with_tool(&home, 1);
     icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "speech-server".into() }).unwrap();
     let becomes = |wanted: fn(&RecognizerState) -> bool| {
         let until = std::time::Instant::now() + SOON;
@@ -148,5 +164,130 @@ fn icebows_speech_server_plugin_dictates_on_the_server_the_person_set() {
 
     drop(app);
     drop(running);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+fn fixed_http_server(body: &'static str) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::{
+        io::{Read, Write},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = hits.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let mut req = [0u8; 4096];
+            let _ = stream.read(&mut req);
+            let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    (port, hits)
+}
+
+#[test]
+fn a_named_server_plugin_reaches_its_configured_server_and_cannot_connect_directly() {
+    use std::sync::atomic::Ordering;
+
+    let home = home("plugin-named-net");
+    configure_plugin_host(&home);
+    let running = host_with_tool(&home, 1);
+    let source = home.with_extension("source");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/sdk.mjs"), source.join("sdk.mjs")).unwrap();
+
+    let (allowed_port, allowed_hits) = fixed_http_server("VIA_PROXY");
+    let (blocked_port, blocked_hits) = fixed_http_server("UNLISTED");
+
+    std::fs::write(
+        source.join("plugin.mjs"),
+        r#"import net from 'node:net';
+import { serve } from './sdk.mjs';
+
+const directTcp = (port) => new Promise((resolve) => {
+  const sock = net.connect({ host: '127.0.0.1', port });
+  sock.setTimeout(1500);
+  sock.on('connect', () => { sock.destroy(); resolve('CONNECTED'); });
+  sock.on('timeout', () => { sock.destroy(); resolve('TIMEOUT'); });
+  sock.on('error', (err) => resolve(err.code || err.message || 'ERROR'));
+});
+
+serve({
+  async call({ params: { allowedPort, blockedPort } }) {
+    let proxyAllowed;
+    try {
+      const r = await fetch(`http://127.0.0.1:${allowedPort}/ok`);
+      proxyAllowed = `${r.status}:${await r.text()}`;
+    } catch (err) {
+      proxyAllowed = `ERR:${err.code || err.message}`;
+    }
+    let proxyBlocked;
+    try {
+      const r = await fetch(`http://127.0.0.1:${blockedPort}/nope`);
+      proxyBlocked = `STATUS:${r.status}`;
+    } catch (err) {
+      proxyBlocked = `ERR:${err.code || err.message}`;
+    }
+    return {
+      proxyAllowed,
+      proxyBlocked,
+      directAllowed: await directTcp(allowedPort),
+      directBlocked: await directTcp(blockedPort),
+    };
+  },
+});
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        source.join("icebow-plugin.json"),
+        json!({
+            "id": "named-probe",
+            "name": "Named Probe",
+            "version": "0.1.0",
+            "tier": "subprocess",
+            "runtime": { "command": ["node", "plugin.mjs"] },
+            "permissions": { "network": ["config:address"], "filesystem": "none" },
+            "config": [{
+                "key": "address",
+                "label": "Address",
+                "kind": "string",
+                "default_value": format!("http://127.0.0.1:{allowed_port}")
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    icebow_client::ask_once(&home, Call::AddPlugin { path: source.to_string_lossy().into_owned() }).unwrap();
+    let ans = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "named-probe".into(),
+            session: None,
+            canvas: None,
+            call_id: "np1".into(),
+            method: "probe".into(),
+            params: json!({ "allowedPort": allowed_port, "blockedPort": blocked_port }),
+        },
+    )
+    .unwrap();
+    let res = &ans["result"];
+    assert_eq!(res["proxyAllowed"], "200:VIA_PROXY", "proxy request to configured server must succeed: {res}");
+    assert_ne!(res["proxyBlocked"], "STATUS:200", "proxy request to unlisted server must fail: {res}");
+    assert_ne!(res["directAllowed"], "CONNECTED", "direct TCP to configured server must fail inside sandbox: {res}");
+    assert_ne!(res["directBlocked"], "CONNECTED", "direct TCP to unlisted server must fail inside sandbox: {res}");
+    assert!(allowed_hits.load(Ordering::SeqCst) >= 1, "configured server should have been reached via proxy");
+    assert_eq!(blocked_hits.load(Ordering::SeqCst), 0, "unlisted server must never receive a connection");
+
+    drop(running);
+    let _ = std::fs::remove_dir_all(&source);
     let _ = std::fs::remove_dir_all(&home);
 }

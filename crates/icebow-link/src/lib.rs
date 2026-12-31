@@ -57,8 +57,8 @@ pub use pairing::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use proxy::{
-    PROXY_ENV_KEYS, active_subprocess_env, detect_system_proxy, invalidate_system_proxy_cache,
-    merge_no_proxy_with_loopback, proxy, subprocess_env,
+    PROXY_ENV_KEYS, active_subprocess_env, detect_system_proxy, host_matches_no_proxy, invalidate_system_proxy_cache,
+    is_loopback_host, merge_no_proxy_with_loopback, proxy, subprocess_env,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use relays::{Relays, device_reach};
@@ -67,8 +67,9 @@ pub use tailscale::{
     AsyncByteStream, BoxStream as TsnetStream, ICEBOW_TSNET_PORT, TsnetSupervisor,
     apply_login_config as apply_tsnet_login_config, clear_config_on_logout as clear_tsnet_config_on_logout,
     default_tsnet_hostname, detect as detect_tailscale, find_tsnet_binary, is_tsnet_available,
-    load_config as load_tsnet_config, merge_endpoint_ips as merge_tailscale_ips, save_config as save_tsnet_config,
-    validate_control_url as validate_tsnet_control_url, validate_hostname as validate_tsnet_hostname,
+    load_config as load_tsnet_config, merge_endpoint_ips as merge_tailscale_ips, random_hex_32,
+    save_config as save_tsnet_config, validate_control_url as validate_tsnet_control_url,
+    validate_hostname as validate_tsnet_hostname,
 };
 pub use terms::{
     Code, DialError, Given, Invitation, NotACode, PairError, PortProbe, RelayProbe, SubprocessProxyEnv, SystemProxy,
@@ -123,4 +124,14 @@ pub fn set_proxy(settings: icebow_proto::ProxySettings) -> bool {
         carrier::clear_client_endpoints();
     }
     changed
+}
+
+/// Compares two byte slices in constant time with respect to their contents (returning `false`
+/// immediately only when their lengths differ).
+pub fn constant_time_eq(given: &[u8], kept: &[u8]) -> bool {
+    if given.len() != kept.len() {
+        return false;
+    }
+    let diff = given.iter().zip(kept).fold(0u8, |differs, (a, b)| differs | (a ^ b));
+    std::hint::black_box(diff) == 0
 }

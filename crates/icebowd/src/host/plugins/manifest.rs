@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub(super) use super::assets::{hash_files, is_safe_relative, read_plugin_asset, sha256_bytes};
+pub(super) use super::sandbox::network::NetworkPermission;
 use super::{
     connectors::{describe_scope_warnings, is_builtin_provider},
     intercept::is_valid_manifest_env_key,
@@ -396,51 +397,6 @@ impl RuntimeSpec {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) enum NetworkPermission {
-    #[default]
-    Blocked,
-    Unrestricted,
-    Invalid(Vec<String>),
-}
-
-impl NetworkPermission {
-    pub(super) fn is_allowed(&self) -> bool {
-        matches!(self, Self::Unrestricted)
-    }
-
-    fn validate(&self, plugin_id: &str) -> Result<()> {
-        if let Self::Invalid(items) = self {
-            bail!(
-                "Plugin `{plugin_id}` specifies unsupported `permissions.network` {:?}; OS sandboxes enforce binary network isolation only (use `false`/`[]` to block network or `true`/`[\"*\"]` for unrestricted network).",
-                items
-            );
-        }
-        Ok(())
-    }
-}
-
-impl<'de> Deserialize<'de> for NetworkPermission {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum RawNet {
-            Bool(bool),
-            List(Vec<String>),
-        }
-        match RawNet::deserialize(deserializer)? {
-            RawNet::Bool(false) => Ok(Self::Blocked),
-            RawNet::Bool(true) => Ok(Self::Unrestricted),
-            RawNet::List(list) if list.is_empty() => Ok(Self::Blocked),
-            RawNet::List(list) if list.len() == 1 && list[0].trim() == "*" => Ok(Self::Unrestricted),
-            RawNet::List(list) => Ok(Self::Invalid(list)),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct PermissionsSpec {
     #[serde(default)]
@@ -451,6 +407,12 @@ pub(super) struct PermissionsSpec {
     pub(super) secrets: Vec<String>,
     #[serde(default)]
     pub(super) auth: Vec<String>,
+}
+
+impl PermissionsSpec {
+    pub(in crate::host::plugins) fn sandbox_policy(&self) -> super::sandbox::SandboxPolicy<'_> {
+        super::sandbox::SandboxPolicy { network: &self.network, filesystem: &self.filesystem }
+    }
 }
 
 impl Default for PermissionsSpec {
@@ -837,7 +799,6 @@ impl PluginManifest {
                 bail!("Plugin `{}` requests unknown `inject` capability `{cap}`.", self.id);
             }
         }
-        self.permissions.network.validate(&self.id)?;
         if !self.permissions.filesystem.is_empty() && !KNOWN_FS_MODES.contains(&self.permissions.filesystem.as_str()) {
             bail!(
                 "Plugin `{}` specifies unknown `permissions.filesystem` `{}` (expected none, worktree_read, worktree_write, or host).",
@@ -1047,6 +1008,7 @@ impl PluginManifest {
                 );
             }
         }
+        self.permissions.network.validate(&self.id, &self.config)?;
         let mut seen_secrets = BTreeSet::new();
         for sec in &self.secrets {
             if !valid_secret_key(&sec.key) {

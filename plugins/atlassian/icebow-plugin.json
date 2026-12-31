@@ -11,7 +11,7 @@
   },
   "inject": ["tools", "auth"],
   "permissions": {
-    "network": true,
+    "network": ["api.atlassian.com", "config:site_url"],
     "filesystem": "none",
     "auth": ["atlassian"]
   },

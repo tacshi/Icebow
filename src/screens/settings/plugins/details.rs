@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use icebow_proto::{
     Call, CanvasScope, MAX_PINNED_DOCK_ITEMS, PluginAuthSpec, PluginCommandSpec, PluginConfigKind, PluginDockItem,
-    PluginScheduleSummary, PluginSecretStatus, PluginSourceKind, PluginSyncState, PluginTier, PluginToolApproval,
-    PluginToolSummary, Schedule, SyncedPlugin, valid_pinned_spell,
+    PluginNetworkAccess, PluginScheduleSummary, PluginSecretStatus, PluginSourceKind, PluginSyncState, PluginTier,
+    PluginToolApproval, PluginToolSummary, Schedule, SyncedPlugin, valid_pinned_spell,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -1125,11 +1125,30 @@ pub(super) fn plugin_details(
             }
         }));
 
+    let network_info = move || {
+        item.with(|m| m.canonical.network.as_ref().and_then(|access| format_network_access(&m.canonical.id, access)))
+    };
+    let network_line = when(
+        move || network_info().is_some(),
+        move || {
+            let text = move || network_info().map(|(t, _)| t).unwrap_or_default();
+            let color = move || {
+                if network_info().is_some_and(|(_, warn)| warn) {
+                    ink(Ink::AttentionText)
+                } else {
+                    theme().muted_foreground
+                }
+            };
+            label(text, Type::Micro).text_pretty().text_color(color)
+        },
+    );
+
     view()
         .gap_3()
         .pt_1()
         .pb_3()
         .child(label(source_line, Type::Micro).text_color(crate::ui::paint::MUTED_FG))
+        .child(network_line)
         .child(computers_section)
         .child(update_panel)
         .child(trouble)
@@ -1145,6 +1164,31 @@ pub(super) fn plugin_details(
         .child(connectors_row)
         .child(secret_fields)
         .child(actions)
+}
+
+fn format_network_access(plugin_id: &str, access: &PluginNetworkAccess) -> Option<(SharedString, bool)> {
+    match access {
+        PluginNetworkAccess::None => Some((tr("settings.plugins.network.none"), false)),
+        PluginNetworkAccess::Any => Some((tr("settings.plugins.network.any"), true)),
+        PluginNetworkAccess::Servers { servers, config_servers } => {
+            let mut entries: Vec<String> = servers.clone();
+            for cs in config_servers {
+                let lbl = plugin_config_label(plugin_id, &cs.key, &cs.label);
+                let formatted = if cs.server.is_empty() {
+                    tr_args_string("settings.plugins.network.config_unset", &[("label", &lbl)])
+                } else {
+                    tr_args_string("settings.plugins.network.config_set", &[("server", &cs.server), ("label", &lbl)])
+                };
+                entries.push(formatted);
+            }
+            if entries.is_empty() {
+                return Some((tr("settings.plugins.network.none"), false));
+            }
+            let joined = entries.join(", ");
+            Some((tr_args("settings.plugins.network.servers", &[("servers", &joined)]), false))
+        }
+        PluginNetworkAccess::Unknown => None,
+    }
 }
 
 fn humanize_tool_name(name: &str) -> String {
@@ -1246,5 +1290,40 @@ mod tests {
         app.press(&format!("label:{label}"))?;
         assert_eq!(*log.lock().unwrap(), vec![false, true]);
         Ok(())
+    }
+
+    #[test]
+    fn format_network_access_covers_blocked_any_named_config_and_unknown() {
+        use icebow_proto::PluginConfigServer;
+
+        let (none_text, none_warn) = format_network_access("demo", &PluginNetworkAccess::None).unwrap();
+        assert!(!none_warn);
+        assert!(none_text.contains("No network access"), "{none_text}");
+
+        let (any_text, any_warn) = format_network_access("preview-tunnel", &PluginNetworkAccess::Any).unwrap();
+        assert!(any_warn);
+        assert!(any_text.contains("any server"), "{any_text}");
+
+        let (srv_text, srv_warn) = format_network_access(
+            "atlassian",
+            &PluginNetworkAccess::Servers {
+                servers: vec!["api.atlassian.com".into()],
+                config_servers: vec![
+                    PluginConfigServer {
+                        key: "site_url".into(),
+                        label: "Site URL".into(),
+                        server: "acme.atlassian.net".into(),
+                    },
+                    PluginConfigServer { key: "extra".into(), label: "Extra".into(), server: String::new() },
+                ],
+            },
+        )
+        .unwrap();
+        assert!(!srv_warn);
+        assert!(srv_text.contains("api.atlassian.com"), "{srv_text}");
+        assert!(srv_text.contains("acme.atlassian.net"), "{srv_text}");
+        assert!(srv_text.contains("not set"), "{srv_text}");
+
+        assert!(format_network_access("future", &PluginNetworkAccess::Unknown).is_none());
     }
 }

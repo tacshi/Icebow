@@ -580,3 +580,107 @@ serve({
     assert_eq!(reply["result"]["code"], -32601);
     assert_eq!(reply["result"]["message"], "Unknown Icebow host method `sessions.follow`.");
 }
+
+#[tokio::test]
+async fn built_in_plugins_declare_expected_named_server_policies() {
+    use icebow_proto::{PluginConfigServer, PluginNetworkAccess};
+
+    let tmp = std::env::temp_dir().join(format!("icebow-plug-builtin-net-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let shared = Shared::open(&tmp).unwrap();
+    let bridge = Arc::new(FakeBridge::default());
+    let mgr = PluginManager::open(&tmp, bridge, shared, HostConnectors::open(&tmp).unwrap()).unwrap();
+
+    for id in [
+        "linear",
+        "notion",
+        "figma",
+        "slack",
+        "discord",
+        "atlassian",
+        "azure-devops",
+        "speech-server",
+        "mobile-ota",
+        "tv-remote",
+    ] {
+        mgr.install_built_in(id).await.unwrap();
+    }
+
+    let net_of = |id: &str| mgr.summary_of(id).unwrap().network;
+    assert_eq!(
+        net_of("linear"),
+        Some(PluginNetworkAccess::Servers { servers: vec!["api.linear.app".into()], config_servers: vec![] })
+    );
+    assert_eq!(
+        net_of("notion"),
+        Some(PluginNetworkAccess::Servers { servers: vec!["api.notion.com".into()], config_servers: vec![] })
+    );
+    assert_eq!(
+        net_of("figma"),
+        Some(PluginNetworkAccess::Servers { servers: vec!["api.figma.com".into()], config_servers: vec![] })
+    );
+    assert_eq!(
+        net_of("slack"),
+        Some(PluginNetworkAccess::Servers {
+            servers: vec!["slack.com".into(), "*.slack.com".into()],
+            config_servers: vec![],
+        })
+    );
+    assert_eq!(
+        net_of("discord"),
+        Some(PluginNetworkAccess::Servers {
+            servers: vec!["discord.com".into(), "*.discord.gg".into()],
+            config_servers: vec![],
+        })
+    );
+    assert_eq!(
+        net_of("azure-devops"),
+        Some(PluginNetworkAccess::Servers {
+            servers: vec!["dev.azure.com".into(), "app.vssps.visualstudio.com".into()],
+            config_servers: vec![],
+        })
+    );
+    assert_eq!(
+        net_of("atlassian"),
+        Some(PluginNetworkAccess::Servers {
+            servers: vec!["api.atlassian.com".into()],
+            config_servers: vec![PluginConfigServer {
+                key: "site_url".into(),
+                label: "Atlassian Site URL".into(),
+                server: String::new(),
+            }],
+        })
+    );
+    assert_eq!(
+        net_of("speech-server"),
+        Some(PluginNetworkAccess::Servers {
+            servers: vec![],
+            config_servers: vec![PluginConfigServer {
+                key: "address".into(),
+                label: "Address".into(),
+                server: String::new(),
+            }],
+        })
+    );
+    // Setting speech-server's address immediately updates the reported config_server host:port.
+    let updated = mgr.set_config("speech-server", "address", json!("http://127.0.0.1:8123/v1")).await.unwrap();
+    assert_eq!(
+        updated.network,
+        Some(PluginNetworkAccess::Servers {
+            servers: vec![],
+            config_servers: vec![PluginConfigServer {
+                key: "address".into(),
+                label: "Address".into(),
+                server: "127.0.0.1:8123".into(),
+            }],
+        })
+    );
+
+    assert_eq!(net_of("preview-tunnel"), Some(PluginNetworkAccess::Any));
+    assert_eq!(net_of("mobile-ota"), Some(PluginNetworkAccess::Any));
+    assert_eq!(net_of("tv-remote"), None);
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}

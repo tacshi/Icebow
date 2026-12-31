@@ -1484,8 +1484,15 @@ fn screen_service_cmd(args: &[String]) -> Result<String, String> {
 }
 
 fn main() -> std::process::ExitCode {
-    icebowd::keep_own_bundle();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(unix)]
+    if let [command, sock, sep, program, rest @ ..] = arguments.as_slice()
+        && command == "plugin-proxy-forward"
+        && sep == "--"
+    {
+        return icebowd::run_plugin_proxy_forward(std::path::Path::new(sock), program, rest);
+    }
+    icebowd::keep_own_bundle();
     if arguments == ["screen-service"] {
         return match icebowd::run_screen_service() {
             Ok(()) => std::process::ExitCode::SUCCESS,

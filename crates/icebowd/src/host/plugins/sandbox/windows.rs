@@ -100,7 +100,10 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{super::manifest::PermissionsSpec, FsMode, SANDBOX_ENV, SandboxPaths, SpawnConfig, SpawnedChild};
+use super::{
+    FsMode, SANDBOX_ENV, SandboxPaths, SandboxPolicy, SpawnConfig, SpawnedChild, network::ProxyEndpoint,
+    windows_preload::NODE_NO_NET_PRELOAD,
+};
 use crate::machine::{
     acl::{apply_sddl_security, leave_only_inherited, strip_verbatim_prefix},
     terminals::job::Tree,
@@ -127,105 +130,6 @@ const SDDL_LOW_TRAVERSE_PARENT_DIR: &str = "S:(ML;;NW;;;LW)";
 const PRIVATE_ICEBOW_SUBDIRS: &[&str] =
     &["hosts", "tsnet", "forges", "connectors", "plugins\\secrets", "attached", "handed", "received"];
 const NODE_NO_NET_FILENAME: &str = ".icebow-no-net.cjs";
-
-const NODE_NO_NET_PRELOAD: &str = r#"'use strict';
-const err = () => {
-  const e = new Error('Network access is blocked by plugin permissions (`permissions.network: false`).');
-  e.code = 'EACCES';
-  return e;
-};
-const denySync = () => { throw err(); };
-const denyCb = (...args) => {
-  const cb = args.find((a) => typeof a === 'function');
-  if (cb) queueMicrotask(() => cb(err()));
-  else throw err();
-};
-const denyPromise = () => Promise.reject(err());
-for (const m of ['node:net', 'net']) {
-  const net = require(m);
-  net.Socket.prototype.connect = function (...args) {
-    const cb = args.find((a) => typeof a === 'function');
-    if (cb) this.once('error', () => {});
-    queueMicrotask(() => this.destroy(err()));
-    return this;
-  };
-  net.Server.prototype.listen = function () {
-    queueMicrotask(() => this.emit('error', err()));
-    return this;
-  };
-}
-for (const m of ['node:tls', 'tls']) {
-  const tls = require(m);
-  tls.connect = denySync;
-  tls.createServer = denySync;
-}
-for (const m of ['node:dgram', 'dgram']) {
-  const dgram = require(m);
-  dgram.Socket.prototype.bind = denySync;
-  dgram.Socket.prototype.send = denyCb;
-  dgram.Socket.prototype.connect = denyCb;
-}
-for (const m of ['node:http', 'http', 'node:https', 'https']) {
-  const h = require(m);
-  h.request = denySync;
-  h.get = denySync;
-}
-for (const m of ['node:http2', 'http2']) {
-  try {
-    require(m).connect = denySync;
-  } catch {}
-}
-for (const m of ['node:dns', 'dns']) {
-  const dns = require(m);
-  dns.lookup = denyCb;
-  dns.lookupService = denyCb;
-  dns.resolve = denyCb;
-  dns.resolve4 = denyCb;
-  dns.resolve6 = denyCb;
-  if (dns.promises) {
-    dns.promises.lookup = denyPromise;
-    dns.promises.lookupService = denyPromise;
-    dns.promises.resolve = denyPromise;
-    dns.promises.resolve4 = denyPromise;
-    dns.promises.resolve6 = denyPromise;
-  }
-}
-for (const m of ['node:child_process', 'child_process']) {
-  const cp = require(m);
-  for (const fn of ['spawn', 'exec', 'execFile', 'fork', 'spawnSync', 'execSync', 'execFileSync']) {
-    cp[fn] = denySync;
-  }
-  cp.ChildProcess.prototype.spawn = denySync;
-}
-for (const m of ['node:worker_threads', 'worker_threads']) {
-  try {
-    const wt = require(m);
-    wt.Worker = function Worker() { throw err(); };
-  } catch {}
-}
-for (const m of ['node:inspector', 'inspector', 'node:inspector/promises']) {
-  try {
-    const ins = require(m);
-    ins.open = denySync;
-    ins.waitForDebugger = denySync;
-  } catch {}
-}
-if (typeof globalThis.fetch === 'function') globalThis.fetch = denyPromise;
-if (typeof globalThis.WebSocket === 'function') globalThis.WebSocket = function () { throw err(); };
-try {
-  const mod = require('node:module');
-  if (typeof mod.syncBuiltinESMExports === 'function') mod.syncBuiltinESMExports();
-} catch {}
-for (const prop of ['binding', '_linkedBinding', 'dlopen']) {
-  try {
-    Object.defineProperty(process, prop, {
-      value: denySync,
-      writable: false,
-      configurable: false,
-    });
-  } catch {}
-}
-"#;
 
 static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
 static ACL_SEAL_LOCK: Mutex<()> = Mutex::new(());
@@ -1042,11 +946,11 @@ fn required_node_permission_flag(
 
 /// Whether `spawn_sandboxed` would start `program` with nothing to keep it from the user's files,
 /// though `permissions` ask for project files only. What it refuses to start reads nothing.
-pub(super) fn reads_user_files(program: &str, permissions: &PermissionsSpec, plugin_dir: &Path) -> bool {
+pub(super) fn reads_user_files(program: &str, permissions: SandboxPolicy<'_>, plugin_dir: &Path) -> bool {
     let asks_for_projects =
-        matches!(FsMode::parse(&permissions.filesystem), FsMode::WorktreeRead | FsMode::WorktreeWrite);
+        matches!(FsMode::parse(permissions.filesystem), FsMode::WorktreeRead | FsMode::WorktreeWrite);
     asks_for_projects
-        && permissions.network.is_allowed()
+        && permissions.network.is_unrestricted()
         && resolve_program(program, &strip_verbatim_prefix(plugin_dir), &BTreeMap::new())
             .is_ok_and(|resolved| !is_node_exe(&resolved) && !is_batch_script(&resolved))
 }
@@ -1054,21 +958,25 @@ pub(super) fn reads_user_files(program: &str, permissions: &PermissionsSpec, plu
 /// Whether `spawn_sandboxed` would start `program` with nothing to keep it from the microphone. What
 /// it refuses to start records nothing. The two plugins of Icebow's own that may start other programs
 /// from a limited Node.js are not told of.
-pub(super) fn can_record(program: &str, permissions: &PermissionsSpec, plugin_dir: &Path) -> bool {
-    let mode = FsMode::parse(&permissions.filesystem);
+pub(super) fn can_record(program: &str, permissions: SandboxPolicy<'_>, plugin_dir: &Path) -> bool {
+    let mode = FsMode::parse(permissions.filesystem);
     // By its name, as the Node.js that Icebow downloads is not where programs are looked for. Without
     // the Permission Model only a script keeps it from starting others, which is no wall.
     if is_node_exe(Path::new(program)) {
         return mode == FsMode::Host;
     }
+    // Non-Node programs with named servers are refused on Windows, so they cannot record.
+    if permissions.network.is_named() {
+        return false;
+    }
     let Ok(resolved) = resolve_program(program, &strip_verbatim_prefix(plugin_dir), &BTreeMap::new()) else {
         return false;
     };
     match mode {
-        FsMode::Host => permissions.network.is_allowed(),
+        FsMode::Host => permissions.network.is_unrestricted(),
         _ if is_batch_script(&resolved) => false,
         FsMode::None => is_system_accessible_exe(&resolved, plugin_dir),
-        FsMode::WorktreeRead | FsMode::WorktreeWrite => permissions.network.is_allowed(),
+        FsMode::WorktreeRead | FsMode::WorktreeWrite => permissions.network.is_unrestricted(),
     }
 }
 
@@ -1737,10 +1645,18 @@ fn spawn_with_attributes(
     Ok((pi, stdin_srv, stdout_srv, stderr_srv))
 }
 
+fn remove_env_ci(map: &mut BTreeMap<String, String>, key: &str) {
+    let matches: Vec<String> = map.keys().filter(|k| k.eq_ignore_ascii_case(key)).cloned().collect();
+    for old in matches {
+        map.remove(&old);
+    }
+}
+
 pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
     let host_sids = inspect_current_process_sids()?;
-    let fs_mode = FsMode::parse(&cfg.permissions.filesystem);
-    let net_blocked = !cfg.permissions.network.is_allowed();
+    let fs_mode = FsMode::parse(cfg.permissions.filesystem);
+    let net_named = cfg.permissions.network.is_named();
+    let net_restricted = !cfg.permissions.network.is_unrestricted();
 
     // Build clean child environment (TEMP/TMP/TMPDIR redirected into isolated `data_dir\.tmp`).
     let clean_data = strip_verbatim_prefix(cfg.paths.data_dir);
@@ -1774,17 +1690,39 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
     for (k, v) in cfg.extra_env {
         insert_env_ci(&mut child_env, k, v.clone());
     }
+    remove_env_ci(&mut child_env, "ICEBOW_PROXY_PORT");
+    remove_env_ci(&mut child_env, "ICEBOW_PROXY_TOKEN");
 
     let clean_cwd = strip_verbatim_prefix(cfg.current_dir);
     let resolved = resolve_program(cfg.program, &clean_cwd, &child_env)?;
+    if net_named && !is_node_exe(&resolved) {
+        bail!(
+            "Plugin `{}` lists named servers in `permissions.network`, which Windows can only enforce for Node.js plugins (cannot enforce for `{}`). Use Node.js, or `permissions.network: [\"*\"]` if the plugin must reach any server. Icebow runs it as it is only if `{SANDBOX_ENV}=off` is set explicitly.",
+            cfg.plugin_id,
+            resolved.display()
+        );
+    }
     let node_perm_flag = required_node_permission_flag(&resolved, cfg, fs_mode)?;
     if is_node_exe(&resolved) {
         // Never allow untrusted `NODE_OPTIONS` to inject `--import`/`--require` or weaken `--permission`.
-        let node_opt_keys: Vec<String> =
-            child_env.keys().filter(|k| k.eq_ignore_ascii_case("NODE_OPTIONS")).cloned().collect();
-        for k in node_opt_keys {
-            child_env.remove(&k);
+        remove_env_ci(&mut child_env, "NODE_OPTIONS");
+    }
+    if net_named {
+        let Some(ProxyEndpoint::Tcp { port, token }) = cfg.proxy else {
+            bail!(
+                "Plugin `{}` lists named servers in `permissions.network`, but its local proxy is not running; refusing to start with open network.",
+                cfg.plugin_id
+            );
+        };
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY"] {
+            remove_env_ci(&mut child_env, key);
         }
+        let proxy_url = ProxyEndpoint::proxy_url_for_port(*port, token);
+        insert_env_ci(&mut child_env, "HTTPS_PROXY", proxy_url.clone());
+        insert_env_ci(&mut child_env, "HTTP_PROXY", proxy_url.clone());
+        insert_env_ci(&mut child_env, "ALL_PROXY", proxy_url);
+        insert_env_ci(&mut child_env, "NODE_USE_ENV_PROXY", "1".to_owned());
+        insert_env_ci(&mut child_env, "ICEBOW_PROXY_PORT", port.to_string());
     }
     let job = create_hardened_job()?;
 
@@ -1807,7 +1745,7 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
             prepare_sandbox_writable_dirs(cfg.plugin_id, cfg.paths, &host_sids, Some(&ac_sid_str))?;
         }
         let (app_path, cmdline) = build_windows_cmdline(&resolved, cfg.args, &child_env);
-        let granted: &[&str] = if net_blocked { &[] } else { &NETWORK_CAPABILITIES };
+        let granted: &[&str] = if net_restricted { &[] } else { &NETWORK_CAPABILITIES };
         let capability_sids = granted.iter().map(|sid| convert_sid(sid)).collect::<Result<Vec<_>>>()?;
         let mut capabilities: Vec<SID_AND_ATTRIBUTES> =
             capability_sids.iter().map(|sid| SID_AND_ATTRIBUTES { Sid: sid.0, Attributes: SE_GROUP_ENABLED }).collect();
@@ -1823,7 +1761,7 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
         }
     }
     // The token below would let a native program read whatever the user can.
-    if wants_ac && !net_blocked && spawned_opt.is_none() {
+    if wants_ac && !net_restricted && spawned_opt.is_none() {
         let why = ac_failure.map(|why| format!(" ({why:#})")).unwrap_or_default();
         bail!(
             "Plugin `{}` asks for no access to files, and Windows cannot keep `{}` from reading them{why}. Put the program in the plugin's folder or install it for all users (in Program Files), and give it no paths outside the plugin's folder. Icebow runs it as it is only if `{SANDBOX_ENV}=off` is set explicitly.",
@@ -1841,7 +1779,7 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
             {
                 let _acl_guard = ACL_SEAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 let mut preload_path = None;
-                if net_blocked {
+                if net_restricted {
                     if is_node_exe(&resolved) {
                         preload_path = Some(ensure_node_no_net_preload(cfg.paths.icebow_home)?);
                     } else {
@@ -1854,7 +1792,14 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
                 }
                 if is_node_exe(&resolved) {
                     let mut prefix = node_perm_flag.map_or_else(Vec::new, |flag| {
-                        build_node_permission_args(&resolved, flag, cfg, fs_mode, net_blocked, preload_path.as_deref())
+                        build_node_permission_args(
+                            &resolved,
+                            flag,
+                            cfg,
+                            fs_mode,
+                            net_restricted,
+                            preload_path.as_deref(),
+                        )
                     });
                     if let Some(ref preload) = preload_path {
                         prefix.push("--require".to_owned());

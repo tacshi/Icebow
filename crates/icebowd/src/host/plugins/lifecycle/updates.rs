@@ -24,7 +24,7 @@ use super::super::{
         is_safe_relative, sha256_bytes, valid_github_repo, validate_url_syntax,
     },
     runtime::subprocess::PluginApprovalPrompt,
-    sandbox::Unasked,
+    sandbox::{Unasked, network::NetworkPermission},
     triggers::now_unix_ms,
 };
 
@@ -615,16 +615,16 @@ pub(in crate::host::plugins) fn compute_update_warnings(
     if !added_secrets.is_empty() {
         warnings.push(format!("Requests access to new secrets: {}.", added_secrets.join(", ")));
     }
-    let newly_online = next.permissions.network.is_allowed() && !prev.permissions.network.is_allowed();
-    if newly_online {
-        warnings.push("Requests network access.".to_owned());
-    }
+    let net_diff =
+        NetworkPermission::diff(&prev.permissions.network, &prev.config, &next.permissions.network, &next.config);
+    warnings.extend(net_diff.warnings(&next.config));
     if !next.recognizers.is_empty() {
         let names = next.recognizer_names();
         if prev.recognizers.is_empty() {
-            warnings.push(format!("Hears what you dictate, if you choose {names} as your speech recognizer."));
-        } else if newly_online {
-            warnings.push(format!("Could send what you dictate with {names} over the internet."));
+            let online = next.permissions.network.describe_dictation_reach(&next.config);
+            warnings.push(format!("Hears what you dictate, if you choose {names} as your speech recognizer. {online}"));
+        } else if let Some(warning) = net_diff.recognizer_warning(&names, &next.config) {
+            warnings.push(warning);
         }
     }
     for action in &next.actions {
@@ -1422,7 +1422,8 @@ impl PluginManager {
         let files = list_plugin_files(&staging)?;
         let has_secrets = self.secrets.has_any_for_plugin(id);
         let mut warnings = compute_update_warnings(&slot.manifest, &manifest, has_secrets);
-        let unasked = |m: &PluginManifest, dir: &Path| Unasked::of(&m.runtime.command, &m.permissions, dir);
+        let unasked =
+            |m: &PluginManifest, dir: &Path| Unasked::of(&m.runtime.command, m.permissions.sandbox_policy(), dir);
         let new = unasked(&manifest, &staging).beyond(unasked(&slot.manifest, &slot.dir));
         warnings.extend(new.map(str::to_owned));
         let preview = PluginUpdatePreview {
@@ -1463,6 +1464,14 @@ impl PluginManager {
         let summary = self.install_from_dir_with_source(&staged.dir, staged.source.clone(), true).await?;
         drop(staged);
         Ok(summary)
+    }
+
+    pub(crate) fn is_built_in_update(&self, id: &str) -> bool {
+        let id = id.trim();
+        if let Some(staged) = self.staged_updates.lock().unwrap_or_else(|p| p.into_inner()).get(id) {
+            return staged.source == PluginSource::BuiltIn;
+        }
+        self.is_built_in(id)
     }
 }
 
@@ -1723,5 +1732,87 @@ mod tests {
         assert!(what.contains("Ship PR") && what.contains("pull request details"), "{what}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_warnings_name_each_added_server_and_warn_plainly_on_unrestricted_network() {
+        let make = |network: serde_json::Value, with_recognizer: bool| -> PluginManifest {
+            let mut doc = serde_json::json!({
+                "id": "net-upd",
+                "name": "Net Upd",
+                "version": "0.1.0",
+                "tier": "subprocess",
+                "runtime": { "command": ["node", "server.mjs"] },
+                "permissions": { "network": network },
+                "config": [{ "key": "endpoint", "label": "Endpoint", "kind": "string" }]
+            });
+            if with_recognizer {
+                doc["inject"] = serde_json::json!(["speech"]);
+                doc["recognizers"] = serde_json::json!([{ "id": "rec", "name": "Voice" }]);
+            }
+            serde_json::from_value(doc).unwrap()
+        };
+
+        let blocked = make(serde_json::json!(false), false);
+        let one = make(serde_json::json!(["api.example.com"]), false);
+        let three = make(serde_json::json!(["api.example.com", "*.cdn.example.com", "config:endpoint"]), false);
+        let any = make(serde_json::json!(["*"]), false);
+
+        // Blocked -> named warns per server.
+        let w_from_blocked = compute_update_warnings(&blocked, &three, false).join("\n");
+        assert!(w_from_blocked.contains("api.example.com"), "{w_from_blocked}");
+        assert!(w_from_blocked.contains("*.cdn.example.com"), "{w_from_blocked}");
+        assert!(w_from_blocked.contains("server in setting `endpoint` (Endpoint)"), "{w_from_blocked}");
+
+        // Named -> more named warns individually for each added server, not existing ones.
+        let w_added = compute_update_warnings(&one, &three, false);
+        assert!(w_added.iter().any(|w| w.contains("*.cdn.example.com")), "{w_added:?}");
+        assert!(w_added.iter().any(|w| w.contains("endpoint")), "{w_added:?}");
+        assert!(!w_added.iter().any(|w| w.contains("api.example.com")), "{w_added:?}");
+
+        // Named -> any warns plainly.
+        let w_any = compute_update_warnings(&one, &any, false).join("\n");
+        assert!(w_any.contains("unrestricted network access (can reach any server)"), "{w_any}");
+
+        // Tightening (any -> named, three -> one) produces no network escalation warning.
+        assert!(compute_update_warnings(&any, &one, false).is_empty());
+        assert!(compute_update_warnings(&three, &one, false).is_empty());
+
+        // Speech recognizer adding a server warns where dictated audio could be sent.
+        let rec_one = make(serde_json::json!(["api.example.com"]), true);
+        let rec_two = make(serde_json::json!(["api.example.com", "extra.example.com"]), true);
+        let w_rec = compute_update_warnings(&rec_one, &rec_two, false).join("\n");
+        assert!(w_rec.contains("Could send what you dictate with Voice to: extra.example.com"), "{w_rec}");
+
+        // Changing a `config:<key>` default warns for both normal and speech-recognizer plugins,
+        // and adding a recognizer names the default server where dictated audio can go.
+        let with_default = |default_url: &str, with_recognizer: bool| -> PluginManifest {
+            let mut doc = serde_json::json!({
+                "id": "net-upd",
+                "name": "Net Upd",
+                "version": "0.1.0",
+                "tier": "subprocess",
+                "runtime": { "command": ["node", "server.mjs"] },
+                "permissions": { "network": ["config:endpoint"] },
+                "config": [{ "key": "endpoint", "label": "Endpoint", "kind": "string", "default_value": default_url }]
+            });
+            if with_recognizer {
+                doc["inject"] = serde_json::json!(["speech"]);
+                doc["recognizers"] = serde_json::json!([{ "id": "rec", "name": "Voice" }]);
+            }
+            serde_json::from_value(doc).unwrap()
+        };
+        let cfg_a = with_default("https://good.example", false);
+        let cfg_b = with_default("https://moved.example", false);
+        let w_def = compute_update_warnings(&cfg_a, &cfg_b, false).join("\n");
+        assert!(w_def.contains("moved.example"), "{w_def}");
+
+        let cfg_rec_new = with_default("https://good.example", true);
+        let w_new_rec = compute_update_warnings(&cfg_a, &cfg_rec_new, false).join("\n");
+        assert!(w_new_rec.contains("good.example"), "new recognizer update must name default server: {w_new_rec}");
+
+        let cfg_rec_moved = with_default("https://moved.example", true);
+        let w_rec_def = compute_update_warnings(&cfg_rec_new, &cfg_rec_moved, false).join("\n");
+        assert!(w_rec_def.contains("Could send what you dictate with Voice to: moved.example"), "{w_rec_def}");
     }
 }

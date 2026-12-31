@@ -164,6 +164,7 @@ impl Host {
             open_plugins_with_bridge(home, &shared, jobs.clone(), connectors.clone(), preview.clone())?;
         plugins.attach_tsnet(pairing.tsnet_supervisor());
         plugins.attach_forges(forges.clone());
+        plugins.attach_program(tool.clone());
         forge.attach_plugin_bridge(plugins.clone());
         setup.attach_plugins(plugins.clone());
         results.attach_plugins(plugins.clone());

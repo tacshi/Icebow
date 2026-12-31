@@ -4740,6 +4740,14 @@
       },
       "share_computers": "他のコンピュータに共有",
       "share_note": "同期コピーに変換します。元のフォルダへの今後の変更は反映されなくなります。",
+      "network": {
+        "any_badge": "すべてのサーバー",
+        "none": "ネットワーク: ネットワークアクセスなし",
+        "any": "ネットワーク: 任意のサーバーに接続可能",
+        "servers": "ネットワーク: %{servers}",
+        "config_set": "%{server}（%{label}）",
+        "config_unset": "%{label}（未設定）"
+      },
       "source": {
         "built_in": "内蔵",
         "custom": "カスタム",

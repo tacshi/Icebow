@@ -993,7 +993,7 @@ pub(crate) fn write_loopback(file: &Path, kept: &Loopback) -> Result<()> {
 }
 
 pub(crate) fn same(given: &[u8], kept: &[u8]) -> bool {
-    given.len() == kept.len() && given.iter().zip(kept).fold(0, |differs, (a, b)| differs | (a ^ b)) == 0
+    crate::constant_time_eq(given, kept)
 }
 
 #[cfg(test)]

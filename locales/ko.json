@@ -4740,6 +4740,14 @@
       },
       "share_computers": "다른 컴퓨터와 공유",
       "share_note": "동기화 사본으로 전환됩니다. 이후 원본 폴더의 수정 내용은 반영되지 않습니다.",
+      "network": {
+        "any_badge": "모든 서버",
+        "none": "네트워크: 네트워크 접근 없음",
+        "any": "네트워크: 모든 서버에 연결 가능",
+        "servers": "네트워크: %{servers}",
+        "config_set": "%{server}(%{label})",
+        "config_unset": "%{label}(설정되지 않음)"
+      },
       "source": {
         "built_in": "내장",
         "custom": "사용자 지정",

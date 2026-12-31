@@ -4740,6 +4740,14 @@
       },
       "share_computers": "共享到其他电脑",
       "share_note": "将其转为同步副本；之后对原文件夹的修改不会自动同步。",
+      "network": {
+        "any_badge": "任意服务器",
+        "none": "网络：无网络访问",
+        "any": "网络：可访问任意服务器",
+        "servers": "网络：%{servers}",
+        "config_set": "%{server}（%{label}）",
+        "config_unset": "%{label}（未设置）"
+      },
       "source": {
         "built_in": "内置",
         "custom": "自定义",

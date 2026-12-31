@@ -47,7 +47,14 @@ async function adoFetch(url, { method = 'GET', body } = {}) {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    redirect: 'manual',
   });
+  if (resp.status >= 300 && resp.status < 400) {
+    resp.body?.cancel().catch(() => {});
+    throw refusal(
+      `Azure DevOps redirected to sign in (HTTP ${resp.status}). Check your organization name and personal access token in Settings → Connectors.`
+    );
+  }
   const text = await resp.text();
   if (resp.status === 401 || resp.status === 403) {
     throw refusal(

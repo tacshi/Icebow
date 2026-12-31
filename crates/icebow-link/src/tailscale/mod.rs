@@ -105,8 +105,7 @@ pub fn is_tsnet_available() -> bool {
     }
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
-pub(crate) fn random_hex_32() -> Result<String> {
+pub fn random_hex_32() -> Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|err| anyhow::anyhow!("OS CSPRNG failed: {err}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
