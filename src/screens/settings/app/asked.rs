@@ -10,7 +10,10 @@ use crate::{
     desk::Desk,
     host::Host,
     keybindings::{ActionId, BadgeMode, Binding, Preset, recorded_binding},
-    prefs::{AppIcon, Palette, RemoteEditor, TextSize, custom_ssh_uri, i18n::AppLanguage, quota_strip_hideable},
+    prefs::{
+        AppIcon, LatinFont, Palette, RemoteEditor, TextSize, clean_family, custom_ssh_uri, i18n::AppLanguage,
+        quota_strip_hideable,
+    },
     presence,
     ui::on_a_computer,
     updates::{Stage, updates},
@@ -57,10 +60,14 @@ fn settings(desk: Desk) -> Vec<SettingNow> {
         ..one(key, value)
     };
     let look = LOOKS.iter().find(|(_, look)| *look == prefs.look()).map_or("system", |(name, _)| name);
+    let fonts = prefs.fonts();
     let mut all = vec![
         one("appearance", look),
         among("palette", prefs.palette().key(), Palette::ALL.map(Palette::key).to_vec()),
         one("text_size", prefs.text_size().key()),
+        one("font_latin", fonts.latin.key()),
+        one("font_cjk", fonts.cjk.as_deref().unwrap_or("")),
+        one("font_mono", fonts.mono.as_deref().unwrap_or("")),
         yes("terminal_cursor_blink", prefs.terminal_cursor_blink()),
         among("language", prefs.language().key(), AppLanguage::ALL.map(AppLanguage::key).to_vec()),
         yes("notifications", prefs.notifications()),
@@ -154,6 +161,21 @@ fn set(desk: Desk, elsewhere: bool, change: &SettingChange) -> Result<(), String
         "system_accent" => prefs.set_system_accent(on),
         "icon" => prefs.set_icon(AppIcon::from_key(value).ok_or_else(none_such)?),
         "text_size" => prefs.set_text_size(TextSize::from_key(value).ok_or_else(none_such)?),
+        "font_latin" => {
+            let mut fonts = prefs.fonts();
+            fonts.latin = LatinFont::from_key(value);
+            prefs.set_fonts(fonts);
+        }
+        "font_cjk" => {
+            let mut fonts = prefs.fonts();
+            fonts.cjk = clean_family(value);
+            prefs.set_fonts(fonts);
+        }
+        "font_mono" => {
+            let mut fonts = prefs.fonts();
+            fonts.mono = clean_family(value);
+            prefs.set_fonts(fonts);
+        }
         "terminal_cursor_blink" => prefs.set_terminal_cursor_blink(on),
         "terminal_cmd_key" => prefs.set_terminal_cmd_key(on),
         "quota_strip" => prefs.set_quota_strip(on),
@@ -391,6 +413,47 @@ mod tests {
             assert_eq!(now(desk, "shortcut:nav.settings"), usual);
             set(desk, false, &to("shortcut:nav.settings", "")).unwrap();
             assert_eq!(now(desk, "shortcut:nav.settings"), "");
+        });
+    }
+
+    #[test]
+    fn font_settings_keep_each_other_and_can_be_reset() {
+        with_desk("fonts", |desk| {
+            assert_eq!(
+                (now(desk, "font_latin"), now(desk, "font_cjk"), now(desk, "font_mono")),
+                ("".into(), "".into(), "".into())
+            );
+            set(desk, false, &to("font_latin", "Inter")).unwrap();
+            assert_eq!(
+                (now(desk, "font_latin"), now(desk, "font_cjk"), now(desk, "font_mono")),
+                ("Inter".into(), "".into(), "".into())
+            );
+            set(desk, false, &to("font_cjk", "Songti SC")).unwrap();
+            assert_eq!(
+                (now(desk, "font_latin"), now(desk, "font_cjk"), now(desk, "font_mono")),
+                ("Inter".into(), "Songti SC".into(), "".into())
+            );
+            set(desk, false, &to("font_mono", "Menlo")).unwrap();
+            assert_eq!(
+                (now(desk, "font_latin"), now(desk, "font_cjk"), now(desk, "font_mono")),
+                ("Inter".into(), "Songti SC".into(), "Menlo".into())
+            );
+            set(desk, false, &to("font_latin", "cjk")).unwrap();
+            assert_eq!(desk.prefs().fonts().latin, LatinFont::SameAsCjk);
+            assert_eq!(
+                (now(desk, "font_latin"), now(desk, "font_cjk"), now(desk, "font_mono")),
+                ("cjk".into(), "Songti SC".into(), "Menlo".into())
+            );
+            set(desk, false, &SettingChange { key: "font_cjk".into(), value: None }).unwrap();
+            assert_eq!(
+                (now(desk, "font_latin"), now(desk, "font_cjk"), now(desk, "font_mono")),
+                ("cjk".into(), "".into(), "Menlo".into())
+            );
+            set(desk, false, &to("font_mono", "")).unwrap();
+            assert_eq!(
+                (now(desk, "font_latin"), now(desk, "font_cjk"), now(desk, "font_mono")),
+                ("cjk".into(), "".into(), "".into())
+            );
         });
     }
 }

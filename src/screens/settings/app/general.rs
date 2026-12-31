@@ -971,6 +971,7 @@ pub(in crate::screens::settings) fn appearance(desk: Desk) -> impl IntoElement {
                 .child((!IN_BROWSER).then(|| backdrop_rows(desk)))
                 .child(accent_row)
                 .child(text_size_row)
+                .child(super::fonts::font_rows(desk))
                 .child(icon_row),
         ))
         .child(group_of(

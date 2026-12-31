@@ -100,8 +100,8 @@ pub(crate) use settings::{
     HostStatus, Part,
     badges::{BadgeTone, badge, glyph_badge},
     choices::{
-        Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segment_tab, segment_track, segmented, segmented_named,
-        share_slider, swatches, touch_hit_slop, ways,
+        Pick, PickStyle, SearchPick, SegmentedStyle, Way, pick, scope_pick, searchable_pick, segment_tab,
+        segment_track, segmented, segmented_named, share_slider, swatches, touch_hit_slop, ways,
     },
     confirm_destructive,
     fields::{
@@ -124,7 +124,7 @@ pub(crate) use status::{
 };
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted, selection_menu};
 pub(crate) use tokens::{
-    Corner, Ink, TILE, blur_tint, corner, ground, grouped, grouped_here, ink, paint, palette_picture,
+    Corner, Ink, TILE, blur_tint, corner, ground, grouped, grouped_here, ink, paint, palette_picture, quote_family,
     take_the_systems_colours,
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split, introduced, product_name};

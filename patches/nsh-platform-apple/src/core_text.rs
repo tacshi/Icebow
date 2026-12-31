@@ -161,6 +161,36 @@ pub fn fallback_system_font(size: CGFloat, weight: CGFloat) -> CFRetained<CTFont
     })
 }
 
+/// The face of a named family at a CSS weight, from `face`, which asks CoreText
+/// for one. A family without a medium face (Georgia, Arial, Songti SC) gives
+/// its regular one for a medium weight, as in CSS: CoreText gives the bold one.
+pub fn named_face(
+    weight: u16,
+    face: impl Fn(u16) -> Option<CFRetained<CTFont>>,
+) -> Option<CFRetained<CTFont>> {
+    let font = face(weight)?;
+    if (450..=500).contains(&weight) && heavier_than_medium(&font) {
+        return face(400).or(Some(font));
+    }
+    Some(font)
+}
+
+/// Whether `font` is semibold (0.3 of CoreText's -1 to 1) or heavier; a medium
+/// face has 0.23.
+fn heavier_than_medium(font: &CTFont) -> bool {
+    // SAFETY: a valid font, whose traits have string keys and CoreFoundation
+    // values; an immutable CoreText constant.
+    let weight = unsafe {
+        let traits = font.traits();
+        let traits: &CFDictionary<CFString, CFType> = traits.cast_unchecked();
+        traits
+            .get(kCTFontWeightTrait)
+            .and_then(|weight| weight.downcast::<CFNumber>().ok())
+            .and_then(|weight| weight.as_cgfloat())
+    };
+    weight.is_some_and(|weight| weight > 0.265)
+}
+
 /// Apply the style to a face selected from `family`. System UI faces already
 /// have the platform's calibrated weight at the nine standard CSS weights;
 /// copying their variation descriptor can lose the UI metrics of CJK fallback

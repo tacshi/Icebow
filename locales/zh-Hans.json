@@ -3837,6 +3837,15 @@
         "about": "适用于终端和 Rex 窗格。",
         "title": "终端光标闪烁"
       },
+      "fonts": {
+        "cjk": "中日韩字体",
+        "default": "默认",
+        "latin": "西文字体",
+        "mono": "代码与终端字体",
+        "no_match": "没有匹配的字体",
+        "same_as_cjk": "与中日韩字体相同",
+        "search": "搜索字体"
+      },
       "high_contrast": "高对比度",
       "icon": {
         "frost": "霜白",

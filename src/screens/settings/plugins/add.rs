@@ -213,7 +213,9 @@ pub(super) fn mcp_text_field(
         .h(px(34.0))
         .px_2p5()
         .text_size(px(size))
-        .style_when(move || code_font, |s| s.font_family("ui-monospace"))
+        .when(code_font, |el| {
+            el.font_family(|| theme().font_mono.clone().unwrap_or_else(|| SharedString::from("ui-monospace")))
+        })
         .rounded(crate::ui::paint::CORNER_SM)
         .bg(|| theme().muted.opacity(0.55))
 }

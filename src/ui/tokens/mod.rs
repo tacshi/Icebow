@@ -1,13 +1,15 @@
 use nsh_base::{Theme, theme};
 use nsh_core::{color::rgb, platform::Os, prelude::*};
 
-use crate::prefs::{Palette, chosen_backdrop, chosen_palette, system_accent_enabled};
+use crate::prefs::{Fonts, Palette, chosen_backdrop, chosen_fonts, chosen_palette, system_accent_enabled};
 
 mod backdrop;
+mod fonts;
 mod palettes;
 pub(crate) use backdrop::{
     bar_ground, blur_tint, faint_line, ground, page_ground, pictured, pictured_panel, sidebar_ground,
 };
+pub(crate) use fonts::quote_family;
 pub(crate) use palettes::palette_picture;
 
 /// On an iPhone or an iPad Icebow takes iOS's own colours: its whites, blacks
@@ -67,7 +69,8 @@ fn base_theme_for(is_ios: bool) -> Theme {
             theme.set_color(name, AdaptiveColor::new(rgb(light), rgb(dark)));
         }
         theme.set_font("font-sans", "system-ui");
-        theme.set_font("font-display", "system-ui");
+        // Headings on iOS draw in Archivo unless the person picks another font.
+        theme.set_font("font-display", "Archivo, system-ui");
     }
     theme
 }
@@ -123,20 +126,22 @@ pub fn take_the_systems_colours() {
     follow_what_is_chosen();
 }
 
-/// Keeps the colours those of the palette chosen, with the system's accent over it where the person
-/// wants that and the system has one, and all of it readable over the picture behind the app.
+/// Keeps the colours and fonts those the person chose: palette, system accent where wanted and
+/// present, legibility over any picture behind the app, and the chosen font stacks.
 fn follow_what_is_chosen() {
-    let applied = std::cell::Cell::new((Palette::default(), None::<AdaptiveColor>, None::<u8>));
+    let applied = std::cell::RefCell::new((Palette::default(), None::<AdaptiveColor>, None::<u8>, Fonts::default()));
     effect(move || {
         let accent = if system_accent_enabled() { accent_color() } else { None };
-        let next = (chosen_palette(), accent, chosen_backdrop().map(|behind| behind.shows));
-        if applied.replace(next) != next {
+        let next = (chosen_palette(), accent, chosen_backdrop().map(|behind| behind.shows), chosen_fonts());
+        if *applied.borrow() != next {
+            *applied.borrow_mut() = next.clone();
             let theme = palettes::painted(base_theme_for(os() == Os::Ios), next.0);
             let theme = themed_with_accent(theme, accent);
-            set_tokens(match next.2 {
+            let theme = match next.2 {
                 Some(shows) => backdrop::over_a_picture(theme, next.0, shows),
                 None => theme,
-            });
+            };
+            set_tokens(fonts::applied(theme, &next.3));
         }
     });
 }

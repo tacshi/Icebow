@@ -13,7 +13,7 @@ use nsh_platform_apple::{
         clamped_last_line, decoration_key, ellipsis_key, ellipsis_reaching_past, ellipsis_token,
         fallback_system_font, fallback_ui_font, fixed_line_tops, is_near_natural_line_height,
         line_ends_at_break, line_ends_paragraph, line_metrics, measure_last_line_deficit,
-        paragraph_is_rtl, placed_line_ascent, reaches_past, segment_content_end, slant_fallbacks,
+        paragraph_is_rtl, named_face, placed_line_ascent, reaches_past, segment_content_end, slant_fallbacks,
         starts_rtl, strikethrough_key, strut_baseline, styled_face, trailing_whitespace,
         trimmed_line_width, truncated_line_growth, truncated_line_x, truncated_rest, underline_key,
     },
@@ -125,7 +125,9 @@ fn listed_fonts(
     let mut fallbacks = Vec::new();
     nsh_core::for_each_font_family(list, |family| {
         let font = match family {
-            FamilyName::Named(name) => family_font(name, size, weight),
+            FamilyName::Named(name) => {
+                named_face(weight, |weight| family_font(name, size, weight))
+            }
             generic => generic_font(generic, size, weight),
         };
         if let Some(font) = font {

@@ -93,7 +93,7 @@ pub(super) fn flowcharts() -> MarkdownExtension {
 /// shows a fenced block.
 pub(super) fn flowchart(node: &CustomNode, written: impl Fn(SharedString) -> AnyElement) -> AnyElement {
     match Chart::read(&node.text).filter(|chart| !chart.is_empty()) {
-        Some(chart) => charted(&chart).into_element(),
+        Some(chart) => charted(chart).into_element(),
         None => written(fenced(&node.text)),
     }
 }
@@ -118,9 +118,10 @@ struct Face {
 }
 
 impl Face {
-    fn of(size: f32, weight: u16) -> Face {
-        let family = theme().font_sans.clone().unwrap_or_else(|| "system-ui".into());
-        Face { font: format!("{weight} {size}px {family}"), line: (size * 1.4).round() }
+    fn of(size: f32, weight: u16, family: &str) -> Face {
+        let css = nsh_core::css_font_families(family);
+        let css = if css.is_empty() { "system-ui" } else { &css };
+        Face { font: format!("{weight} {size}px {css}"), line: (size * 1.4).round() }
     }
 
     fn width(&self, line: &str) -> f32 {
@@ -128,29 +129,59 @@ impl Face {
     }
 }
 
-fn charted(chart: &Chart) -> View {
-    let size = (room::prose() * font_scale()).round();
-    let faces =
-        Faces { node: Face::of(size - 2.0, 400), label: Face::of(size - 3.0, 400), title: Face::of(size - 3.0, 500) };
-    let node = |line: &str| faces.node.width(line);
-    let label = |line: &str| faces.label.width(line);
-    let types = Types {
-        node: Words { width: &node, line: faces.node.line },
-        label: Words { width: &label, line: faces.label.line },
-    };
-    let picture = Rc::new(chart.drawn(&types));
-    let natural = picture.size;
-    let room = signal(0.0_f32);
-    let scale = move || fitted(room.get(), natural.w);
-    let faces = Rc::new(faces);
-    let painting = move || painted(&picture, scale(), &faces);
-    let shown = canvas(painting).w(move || px(natural.w * scale())).h(move || px(natural.h * scale()));
-    let across = scroll()
-        .horizontal()
-        .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size.width.0))
-        .child(view().items_center().w(move || px(room.get().max(natural.w * scale()))).child(shown));
+/// Laid-out flowchart keyed by font size and family so color-only theme updates reuse it.
+struct DrawnChart {
+    key: (u32, SharedString),
+    picture: Rc<Picture>,
+    faces: Rc<Faces>,
+}
+
+impl Clone for DrawnChart {
+    fn clone(&self) -> Self {
+        Self { key: self.key.clone(), picture: self.picture.clone(), faces: self.faces.clone() }
+    }
+}
+
+impl PartialEq for DrawnChart {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+fn charted(chart: Chart) -> View {
     let spoken: SharedString = chart.spoken().into();
     let title = signal(SharedString::from(chart.title().unwrap_or_default().to_owned()));
+    let key = computed(move || {
+        let size = (room::prose() * font_scale()).round();
+        let family = theme().font_sans.clone().unwrap_or_else(|| "system-ui".into());
+        (size.to_bits(), family)
+    });
+    let drawn = computed(move || {
+        let (size_bits, family) = key.get();
+        let size = f32::from_bits(size_bits);
+        let faces = Faces {
+            node: Face::of(size - 2.0, 400, &family),
+            label: Face::of(size - 3.0, 400, &family),
+            title: Face::of(size - 3.0, 500, &family),
+        };
+        let node = |line: &str| faces.node.width(line);
+        let label = |line: &str| faces.label.width(line);
+        let types = Types {
+            node: Words { width: &node, line: faces.node.line },
+            label: Words { width: &label, line: faces.label.line },
+        };
+        let picture = Rc::new(chart.drawn(&types));
+        DrawnChart { key: (size_bits, family), picture, faces: Rc::new(faces) }
+    });
+    let room = signal(0.0_f32);
+    let scale = move || fitted(room.get(), drawn.with(|d| d.picture.size.w));
+    let painting = move || drawn.with(|d| painted(&d.picture, scale(), &d.faces));
+    let shown = canvas(painting)
+        .w(move || px(drawn.with(|d| d.picture.size.w) * scale()))
+        .h(move || px(drawn.with(|d| d.picture.size.h) * scale()));
+    let across = scroll().horizontal().on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size.width.0)).child(
+        view().items_center().w(move || px(room.get().max(drawn.with(|d| d.picture.size.w) * scale()))).child(shown),
+    );
     carded(move || spoken.clone(), move || title.get(), across)
 }
 
@@ -255,5 +286,85 @@ mod tests {
     fn a_fence_outlasts_the_backticks_inside() {
         assert_eq!(fenced("graph TD"), "```mermaid\ngraph TD\n```");
         assert_eq!(fenced("A[\"````\"]"), "`````mermaid\nA[\"````\"]\n`````");
+    }
+
+    #[component]
+    fn FlowchartFontBench() -> impl IntoElement {
+        crate::ui::tokens::take_the_systems_colours();
+        let home = std::env::temp_dir().join(format!("icebow-chart-fonts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let prefs = crate::prefs::Prefs::start_with(home, true);
+        let stage = signal(0_u8);
+        let chart = Chart::read("graph TD\nA[Hello] --> B[World]").unwrap();
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let chart = chart.clone();
+            view()
+                .w_full()
+                .h_full()
+                .child(nsh_base::button().on_press(move || stage.set(1)).child(text("MountChart")))
+                .child(
+                    nsh_base::button()
+                        .on_press(move || {
+                            prefs.set_fonts(crate::prefs::Fonts {
+                                latin: crate::prefs::LatinFont::Family("Inter".into()),
+                                cjk: Some("Songti SC".into()),
+                                mono: None,
+                            });
+                            stage.set(2);
+                        })
+                        .child(text("SwitchChartFont")),
+                )
+                .child(text(move || format!("stage:{}", stage.get())))
+                .child(when(move || stage.get() >= 1, move || charted(chart.clone())))
+        })
+    }
+
+    #[test]
+    fn a_mounted_flowchart_follows_font_sans_changes() -> Result<(), String> {
+        use std::sync::{Arc, Mutex};
+
+        let base = nsh_base::Theme::from_json(include_str!("../../../../../theme.json")).unwrap();
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_engine::Root::of::<FlowchartFontBench>().tokens(base.into()));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(Points(500.0), Points(400.0));
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        let mut app = nsh_testing::Headless::start(config).map_err(|e| e.to_string())?;
+        app.pause_clock()?;
+        let canvas_font: Arc<Mutex<Option<String>>> = Arc::default();
+        let seen = canvas_font.clone();
+        app.observe(move |_, batch| {
+            let mut slot = seen.lock().unwrap();
+            for item in &batch.items {
+                if let nsh_core::MountItem::Canvas { drawing, .. } = item {
+                    for op in &drawing.ops {
+                        if let nsh_core::canvas::CanvasOp::Font(font) = op
+                            && let Some(family) = &font.family
+                        {
+                            *slot = Some(family.to_string());
+                        }
+                    }
+                }
+            }
+        });
+
+        app.wait_for("text:stage:0")?;
+        app.press("text:MountChart")?;
+        app.wait_for("text:stage:1")?;
+        app.run_for(std::time::Duration::from_millis(20))?;
+        let before = canvas_font.lock().unwrap().clone().expect("canvas font drawn");
+        assert!(before.contains("Geist"), "expected base font-sans in flowchart: {before}");
+
+        app.press("text:SwitchChartFont")?;
+        app.wait_for("text:stage:2")?;
+        app.run_for(std::time::Duration::from_millis(20))?;
+
+        let after = canvas_font.lock().unwrap().clone().expect("canvas font updated");
+        assert!(after.contains("Inter") && after.contains("Songti SC"), "expected updated font-sans: {after}");
+
+        let home = std::env::temp_dir().join(format!("icebow-chart-fonts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        Ok(())
     }
 }

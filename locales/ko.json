@@ -3837,6 +3837,15 @@
         "about": "터미널 및 Rex 창에 적용됩니다.",
         "title": "터미널 커서 깜빡임"
       },
+      "fonts": {
+        "cjk": "한중일 글꼴",
+        "default": "기본값",
+        "latin": "라틴 글꼴",
+        "mono": "코드 및 터미널 글꼴",
+        "no_match": "일치하는 글꼴이 없습니다",
+        "same_as_cjk": "한중일 글꼴과 동일",
+        "search": "글꼴 검색"
+      },
       "high_contrast": "고대비",
       "icon": {
         "frost": "프로스트",
