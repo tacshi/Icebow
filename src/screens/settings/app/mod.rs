@@ -2,6 +2,7 @@
 //! of it.
 
 mod asked;
+mod fonts;
 mod general;
 mod shortcuts;
 

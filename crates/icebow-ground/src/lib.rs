@@ -2,6 +2,7 @@
 //! browser, which has none of these. Nothing here knows of the rest of the app.
 
 pub mod files;
+pub mod fonts;
 
 /// Whether this is a page in a browser: it can reach nothing of the computer it is shown on but what
 /// the person hands it, and leaves nothing there but downloads.

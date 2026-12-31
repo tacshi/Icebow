@@ -1,8 +1,10 @@
 mod backdrop;
+mod fonts;
 pub(crate) mod i18n;
 pub(crate) mod keybindings;
 mod palette;
 pub(crate) use backdrop::{BACKDROP_TYPES, Backdrop, NoBackdrop, chosen_backdrop};
+pub(crate) use fonts::{Fonts, LatinFont, chosen_fonts};
 pub(crate) use palette::{Palette, chosen_palette};
 
 use std::{
@@ -594,6 +596,7 @@ struct Chosen {
     text_size: TextSize,
     system_accent: bool,
     palette: Palette,
+    fonts: Fonts,
     backdrop: Option<Backdrop>,
     pinned: Vec<(String, String)>,
     stage_width: Option<f32>,
@@ -638,6 +641,7 @@ impl Default for Chosen {
             text_size: TextSize::default(),
             system_accent: false,
             palette: Palette::default(),
+            fonts: Fonts::default(),
             backdrop: None,
             pinned: Vec::new(),
             stage_width: None,
@@ -996,6 +1000,7 @@ impl Prefs {
         set_font_scale(chosen.text_size.scale());
         publish_system_accent(chosen.system_accent);
         palette::publish(chosen.palette);
+        fonts::publish(chosen.fonts.clone());
         backdrop::publish(chosen.backdrop.clone());
         publish_terminal_cursor_blink(chosen.terminal_cursor_blink);
         publish_terminal_cmd_key(chosen.terminal_cmd_key);
@@ -1056,6 +1061,15 @@ impl Prefs {
     pub(crate) fn set_palette(&self, palette: Palette) {
         palette::publish(palette);
         self.keep(|chosen| chosen.palette = palette);
+    }
+
+    pub(crate) fn fonts(&self) -> Fonts {
+        self.chosen.with(|chosen| chosen.fonts.clone())
+    }
+
+    pub(crate) fn set_fonts(&self, fonts: Fonts) {
+        fonts::publish(fonts.clone());
+        self.keep(|chosen| chosen.fonts = fonts);
     }
 
     pub(crate) fn backdrop(&self) -> Option<Backdrop> {
