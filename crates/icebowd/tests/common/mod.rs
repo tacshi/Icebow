@@ -36,6 +36,47 @@ pub fn stays_awake() -> bool {
             .is_ok_and(|done| done.status.success())
 }
 
+/// Whether this computer can also hold a display-wake assertion (on Linux, only inside a live
+/// GNOME or KDE desktop session on the user D-Bus).
+#[cfg(not(target_os = "linux"))]
+pub fn display_stays_awake() -> bool {
+    stays_awake()
+}
+
+/// Whether this computer can also hold a display-wake assertion (on Linux, only inside a live
+/// GNOME or KDE desktop session on the user D-Bus).
+#[cfg(target_os = "linux")]
+pub fn display_stays_awake() -> bool {
+    if !stays_awake() {
+        return false;
+    }
+    let owned = |service: &str| {
+        std::process::Command::new("busctl")
+            .args([
+                "--user",
+                "call",
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "NameHasOwner",
+                "s",
+                service,
+            ])
+            .output()
+            .is_ok_and(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "b true")
+    };
+    let has = |bin: &str| {
+        std::process::Command::new(bin)
+            .arg("--help")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok()
+    };
+    (owned("org.gnome.SessionManager") && has("gnome-session-inhibit"))
+        || (owned("org.freedesktop.ScreenSaver") && has("kde-inhibit"))
+}
+
 pub trait Person {
     fn does(&self, call: Call) -> bool;
 

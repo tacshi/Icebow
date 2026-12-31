@@ -249,7 +249,21 @@ fn show_menu(hwnd: HWND) {
                     let check = if state.keep_awake == mode { MF_CHECKED } else { MF_UNCHECKED };
                     add_item(sub, check, state.labels.keep_awake_mode(mode), TrayAction::SetKeepAwake(mode));
                 }
-                let parent = wide(&state.labels.keep_awake_title);
+                let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
+                let display_check = if state.keep_display_awake { MF_CHECKED } else { MF_UNCHECKED };
+                let display_label = escape_mnemonic(&state.labels.keep_display_awake);
+                if state.keep_awake == KeepAwake::Off {
+                    let label = wide(&display_label);
+                    let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED | display_check, 0, PCWSTR(label.as_ptr()));
+                } else {
+                    add_item(
+                        sub,
+                        display_check,
+                        &display_label,
+                        TrayAction::SetKeepDisplayAwake(!state.keep_display_awake),
+                    );
+                }
+                let parent = wide(&escape_mnemonic(&state.labels.keep_awake_title));
                 if AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(parent.as_ptr())).is_err() {
                     let _ = DestroyMenu(sub);
                 }

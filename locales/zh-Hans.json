@@ -4156,17 +4156,26 @@
         "title": "硬件与智能体备注"
       },
       "keep_awake": {
-        "about": "显示器仍可能休眠。“忙碌时”会在运行任务期间以及等待你回复后的 15 分钟内保持唤醒。",
+        "about": "防止此电脑进入休眠。“忙碌时”会在运行任务期间以及等待你回复后的 15 分钟内保持唤醒。",
         "always": "始终",
         "off": "关闭",
         "status_always_on": "正在保持系统唤醒 · 始终开启。",
+        "status_always_on_display": "正在保持系统与显示器唤醒 · 始终开启。",
         "status_always_waiting": "始终开启 · 正在等待主机唤醒声明。",
         "status_busy": "任务运行期间保持系统唤醒。",
+        "status_busy_display": "任务运行期间保持系统与显示器唤醒。",
         "status_busy_many": "正在保持系统唤醒 · %{count} 个活跃会话。",
+        "status_busy_many_display": "正在保持系统与显示器唤醒 · %{count} 个活跃会话。",
         "status_busy_one": "正在保持系统唤醒 · 1 个活跃会话。",
+        "status_busy_one_display": "正在保持系统与显示器唤醒 · 1 个活跃会话。",
         "status_idle": "空闲 · 会话运行期间保持系统唤醒。",
         "title": "保持唤醒",
         "while_busy": "忙碌时"
+      },
+      "keep_display_awake": {
+        "about": "在保持唤醒生效期间，同时防止显示器变暗或休眠。",
+        "off_about": "开启上方的“保持唤醒”后，即可防止显示器休眠。",
+        "title": "防止显示器休眠"
       },
       "language": {
         "title": "语言"
@@ -4994,6 +5003,7 @@
   },
   "tray": {
     "keep_awake": "保持唤醒：%{mode}",
+    "keep_awake_with_display": "保持唤醒：%{mode} · 含显示器",
     "new_session": "新建会话…",
     "open_icebow": "打开 Icebow",
     "quit_icebow": "退出 Icebow",

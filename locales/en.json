@@ -4156,17 +4156,26 @@
         "title": "Hardware & agent note"
       },
       "keep_awake": {
-        "about": "Display may still sleep. While busy holds awake while work runs and for 15 minutes while waiting on you.",
+        "about": "Prevents this computer from sleeping. While busy holds awake while work runs and for 15 minutes while waiting on you.",
         "always": "Always",
         "off": "Off",
         "status_always_on": "Holding system awake · Always on.",
+        "status_always_on_display": "Holding system and display awake · Always on.",
         "status_always_waiting": "Always on · Waiting for host wake assertion.",
         "status_busy": "Holding system awake while work runs.",
+        "status_busy_display": "Holding system and display awake while work runs.",
         "status_busy_many": "Holding system awake · %{count} sessions active.",
+        "status_busy_many_display": "Holding system and display awake · %{count} sessions active.",
         "status_busy_one": "Holding system awake · 1 session active.",
+        "status_busy_one_display": "Holding system and display awake · 1 session active.",
         "status_idle": "Idle · Keeps awake while sessions are running.",
         "title": "Keep awake",
         "while_busy": "While busy"
+      },
+      "keep_display_awake": {
+        "about": "Also keeps the display from dimming or sleeping while Keep awake is active.",
+        "off_about": "Turn on Keep awake above to prevent the display from sleeping.",
+        "title": "Keep display awake"
       },
       "language": {
         "title": "Language"
@@ -4994,6 +5003,7 @@
   },
   "tray": {
     "keep_awake": "Keep awake: %{mode}",
+    "keep_awake_with_display": "Keep awake: %{mode} · Display",
     "new_session": "New session…",
     "open_icebow": "Open Icebow",
     "quit_icebow": "Quit Icebow",

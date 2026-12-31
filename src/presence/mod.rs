@@ -132,7 +132,8 @@ fn gather_tray_state_with_limit(
     let hosts = desk.hosts();
     let connected = primary.connected() || hosts.iter().any(|h| h.elsewhere() && h.connected());
     let host_name = primary.host_name().unwrap_or_default();
-    let keep_awake = primary.with_settings(|s| s.map(|s| s.keep_awake).unwrap_or_default());
+    let (keep_awake, keep_display_awake) =
+        primary.with_settings(|s| s.map(|s| (s.keep_awake, s.keep_display_awake)).unwrap_or_default());
     let mut sessions = Vec::new();
     for host in hosts {
         let home = host.with_home(std::path::Path::to_path_buf);
@@ -150,6 +151,7 @@ fn gather_tray_state_with_limit(
         connected,
         own.is_some(),
         keep_awake,
+        keep_display_awake,
         agents,
         &sessions,
         unix_ms(),
@@ -187,6 +189,11 @@ fn watch_dock(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
             dock::DockAction::SetKeepAwake(mode) => {
                 if let Some(own) = desk.own() {
                     own.set("keep_awake", mode.as_str());
+                }
+            }
+            dock::DockAction::SetKeepDisplayAwake(on) => {
+                if let Some(own) = desk.own() {
+                    own.set("keep_display_awake", if on { "true" } else { "false" });
                 }
             }
             dock::DockAction::OpenSettings => {
@@ -252,6 +259,11 @@ fn watch_tray(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
                     TrayAction::SetKeepAwake(mode) => {
                         if let Some(own) = desk.own() {
                             own.set("keep_awake", mode.as_str());
+                        }
+                    }
+                    TrayAction::SetKeepDisplayAwake(on) => {
+                        if let Some(own) = desk.own() {
+                            own.set("keep_display_awake", if on { "true" } else { "false" });
                         }
                     }
                     TrayAction::Quit => tray::quit_app(),

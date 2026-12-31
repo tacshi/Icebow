@@ -4156,17 +4156,26 @@
         "title": "Matériel et note pour les agents"
       },
       "keep_awake": {
-        "about": "L’écran peut tout de même se mettre en veille. Si occupé maintient l’ordinateur éveillé pendant l’exécution et pendant 15 minutes en attendant votre réponse.",
+        "about": "Empêche cet ordinateur de se mettre en veille. Si occupé le maintient éveillé pendant l’exécution et pendant 15 minutes en attendant votre réponse.",
         "always": "Toujours",
         "off": "Désactivé",
         "status_always_on": "Maintien en éveil · Toujours actif.",
+        "status_always_on_display": "Maintien du système et de l’écran en éveil · Toujours actif.",
         "status_always_waiting": "Toujours actif · En attente de l’hôte.",
         "status_busy": "Maintient le système éveillé pendant l’exécution.",
+        "status_busy_display": "Maintient le système et l’écran éveillés pendant l’exécution.",
         "status_busy_many": "Maintien en éveil · %{count} sessions actives.",
+        "status_busy_many_display": "Maintien du système et de l’écran en éveil · %{count} sessions actives.",
         "status_busy_one": "Maintien en éveil · 1 session active.",
+        "status_busy_one_display": "Maintien du système et de l’écran en éveil · 1 session active.",
         "status_idle": "Inactif · Maintient en éveil tant que des sessions tournent.",
         "title": "Rester éveillé",
         "while_busy": "Si occupé"
+      },
+      "keep_display_awake": {
+        "about": "Empêche également l’écran de s’assombrir ou de se mettre en veille lorsque Rester éveillé est actif.",
+        "off_about": "Activez Rester éveillé ci-dessus pour empêcher l’écran de se mettre en veille.",
+        "title": "Maintenir l’écran éveillé"
       },
       "language": {
         "title": "Langue"
@@ -4994,6 +5003,7 @@
   },
   "tray": {
     "keep_awake": "Rester éveillé : %{mode}",
+    "keep_awake_with_display": "Rester éveillé : %{mode} · Écran",
     "new_session": "Nouvelle session…",
     "open_icebow": "Ouvrir Icebow",
     "quit_icebow": "Quitter Icebow",

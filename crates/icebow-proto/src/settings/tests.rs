@@ -6,7 +6,9 @@ fn settings_from_an_older_host_read_with_what_it_did_not_say_left_empty() {
     assert_eq!(older.name, "Ada's Mac");
     assert!(older.agents.is_empty() && older.taking.is_none());
     assert_eq!(older.keep_awake, KeepAwake::WhileBusy);
+    assert!(!older.keep_display_awake);
     assert!(!older.awake_now);
+    assert!(!older.display_awake_now);
     let offer: AgentOffer = serde_json::from_str(r#"{"id":"codex-acp","name":"Codex","found":true}"#).unwrap();
     assert!(offer.quota.is_none());
 }

@@ -1489,6 +1489,57 @@ fn keep_awake_setting_persists_and_rejects_invalid_values() {
 }
 
 #[test]
+fn keep_display_awake_setting_follows_keep_awake_and_rejects_invalid_values() {
+    use icebow_proto::KeepAwake;
+
+    let home = home("settings-keep-display-awake");
+    let _host = host_that_knows_two(&home);
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.does(Call::Settings {}));
+    let first = settings(&updates);
+    assert_eq!(first.keep_awake, KeepAwake::WhileBusy);
+    assert!(!first.keep_display_awake);
+    assert!(!first.awake_now);
+    assert!(!first.display_awake_now);
+
+    assert!(own.does(set("keep_awake", "always")));
+    let always = settings_where(&updates, |s| s.keep_awake == KeepAwake::Always);
+    assert!(!always.keep_display_awake);
+    assert_eq!(always.awake_now, common::stays_awake());
+    assert!(!always.display_awake_now);
+
+    assert!(own.does(set("keep_display_awake", "true")));
+    let with_display = settings_where(&updates, |s| s.keep_display_awake);
+    assert_eq!(with_display.awake_now, common::stays_awake());
+    assert_eq!(with_display.display_awake_now, common::display_stays_awake());
+
+    assert!(own.does(set("keep_awake", "off")));
+    let off = settings_where(&updates, |s| s.keep_awake == KeepAwake::Off);
+    assert!(off.keep_display_awake, "preference is kept even while Keep awake is Off");
+    assert!(!off.awake_now);
+    assert!(!off.display_awake_now);
+
+    assert!(own.does(set("keep_awake", "always")));
+    let restored = settings_where(&updates, |s| s.keep_awake == KeepAwake::Always);
+    assert!(restored.keep_display_awake);
+    assert_eq!(restored.awake_now, common::stays_awake());
+    assert_eq!(restored.display_awake_now, common::display_stays_awake());
+
+    assert!(own.does(set("keep_display_awake", "false")));
+    let system_only = settings_where(&updates, |s| !s.keep_display_awake);
+    assert_eq!(system_only.awake_now, common::stays_awake());
+    assert!(!system_only.display_awake_now);
+
+    assert!(own.does(set("keep_display_awake", "maybe")));
+    let refused = until(&updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert!(refused.contains("Keep display awake must be"), "{refused}");
+}
+
+#[test]
 fn where_sessions_compact_is_left_to_the_agent_until_someone_chooses() {
     let home = home("compact-at");
     let _host = icebowd::start(Config {

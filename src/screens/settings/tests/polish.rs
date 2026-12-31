@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use icebow_client::{Link, Update};
 use icebow_proto::{
-    HostSettings, Missed, Project, ProjectId, RunOutcome, Schedule, SessionId, SessionState, SessionSummary, When,
+    HostSettings, KeepAwake, Missed, Project, ProjectId, RunOutcome, Schedule, SessionId, SessionState, SessionSummary,
+    When,
 };
 use nsh_core::{
     geometry::Points,
@@ -413,6 +414,108 @@ fn phone_icon_buttons_meet_platform_touch_targets_without_overlapping() -> Resul
             assert_non_overlapping_horizontal(edit_pc, remove_pc, "phone Edit ROCKYPC", "phone Remove ROCKYPC");
         }
     }
+
+    Ok(())
+}
+
+#[test]
+fn keep_display_awake_row_tracks_keep_awake_state_and_live_status() -> Result<(), String> {
+    #[component]
+    fn KeepDisplayAwakeBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(bench_content)
+    }
+
+    fn bench_content() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("icebow-settings-keep-display-awake-{}", std::process::id()));
+        let home = root.join("pc");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(&[home]);
+        let own = desk.current();
+        own.hear_for_test(Update::Link(Link::Connected));
+        own.hear_for_test(Update::Settings(Box::new(HostSettings {
+            name: "ROCKYPC".into(),
+            keep_awake: KeepAwake::Always,
+            keep_display_awake: false,
+            awake_now: true,
+            display_awake_now: false,
+            ..HostSettings::default()
+        })));
+        let dir_to_clean = root;
+        cleanup(move || {
+            own.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+        view()
+            .w(px(760.0))
+            .h(px(1200.0))
+            .p_4()
+            .gap_2()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        nsh_base::button()
+                            .accessibility_label("state-display-on")
+                            .on_press(move || {
+                                own.hear_for_test(Update::Settings(Box::new(HostSettings {
+                                    name: "ROCKYPC".into(),
+                                    keep_awake: KeepAwake::Always,
+                                    keep_display_awake: true,
+                                    awake_now: true,
+                                    display_awake_now: true,
+                                    ..HostSettings::default()
+                                })));
+                            })
+                            .child(text("state-display-on")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .accessibility_label("state-awake-off")
+                            .on_press(move || {
+                                own.hear_for_test(Update::Settings(Box::new(HostSettings {
+                                    name: "ROCKYPC".into(),
+                                    keep_awake: KeepAwake::Off,
+                                    keep_display_awake: true,
+                                    awake_now: false,
+                                    display_awake_now: false,
+                                    ..HostSettings::default()
+                                })));
+                            })
+                            .child(text("state-awake-off")),
+                    ),
+            )
+            .child(super::super::general(desk, Some(own)))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<KeepDisplayAwakeBench>());
+    cfg.environment.os = Os::Windows;
+    cfg.viewport = nsh_core::Size::new(Points(820.0), Points(1200.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    app.wait_for("text:/^Keep awake$/")?;
+    app.wait_for("text:/^Keep display awake$/")?;
+    app.wait_for("Holding system awake \u{00b7} Always on.")?;
+    app.wait_for("Also keeps the display from dimming or sleeping while Keep awake is active.")?;
+
+    let top = |selector: &str| -> Result<f32, String> {
+        Ok(app.screen().layout(selector)?.ok_or_else(|| format!("{selector} is not laid out"))?.bounds.origin.y.0)
+    };
+    let awake_top = top("text:/^Keep awake$/")?;
+    let display_top = top("text:/^Keep display awake$/")?;
+    let run_here_top = top("label:Run sessions on this computer")?;
+    assert!(
+        display_top > awake_top && run_here_top > display_top,
+        "Keep display awake sits between Keep awake ({awake_top}) and Run sessions ({run_here_top}), got {display_top}"
+    );
+    assert!(app.screen().layout("label:Keep display awake")?.is_some(), "switch is rendered with accessible name");
+
+    app.press("label:state-display-on >> nth=0")?;
+    app.wait_for("Holding system and display awake \u{00b7} Always on.")?;
+
+    app.press("label:state-awake-off >> nth=0")?;
+    app.wait_for("Turn on Keep awake above to prevent the display from sleeping.")?;
+    assert_eq!(app.screen().count("Holding system and display awake \u{00b7} Always on.")?, 0);
 
     Ok(())
 }

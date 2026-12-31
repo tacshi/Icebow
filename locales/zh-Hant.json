@@ -4156,17 +4156,26 @@
         "title": "硬體與代理備註"
       },
       "keep_awake": {
-        "about": "顯示器仍可能會進入睡眠。「忙碌時」會在執行工作期間以及等待你回覆後的 15 分鐘內保持喚醒。",
+        "about": "防止這台電腦進入睡眠。「忙碌時」會在執行工作期間以及等待你回覆後的 15 分鐘內保持喚醒。",
         "always": "永遠",
         "off": "關閉",
         "status_always_on": "正在保持系統喚醒 · 永遠開啟。",
+        "status_always_on_display": "正在保持系統與顯示器喚醒 · 永遠開啟。",
         "status_always_waiting": "永遠開啟 · 正在等待主機喚醒聲明。",
         "status_busy": "任務執行期間保持系統喚醒。",
+        "status_busy_display": "任務執行期間保持系統與顯示器喚醒。",
         "status_busy_many": "正在保持系統喚醒 · %{count} 個活躍工作階段。",
+        "status_busy_many_display": "正在保持系統與顯示器喚醒 · %{count} 個活躍工作階段。",
         "status_busy_one": "正在保持系統喚醒 · 1 個活躍工作階段。",
+        "status_busy_one_display": "正在保持系統與顯示器喚醒 · 1 個活躍工作階段。",
         "status_idle": "閒置 · 工作階段執行期間保持系統喚醒。",
         "title": "保持喚醒",
         "while_busy": "忙碌時"
+      },
+      "keep_display_awake": {
+        "about": "在保持喚醒生效期間，同時防止顯示器變暗或進入睡眠。",
+        "off_about": "開啟上方的「保持喚醒」後，即可防止顯示器進入睡眠。",
+        "title": "防止顯示器睡眠"
       },
       "language": {
         "title": "語言"
@@ -4994,6 +5003,7 @@
   },
   "tray": {
     "keep_awake": "保持喚醒：%{mode}",
+    "keep_awake_with_display": "保持喚醒：%{mode} · 含顯示器",
     "new_session": "新增工作階段…",
     "open_icebow": "開啟 Icebow",
     "quit_icebow": "結束 Icebow",

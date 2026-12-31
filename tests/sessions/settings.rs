@@ -677,6 +677,58 @@ fn turning_off_sessions_here_asks_nothing_when_none_runs_and_no_device_is_paired
 }
 
 #[test]
+fn keep_display_awake_follows_keep_awake_in_settings() -> Result<(), String> {
+    let bench = Bench::new("settings-keep-display-awake");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("label:Settings")?;
+    app.wait_for("text:/^Keep awake$/")?;
+    app.wait_for("text:/^Keep display awake$/")?;
+    let top = |app: &Headless, selector: &str| -> Result<f32, String> {
+        Ok(app.screen().layout(selector)?.ok_or_else(|| format!("{selector} is not laid out"))?.bounds.origin.y.0)
+    };
+    let awake_top = top(&app, "text:/^Keep awake$/")?;
+    let display_top = top(&app, "text:/^Keep display awake$/")?;
+    let run_here_top = top(&app, RUN_HERE)?;
+    assert!(
+        display_top > awake_top && run_here_top > display_top,
+        "Keep display awake sits between Keep awake and Run sessions"
+    );
+
+    app.wait_for("Also keeps the display from dimming or sleeping while Keep awake is active.")?;
+    let stays_awake = !cfg!(target_os = "linux")
+        || std::process::Command::new("systemd-inhibit")
+            .args(["--what=idle", "--mode=block", "true"])
+            .output()
+            .is_ok_and(|done| done.status.success());
+    let display_stays_awake = stays_awake && !cfg!(target_os = "linux");
+
+    app.press("id:settings-body >> text:/^Always$/")?;
+    if stays_awake {
+        app.wait_for("Holding system awake \u{00b7} Always on.")?;
+    }
+    app.press("label:Keep display awake")?;
+    if display_stays_awake {
+        app.wait_for("Holding system and display awake \u{00b7} Always on.")?;
+    }
+
+    app.press("id:settings-body >> text:/^Off$/")?;
+    app.wait_for("Turn on Keep awake above to prevent the display from sleeping.")?;
+    app.press("id:settings-body >> text:/^Always$/")?;
+    app.wait_for("Also keeps the display from dimming or sleeping while Keep awake is active.")?;
+    if display_stays_awake {
+        app.wait_for("Holding system and display awake \u{00b7} Always on.")?;
+    }
+
+    app.press("label:Keep display awake")?;
+    if stays_awake {
+        app.wait_for("Holding system awake \u{00b7} Always on.")?;
+    }
+    Ok(())
+}
+
+#[test]
 fn what_is_under_a_plugins_name_starts_where_the_name_does() -> Result<(), String> {
     let bench = Bench::new("settings-plugins");
     let _host = bench.host(5);

@@ -1282,12 +1282,18 @@ pub struct HostSettings {
     /// without interrupting the person, while keeping hard gates on destructive/outward actions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guardian: bool,
-    /// Whether this host prevents idle system sleep (display may still sleep).
+    /// Whether this host prevents idle system sleep.
     #[serde(default)]
     pub keep_awake: KeepAwake,
+    /// Whether this host also prevents the display from sleeping while `keep_awake` is active.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_display_awake: bool,
     /// Whether this host is actively holding an OS wake assertion right now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awake_now: bool,
+    /// Whether this host is actively holding an OS display-wake assertion right now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub display_awake_now: bool,
     /// Whether paired devices may tunnel unprivileged localhost ports (e.g. dev servers) on this host.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_tunnels: bool,
