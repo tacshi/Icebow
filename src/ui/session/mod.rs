@@ -15,8 +15,8 @@ pub use error_card::{stall_warning_strip, stopped_strip};
 pub use glance::{Glanced, GlancedSidecar, Spot, glance, glanced, should_park_side_for_glance, steps_aside};
 pub use moving::{OnItsWay, moved_line, moves_strip, on_its_way_card, stayed_card};
 pub use parallel_tree::{
-    TreeStep, TreeStepStatus, TreeTone, auto_collapse_hold, branch_status_mark, concise_outcome, disclosure_chevron,
-    format_elapsed_ms, inset_row_divider, inset_step_rail_list, live_clock_ms, quiet_panel_card, step_rail_list,
+    TreeStep, TreeStepStatus, TreeTone, branch_status_mark, concise_outcome, disclosure_chevron, format_elapsed_ms,
+    inset_row_divider, inset_step_rail_list, live_clock_ms, live_settled, quiet_panel_card, step_rail_list,
     tree_divider, tree_header_glyph, tree_meta_text,
 };
 pub use plan::{plan_name, plan_tile_bound};

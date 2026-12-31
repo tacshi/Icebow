@@ -27,7 +27,6 @@ use crate::ui::{
 pub const MARK_W: f32 = 16.0;
 pub const ROW_LINE: f32 = 20.0;
 const TICK_MS: Duration = Duration::from_millis(100);
-const AUTO_COLLAPSE_DELAY: Duration = Duration::from_millis(300);
 
 const SHIMMER_WGSL: &str = r#"
 struct Uniforms {
@@ -224,30 +223,6 @@ pub fn live_settled(is_active: impl Fn() -> bool + Copy + 'static) -> Signal<boo
         }
     });
     settled_live
-}
-
-/// Tracks whether an agent row should remain briefly expanded right after transitioning live from
-/// `Running` → settled, and whether it just settled live (for the crisp mark settle animation),
-/// before auto-collapsing in place.
-pub fn auto_collapse_hold(is_active: impl Fn() -> bool + Copy + 'static) -> (Signal<bool>, Signal<bool>) {
-    let settled_live = live_settled(is_active);
-    let holding = signal(false);
-    effect(move || {
-        if settled_live.get() {
-            if motion::is_reduced() {
-                holding.set(false);
-            } else {
-                holding.set(true);
-                spawn(async move {
-                    timer(AUTO_COLLAPSE_DELAY).await;
-                    let _ = holding.try_set(false);
-                });
-            }
-        } else {
-            holding.set(false);
-        }
-    });
-    (holding, settled_live)
 }
 
 /// Subtle `1.5px` top-edge live sheen gliding calmly along the card's upper border while any
@@ -624,34 +599,6 @@ mod tests {
         app.press("text:Settle One")?;
         // Clock must keep ticking after the upstream update (regression: previously froze forever).
         app.wait_for("text:/post:([3-9]|[1-9][0-9]+)/")?;
-        Ok(())
-    }
-
-    #[test]
-    fn auto_collapse_hold_completes_when_upstream_state_updates_during_hold() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
-        use nsh_testing::Headless;
-
-        #[component]
-        fn CollapseBench() -> impl IntoElement {
-            let state = signal((true, 0_u32));
-            let (holding, settled) = auto_collapse_hold(move || state.with(|s| s.0));
-            nsh_core::element::desktop::window().id("main").open(true).content(move || {
-                view()
-                    .child(nsh_base::button().on_press(move || state.set((false, 1))).child(text("Finish")))
-                    .child(nsh_base::button().on_press(move || state.set((false, 2))).child(text("Update")))
-                    .child(text(move || format!("holding:{} settled:{}", holding.get(), settled.get())))
-            })
-        }
-
-        let config = EngineConfig::new(Root::of::<CollapseBench>());
-        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
-        app.wait_for("text:holding:false settled:false")?;
-        app.press("text:Finish")?;
-        app.wait_for("text:holding:true settled:true")?;
-        // Updating the upstream signal while settled must not cancel the 300ms auto-collapse timer.
-        app.press("text:Update")?;
-        app.wait_for("text:holding:false settled:true")?;
         Ok(())
     }
 
