@@ -12,7 +12,7 @@ use nsh_core::prelude::*;
 use super::{
     agent::{Choosable, Picked, Taker, agent_items, picked},
     along::{Adding, add_items, added},
-    composer::{TeamMemberPick, TeamProviderChoice, decode_teammate_add, teammate_add_menu_items},
+    composer::{TeamMemberPick, TeamProviderChoice, decode_teammate_add, team_models, teammate_add_menu_items},
     context::{
         CONTEXT_MENU_ID, ContextSnapshot, context_alert_color, context_is_high, context_menu_item, context_sheet,
     },
@@ -32,7 +32,7 @@ const TEAM_ADD_PREFIX: &str = "icebow:team_add:";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhoneTeamState {
     pub enabled: bool,
-    pub member_count: usize,
+    pub model_count: usize,
     pub providers: Vec<TeamProviderChoice>,
 }
 
@@ -53,15 +53,8 @@ pub(super) fn phone_menu_items(
         items.push(MenuButtonItem::section(crate::i18n::tr("composer.attach"), add_items(ways)));
     }
     if let Some(team) = team {
-        let subtitle = if !team.enabled {
-            tr("app.line_team.coordinate_multiple_agents")
-        } else if team.member_count == 0 {
-            tr("common.auto")
-        } else if team.member_count == 1 {
-            tr("app.line_team.one_teammate")
-        } else {
-            tr_args("app.line_team.n_teammates", &[("n", &team.member_count)])
-        };
+        let subtitle =
+            if team.enabled { team_models(team.model_count) } else { tr("app.line_team.coordinate_multiple_agents") };
         let mut team_items = vec![
             MenuButtonItem::new(TEAM_TOGGLE_MENU_ID, tr("app.line_team.start_as_a_team"))
                 .icon("person.2")
@@ -72,7 +65,7 @@ pub(super) fn phone_menu_items(
         if team.enabled && !team.providers.is_empty() {
             let add_rows = teammate_add_menu_items(&team.providers, TEAM_ADD_PREFIX);
             team_items.push(
-                MenuButtonItem::submenu(tr("app.line_team.add_teammate"), add_rows)
+                MenuButtonItem::submenu(tr("app.line_team.add_model"), add_rows)
                     .icon("plus")
                     .svg(Icon::Plus.bar_symbol()),
             );
@@ -479,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn phone_menu_includes_team_toggle_and_add_teammate_submenu_when_enabled() {
+    fn phone_menu_includes_team_toggle_and_add_model_submenu_when_enabled() {
         use super::super::composer::TeamProviderHost;
         let providers = vec![TeamProviderChoice {
             agent_id: "claude-agent-acp".into(),
@@ -509,13 +502,13 @@ mod tests {
                 },
             ],
         }];
-        let one = PhoneTeamState { enabled: true, member_count: 1, providers: providers.clone() };
+        let one = PhoneTeamState { enabled: true, model_count: 1, providers: providers.clone() };
         let items = phone_menu_items(&[Adding::Files], &[], "For this session", &[], None, None, Some(&one));
         let team_sec = items.iter().find(|s| s.label == "Team").expect("Team section");
         assert_eq!(team_sec.items.len(), 2);
         assert_eq!(team_sec.items[0].id, TEAM_TOGGLE_MENU_ID);
         assert_eq!(team_sec.items[0].checked, Some(true));
-        assert_eq!(team_sec.items[0].subtitle.as_deref(), Some("1 teammate"));
+        assert_eq!(team_sec.items[0].subtitle.as_deref(), Some("1 model"));
         // Multi-computer provider exposes per-computer sections with models inside.
         let claude_sub = &team_sec.items[1].items[0];
         assert_eq!(claude_sub.items.len(), 2);
@@ -528,9 +521,9 @@ mod tests {
         assert_eq!(decoded.effort.as_deref(), Some("high"));
         assert_eq!(decoded.computer, None);
 
-        let two = PhoneTeamState { enabled: true, member_count: 2, providers };
+        let two = PhoneTeamState { enabled: true, model_count: 2, providers };
         let items_two = phone_menu_items(&[Adding::Files], &[], "For this session", &[], None, None, Some(&two));
         let team_sec_two = items_two.iter().find(|s| s.label == "Team").expect("Team section");
-        assert_eq!(team_sec_two.items[0].subtitle.as_deref(), Some("2 teammates"));
+        assert_eq!(team_sec_two.items[0].subtitle.as_deref(), Some("2 models"));
     }
 }

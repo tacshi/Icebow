@@ -1207,7 +1207,7 @@ impl Host {
             Vec::new()
         };
         let agent = if starts { self.agent.get_untracked() } else { None };
-        let wire_team = self.wire_or_fallback_team(starts, team_draft.as_ref(), &mut text);
+        let wire_team = self.wire_or_fallback_team(starts, branching.is_some(), team_draft.as_ref(), &mut text);
         let (mentions, there) = Self::partition_pointed(pointed, &home);
         let said = move |files: Vec<String>, brought: Vec<Brought>| {
             let saying = Saying {

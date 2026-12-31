@@ -2,109 +2,39 @@
 
 use std::rc::Rc;
 
-use icebow_proto::{SessionId, TeamStartMember, TeamTaskEdit};
+use icebow_proto::{SessionId, TeamTaskEdit};
 use nsh_core::prelude::*;
 
 use super::{BOARD_COLUMN, tasks};
 use crate::{
-    desk::{Desk, TeamDraftMember},
+    desk::{Desk, TeamDraft},
     host::Host,
-    i18n::{Tr, tr},
+    i18n::Tr,
     keybindings::NavZone,
-    screens::sessions::composer::team::team_provider_choices,
+    screens::sessions::composer::team::{add_team_model, change_team_model, team_provider_choices, team_rows},
     ui::{
-        Icon, STRONG, TeamMemberPick, TeamProviderChoice, TeamRow, Type, icon, label, promote_team_button,
-        stage_scroll, team_member_rows, team_pick_chip, teammate_picker_button,
+        Icon, STRONG, TeamMemberPick, TeamProviderChoice, Type, add_team_model_row, icon, label, promote_team_button,
+        stage_scroll, team_member_rows, team_pick_chip,
     },
 };
 
 /// Empty Team setup panel shown when the user opens Team on an active solo session before any
-/// teammates or board tasks exist. Lets them either pick teammates (with model, effort, computer,
-/// worktree, and optional focus — or Auto) and start the team, or add a first task directly onto
-/// the board.
+/// teammates or board tasks exist. Lets them either pick the models its lead may use (with effort,
+/// computer and what each is for, or none for Auto) and start the team, or add a first task directly
+/// onto the board.
 pub(super) fn render_team_setup(
     desk: Desk,
     host: Host,
     session_id: SessionId,
     task_draft: Signal<String>,
-    members: Signal<Vec<TeamDraftMember>>,
+    draft: Signal<TeamDraft>,
 ) -> AnyElement {
     let providers_fn: Stored<Rc<dyn Fn() -> Vec<TeamProviderChoice>>> =
         stored(Rc::new(move || team_provider_choices(desk)));
     let providers_memo = computed(move || providers_fn.get()());
     let has_tasks = move || host.supports_team_tasks();
-    let can_branch = move || host.open_session_can_branch();
-    let rows_memo = computed(move || {
-        members.with(|list| {
-            list.iter()
-                .map(|m| TeamRow {
-                    uid: m.uid,
-                    pick: TeamMemberPick {
-                        agent_id: SharedString::from(m.spec.agent.clone()),
-                        agent_name: SharedString::from(m.spec.agent_name.clone()),
-                        model: m.spec.model.clone().map(SharedString::from),
-                        model_name: m.model_name.clone().map(SharedString::from),
-                        effort: m.spec.effort.clone().map(SharedString::from),
-                        effort_name: m.effort_name.clone().map(SharedString::from),
-                        computer: m.spec.computer.clone().map(SharedString::from),
-                    },
-                    worktree: m.spec.worktree,
-                    focus: SharedString::from(m.spec.focus.clone()),
-                })
-                .collect::<Vec<_>>()
-        })
-    });
-    let add_pick = move |pick: TeamMemberPick| {
-        let uid = desk.next_team_member_uid();
-        let worktree = untracked(can_branch);
-        members.update(|list| {
-            list.push(TeamDraftMember {
-                uid,
-                spec: TeamStartMember {
-                    agent: pick.agent_id.to_string(),
-                    agent_name: pick.agent_name.to_string(),
-                    model: pick.model.map(|s| s.to_string()),
-                    effort: pick.effort.map(|s| s.to_string()),
-                    computer: pick.computer.map(|s| s.to_string()),
-                    worktree,
-                    focus: String::new(),
-                },
-                model_name: pick.model_name.map(|s| s.to_string()),
-                effort_name: pick.effort_name.map(|s| s.to_string()),
-            });
-        });
-    };
-    let change_pick = move |uid: u64, pick: TeamMemberPick| {
-        members.update(|list| {
-            if let Some(m) = list.iter_mut().find(|m| m.uid == uid) {
-                m.spec.agent = pick.agent_id.to_string();
-                m.spec.agent_name = pick.agent_name.to_string();
-                m.spec.model = pick.model.map(|s| s.to_string());
-                m.model_name = pick.model_name.map(|s| s.to_string());
-                m.spec.effort = pick.effort.map(|s| s.to_string());
-                m.effort_name = pick.effort_name.map(|s| s.to_string());
-                m.spec.computer = pick.computer.map(|s| s.to_string());
-            }
-        });
-    };
-    let toggle_worktree = move |uid: u64| {
-        members.update(|list| {
-            if let Some(m) = list.iter_mut().find(|m| m.uid == uid) {
-                m.spec.worktree = !m.spec.worktree;
-            }
-        });
-    };
-    let set_focus = move |uid: u64, focus: String| {
-        let bounded: String = focus.chars().take(icebow_proto::MAX_TASK_TITLE_CHARS).collect();
-        members.update(|list| {
-            if let Some(m) = list.iter_mut().find(|m| m.uid == uid) {
-                m.spec.focus = bounded;
-            }
-        });
-    };
-    let remove_member = move |uid: u64| {
-        members.update(|list| list.retain(|m| m.uid != uid));
-    };
+    let rows_memo = computed(move || team_rows(draft));
+    let add_pick = move |pick: TeamMemberPick| add_team_model(desk, draft, pick);
 
     let pick_chips = move || {
         each(
@@ -113,26 +43,22 @@ pub(super) fn render_team_setup(
             move |p, idx| {
                 let (agent_id, name, about) =
                     p.with_untracked(|p| (p.agent_id.clone(), p.agent_name.clone(), p.about()));
-                let id_check = stored(agent_id.clone());
-                let id_toggle = stored(agent_id.clone());
+                // The chip stands for the provider's default model alone, so that it never takes other
+                // models of that provider away.
+                let row_of = move |pick: &TeamMemberPick| {
+                    rows_memo.with(|rows| rows.iter().find(|r| r.pick.same_model(pick)).map(|r| r.uid))
+                };
                 let order = 10 + idx.get_untracked().min(50) as u16;
                 let test_id = format!("team-promote-pick-{}", agent_id.as_str());
                 team_pick_chip(
                     name,
                     about,
-                    move || members.with(|list| id_check.with(|id| list.iter().any(|m| m.spec.agent == id.as_str()))),
+                    move || row_of(&p.with(|p| p.default_pick(None))).is_some(),
                     move || {
-                        let already = members.with_untracked(|list| {
-                            id_toggle.with(|id| list.iter().any(|m| m.spec.agent == id.as_str()))
-                        });
-                        if already {
-                            members.update(|list| {
-                                id_toggle.with(|id| list.retain(|m| m.spec.agent != id.as_str()));
-                            });
-                        } else if let Some(prov) = providers_memo.with_untracked(|list| {
-                            id_toggle.with(|id| list.iter().find(|p| p.agent_id == *id).cloned())
-                        }) {
-                            add_pick(prov.default_pick(None));
+                        let pick = p.with_untracked(|p| p.default_pick(None));
+                        match untracked(|| row_of(&pick)) {
+                            Some(uid) => draft.update(|d| d.remove(uid)),
+                            None => add_pick(pick),
                         }
                     },
                     order,
@@ -143,17 +69,8 @@ pub(super) fn render_team_setup(
     };
 
     let start_team = move || {
-        let specs: Vec<TeamStartMember> = members.with_untracked(|list| {
-            list.iter()
-                .map(|m| {
-                    let mut spec = m.spec.clone();
-                    spec.focus = spec.focus.trim().to_owned();
-                    spec
-                })
-                .collect()
-        });
-        if desk.promote_open_session_to_team(specs) {
-            members.set(Vec::new());
+        if desk.promote_open_session_to_team(&draft.get_untracked()) {
+            draft.set(TeamDraft::default());
         }
     };
     let sid = stored(session_id);
@@ -169,37 +86,19 @@ pub(super) fn render_team_setup(
     };
 
     let configured_rows = when(
-        move || members.with(|list| !list.is_empty()),
+        move || draft.with(|d| !d.members.is_empty()),
         move || {
             view()
                 .gap_1p5()
                 .child(team_member_rows(
                     NavZone::Stage,
-                    can_branch,
                     rows_memo,
                     providers_fn,
-                    change_pick,
-                    toggle_worktree,
-                    set_focus,
-                    remove_member,
+                    move |uid, pick| change_team_model(desk, draft, uid, pick),
+                    move |uid, focus: String| draft.update(|d| d.set_focus(uid, &focus)),
+                    move |uid| draft.update(|d| d.remove(uid)),
                 ))
-                .child(when(
-                    move || providers_memo.with(|p| !p.is_empty()),
-                    move || {
-                        view().flex_row().child(teammate_picker_button(
-                            NavZone::Stage,
-                            2,
-                            900,
-                            providers_fn,
-                            || None,
-                            || tr("app.line_team.add_teammate"),
-                            || Icon::Plus,
-                            || tr("app.line_team.add_teammate"),
-                            "team-setup-add-member",
-                            add_pick,
-                        ))
-                    },
-                ))
+                .child(add_team_model_row(NavZone::Stage, providers_fn, "team-setup-add-member", add_pick))
         },
     );
 
@@ -228,7 +127,9 @@ pub(super) fn render_team_setup(
             move || view().flex_row().flex_wrap().gap_1p5().child(pick_chips()),
         ))
         .child(configured_rows)
-        .child(view().flex_row().pt_1().child(promote_team_button(move || members.with(Vec::len), start_team)));
+        .child(
+            view().flex_row().pt_1().child(promote_team_button(move || draft.with(|d| d.members.len()), start_team)),
+        );
 
     let task_entry = when(has_tasks, move || {
         view()

@@ -53,7 +53,7 @@ use self::{
     plugins::DesktopPlugins,
     shared::load_shared_config,
 };
-pub(crate) use crate::host::TeamDraftMember;
+pub(crate) use crate::host::{TeamDraft, TeamDraftMember};
 use crate::{
     drafts::Drafts,
     host::{Host, Place, Shared},

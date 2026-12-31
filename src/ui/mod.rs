@@ -58,9 +58,9 @@ pub(crate) use line::{
     QuickActionKind, QuickActionsBar, RemoteFilePicker, ReplyNames, SendToHint, SendToList, SendToRow,
     SessionContextPicker, SessionOffer, SessionPlace, Shown, SidecarAccessPicker, SidecarBlockedBar,
     SidecarOptionChoice, SidecarRouteBar, Stop, Taker, TeamDraftBar, TeamMemberPick, TeamProviderChoice,
-    TeamProviderHost, TeamRow, WherePicker, add_menu, afloat, afloat_surface, agent_tag, along_row,
+    TeamProviderHost, TeamRow, WherePicker, add_menu, add_team_model_row, afloat, afloat_surface, agent_tag, along_row,
     context_nudge_reason, file_size, just_chat_row, offer_list, offer_list_pinnable, promote_team_button, quotes_going,
-    team_member_rows, team_pick_chip, team_toggle_chip, teammate_picker_button, this_device_label,
+    team_member_rows, team_pick_chip, team_toggle_chip, this_device_label,
 };
 pub(crate) use line::{ChipSurface, Mentions, Named};
 pub(crate) use motion::{

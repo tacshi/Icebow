@@ -471,7 +471,7 @@ fn phone_menu(desk: Desk, remote_files_open: Signal<bool>) -> impl IntoElement {
         },
         team: move || team::phone_team_state(desk),
         on_toggle_team: move || desk.set_team_mode(!untracked(|| desk.team_mode_enabled())),
-        on_add_team_member: move |pick| team::add_team_member_pick(desk, pick),
+        on_add_team_member: move |pick| team::add_team_model(desk, desk.team_draft(), pick),
     }
     .build();
     let sheet = session_folders_picker(desk, folders_open, None);

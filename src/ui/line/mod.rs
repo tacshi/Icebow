@@ -18,8 +18,8 @@ pub use branch::{BranchChoice, BranchMenu};
 pub use composer::{
     Asked, Choosing, LineField, Offer, OfferPin, QuickAction, QuickActionKind, QuickActionsBar, ReplyNames, SendToHint,
     SendToList, SendToRow, SessionOffer, TeamDraftBar, TeamMemberPick, TeamProviderChoice, TeamProviderHost, TeamRow,
-    offer_list, offer_list_pinnable, promote_team_button, reply_field, team_member_rows, team_pick_chip,
-    team_toggle_chip, teammate_picker_button,
+    add_team_model_row, offer_list, offer_list_pinnable, promote_team_button, reply_field, team_member_rows,
+    team_pick_chip, team_toggle_chip,
 };
 pub use context::{ContextMeter, ContextNudgeBar, ContextSnapshot, context_nudge_reason};
 pub use file_browser::{PickedRemoteFile, RemoteFilePicker};
