@@ -1,20 +1,18 @@
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc};
 
-use anyhow::{Context, Result, bail};
-use icebow_proto::{Cells, Choice, ChoiceKind, Ran, Request, Saying, SessionId, Shell};
+use anyhow::{Result, bail};
+use icebow_proto::{Cells, Ran, Saying, SessionId, Shell};
 use serde_json::{Value, json};
 
-use super::Sessions;
-use crate::{host::shared::Screen, machine::terminals::run};
-
-static DEV_SERVER_APPROVALS: AtomicU64 = AtomicU64::new(1);
-const DEV_SERVER_APPROVAL_WAIT: u64 = 60;
+use super::{
+    Sessions,
+    gates::{Started, ToRun},
+};
+use crate::{
+    agent::{self, HostCommand},
+    host::shared::Screen,
+    machine::terminals::run,
+};
 
 impl Sessions {
     pub(in crate::host) async fn run(
@@ -61,56 +59,39 @@ impl Sessions {
         wait: u64,
     ) -> Result<Value> {
         let dir = self.dev_server_folder(session, folder.as_deref())?;
-        let roots = self.folders(session)?;
-        let planning = self.is_session_planning(session);
-        let safe_under_guardian =
-            !planning && self.setup.guardian() && crate::agent::is_safe_dev_server_command(&command, &roots);
-        if !safe_under_guardian {
-            let req_id = format!("dev-{}", DEV_SERVER_APPROVALS.fetch_add(1, Ordering::Relaxed));
-            let label = name.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("dev server");
-            let request = Request {
-                id: req_id.clone(),
-                title: format!("Start {label}?"),
-                what: Some(format!("{}\n\nFolder: {}", command.trim(), dir.display())),
-                choices: vec![
-                    Choice { id: "allow".into(), name: "Start server".into(), kind: ChoiceKind::AllowOnce },
-                    Choice { id: "reject".into(), name: "Decline".into(), kind: ChoiceKind::RejectOnce },
-                ],
-                plan: None,
-                questions: Vec::new(),
-                details: Vec::new(),
-                errand: None,
-                url: None,
-            };
-            struct OnDrop<F: FnOnce()>(Option<F>);
-            impl<F: FnOnce()> Drop for OnDrop<F> {
-                fn drop(&mut self) {
-                    if let Some(f) = self.0.take() {
-                        f();
-                    }
-                }
-            }
-            let expire_id = req_id.clone();
-            let pending = OnDrop(Some(|| {
-                let _ = self.expire_approval(session, &expire_id);
-            }));
-            let mut answered = self.raise(session, request)?;
-            let choice = match tokio::time::timeout(Duration::from_secs(DEV_SERVER_APPROVAL_WAIT), &mut answered).await
-            {
-                Ok(Ok(choice)) => choice,
-                Ok(Err(_)) => bail!("Dev server approval was cancelled."),
-                Err(_) => {
-                    if self.expire_approval(session, &req_id)? {
-                        bail!("Dev server approval expired after {DEV_SERVER_APPROVAL_WAIT}s.");
-                    }
-                    answered.await.context("Dev server approval was cancelled.")?
-                }
-            };
-            drop(pending);
-            if choice != "allow" {
-                bail!("The person declined starting `{}`.", command.trim());
-            }
+        let line = command.trim().to_owned();
+        if line.is_empty() {
+            bail!("Dev server command cannot be empty.");
         }
+        if let Some(low) = port.filter(|&port| port < 1024) {
+            bail!("Dev server port must be 1024 or higher (got {low}).");
+        }
+        let label = name.as_deref().map(str::trim).filter(|name| !name.is_empty()).unwrap_or("dev server");
+        let to_run = ToRun {
+            title: format!("Start {label}?"),
+            yes: "Start server",
+            command: HostCommand { line: line.clone(), folder: dir.clone(), serves: true },
+        };
+        let sid = session.clone();
+        self.run_command(session, to_run, move |host| async move {
+            let answer = host.launch_dev_server(&sid, dir, line, name, port, ready_pattern, wait).await?;
+            let news = Some(agent::told_dev_server_started(&answer));
+            Ok(Started { answer, news })
+        })
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn launch_dev_server(
+        &self,
+        session: &SessionId,
+        dir: PathBuf,
+        command: String,
+        name: Option<String>,
+        port: Option<u16>,
+        ready_pattern: Option<String>,
+        wait: u64,
+    ) -> Result<Value> {
         let started =
             self.terminals.start_dev_server(session.clone(), dir, command, name, port, ready_pattern, wait).await?;
         let status = if started.shell.ended.is_some() {

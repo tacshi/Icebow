@@ -126,11 +126,49 @@ const CF_NESTED_GROUPS: &[&str] = &[
 /// start of such a command.
 pub(super) type Prefixes = Vec<Vec<String>>;
 
+/// What one "always" lets the agent run without asking, for the rest of the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Grant(Prefixes);
+
+impl Grant {
+    /// The commands `line` runs, or None when there is one Icebow cannot tell.
+    pub(super) fn of(line: &str, shell: Shell) -> Option<Self> {
+        prefixes_for(line, shell).map(Self)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of_command(words: &[&str]) -> Self {
+        Self(vec![words.iter().map(|&word| word.to_owned()).collect()])
+    }
+
+    /// Icebow's "always" for these commands, worded after `once`, the choice that allows only what
+    /// is asked about.
+    pub(crate) fn choice(&self, once: &str) -> Choice {
+        let named: Vec<String> = self.0.iter().map(|prefix| prefix.join(" ")).collect();
+        let name = format!(
+            "{}, and let it run {} commands without asking, for the rest of this session",
+            once.trim(),
+            listed(&named)
+        );
+        Choice { id: ALWAYS.to_owned(), name, kind: ChoiceKind::AllowAlways }
+    }
+
+    /// All that is allowed once this is too.
+    pub(crate) fn added_to(self, mut allowed: Vec<Vec<String>>) -> Vec<Vec<String>> {
+        for prefix in self.0 {
+            if !allowed.contains(&prefix) {
+                allowed.push(prefix);
+            }
+        }
+        allowed
+    }
+}
+
 /// Icebow's "always" as put on one request: the agent's own "this once", which is what the agent
-/// hears when the person chooses it, and the commands it lets through from then on.
+/// hears when the person chooses it, and what it lets through from then on.
 pub(super) struct Offered {
     once: String,
-    prefixes: Prefixes,
+    grant: Grant,
 }
 
 impl Offered {
@@ -208,15 +246,13 @@ impl Allowed {
     /// The person chose `choice` on the request `offered` was put on: when it was Icebow's
     /// "always", what it names is allowed from now on, and all that is allowed comes back, to keep.
     pub(super) fn chose(&mut self, offered: &Offered, choice: &str) -> Option<Prefixes> {
-        if choice != ALWAYS {
-            return None;
-        }
-        for prefix in &offered.prefixes {
-            if !self.0.contains(prefix) {
-                self.0.push(prefix.clone());
-            }
-        }
-        Some(self.0.clone())
+        (choice == ALWAYS).then(|| self.grant(offered.grant.clone()))
+    }
+
+    /// Allows what `grant` names from now on, and gives back all that is allowed, to keep.
+    pub(super) fn grant(&mut self, grant: Grant) -> Prefixes {
+        self.0 = grant.added_to(std::mem::take(&mut self.0));
+        self.0.clone()
     }
 }
 
@@ -243,17 +279,11 @@ pub(super) fn offer(params: &Value, request: &mut Request, shell: Shell) -> Opti
     if let Some((prefix, label)) = mcp_tool_prefix(params) {
         let name = format!("{}, and let it use {label} without asking, for the rest of this session", once.name.trim());
         request.choices.insert(at + 1, Choice { id: ALWAYS.to_owned(), name, kind: ChoiceKind::AllowAlways });
-        return Some(Offered { once: once.id, prefixes: vec![prefix] });
+        return Some(Offered { once: once.id, grant: Grant(vec![prefix]) });
     }
-    let prefixes = prefixes_for(command_line(params)?, shell)?;
-    let named: Vec<String> = prefixes.iter().map(|prefix| prefix.join(" ")).collect();
-    let name = format!(
-        "{}, and let it run {} commands without asking, for the rest of this session",
-        once.name.trim(),
-        listed(&named)
-    );
-    request.choices.insert(at + 1, Choice { id: ALWAYS.to_owned(), name, kind: ChoiceKind::AllowAlways });
-    Some(Offered { once: once.id, prefixes })
+    let grant = Grant::of(command_line(params)?, shell)?;
+    request.choices.insert(at + 1, grant.choice(&once.name));
+    Some(Offered { once: once.id, grant })
 }
 
 /// The command line a request asks to run, as the agent puts it in the call it asks about.

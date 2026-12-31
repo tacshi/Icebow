@@ -662,8 +662,9 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 ready_pattern: maybe("ready_pattern"),
                 wait: wait_secs,
             };
-            let answer = icebow_client::ask_once_with_timeout(home, call, client_timeout_for_wait(wait_secs))?;
-            Ok((told_dev_server_started(&answer), None))
+            // The person may have to allow it first.
+            let within = client_timeout_for_wait(wait_secs + 90);
+            Ok((told_dev_server_started(&icebow_client::ask_once_with_timeout(home, call, within)?), None))
         }
         STOP_DEV_SERVER => {
             let call = Call::StopDevServer { session: session.clone(), target: maybe("target") };

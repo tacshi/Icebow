@@ -564,6 +564,11 @@ impl Asking {
         (!request.questions.is_empty()).then(|| request.clone())
     }
 
+    #[cfg(test)]
+    pub(super) fn shown(&self, session: &SessionId) -> Option<Request> {
+        Some(self.lock().get(session)?.questions.front()?.request.clone())
+    }
+
     /// What the session asks now, when the person can dismiss it by saying something else instead:
     /// its request's id, and the choice that declines, skips, or sends the agent back to planning.
     pub(super) fn dismiss_shown(&self, session: &SessionId) -> Option<(String, String)> {

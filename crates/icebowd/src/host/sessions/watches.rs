@@ -17,7 +17,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use icebow_proto::{Choice, ChoiceKind, Request, Saying, SessionId, SessionState, SessionSummary, Task, TaskState};
+use icebow_proto::{Saying, SessionId, SessionState, SessionSummary, Task, TaskState};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -25,9 +25,12 @@ use tokio::{
     sync::oneshot,
 };
 
-use super::{Busy, Sessions, first_repository};
+use super::{
+    Busy, Sessions, first_repository,
+    gates::{Started, ToRun},
+};
 use crate::{
-    agent::{self, Ask},
+    agent::{self, Ask, HostCommand},
     files::Logos,
     host::{asking::Ended, shared::Change},
 };
@@ -35,13 +38,11 @@ use crate::{
 const WORKFLOW_POLL_INTERVAL: Duration = Duration::from_secs(15);
 const DEFAULT_WATCH_TIMEOUT_SECS: u64 = 7_200;
 const MAX_WATCH_TIMEOUT_SECS: u64 = 14_400;
-const WATCH_APPROVAL_WAIT: u64 = 60;
 const MAX_LOG_BYTES: usize = 512 * 1024;
 const WAKE_TAIL_LINES: usize = 40;
 const KEPT_WATCHES: usize = 8;
 
 static NEXT_WATCH_ID: AtomicU64 = AtomicU64::new(1);
-static WATCH_APPROVALS: AtomicU64 = AtomicU64::new(1);
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
@@ -647,61 +648,35 @@ impl Sessions {
             .context("watch_background with kind `command` needs `command`.")?
             .to_owned();
         let dir = self.dev_server_folder(session, req.cwd.as_deref())?;
-        let roots = self.folders(session)?;
-        let planning = self.is_session_planning(session);
-        let safe_under_guardian =
-            !planning && self.setup.guardian() && crate::agent::is_safe_watch_command(&command, &roots);
-        if !safe_under_guardian {
-            let req_id = format!("watch-perm-{}", WATCH_APPROVALS.fetch_add(1, Ordering::Relaxed));
-            let label = if !req.name.trim().is_empty() { req.name.trim() } else { "background command" };
-            let request = Request {
-                id: req_id.clone(),
-                title: format!("Watch {label} in the background?"),
-                what: Some(format!("{command}\n\nFolder: {}", dir.display())),
-                choices: vec![
-                    Choice { id: "allow".into(), name: "Start watch".into(), kind: ChoiceKind::AllowOnce },
-                    Choice { id: "reject".into(), name: "Decline".into(), kind: ChoiceKind::RejectOnce },
-                ],
-                plan: None,
-                questions: Vec::new(),
-                details: Vec::new(),
-                errand: None,
-                url: None,
-            };
-            struct OnDrop<F: FnOnce()>(Option<F>);
-            impl<F: FnOnce()> Drop for OnDrop<F> {
-                fn drop(&mut self) {
-                    if let Some(f) = self.0.take() {
-                        f();
-                    }
-                }
-            }
-            let expire_id = req_id.clone();
-            let pending = OnDrop(Some(|| {
-                let _ = self.expire_approval(session, &expire_id);
-            }));
-            let mut answered = self.raise(session, request)?;
-            let choice = match tokio::time::timeout(Duration::from_secs(WATCH_APPROVAL_WAIT), &mut answered).await {
-                Ok(Ok(choice)) => choice,
-                Ok(Err(_)) => bail!("Background watch approval was cancelled."),
-                Err(_) => {
-                    if self.expire_approval(session, &req_id)? {
-                        bail!("Background watch approval expired after {WATCH_APPROVAL_WAIT}s.");
-                    }
-                    answered.await.context("Background watch approval was cancelled.")?
-                }
-            };
-            drop(pending);
-            if choice != "allow" {
-                bail!("The person declined starting background watch `{command}`.");
-            }
-        }
+        let label = if !req.name.trim().is_empty() { req.name.trim() } else { "background command" };
+        let to_run = ToRun {
+            title: format!("Watch {label} in the background?"),
+            yes: "Start watch",
+            command: HostCommand { line: command.clone(), folder: dir.clone(), serves: false },
+        };
+        let sid = session.clone();
+        self.run_command(session, to_run, move |host| async move {
+            let answer = host.launch_command_watch(&sid, &req, &command, &dir, timeout_secs)?;
+            // An agent that is woken when the command ends hears of it soon enough.
+            let news = answer["told"].as_str().filter(|_| !req.wake_on_done).map(str::to_owned);
+            Ok(Started { answer, news })
+        })
+        .await
+    }
 
+    fn launch_command_watch(
+        self: &Arc<Self>,
+        session: &SessionId,
+        req: &WatchRequest,
+        command: &str,
+        dir: &Path,
+        timeout_secs: u64,
+    ) -> Result<Value> {
         let id = format!("watch-{}", NEXT_WATCH_ID.fetch_add(1, Ordering::Relaxed));
         // Without a name, the task is listed by its whole command, and the agent told how it begins.
         let given = req.name.trim();
         let (listed_as, name) = if given.is_empty() {
-            (command.clone(), command.chars().take(64).collect())
+            (command.to_owned(), command.chars().take(64).collect())
         } else {
             (given.to_owned(), given.to_owned())
         };
@@ -710,8 +685,8 @@ impl Sessions {
         let mut written = 0usize;
         append_bounded_log(&mut log_file, &mut written, &format!("$ {command}"));
 
-        let mut cmd = in_shell(&command);
-        cmd.current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut cmd = in_shell(command);
+        cmd.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().with_context(|| format!("Could not start `{command}`."))?;
         let tree = crate::machine::terminals::Tree::of(child.id());
 

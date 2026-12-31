@@ -26,8 +26,8 @@ pub(super) use self::usage::CallTokens;
 pub(super) use self::{
     glimpse::Glimpse,
     requests::{
-        allow_once, approval, asking_mode, auto_edits_mode, planning, reject_once, request, while_planning,
-        workspace_mode,
+        allow_once, approval, asking_mode, auto_edits_mode, planning, reject_once, request, unrestricted_mode,
+        while_planning, workspace_mode,
     },
     session::{
         Replay, before_said, commands, current_mode_update, extract_compaction_summary, is_mode_option,

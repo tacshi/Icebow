@@ -884,13 +884,31 @@ fn layer1_blocks_cmake_ninja_node_exec_flags_out_of_workspace_runners_and_window
         );
     }
 
-    // Windows `cmd.exe /C` watch and dev-server commands must reject `'`, `%`, `^`, and `!` smuggling.
-    assert!(is_safe_watch_command_for("cargo test -p icebowd", &roots, true));
-    assert!(!is_safe_watch_command_for("cargo test '&& del /q secret'", &roots, true));
-    assert!(!is_safe_watch_command_for("cargo test %COMSPEC%", &roots, true));
-    assert!(!is_safe_watch_command_for("cargo test ^& calc", &roots, true));
     assert!(is_safe_dev_server_command_for("npm run dev", &roots, true));
     assert!(!is_safe_dev_server_command_for("npm run dev '&& calc'", &roots, true));
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn a_line_windows_reads_otherwise_than_icebow_does_is_told() {
+    for (line, misread_as_a_watch, misread_as_a_dev_server) in [
+        ("cargo test -p icebowd", false, false),
+        ("cargo test \"a b\" && npm run lint", false, false),
+        // `cmd` parts no commands at `;`, so it stays in the folder it is in.
+        ("cd web; npm run dev", true, false),
+        ("cargo test '&& del /q secret'", true, true),
+        ("cargo test %COMSPEC%", true, true),
+        ("cargo test ^& calc", true, true),
+        // An escaped quote to PowerShell closes the string to `cmd`.
+        ("cargo test \"a`\" & calc & echo `\"b\"", true, true),
+        ("cargo test\ncalc", true, true),
+        ("$x = \"a\" && cargo test $x", true, true),
+        // PowerShell closes a string at a typographic quote, and `npm.cmd` hears what was quoted bare.
+        ("npm run dev \"a\u{201d} ; calc ; \u{201c}b\"", true, true),
+        ("npm run dev \"&calc\"", true, true),
+    ] {
+        let misread = (is_misread_on_windows(line, false), is_misread_on_windows(line, true));
+        assert_eq!(misread, (misread_as_a_watch, misread_as_a_dev_server), "`{line}`");
+    }
 }
