@@ -1119,6 +1119,20 @@ pub enum Call {
         #[serde(default)]
         payload: Value,
     },
+    /// Runs a plugin action declared under `actions` on one reply, selection, file, diff, or pull request.
+    #[serde(rename = "plugins.action")]
+    PluginAction { plugin: String, action: String, item: crate::PluginActionItem },
+    /// Runs a plugin `/spell` command before sending so a `"gives": "draft"` command fills the message box.
+    #[serde(rename = "plugins.command")]
+    PluginCommand {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plugin: Option<String>,
+        command: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        args: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+    },
     /// Lists host-owned OAuth connection accounts and configured BYO OAuth apps.
     #[serde(rename = "connectors.list")]
     ListConnectors {},

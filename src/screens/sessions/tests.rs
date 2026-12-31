@@ -408,6 +408,7 @@ pub(super) fn mk_step(by: By, text: &str, seq: u64) -> Step {
         at: 1_700_000_000_000 + seq * 1_000,
         seq,
         point: None,
+        turn: None,
     }
 }
 
@@ -1365,6 +1366,7 @@ fn the_card_of_a_started_session_opens_it_in_main_on_whichever_computer_it_is() 
             at: 1_700_000_000_000,
             seq,
             point: None,
+            turn: None,
         }
     }
 

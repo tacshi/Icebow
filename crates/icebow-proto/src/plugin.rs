@@ -7,6 +7,10 @@ const RESERVED_PLUGIN_IDS: &[&str] =
     &["agent", "icebow", "host", "auto", "custom", "plugin", "data", "secrets", "installed"];
 
 pub const MAX_PLUGIN_CARD_ACTIONS: usize = 3;
+pub const MAX_PLUGIN_ACTIONS: usize = 6;
+pub const MAX_ACTION_TEXT_BYTES: usize = 64 * 1024;
+pub const MAX_ACTION_PATCH_BYTES: usize = 256 * 1024;
+pub const MAX_PLUGIN_DRAFT_BYTES: usize = 32 * 1024;
 pub const MAX_PLUGIN_LINKS_PER_SESSION: usize = 8;
 pub const MAX_SOURCE_ITEM_ID_LEN: usize = 64;
 pub const MAX_PLUGIN_DOCK_ITEMS: usize = 2;
@@ -55,6 +59,30 @@ pub struct PluginScorecard {
     pub breaker_open: bool,
 }
 
+/// What a plugin `/spell` command produces when the person sends it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginCommandGives {
+    /// Expands on the host and goes straight to the agent (default).
+    #[default]
+    Prompt,
+    /// Fills the composer message box for the person to edit before sending.
+    Draft,
+    /// Unrecognized mode reported by a newer host.
+    #[serde(other)]
+    Unknown,
+}
+
+impl PluginCommandGives {
+    pub fn is_prompt(&self) -> bool {
+        matches!(self, Self::Prompt)
+    }
+
+    pub fn is_draft(&self) -> bool {
+        matches!(self, Self::Draft)
+    }
+}
+
 /// A composer slash command (`/spell`) contributed by an enabled plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginCommandSpec {
@@ -64,6 +92,126 @@ pub struct PluginCommandSpec {
     pub description: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hint: String,
+    #[serde(default, skip_serializing_if = "PluginCommandGives::is_prompt")]
+    pub gives: PluginCommandGives,
+}
+
+/// Where a plugin action (`"actions"`) appears on screen and what item it acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginActionTarget {
+    Reply,
+    Selection,
+    File,
+    Diff,
+    Pull,
+    #[serde(other)]
+    Unknown,
+}
+
+impl PluginActionTarget {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Reply => "reply",
+            Self::Selection => "selection",
+            Self::File => "file",
+            Self::Diff => "diff",
+            Self::Pull => "pull",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// One action declared in `icebow-plugin.json` (`"actions"`) and surfaced on [`PluginSummary`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginActionSpec {
+    pub plugin: String,
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub icon: PluginIcon,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on: Vec<PluginActionTarget>,
+}
+
+/// Item pointer sent by the app in `Call::PluginAction`. The host reads the reply, file, diff, or
+/// pull request itself; only selected text comes from the app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "on", rename_all = "snake_case")]
+pub enum PluginActionItem {
+    Reply {
+        session: crate::SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
+    },
+    Selection {
+        session: crate::SessionId,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+    File {
+        session: crate::SessionId,
+        path: String,
+    },
+    Diff {
+        session: crate::SessionId,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all_turns: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<u32>,
+    },
+    Pull {
+        project: crate::ProjectId,
+        number: u64,
+    },
+}
+
+impl PluginActionItem {
+    pub fn target(&self) -> PluginActionTarget {
+        match self {
+            Self::Reply { .. } => PluginActionTarget::Reply,
+            Self::Selection { .. } => PluginActionTarget::Selection,
+            Self::File { .. } => PluginActionTarget::File,
+            Self::Diff { .. } => PluginActionTarget::Diff,
+            Self::Pull { .. } => PluginActionTarget::Pull,
+        }
+    }
+
+    pub fn session(&self) -> Option<&crate::SessionId> {
+        match self {
+            Self::Reply { session, .. }
+            | Self::Selection { session, .. }
+            | Self::File { session, .. }
+            | Self::Diff { session, .. } => Some(session),
+            Self::Pull { .. } => None,
+        }
+    }
+}
+
+/// Answer returned to the app by `Call::PluginAction`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginActionAnswer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub say: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_canvas: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_canvas_scope: Option<crate::CanvasScope>,
+}
+
+/// Answer returned to the app by `Call::PluginCommand`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCommandAnswer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 /// A composer `@prefix:` context source contributed by an enabled plugin.
@@ -805,6 +953,8 @@ pub struct PluginSummary {
     pub interceptors: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<PluginCommandSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<PluginActionSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1653,5 +1803,54 @@ mod tests {
         }
         .sanitized();
         assert_eq!(zones_req.zone_strengths.len(), 10);
+    }
+
+    #[test]
+    fn action_and_draft_wire_types_round_trip_and_stay_backwards_compatible() {
+        // Older hosts omit `gives`; older apps deserialize `PluginCommandGives::Prompt`.
+        let legacy_cmd: PluginCommandSpec =
+            serde_json::from_str(r#"{"plugin":"demo","name":"triage","description":"Triage"}"#).unwrap();
+        assert_eq!(legacy_cmd.gives, PluginCommandGives::Prompt);
+        let wire_prompt = serde_json::to_string(&legacy_cmd).unwrap();
+        assert!(!wire_prompt.contains("gives"), "default prompt mode is omitted on the wire");
+
+        let draft_cmd = PluginCommandSpec {
+            plugin: "demo".into(),
+            name: "standup".into(),
+            description: "Draft standup".into(),
+            hint: String::new(),
+            gives: PluginCommandGives::Draft,
+        };
+        let decoded_draft: PluginCommandSpec =
+            serde_json::from_str(&serde_json::to_string(&draft_cmd).unwrap()).unwrap();
+        assert_eq!(decoded_draft, draft_cmd);
+        assert_eq!(serde_json::from_str::<PluginCommandGives>("\"future\"").unwrap(), PluginCommandGives::Unknown);
+        assert_eq!(serde_json::from_str::<PluginActionTarget>("\"future\"").unwrap(), PluginActionTarget::Unknown);
+
+        let spec = PluginActionSpec {
+            plugin: "reader".into(),
+            id: "read".into(),
+            label: "Read aloud".into(),
+            icon: PluginIcon::Sparkles,
+            on: vec![PluginActionTarget::Reply, PluginActionTarget::Selection],
+        };
+        let decoded_spec: PluginActionSpec = serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
+        assert_eq!(decoded_spec, spec);
+
+        let item = PluginActionItem::Selection {
+            session: crate::SessionId("w-abc123".into()),
+            text: "hello".into(),
+            path: Some("src/lib.rs".into()),
+        };
+        let wire_item = serde_json::to_string(&item).unwrap();
+        assert!(wire_item.contains("\"on\":\"selection\""));
+        let decoded_item: PluginActionItem = serde_json::from_str(&wire_item).unwrap();
+        assert_eq!(decoded_item, item);
+        assert_eq!(decoded_item.target(), PluginActionTarget::Selection);
+
+        let ok_ans: PluginActionAnswer = serde_json::from_str("{}").unwrap();
+        assert_eq!(ok_ans, PluginActionAnswer::default());
+        let say_ans: PluginActionAnswer = serde_json::from_str(r#"{"say":"Added to ENG-41"}"#).unwrap();
+        assert_eq!(say_ans.say.as_deref(), Some("Added to ENG-41"));
     }
 }

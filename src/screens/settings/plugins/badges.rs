@@ -156,6 +156,14 @@ pub(super) fn installed_badges(desk: Desk, item: ReadSignal<MergedPlugin>) -> im
                     tr_count("settings.plugins.badge.tool_one", "settings.plugins.badge.tool_many", p.tools.len());
                 pills.push(badge(text.to_string(), Some(BadgeTone::Tool)).into_element());
             }
+            if !p.actions.is_empty() {
+                let text = tr_count(
+                    "settings.plugins.badge.action_one",
+                    "settings.plugins.badge.action_many",
+                    p.actions.len(),
+                );
+                pills.push(badge(text.to_string(), Some(BadgeTone::Command)).into_element());
+            }
             if !p.skills.is_empty() {
                 let text =
                     tr_count("settings.plugins.badge.skill_one", "settings.plugins.badge.skill_many", p.skills.len());

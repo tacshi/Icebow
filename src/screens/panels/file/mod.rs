@@ -880,7 +880,8 @@ impl Surface for FileSurface {
         } else {
             loaded.can_open || (host.elsewhere() && on_a_computer())
         };
-        can_run || can_copy || can_download || can_reveal || can_open_editor || loaded.can_edit
+        let has_plugin_actions = host.has_plugin_actions(icebow_proto::PluginActionTarget::File);
+        can_run || can_copy || can_download || can_reveal || can_open_editor || loaded.can_edit || has_plugin_actions
     }
 
     fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
@@ -1105,6 +1106,40 @@ impl Surface for FileSurface {
                 )
             },
         );
+        let file_actions = {
+            let pick: crate::ui::RunPluginActionFn = Rc::new(move |key, on_done| {
+                let Some((host, open)) = untracked(open) else {
+                    on_done(crate::ui::PluginActionOutcome::Failed);
+                    return;
+                };
+                let path = open.loaded.map(|loaded| loaded.path).unwrap_or(open.path);
+                crate::desk::plugins::actions::run_by_key(
+                    desk,
+                    host,
+                    icebow_proto::PluginActionTarget::File,
+                    key,
+                    icebow_proto::PluginActionItem::File { session: open.session, path },
+                    Some(on_done),
+                );
+            });
+            crate::ui::plugin_actions_button(
+                crate::ui::PluginActionsStyle::Toolbar,
+                move || {
+                    let Some((host, open)) = open() else {
+                        return Vec::new();
+                    };
+                    if open.loaded.is_none() {
+                        return Vec::new();
+                    }
+                    crate::desk::plugins::actions::choices_for(host, icebow_proto::PluginActionTarget::File)
+                },
+                pick,
+                || Placement::Bottom,
+                Align::End,
+                None,
+                "file-plugin-actions",
+            )
+        };
         Some(
             view()
                 .flex_row()
@@ -1116,6 +1151,7 @@ impl Surface for FileSurface {
                 .child(download_btn)
                 .child(reveal_btn)
                 .child(open_editor)
+                .child(file_actions)
                 .into_element(),
         )
     }
@@ -1146,6 +1182,38 @@ impl Surface for FileSurface {
                 when(is_non_text, move || non_text_file_view(open)).otherwise(move || {
                     when(is_drafted, move || edit::editing(open, is_full)).otherwise(move || {
                         when(is_markdown, move || {
+                            provide_context(crate::ui::SelectionPluginActions {
+                                items: Rc::new(move || {
+                                    let Some((host, _)) = open() else {
+                                        return Vec::new();
+                                    };
+                                    crate::desk::plugins::actions::choices_for(
+                                        host,
+                                        icebow_proto::PluginActionTarget::Selection,
+                                    )
+                                }),
+                                run: Rc::new(move |key, text, on_done| {
+                                    let Some((host, open)) = untracked(open) else {
+                                        if let Some(done) = on_done {
+                                            done(crate::ui::PluginActionOutcome::Failed);
+                                        }
+                                        return;
+                                    };
+                                    let path = open.loaded.map(|loaded| loaded.path).unwrap_or(open.path);
+                                    crate::desk::plugins::actions::run_by_key(
+                                        desk,
+                                        host,
+                                        icebow_proto::PluginActionTarget::Selection,
+                                        key,
+                                        icebow_proto::PluginActionItem::Selection {
+                                            session: open.session,
+                                            text: text.to_string(),
+                                            path: Some(path),
+                                        },
+                                        on_done,
+                                    );
+                                }),
+                            });
                             let words = move || -> SharedString {
                                 let Some((host, open)) = open() else { return SharedString::default() };
                                 let Some(loaded) = open.loaded else { return SharedString::default() };
@@ -1225,17 +1293,86 @@ impl Surface for FileSurface {
                                     scroll_to_target();
                                 }
                             });
+                            let sel_menu_open = signal(false);
+                            let sel_pinned = signal(false);
+                            let last_selection = stored(SharedString::default());
+                            effect(move || {
+                                let words = selection.get();
+                                if !words.is_empty() {
+                                    last_selection.replace(words);
+                                }
+                            });
+                            let was_sel_menu_open = std::cell::Cell::new(false);
+                            effect(move || {
+                                let now = sel_menu_open.get();
+                                if was_sel_menu_open.replace(now) && !now {
+                                    sel_pinned.set(false);
+                                }
+                            });
                             let close = move || {
                                 replying.set(None);
                                 typed.set(String::new());
                             };
-                            let has_quote_bar =
-                                move || selection.with(|words| !words.is_empty()) || replying.with(Option::is_some);
+                            let keep_sel_bar = move || {
+                                selection.with(|words| !words.is_empty()) || sel_menu_open.get() || sel_pinned.get()
+                            };
+                            let has_quote_bar = move || keep_sel_bar() || replying.with(Option::is_some);
                             let quote_bar = when(has_quote_bar, move || {
                                 let quote = when(
-                                    move || selection.with(|words| !words.is_empty()) && replying.with(Option::is_none),
+                                    move || keep_sel_bar() && replying.with(Option::is_none),
                                     move || {
-                                        small_icon_button(Icon::Quote, || {
+                                        let pick_sel: crate::ui::RunPluginActionFn = Rc::new(move |key, on_done| {
+                                            sel_pinned.set(false);
+                                            let current = selection.get_untracked();
+                                            let text =
+                                                if current.trim().is_empty() { last_selection.get() } else { current };
+                                            let Some((host, open)) = untracked(open) else {
+                                                on_done(crate::ui::PluginActionOutcome::Failed);
+                                                return;
+                                            };
+                                            if text.trim().is_empty() {
+                                                on_done(crate::ui::PluginActionOutcome::Failed);
+                                                return;
+                                            }
+                                            let path = open.loaded.map(|loaded| loaded.path).unwrap_or(open.path);
+                                            crate::desk::plugins::actions::run_by_key(
+                                                desk,
+                                                host,
+                                                icebow_proto::PluginActionTarget::Selection,
+                                                key,
+                                                icebow_proto::PluginActionItem::Selection {
+                                                    session: open.session,
+                                                    text: text.to_string(),
+                                                    path: Some(path),
+                                                },
+                                                Some(on_done),
+                                            );
+                                        });
+                                        let sel_actions = view()
+                                            .on_mouse_enter(move |_: &MouseEvent| sel_pinned.set(true))
+                                            .on_mouse_leave(move |_: &MouseEvent| {
+                                                if !sel_menu_open.get_untracked() {
+                                                    sel_pinned.set(false);
+                                                }
+                                            })
+                                            .child(crate::ui::plugin_actions_button(
+                                                crate::ui::PluginActionsStyle::Toolbar,
+                                                move || {
+                                                    let Some((host, _)) = open() else {
+                                                        return Vec::new();
+                                                    };
+                                                    crate::desk::plugins::actions::choices_for(
+                                                        host,
+                                                        icebow_proto::PluginActionTarget::Selection,
+                                                    )
+                                                },
+                                                pick_sel,
+                                                || Placement::Top,
+                                                Align::Start,
+                                                Some(sel_menu_open),
+                                                "file-selection-plugin-actions",
+                                            ));
+                                        let quote_btn = small_icon_button(Icon::Quote, || {
                                             tr("app.panels_file.quote_this_and_say_something_about_it")
                                         })
                                         .on_press(move || replying.set(Some(selection.get_untracked())))
@@ -1248,7 +1385,8 @@ impl Surface for FileSurface {
                                                 replying.set(Some(selection.get_untracked()));
                                                 true
                                             },
-                                        )
+                                        );
+                                        view().flex_row().items_center().gap_1().child(quote_btn).child(sel_actions)
                                     },
                                 );
                                 let reply = when(

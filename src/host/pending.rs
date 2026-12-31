@@ -512,6 +512,7 @@ mod tests {
     fn step(by: By, text: &str) -> Step {
         Step {
             seq: 1,
+            turn: None,
             by,
             text: text.to_owned(),
             files: Vec::new(),

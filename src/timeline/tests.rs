@@ -21,6 +21,7 @@ fn step(by: By, text: &str, at: u64) -> Step {
         at,
         seq: 0,
         point: None,
+        turn: None,
     }
 }
 

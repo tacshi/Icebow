@@ -321,6 +321,50 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
         })
     };
 
+    let active_file = move || -> Option<String> {
+        selected_file.get().or_else(|| {
+            let p = place()?;
+            (p.files.len() == 1).then(|| p.files[0].path.clone())
+        })
+    };
+    let make_diff_actions = move || {
+        let pick: crate::ui::RunPluginActionFn = std::rc::Rc::new(move |key, on_done| {
+            let Some(session) = untracked(|| patched.with(|p| p.as_ref().map(|p| p.session.clone()))) else {
+                on_done(crate::ui::PluginActionOutcome::Failed);
+                return;
+            };
+            let Some(path) = untracked(active_file) else {
+                on_done(crate::ui::PluginActionOutcome::Failed);
+                return;
+            };
+            let turn = untracked(current_turn);
+            let all = untracked(all_turns);
+            let project = untracked(place).map(|p| p.at);
+            crate::desk::plugins::actions::run_by_key(
+                desk,
+                host,
+                icebow_proto::PluginActionTarget::Diff,
+                key,
+                icebow_proto::PluginActionItem::Diff { session, path, turn, all_turns: all, project },
+                Some(on_done),
+            );
+        });
+        crate::ui::plugin_actions_button(
+            crate::ui::PluginActionsStyle::Toolbar,
+            move || {
+                if active_file().is_none() {
+                    return Vec::new();
+                }
+                crate::desk::plugins::actions::choices_for(host, icebow_proto::PluginActionTarget::Diff)
+            },
+            pick,
+            || Placement::Bottom,
+            Align::End,
+            None,
+            "diff-plugin-actions",
+        )
+    };
+
     let has_narrow_scope = move || turns().len() > 1 || projects().len() > 1;
     let controls = when(
         move || wide_view() || has_narrow_scope(),
@@ -440,7 +484,13 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                         move || if beside() { BESIDE } else { INLINE },
                         move |way| side_pref.set(Some(way == BESIDE)),
                     );
-                    view().flex_row().items_center().gap_2().child(make_wrap_toggle()).child(laid)
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(when(move || selected_file.get().is_none(), make_diff_actions))
+                        .child(make_wrap_toggle())
+                        .child(laid)
                 }))
         },
     );
@@ -738,6 +788,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 .child(view().flex_shrink(1.0).min_w(px(0.0)).child(picker))
                 .child(next)
                 .child(mark_viewed)
+                .child(make_diff_actions())
                 .child(view().flex_1().min_w(px(4.0)))
                 .child(make_wrap_toggle())
                 .child(compact_laid)
@@ -828,6 +879,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 .child(prev)
                 .child(next)
                 .child(mark)
+                .child(make_diff_actions())
         },
     );
 

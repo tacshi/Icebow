@@ -216,6 +216,7 @@ impl Keeper {
                         at,
                         seq: seq.0,
                         point: None,
+                        turn: None,
                     };
                     match item {
                         Item::Step { text, moment, detail } => {
@@ -297,7 +298,7 @@ impl Keeper {
                             });
                         }
                         Item::Message { text, turn } => {
-                            timeline.steps.push(step(text.clone(), By::Answer));
+                            timeline.steps.push(Step { turn: Some(turn), ..step(text.clone(), By::Answer) });
                             emit(&self.hear, Update::Message { session: session.clone(), text, turn });
                         }
                         Item::Point { of, point } => {

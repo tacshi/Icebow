@@ -868,6 +868,18 @@ impl Desk {
         if let Some((own, rest)) = OwnCommand::parse(&text) {
             return self.run_own(host, own, rest.trim(), &text);
         }
+        let line = untracked(|| host.line_of());
+        if self.drafts.is_waiting_for(&line, &text) {
+            self.drafts.draft().set(text);
+            return;
+        }
+        if let Some((cmd_name, args)) = super::plugins::actions::parse_leading_spell(&text)
+            && let Some(spec) = untracked(|| host.draft_command(cmd_name))
+        {
+            self.drafts.draft().set(text.clone());
+            super::plugins::actions::run_draft_command(self.drafts, host, spec, args.to_owned(), text);
+            return;
+        }
         if untracked(|| self.is_auto_routing()) {
             let requested = untracked(|| host.next_agent().or_else(|| self.synced_default_agent()));
             if let Some(target) = untracked(|| self.routed_host_for(requested.as_deref()))

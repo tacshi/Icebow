@@ -6,11 +6,11 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    CanvasFocus, ForgeCapabilities, MAX_CANVAS_HTML, MAX_PLUGIN_DOCK_ITEMS, PluginAuthSpec, PluginCommandSpec,
-    PluginConfigField, PluginConfigKind, PluginDockBadge, PluginDockItem, PluginForgeSummary, PluginIcon,
-    PluginOpenerSpec, PluginSourceInfo, PluginSourceKind, PluginSourceSpec, PluginTier, PluginToolApproval,
-    PluginToolSpec, PluginUpdateStatus, Schedule, encode_plugin_tool_name, valid_canvas_slug, valid_plugin_id,
-    valid_plugin_tool_name,
+    CanvasFocus, ForgeCapabilities, MAX_CANVAS_HTML, MAX_PLUGIN_ACTIONS, MAX_PLUGIN_DOCK_ITEMS, PluginActionSpec,
+    PluginActionTarget, PluginAuthSpec, PluginCommandGives, PluginCommandSpec, PluginConfigField, PluginConfigKind,
+    PluginDockBadge, PluginDockItem, PluginForgeSummary, PluginIcon, PluginOpenerSpec, PluginSourceInfo,
+    PluginSourceKind, PluginSourceSpec, PluginTier, PluginToolApproval, PluginToolSpec, PluginUpdateStatus, Schedule,
+    encode_plugin_tool_name, valid_canvas_slug, valid_plugin_id, valid_plugin_tool_name,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -504,9 +504,31 @@ pub(super) struct DeclaredCommand {
     #[serde(default)]
     pub(super) hint: String,
     #[serde(default)]
+    pub(super) gives: PluginCommandGives,
+    #[serde(default)]
     pub(super) prompt: Option<String>,
     #[serde(default)]
     pub(super) template: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct DeclaredAction {
+    pub(super) id: String,
+    pub(super) label: String,
+    #[serde(default)]
+    pub(super) icon: Option<PluginIcon>,
+    #[serde(default)]
+    pub(super) on: Vec<PluginActionTarget>,
+    #[serde(default)]
+    pub(super) prompt: Option<String>,
+    #[serde(default)]
+    pub(super) template: Option<String>,
+}
+
+impl DeclaredAction {
+    pub(super) fn is_declarative(&self) -> bool {
+        self.prompt.is_some() || self.template.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -676,6 +698,8 @@ pub(super) struct PluginManifest {
     pub(super) tools: Vec<DeclaredTool>,
     #[serde(default)]
     pub(super) commands: Vec<DeclaredCommand>,
+    #[serde(default)]
+    pub(super) actions: Vec<DeclaredAction>,
     #[serde(default)]
     pub(super) sources: Vec<DeclaredSource>,
     #[serde(default)]
@@ -928,6 +952,13 @@ impl PluginManifest {
             if !seen_commands.insert(&cmd.name) {
                 bail!("Plugin `{}` declares duplicate slash command `{}`.", self.id, cmd.name);
             }
+            if cmd.gives == PluginCommandGives::Unknown {
+                bail!(
+                    "Plugin `{}` command `{}` specifies an unsupported `gives` mode (expected `prompt` or `draft`).",
+                    self.id,
+                    cmd.name
+                );
+            }
             if cmd.prompt.is_some() && cmd.template.is_some() {
                 bail!("Plugin `{}` command `{}` cannot set both `prompt` and `template`.", self.id, cmd.name);
             }
@@ -939,6 +970,7 @@ impl PluginManifest {
                     .with_context(|| format!("plugin `{}` command `{}` prompt `{rel}`", self.id, cmd.name))?;
             }
         }
+        self.validate_actions(plugin_dir)?;
         let mut seen_sources = BTreeSet::new();
         for src in &self.sources {
             if !valid_source_prefix(&src.prefix) {
@@ -1223,6 +1255,85 @@ impl PluginManifest {
         Ok(())
     }
 
+    fn validate_actions(&self, plugin_dir: &Path) -> Result<()> {
+        if self.actions.len() > MAX_PLUGIN_ACTIONS {
+            bail!(
+                "Plugin `{}` declares {} `actions` (maximum {MAX_PLUGIN_ACTIONS} per plugin).",
+                self.id,
+                self.actions.len()
+            );
+        }
+        let mut seen_ids = BTreeSet::new();
+        for action in &self.actions {
+            let label = action.label.trim();
+            if !valid_plugin_tool_name(&action.id) || label.is_empty() || label.chars().count() > 40 {
+                bail!(
+                    "Plugin `{}` declares invalid action `{}` (needs valid slug `id` and 1..=40 char `label`).",
+                    self.id,
+                    action.id
+                );
+            }
+            if !seen_ids.insert(&action.id) {
+                bail!("Plugin `{}` declares duplicate action `{}`.", self.id, action.id);
+            }
+            if action.on.is_empty() {
+                bail!("Plugin `{}` action `{}` must specify at least one place in `on`.", self.id, action.id);
+            }
+            let mut seen_targets = BTreeSet::new();
+            for target in &action.on {
+                if *target == PluginActionTarget::Unknown {
+                    bail!(
+                        "Plugin `{}` action `{}` specifies an unsupported `on` place (expected reply, selection, file, diff, or pull).",
+                        self.id,
+                        action.id
+                    );
+                }
+                if !seen_targets.insert(*target) {
+                    bail!(
+                        "Plugin `{}` action `{}` lists `{}` more than once in `on`.",
+                        self.id,
+                        action.id,
+                        target.as_str()
+                    );
+                }
+            }
+            if action.prompt.is_some() && action.template.is_some() {
+                bail!("Plugin `{}` action `{}` cannot set both `prompt` and `template`.", self.id, action.id);
+            }
+            if self.tier != PluginTier::Subprocess && !action.is_declarative() {
+                bail!(
+                    "Plugin `{}` action `{}` must specify `template` or `prompt` when `tier` is not `subprocess`.",
+                    self.id,
+                    action.id
+                );
+            }
+            if let Some(rel) = &action.prompt {
+                let _ = read_plugin_asset(plugin_dir, rel)
+                    .with_context(|| format!("plugin `{}` action `{}` prompt `{rel}`", self.id, action.id))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Plain-language description of what an action is given for the targets in `on`.
+    pub(super) fn describe_action_targets(on: &[PluginActionTarget]) -> String {
+        let mut parts: Vec<&'static str> = Vec::with_capacity(on.len());
+        for target in on {
+            let desc = match target {
+                PluginActionTarget::Reply => "reply text",
+                PluginActionTarget::Selection => "selected text",
+                PluginActionTarget::File => "file path and contents",
+                PluginActionTarget::Diff => "changed file diff",
+                PluginActionTarget::Pull => "pull request details",
+                PluginActionTarget::Unknown => continue,
+            };
+            if !parts.contains(&desc) {
+                parts.push(desc);
+            }
+        }
+        parts.join(", ")
+    }
+
     fn validate_recognizers(&self) -> Result<()> {
         if self.recognizers.is_empty() {
             return Ok(());
@@ -1302,8 +1413,34 @@ impl PluginManifest {
                 name: c.name.clone(),
                 description: c.description.clone(),
                 hint: c.hint.clone(),
+                gives: c.gives,
             })
             .collect()
+    }
+
+    pub(super) fn declared_action_specs(&self) -> Vec<PluginActionSpec> {
+        let fallback_icon = self.shown_icon();
+        self.actions
+            .iter()
+            .map(|a| PluginActionSpec {
+                plugin: self.id.clone(),
+                id: a.id.clone(),
+                label: a.label.trim().to_owned(),
+                icon: a.icon.unwrap_or(fallback_icon),
+                on: a.on.clone(),
+            })
+            .collect()
+    }
+
+    pub(super) fn resolve_action_template(&self, plugin_dir: &Path, action_id: &str) -> Result<Option<String>> {
+        let Some(action) = self.actions.iter().find(|a| a.id == action_id) else {
+            return Ok(None);
+        };
+        match (&action.prompt, &action.template) {
+            (Some(rel), None) => read_plugin_asset(plugin_dir, rel).map(Some),
+            (None, Some(inline)) => Ok(Some(inline.clone())),
+            _ => Ok(None),
+        }
     }
 
     pub(super) fn declared_source_specs(&self) -> Vec<PluginSourceSpec> {
@@ -1559,5 +1696,112 @@ mod tests {
         assert!(validate_url_syntax("https://[::1]/plugin.json", FetchPolicy::Strict).is_err());
         assert!(validate_url_syntax("http://[::1]:8080/plugin.json", FetchPolicy::AllowLoopbackHttp).is_ok());
         assert!(validate_url_syntax("https://plugins.example.com/manifest.json", FetchPolicy::Strict).is_ok());
+    }
+
+    #[test]
+    fn manifest_validates_actions_limits_targets_declarative_rules_and_command_gives() {
+        let dir = std::env::temp_dir().join(format!("icebow-plugin-actions-manifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("explain.md"), "Explain clearly:\n\n{{input}}\n").unwrap();
+
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            r#"{
+              "id": "quick-notes",
+              "name": "Quick Notes",
+              "tier": "declarative",
+              "icon": "sparkles",
+              "commands": [
+                { "name": "standup", "description": "Draft standup", "gives": "draft", "template": "Standup: {{args}}" }
+              ],
+              "actions": [
+                { "id": "explain", "label": "Explain this", "on": ["selection", "diff"], "prompt": "explain.md" },
+                { "id": "summarize", "label": "Summarize", "icon": "doc", "on": ["reply", "file", "pull"], "template": "Summarize:\n\n{{input}}" }
+              ]
+            }"#,
+        )
+        .unwrap();
+        let m = PluginManifest::load(&dir).unwrap();
+        let cmds = m.declared_command_specs();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].gives, icebow_proto::PluginCommandGives::Draft);
+        let specs = m.declared_action_specs();
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].icon, icebow_proto::PluginIcon::Sparkles, "falls back to plugin icon when omitted");
+        assert_eq!(specs[1].icon, icebow_proto::PluginIcon::Doc, "keeps explicit action icon");
+
+        let seven: Vec<serde_json::Value> = (1..=7)
+            .map(|i| {
+                serde_json::json!({
+                    "id": format!("act-{i}"),
+                    "label": format!("Act {i}"),
+                    "on": ["reply"],
+                    "template": "{{input}}"
+                })
+            })
+            .collect();
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            serde_json::to_string(&serde_json::json!({
+                "id": "quick-notes",
+                "name": "Quick Notes",
+                "tier": "declarative",
+                "actions": seven,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(PluginManifest::load(&dir).is_err(), "more than 6 actions must be rejected");
+
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            r#"{
+              "id": "quick-notes",
+              "name": "Quick Notes",
+              "tier": "declarative",
+              "actions": [{ "id": "read", "label": "Read aloud", "on": ["reply"] }]
+            }"#,
+        )
+        .unwrap();
+        assert!(PluginManifest::load(&dir).is_err(), "declarative action without template/prompt must be rejected");
+
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            r#"{
+              "id": "quick-notes",
+              "name": "Quick Notes",
+              "tier": "declarative",
+              "actions": [{ "id": "read", "label": "Read", "on": ["terminal"], "template": "{{input}}" }]
+            }"#,
+        )
+        .unwrap();
+        assert!(PluginManifest::load(&dir).is_err(), "unknown `on` target must be rejected");
+
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            r#"{
+              "id": "quick-notes",
+              "name": "Quick Notes",
+              "tier": "declarative",
+              "actions": [{ "id": "both", "label": "Both", "on": ["reply"], "template": "a", "prompt": "explain.md" }]
+            }"#,
+        )
+        .unwrap();
+        assert!(PluginManifest::load(&dir).is_err(), "setting both template and prompt must be rejected");
+
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            r#"{
+              "id": "quick-notes",
+              "name": "Quick Notes",
+              "tier": "declarative",
+              "commands": [{ "name": "bad", "gives": "card", "template": "hi" }]
+            }"#,
+        )
+        .unwrap();
+        assert!(PluginManifest::load(&dir).is_err(), "unknown `gives` must be rejected");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

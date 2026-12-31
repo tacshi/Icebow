@@ -87,6 +87,7 @@ fn subagent_updates_fold_in_place_across_steers_and_answers() {
         at: 1_500,
         seq: 2,
         point: None,
+        turn: None,
     });
     // Live activity update folds onto the original subagent step instead of duplicating.
     apply_step(

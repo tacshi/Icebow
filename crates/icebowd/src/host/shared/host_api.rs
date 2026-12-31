@@ -477,4 +477,101 @@ impl Host {
             })
             .collect()
     }
+
+    /// Resolves a client-supplied [`icebow_proto::PluginActionItem`] pointer into the host-filled
+    /// JSON `item` passed to `plugin.action` (or expanded by a declarative action template).
+    pub(super) async fn resolve_action_item(&self, item: &icebow_proto::PluginActionItem) -> Result<Value> {
+        use icebow_proto::{ForgeKind, GitHubDetail, GitHubKind, MAX_ACTION_TEXT_BYTES, PluginActionItem};
+        match item {
+            PluginActionItem::Reply { session, turn } => {
+                let Some(found) = self.shared.store().reply_for_turn(session, *turn)? else {
+                    bail!("That session is no longer on this host.");
+                };
+                let (found_turn, raw_text) = found.reply.context("That reply is no longer on this host.")?;
+                let (text, cut) = super::plugins::cut_utf8_bytes(&raw_text, MAX_ACTION_TEXT_BYTES);
+                let mut obj = json!({
+                    "session": session.0,
+                    "turn": found_turn,
+                    "text": text,
+                });
+                if cut {
+                    obj["cut"] = json!(true);
+                }
+                Ok(obj)
+            }
+            PluginActionItem::Selection { session, text, path } => {
+                if self.shared.store().summary(session)?.is_none() {
+                    bail!("That session is no longer on this host.");
+                }
+                if text.trim().is_empty() {
+                    bail!("Selected text cannot be empty.");
+                }
+                let (kept, cut) = super::plugins::cut_utf8_bytes(text, MAX_ACTION_TEXT_BYTES);
+                let mut obj = json!({
+                    "session": session.0,
+                    "text": kept,
+                });
+                if let Some(p) = path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    obj["path"] = json!(p);
+                }
+                if cut {
+                    obj["cut"] = json!(true);
+                }
+                Ok(obj)
+            }
+            PluginActionItem::File { session, path } => {
+                let (display_path, content) = self.results.read_file_for_action(session, path)?;
+                let mut obj = json!({
+                    "session": session.0,
+                    "path": display_path,
+                });
+                if let Some((text, cut)) = content {
+                    obj["text"] = json!(text);
+                    if cut {
+                        obj["cut"] = json!(true);
+                    }
+                }
+                Ok(obj)
+            }
+            PluginActionItem::Diff { session, path, turn, all_turns, project } => {
+                let (patch, cut) = self.results.diff_for_action(session, path, *turn, *all_turns, *project).await?;
+                let mut obj = json!({
+                    "session": session.0,
+                    "path": path,
+                    "patch": patch,
+                });
+                if cut {
+                    obj["cut"] = json!(true);
+                }
+                Ok(obj)
+            }
+            PluginActionItem::Pull { project, number } => {
+                let GitHubDetail::Pull(detail) = self.github.detail(project, GitHubKind::PullRequest, *number).await?
+                else {
+                    bail!("That item is not a pull request.");
+                };
+                let summary = &detail.summary;
+                let host = if !summary.forge_host.is_empty() {
+                    summary.forge_host.as_str()
+                } else {
+                    match summary.forge {
+                        ForgeKind::GitHub => "github.com",
+                        ForgeKind::GitLab => "gitlab.com",
+                        ForgeKind::Bitbucket => "bitbucket.org",
+                        ForgeKind::Codeberg => "codeberg.org",
+                        _ => "",
+                    }
+                };
+                Ok(json!({
+                    "forge": summary.forge.as_str(),
+                    "host": host,
+                    "repo": summary.repo,
+                    "number": summary.number,
+                    "title": summary.title,
+                    "url": summary.url,
+                    "head_sha": summary.head_sha,
+                }))
+            }
+        }
+    }
 }

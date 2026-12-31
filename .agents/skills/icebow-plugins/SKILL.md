@@ -1,6 +1,6 @@
 ---
 name: icebow-plugins
-description: 'Author, test, and propose Icebow host plugins (`icebow-plugin.json` + `icebow-plugin/1` stdio JSON-RPC + `"tier": "mcp"` bridges). Use whenever creating or modifying plugins in `~/.icebow/plugins/`, `plugins/`, Stage Canvases (`window.icebow.call`), `/spells`, `@prefix:` context sources, durable schedules, sessions on a schedule (`scheduled_sessions`), custom providers/quotas, custom file openers, speech recognizers for dictation (`recognizers`), or calling `propose_plugin`.'
+description: 'Author, test, and propose Icebow host plugins (`icebow-plugin.json` + `icebow-plugin/1` stdio JSON-RPC + `"tier": "mcp"` bridges). Use whenever creating or modifying plugins in `~/.icebow/plugins/`, `plugins/`, Stage Canvases (`window.icebow.call`), `/spells` (prompt or draft), context-menu `"actions"`, `@prefix:` context sources, durable schedules, sessions on a schedule (`scheduled_sessions`), custom providers/quotas, custom file openers, speech recognizers for dictation (`recognizers`), or calling `propose_plugin`.'
 ---
 
 # Icebow Plugins
@@ -10,7 +10,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
 ## Choose the Lightest Tier
 
 1. **`"tier": "declarative"` (Zero Process):**
-   Pure `icebow-plugin.json` + sibling `.md` / `.html` files. Supports `/spells` (`"commands"` with `"prompt"` or `"template"`), bundled agent skills (`"skills": "skills"` pointing to `<name>/SKILL.md` folders), static Right Stage Canvases (`"canvases"`), sessions on a schedule the person sees and controls (`"scheduled_sessions"`), background Markdown prompts on a timer (`"schedules"` with a `"prompt"`), custom ACP agent wrappers (`"providers"`), and Stage/desktop file openers (`"openers"`).
+   Pure `icebow-plugin.json` + sibling `.md` / `.html` files. Supports `/spells` (`"commands"` with `"prompt"` or `"template"`, giving `"prompt"` or `"draft"`), context-menu `"actions"` with `"prompt"` or `"template"`, bundled agent skills (`"skills": "skills"` pointing to `<name>/SKILL.md` folders), static Right Stage Canvases (`"canvases"`), sessions on a schedule the person sees and controls (`"scheduled_sessions"`), background Markdown prompts on a timer (`"schedules"` with a `"prompt"`), custom ACP agent wrappers (`"providers"`), and Stage/desktop file openers (`"openers"`).
 2. **`"tier": "mcp"` (Stdio or Streamable HTTP MCP Bridge + MCP Apps):**
    Mounts an unmodified stdio MCP server (`"runtime": { "command": [...] }`, or via `icebowd plugin add-mcp <id> -- <cmd...>`) or a remote Streamable HTTP MCP server (`"runtime": { "transport": "streamable_http", "url": "https://...", "auth": "<auth_id>" }`) into Icebow's `EffectScope`, OS sandbox, Host Connectors / Keychain `secret_env`, and 5-strike circuit breaker, exposing `plugin_<id>__<tool>` to every agent on the host. Supports **MCP Apps (`io.modelcontextprotocol/ui`)**: Icebow advertises `text/html;profile=mcp-app`, fetches `ui://` HTML resources from tools declaring `_meta.ui.resourceUri` (or embedded `ui://` resources), enforces validated `_meta.ui.csp` allowlists, renders them as interactive inline cards with an "Open in side panel" action, and proxies app-initiated `tools/call` and `resources/read` requests.
 3. **`"tier": "subprocess"` (`icebow-plugin/1` JSON-RPC 2.0 over stdio):**
@@ -51,7 +51,14 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
   "dock": [{ "id": "panel", "label": "My Panel", "icon": "sparkles", "canvas": "panel" }],
   "openers": [{ "id": "stage-view", "name": "Inspect in My Panel", "canvas": "panel" }],
   "recognizers": [{ "id": "large", "name": "Whisper large", "languages": ["en", "zh", "ja"] }],
-  "commands": [{ "name": "my-spell", "description": "Run custom workflow", "hint": "<arg>" }],
+  "actions": [
+    { "id": "read", "label": "Read aloud", "icon": "sparkles", "on": ["reply", "selection"] },
+    { "id": "explain", "label": "Explain this", "on": ["selection", "diff"], "template": "Explain this:\n\n{{input}}" }
+  ],
+  "commands": [
+    { "name": "my-spell", "description": "Run custom workflow", "hint": "<arg>" },
+    { "name": "standup", "description": "Draft today's standup", "gives": "draft" }
+  ],
   "skills": "skills",
   "sources": [{ "prefix": "myitem", "label": "My Items", "placeholder": "Search items..." }],
   "config": [
@@ -90,6 +97,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
 - **`config[].per_computer`:** Settings sync between paired computers. `"per_computer": true` keeps a value on each computer instead, for what belongs to one of them, such as a tunnel or a path. `Settings -> Plugins` then shows the setting once for each computer.
 - **`sources[].prefix`:** `2..=24` chars, starts with `a-z`, not `w`, `file`, `session`, `role`, `agent`, `icebow`, `host`. Source item IDs must be `1..=64` ASCII chars (`a-zA-Z0-9-_.:/`).
 - **`recognizers`:** Up to 8, `subprocess` tier with `"speech"` in `inject`. See [Speech Recognizers](#speech-recognizers-recognizers). `languages` is optional: leave it out for one that takes any.
+- **`actions` & draft `"commands"`:** Up to 6 `"actions"` per plugin (`on`: `"reply"`, `"selection"`, `"file"`, `"diff"`, `"pull"`). With `"template"` or `"prompt"` (no process needed), an action works in any tier and produces a draft; otherwise `subprocess` handles `plugin.action`. A command with `"gives": "draft"` puts its answer in the message box instead of sending (`"gives": "prompt"` is the default). See [Actions & Drafts](#actions--drafts).
 - **Bundled skills (`"skills"`):** Optional relative directory (works in all tiers, no `inject` needed) containing `<name>/SKILL.md` subdirectories (plus optional sibling UTF-8 reference files). Each `SKILL.md` starts with YAML frontmatter (`name` matching the folder slug, non-empty `description` ≤ 1 KB). Icebow appends a compact `<plugin_skills>` index (`<plugin>/<skill>: <description>`) to main-session agent spawn instructions (skipped for `@role` sidecars) and exposes a read-only, auto-allowed `read_plugin_skill` MCP tool (`{ plugin, skill, path? }`) only while at least one enabled plugin declares skills. Limits: `SKILL.md` and each reference file ≤ 64 KB, ≤ 16 skills per plugin, no symlinks, no `scripts/` execution.
 - **Sibling assets (`file`, `prompt`):** Must be clean relative paths inside the plugin folder (no `..` or symlinks).
 - **Binary network & sandbox isolation:** `permissions.network` accepts `false`/`[]` (network blocked) or `true`/`["*"]` (unrestricted network); per-host lists are rejected. On macOS a plugin without network also cannot ask any system service but the one for user accounts, so programs that need another one (the pasteboard, `trustd`, `cfprefsd`) must do without it. Plugin subprocesses run with `env_clear()` and cannot access `<ICEBOW_HOME>` (`icebowd.sock`, `state.sqlite*`, `plugins/secrets`), OS Keychain IPC, or user credential dotfiles.
@@ -119,7 +127,8 @@ Newline-delimited JSON-RPC 2.0 over `stdin` / `stdout` (`stderr` logs to `host.l
 - `plugin.initialize` (`{ protocol, pluginId, dataDir, sandboxed, config, owns_host }`) -> `{ ready: true }` (`owns_host` is `false` on non-owning paired computers when `runtime.single_host` is `true`)
 - `plugin.call` (`{ method, params, session?, canvas? }`) — invoked by `window.icebow.call(method, params)` from a Stage Canvas
 - `plugin.tool_call` (`{ tool, arguments, session }`) -> `{ text: "..." }` (or structured JSON)
-- `plugin.command` (`{ command, args, session }`) -> `{ prompt: "..." }`
+- `plugin.command` (`{ command, args, session }`) -> `{ prompt: "..." }` or `{ draft: "..." }` (1.5 s for `"gives": "prompt"`, 15 s for `"gives": "draft"`)
+- `plugin.action` (`{ action, on, item }`, 15 s) -> `{}` | `{ say: "..." }` | `{ draft: "..." }` | `{ open_canvas: "<slug>" }` (see [Actions & Drafts](#actions--drafts))
 - `plugin.source_query` (`{ prefix, query, session? }`) -> `{ items: [{ id, title, subtitle?, url? }] }`
 - `plugin.source_resolve` (`{ prefix, id, session }`) -> `{ prepend_context: "...", link?: { title, url?, canvas?, kind_label? } }`
 - `plugin.card_action` (`{ session, card_id, action_id, payload }`) -> `{ ... }`
@@ -197,6 +206,23 @@ All sound is mono, 16-bit little-endian PCM at 16 kHz, in base64, about a tenth 
 - **Limits:** 4 dictations at once per host, each up to 10 minutes and then finished as if the person had; 32 KB of text. A plugin more than a minute behind with the sound is given up on.
 - **Loading:** the host starts the process ahead of time. Set `"persistent": true` for a model that takes seconds to load.
 - Never write the sound to disk or a log. Do not open the microphone yourself: macOS and Linux refuse it, and on Windows the approval warns the person of any program that could.
+
+## Actions & Drafts
+
+Actions put a plugin's entries into one shared **Actions** menu on a reply, selected text, a file panel, a changed file's diff, or a pull request. Pressing an action is the person's consent for that one item, so `sessions.read` is not required; the install approval lists each action and what it receives, and updates warn when an action is added or gains a new `on` target.
+
+| `on` | Where it shows | `item` filled by the host |
+| --- | --- | --- |
+| `reply` | beside Copy and Fork under a reply | `session`, `turn`, `text` |
+| `selection` | beside Quote on selected text (native Actions submenu on iOS) | `session`, `text`, and `path` when from a file |
+| `file` | the file panel's header tools | `session`, `path`, `text` (omitted for binary files) |
+| `diff` | a changed file | `session`, `path`, `patch` |
+| `pull` | a pull request's page | `forge`, `host`, `repo`, `number`, `title`, `url`, `head_sha` |
+
+- **Caps:** `text` is cut at 64 KB and `patch` at 256 KB; `item.cut: true` indicates truncation.
+- **Declarative actions:** Set `"template"` (inline) or `"prompt"` (sibling UTF-8 file) and omit any process. Substitutes `{{input}}` (text or patch), `{{text}}`, `{{patch}}`, `{{path}}`, `{{session}}`, `{{turn}}`, `{{forge}}`, `{{host}}`, `{{repo}}`, `{{number}}`, `{{title}}`, `{{url}}`, `{{head_sha}}`, and `{{args}}` (same as `{{input}}`), and returns the result as a draft.
+- **`plugin.action` answers (15 s):** `{}` (shows a brief check on the button), `{ "say": "..." }` (short notice in the app), `{ "draft": "..." }` (appended to the originating session's message box as a new paragraph), `{ "open_canvas": "<slug>" }` (opens one of the plugin's own canvases), or a JSON-RPC error (shown in the app).
+- **Drafts (`"gives": "draft"`):** On a command, pressing Send calls `plugin.command` with 15 s (or expands `template`/`prompt`) and puts `{ "draft": "..." }` (or `{ "prompt": "..." }`) into the message box, replacing the `/spell` without sending. Drafts are cut at 32 KB, offer one Undo in the message box, route back to the originating session even if the person moved elsewhere, and appear as a clickable insert/use bar instead of overwriting if the person typed meanwhile. Older apps, Discord, and agents that cannot edit a message box fall back to using the draft as a prompt. There is no callback by which a plugin can push into the message box unprompted.
 
 ## Timeline Cards (`sessions.post_card`)
 

@@ -714,6 +714,7 @@ mod read_only_block_tests {
             todos: Vec::new(),
             at: 0,
             seq,
+            turn: None,
             point: None,
         }
     }

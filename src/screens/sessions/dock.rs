@@ -328,6 +328,7 @@ mod tests {
             hooks: Vec::new(),
             interceptors: Vec::new(),
             commands: Vec::new(),
+            actions: Vec::new(),
             skills: Vec::new(),
             sources: Vec::new(),
             config_schema: Vec::new(),

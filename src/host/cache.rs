@@ -651,6 +651,7 @@ mod tests {
             todos: Vec::new(),
             at: 1_000 + seq,
             seq,
+            turn: None,
             point: None,
         }
     }

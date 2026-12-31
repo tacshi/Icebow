@@ -1,6 +1,6 @@
 # Six More Plugin Abilities
 
-Status: design, not implemented. Speech recognition is in [`speech-plugins.md`](speech-plugins.md).
+Status: 1 and 2 implemented; 3–6 design, not implemented. Speech recognition is in [`speech-plugins.md`](speech-plugins.md).
 
 | | Ability | What it adds | Size |
 | --- | --- | --- | --- |
@@ -36,7 +36,7 @@ Plugins have a dock button, `/spells` and `openers`, but nothing on the thing th
 | --- | --- | --- |
 | `reply` | beside Copy and Fork under a reply | `session`, `turn`, `text` |
 | `selection` | beside Quote on selected text | `session`, `text`, and `path` when it is from a file |
-| `file` | the file panel's Open in menu, under a line | `session`, `path`, `text` when it is text |
+| `file` | the file panel's header tools | `session`, `path`, `text` when it is text |
 | `diff` | a changed file | `session`, `path`, `patch` |
 | `pull` | a pull request's page | `forge`, `host`, `repo`, `number`, `title`, `url`, `head_sha` |
 
@@ -251,7 +251,7 @@ Each is its own pull request, with the authoring guide updated in it.
 
 ## To confirm while building
 
-- **Actions:** that a menu on selected text does not cover the selection on a phone.
+- **Actions:** confirmed on phone sizes. On iOS, selected-text actions live as an Actions submenu inside the native edit menu (which stays clear of the selection); on Android and other platforms, the floating selection bar sits away from the selection and opens its menu away from it without dismissing the selection. Still to spot-check on a physical iPhone and Android device.
 - **Named servers:** tried on macOS with Node.js 24.24 and 26.15, and section 5 says what came of it. Still to try: the
   forwarder on Linux, and the script on Windows that lets only the proxy through.
 - **Webhooks:** each service's signature header against its current documentation.

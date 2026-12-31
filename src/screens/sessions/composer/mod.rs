@@ -216,6 +216,158 @@ fn editing(desk: Desk) -> impl IntoElement {
     )
 }
 
+/// Quiet composer strip for plugin-generated drafts: waiting indicator while `/spell` drafts,
+/// tappable insert bar when the person typed meanwhile, and one-step Undo after placing a draft.
+fn plugin_draft_bar(desk: Desk, field: LineField) -> impl IntoElement {
+    let drafts = desk.drafts();
+    let waiting = drafts.waiting();
+    let offered = drafts.offered();
+    let undo = drafts.undo();
+    let show = move || waiting.with(Option::is_some) || offered.with(Option::is_some) || undo.with(Option::is_some);
+    when(show, move || {
+        let waiting_row = when(
+            move || waiting.with(Option::is_some),
+            move || {
+                let text = move || {
+                    waiting
+                        .with(|w| w.as_ref().map(|w| w.label.clone()))
+                        .map(|label| tr_args("app.sessions_composer.drafting_label", &[("label", &label)]))
+                        .unwrap_or_default()
+                };
+                view()
+                    .test_id("plugin-draft-waiting")
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .px_3()
+                    .py_1()
+                    .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Sparkles, 12.0)))
+                    .child(label(text, Type::Meta).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG))
+            },
+        );
+        let offered_row =
+            when(
+                move || offered.with(Option::is_some),
+                move || {
+                    let text = move || {
+                        offered
+                            .with(|o| o.as_ref().map(|o| (o.label.clone(), o.place)))
+                            .map(|(label, place)| match place {
+                                crate::drafts::DraftPlace::Replace => {
+                                    tr_args("app.sessions_composer.draft_ready_replace", &[("label", &label)])
+                                }
+                                crate::drafts::DraftPlace::Append => {
+                                    tr_args("app.sessions_composer.draft_ready_append", &[("label", &label)])
+                                }
+                            })
+                            .unwrap_or_default()
+                    };
+                    let accept = move || {
+                        if drafts.accept_offered_draft() {
+                            field.focus();
+                        }
+                    };
+                    let dismiss = move || drafts.dismiss_offered_draft();
+                    let tap = nsh_base::button()
+                        .test_id("plugin-draft-offer")
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .hover(|s| s.bg(crate::ui::paint::MUTED))
+                        .active(|s| s.bg(|| theme().muted.opacity(0.75)))
+                        .accessibility_label(move || Some(text()))
+                        .on_press(accept)
+                        .nav_focus_scoped(NavZone::Session, 1, 72, false, move || {
+                            accept();
+                            true
+                        })
+                        .child(view().text_color(crate::ui::paint::PRIMARY).child(icon_of(|| Icon::Sparkles, 13.0)))
+                        .child(
+                            label(text, Type::Meta)
+                                .font_weight(FontWeight::MEDIUM)
+                                .number_of_lines(1)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_color(crate::ui::paint::FOREGROUND),
+                        );
+                    let close = small_icon_button(Icon::Close, || tr("common.dismiss"))
+                        .on_press(dismiss)
+                        .nav_focus_scoped(NavZone::Session, 1, 73, false, move || {
+                            dismiss();
+                            true
+                        });
+                    let pill =
+                        view().flex_row().items_center().gap_1().px_1().py_0p5().rounded(crate::ui::paint::CORNER_MD);
+                    let pill = if afloat() {
+                        afloat_surface(pill)
+                    } else {
+                        pill.border_1().border_color(crate::ui::paint::BORDER).bg(crate::ui::paint::CARD)
+                    };
+                    pill.child(tap).child(close)
+                },
+            );
+        let undo_row =
+            when(
+                move || undo.with(Option::is_some) && offered.with(Option::is_none),
+                move || {
+                    let caption = move || {
+                        undo.with(|u| u.as_ref().map(|u| u.label.clone()))
+                            .map(|label| tr_args("app.sessions_composer.draft_from_label", &[("label", &label)]))
+                            .unwrap_or_default()
+                    };
+                    let do_undo = move || {
+                        if drafts.undo_plugin_draft() {
+                            field.focus();
+                        }
+                    };
+                    let dismiss = move || drafts.dismiss_undo();
+                    let undo_btn = button(Variant::Soft, ButtonSize::Xs, || tr("common.undo"))
+                        .test_id("plugin-draft-undo-btn")
+                        .on_press(do_undo)
+                        .nav_focus_scoped(NavZone::Session, 1, 74, false, move || {
+                            do_undo();
+                            true
+                        });
+                    let close = small_icon_button(Icon::Close, || tr("common.dismiss"))
+                        .on_press(dismiss)
+                        .nav_focus_scoped(NavZone::Session, 1, 75, false, move || {
+                            dismiss();
+                            true
+                        });
+                    let row = view()
+                        .test_id("plugin-draft-undo")
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .px_2p5()
+                        .py_1()
+                        .rounded(crate::ui::paint::CORNER_MD);
+                    let row = if afloat() {
+                        afloat_surface(row)
+                    } else {
+                        row.border_1().border_color(crate::ui::paint::BORDER).bg(crate::ui::paint::CARD)
+                    };
+                    row.child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Sparkles, 12.0)))
+                        .child(
+                            label(caption, Type::Meta)
+                                .number_of_lines(1)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_color(crate::ui::paint::MUTED_FG),
+                        )
+                        .child(undo_btn)
+                        .child(close)
+                },
+            );
+        view().gap_1().child(waiting_row).child(offered_row).child(undo_row)
+    })
+}
+
 /// What a session offer says under its id: its title first, so a narrow phone row truncates the
 /// computer and age before the title, then the computer when there are several, then when it ran.
 pub(super) fn session_offer_under(title: &str, computer: Option<&str>, when: &str) -> SharedString {
@@ -1521,6 +1673,7 @@ pub(super) fn bar(
                 let mut items: Vec<AnyElement> = vec![
                     send_to.list(send_now).into_element(),
                     remote_voice_pill().into_element(),
+                    plugin_draft_bar(desk, field).into_element(),
                     context_nudge_pill(desk, nudge_visible, tight_keyboard).into_element(),
                     sidecar_route_pill(desk).into_element(),
                     team::team_draft_strip(desk).into_element(),
@@ -1536,6 +1689,7 @@ pub(super) fn bar(
                         .gap_1()
                         .child(send_to.list(send_now))
                         .child(remote_voice_pill())
+                        .child(plugin_draft_bar(desk, field))
                         .child(view().style_when(tight_keyboard, |s| s.hidden()).child(context_nudge_pill(
                             desk,
                             nudge_visible,

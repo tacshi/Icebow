@@ -669,3 +669,399 @@ fn what_is_dictated_goes_into_the_message_and_stays_there_when_it_fails() -> Res
     app.wait_for("text:draft:Fix the build")?;
     Ok(())
 }
+
+#[test]
+fn plugin_drafts_undo_and_offer_bar_and_reply_actions_menu_work_on_desktop_and_phone() -> Result<(), String> {
+    use icebow_proto::{PluginActionSpec, PluginActionTarget, PluginIcon, PluginSummary, PluginTier};
+
+    #[component]
+    fn ActionsAndDraftsHarness() -> impl IntoElement {
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        let run = RUNS.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("icebow-act-draft-ui-{}-{run}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::create_dir_all(&root);
+
+        let desk = Desk::test_with_homes(std::slice::from_ref(&root));
+        let host = untracked(|| desk.hosts())[0];
+        host.hear_for_test(Update::Host("RockyMac".into()));
+        host.hear_for_test(Update::Link(Link::Connected));
+        host.hear_for_test(Update::Settings(Box::default()));
+        let id = SessionId("w-act-ui".into());
+        host.hear_for_test(Update::Sessions(vec![SessionSummary {
+            title: "Actions and drafts".into(),
+            state: SessionState::Done,
+            ..gone(&id)
+        }]));
+        let mut reply_step = mk_step(By::Answer, "Here is the reply to act on.", 2);
+        reply_step.turn = Some(1);
+        host.hear_for_test(Update::Steps {
+            session: id.clone(),
+            steps: vec![mk_step(By::Person, "Check this", 1), reply_step],
+        });
+        desk.open_on(&host, &id);
+
+        let line = untracked(|| host.line_of());
+        let line_spell = line.clone();
+        let line_offer = line;
+        let plugin_with_reply_action = PluginSummary {
+            id: "reader".into(),
+            name: "Reader".into(),
+            version: "0.1.0".into(),
+            description: String::new(),
+            icon: PluginIcon::Sparkles,
+            tier: PluginTier::Declarative,
+            built_in: false,
+            source: icebow_proto::PluginSourceInfo {
+                kind: icebow_proto::PluginSourceKind::Custom,
+                location: String::new(),
+            },
+            installed_hash: String::new(),
+            update: None,
+            enabled: true,
+            running: false,
+            sandboxed: false,
+            reads_user_files: false,
+            records: false,
+            waits_for_node: false,
+            single_host: false,
+            inject: Vec::new(),
+            tools: Vec::new(),
+            tool_policies: Vec::new(),
+            canvases: Vec::new(),
+            hooks: Vec::new(),
+            interceptors: Vec::new(),
+            commands: Vec::new(),
+            actions: vec![PluginActionSpec {
+                plugin: "reader".into(),
+                id: "read".into(),
+                label: "Read aloud".into(),
+                icon: PluginIcon::Sparkles,
+                on: vec![PluginActionTarget::Reply],
+            }],
+            skills: Vec::new(),
+            sources: Vec::new(),
+            config_schema: Vec::new(),
+            config_values: Default::default(),
+            secrets: Vec::new(),
+            schedules: Vec::new(),
+            openers: Vec::new(),
+            dock: Vec::new(),
+            auth: Vec::new(),
+            forges: Vec::new(),
+            providers: Vec::new(),
+            recognizers: Vec::new(),
+            trouble: String::new(),
+            platforms: Vec::new(),
+            local_enabled_override: None,
+            scorecard: Default::default(),
+        };
+
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&root);
+        });
+
+        let draft = desk.drafts().draft();
+        let body = move || {
+            let plugin_for_btn = plugin_with_reply_action.clone();
+            let line_spell = line_spell.clone();
+            let line_offer = line_offer.clone();
+            view()
+                .flex_1()
+                .relative()
+                .child(sessions(desk))
+                .child(
+                    view()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .flex_row()
+                        .child(pressable().test_id("enable-reply-action").size(px(10.0)).on_press(move || {
+                            host.hear_for_test(Update::Plugins(vec![plugin_for_btn.clone()]));
+                        }))
+                        .child(pressable().test_id("apply-spell-draft").size(px(10.0)).on_press(move || {
+                            desk.drafts().draft().set("/standup".into());
+                            desk.drafts().receive_plugin_draft(
+                                &line_spell,
+                                "Yesterday: shipped actions".into(),
+                                crate::drafts::DraftPlace::Replace,
+                                "/standup".into(),
+                                "/standup",
+                            );
+                        }))
+                        .child(pressable().test_id("offer-late-draft").size(px(10.0)).on_press(move || {
+                            desk.drafts().draft().set("My own note".into());
+                            desk.drafts().receive_plugin_draft(
+                                &line_offer,
+                                "Appended explanation".into(),
+                                crate::drafts::DraftPlace::Append,
+                                "Explain this".into(),
+                                "stale prior text",
+                            );
+                        })),
+                )
+                .child(text(move || format!("draft-val:{}", draft.get())))
+        };
+        if is_desktop() {
+            nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+        } else {
+            body().into_element()
+        }
+    }
+
+    for (os, idiom, width, height) in
+        [(Os::MacOs, Idiom::Desktop, 1100.0_f32, 800.0_f32), (Os::Ios, Idiom::Phone, 390.0_f32, 844.0_f32)]
+    {
+        let mut cfg = EngineConfig::new(Root::of::<ActionsAndDraftsHarness>());
+        cfg.environment.os = os;
+        cfg.environment.idiom = idiom;
+        cfg.environment.reduce_motion = true;
+        cfg.viewport = Size::new(Points(width), Points(height));
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("text:Here is the reply to act on.")?;
+
+        // 1. Reply actions button is absent when no plugin declares a `reply` action, then appears once enabled.
+        assert!(
+            app.screen().layout("id:reply-plugin-actions")?.is_none(),
+            "{os:?}: reply actions button must be hidden when no plugin declares one"
+        );
+        app.press("id:enable-reply-action")?;
+        app.wait_for("id:reply-plugin-actions")?;
+
+        // 2. Spell draft replaces text and offers one Undo that brings back `/standup`.
+        app.press("id:apply-spell-draft")?;
+        app.wait_for("id:plugin-draft-undo")?;
+        app.wait_for("text:draft-val:Yesterday: shipped actions")?;
+        app.press("id:plugin-draft-undo-btn")?;
+        app.wait_for("text:draft-val:/standup")?;
+        app.wait_for_gone("id:plugin-draft-undo", Duration::from_secs(2))?;
+
+        // 3. Typing meanwhile shows tappable offer bar without overwriting, then inserts & allows Undo.
+        app.press("id:offer-late-draft")?;
+        app.wait_for("id:plugin-draft-offer")?;
+        app.wait_for("text:draft-val:My own note")?;
+        app.press("id:plugin-draft-offer")?;
+        app.wait_for("text:draft-val:My own note\n\nAppended explanation")?;
+        app.wait_for("id:plugin-draft-undo")?;
+        app.press("id:plugin-draft-undo-btn")?;
+        app.wait_for("text:draft-val:My own note")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn draft_spell_through_desk_send_waits_ignores_repeat_keeps_extras_and_replaces_spell() -> Result<(), String> {
+    use icebow_proto::{
+        Call, HostSettings, PluginCommandGives, PluginCommandSpec, PluginIcon, PluginSourceInfo, PluginSourceKind,
+        PluginSummary, PluginTier, Quote,
+    };
+
+    #[component]
+    fn DraftSendHarness() -> impl IntoElement {
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        let run = RUNS.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("icebow-draft-send-{}-{run}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let attached_file = root.join("notes.txt");
+        std::fs::write(&attached_file, "keep me").unwrap();
+
+        crate::host::take_all_asked();
+        let _ = crate::host::take_asked();
+
+        let desk = Desk::test_with_homes(std::slice::from_ref(&root));
+        let host = untracked(|| desk.hosts())[0];
+        host.hear_for_test(Update::Host("RockyMac".into()));
+        host.hear_for_test(Update::Link(Link::Connected));
+        let standup_plugin = PluginSummary {
+            id: "notes".into(),
+            name: "Notes".into(),
+            version: "0.1.0".into(),
+            description: String::new(),
+            icon: PluginIcon::Sparkles,
+            tier: PluginTier::Declarative,
+            built_in: false,
+            source: PluginSourceInfo { kind: PluginSourceKind::Custom, location: String::new() },
+            installed_hash: String::new(),
+            update: None,
+            enabled: true,
+            running: false,
+            sandboxed: false,
+            reads_user_files: false,
+            records: false,
+            waits_for_node: false,
+            single_host: false,
+            inject: Vec::new(),
+            tools: Vec::new(),
+            tool_policies: Vec::new(),
+            canvases: Vec::new(),
+            hooks: Vec::new(),
+            interceptors: Vec::new(),
+            commands: vec![PluginCommandSpec {
+                plugin: "notes".into(),
+                name: "standup".into(),
+                description: "Draft standup".into(),
+                hint: String::new(),
+                gives: PluginCommandGives::Draft,
+            }],
+            actions: Vec::new(),
+            skills: Vec::new(),
+            sources: Vec::new(),
+            config_schema: Vec::new(),
+            config_values: Default::default(),
+            secrets: Vec::new(),
+            schedules: Vec::new(),
+            openers: Vec::new(),
+            dock: Vec::new(),
+            auth: Vec::new(),
+            forges: Vec::new(),
+            providers: Vec::new(),
+            recognizers: Vec::new(),
+            trouble: String::new(),
+            platforms: Vec::new(),
+            local_enabled_override: None,
+            scorecard: Default::default(),
+        };
+        host.hear_for_test(Update::Settings(Box::new(HostSettings {
+            plugins: vec![standup_plugin],
+            ..HostSettings::default()
+        })));
+
+        let id = SessionId("w-draft-send".into());
+        host.hear_for_test(Update::Sessions(vec![SessionSummary {
+            title: "Draft send".into(),
+            state: SessionState::Done,
+            ..gone(&id)
+        }]));
+        host.hear_for_test(Update::Steps {
+            session: id.clone(),
+            steps: vec![mk_step(By::Person, "Ready", 1), mk_step(By::Answer, "Ready to draft.", 2)],
+        });
+        desk.open_on(&host, &id);
+
+        type ReplyTx = tokio::sync::oneshot::Sender<Result<serde_json::Value, String>>;
+        let command_calls = signal(0_usize);
+        let agent_calls = signal(0_usize);
+        let pending_reply: Rc<RefCell<Vec<ReplyTx>>> = Rc::new(RefCell::new(Vec::new()));
+        let pending_in = Rc::clone(&pending_reply);
+        let guard = crate::desk::plugins::actions::test_host_calls::install(move |call| {
+            assert!(matches!(call, Call::PluginCommand { ref command, .. } if command == "standup"), "{call:?}");
+            command_calls.update(|n| *n += 1);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            pending_in.borrow_mut().push(tx);
+            Box::pin(async move { rx.await.unwrap_or_else(|_| Err("dropped".into())) })
+        });
+
+        let pending_resolve = Rc::clone(&pending_reply);
+        let send_text = move |words: &str| {
+            let words = words.to_owned();
+            batch(|| {
+                desk.drafts().draft().set(String::new());
+                desk.send(words);
+            });
+            let sent = crate::host::take_asked().into_iter().filter(|c| matches!(c, Call::Send(_))).count();
+            if sent > 0 {
+                agent_calls.update(|n| *n += sent);
+            }
+        };
+
+        cleanup(move || {
+            drop(guard);
+            host.end();
+            let _ = std::fs::remove_dir_all(&root);
+        });
+
+        let draft = desk.drafts().draft();
+        let quotes = desk.drafts().quotes();
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let pending_resolve = Rc::clone(&pending_resolve);
+            let attached_file = attached_file.clone();
+            view()
+                .size_full()
+                .relative()
+                .child(sessions(desk))
+                .child(
+                    view()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .flex_row()
+                        .child(pressable().test_id("prepare-standup").size(px(10.0)).on_press(move || {
+                            desk.drafts().attach(vec![attached_file.clone()]);
+                            desk.drafts().quote(Quote { words: "quoted line".into(), reply: "my comment".into() });
+                            desk.drafts().draft().set("/standup yesterday".into());
+                        }))
+                        .child(
+                            pressable()
+                                .test_id("send-standup")
+                                .size(px(10.0))
+                                .on_press(move || send_text("/standup yesterday")),
+                        )
+                        .child(
+                            pressable()
+                                .test_id("send-other")
+                                .size(px(10.0))
+                                .on_press(move || send_text("Run cargo test instead")),
+                        )
+                        .child(pressable().test_id("resolve-standup").size(px(10.0)).on_press(move || {
+                            if let Some(tx) = pending_resolve.borrow_mut().pop() {
+                                let _ = tx.send(Ok(serde_json::json!({
+                                    "draft": "Yesterday: review fixes\nToday: ship"
+                                })));
+                            }
+                        })),
+                )
+                .child(text(move || {
+                    format!(
+                        "state:cmd={}|agent={}|att={}|q={}|draft={}",
+                        command_calls.get(),
+                        agent_calls.get(),
+                        desk.drafts().has_attached(),
+                        quotes.with(Vec::len),
+                        draft.get(),
+                    )
+                }))
+        })
+    }
+
+    let _alone = ONE_TEST_AT_A_TIME.blocking_lock();
+    let mut cfg = EngineConfig::new(Root::of::<DraftSendHarness>());
+    cfg.environment.os = Os::MacOs;
+    cfg.environment.reduce_motion = true;
+    cfg.viewport = Size::new(Points(1100.0), Points(800.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("text:Ready to draft.")?;
+    app.press("id:prepare-standup")?;
+    app.wait_for("text:state:cmd=0|agent=0|att=true|q=1|draft=/standup yesterday")?;
+
+    // 1. First Send on `/standup yesterday`: calls `plugins.command` once, sends nothing to the
+    //    agent, keeps spell text + attachments + quotes, and shows the waiting line.
+    app.press("id:send-standup")?;
+    app.wait_for("id:plugin-draft-waiting")?;
+    app.wait_for("text:state:cmd=1|agent=0|att=true|q=1|draft=/standup yesterday")?;
+
+    // 2. Second Send on the same unchanged spell while waiting: does nothing and keeps the text.
+    app.press("id:send-standup")?;
+    app.settle();
+    app.wait_for("id:plugin-draft-waiting")?;
+    app.wait_for("text:state:cmd=1|agent=0|att=true|q=1|draft=/standup yesterday")?;
+
+    // 3. Answer arrives: waiting line clears, spell is replaced, attachments & quotes stay, Undo works.
+    app.press("id:resolve-standup")?;
+    app.wait_for_gone("id:plugin-draft-waiting", Duration::from_secs(2))?;
+    app.wait_for("id:plugin-draft-undo")?;
+    app.wait_for("text:state:cmd=1|agent=0|att=true|q=1|draft=Yesterday: review fixes\nToday: ship")?;
+    app.press("id:plugin-draft-undo-btn")?;
+    app.wait_for("text:state:cmd=1|agent=0|att=true|q=1|draft=/standup yesterday")?;
+
+    // 4. While waiting for `/standup`, sending a different message still goes to the agent as usual.
+    app.press("id:send-standup")?;
+    app.wait_for("id:plugin-draft-waiting")?;
+    app.wait_for("text:state:cmd=2|agent=0|att=true|q=1|draft=/standup yesterday")?;
+    app.press("id:send-other")?;
+    app.wait_for("text:state:cmd=2|agent=1|att=false|q=0|draft=")?;
+    app.press("id:resolve-standup")?;
+    app.wait_for("id:plugin-draft-offer")?;
+    Ok(())
+}

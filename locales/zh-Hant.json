@@ -1228,6 +1228,10 @@
     "plugin_sound": {
       "stop": "停止播放"
     },
+    "plugins_actions": {
+      "actions": "操作",
+      "unexpected_answer": "外掛回傳了未預期的回應。"
+    },
     "prefs_keybindings": {
       "desktop_keyboard_shortcuts": "桌面鍵盤快速鍵。",
       "key_is_reserved_by_the_system_why": "%{key} 已被系統保留（%{why}）。"
@@ -1632,6 +1636,10 @@
       "changing_what_you_said_sending_takes_its": "正在修改你的訊息。傳送後將取代它及之後的所有內容。",
       "dictated_tap_ok_to_send": "聽寫內容 · 點按確定傳送",
       "discard": "捨棄",
+      "draft_from_label": "來自 %{label} 的草稿",
+      "draft_ready_append": "%{label} 的草稿已就緒 — 插入",
+      "draft_ready_replace": "%{label} 的草稿已就緒 — 使用",
+      "drafting_label": "正在草擬 %{label}…",
       "for_the_next_session": "用於下一個工作階段",
       "fresh_sidecar": "全新副工作階段",
       "handed": "交付檔案",
@@ -2450,6 +2458,7 @@
     "default": "預設",
     "delete": "刪除",
     "disconnect": "中斷連線",
+    "dismiss": "忽略",
     "done": "完成",
     "edit": "編輯",
     "error": "錯誤",
@@ -2486,6 +2495,7 @@
     "starting": "啟動中…",
     "stopped": "已停止",
     "try_again": "再試一次",
+    "undo": "復原",
     "update": "更新"
   },
   "composer": {
@@ -4617,6 +4627,8 @@
       "asking": "正在向你的電腦查詢外掛資訊…",
       "available": "可用外掛",
       "badge": {
+        "action_many": "%{count} 項操作",
+        "action_one": "%{count} 項操作",
         "bundled_available": "有內附 v%{version} 可用",
         "connected": "已連線 %{name}",
         "needs": "需要 %{name}",

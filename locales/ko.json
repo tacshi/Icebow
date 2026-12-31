@@ -1228,6 +1228,10 @@
     "plugin_sound": {
       "stop": "재생 중지"
     },
+    "plugins_actions": {
+      "actions": "작업",
+      "unexpected_answer": "플러그인에서 예기치 않은 응답을 반환했습니다."
+    },
     "prefs_keybindings": {
       "desktop_keyboard_shortcuts": "데스크톱 키보드 단축키.",
       "key_is_reserved_by_the_system_why": "%{key}은(는) 시스템에서 예약되어 있습니다(%{why})."
@@ -1632,6 +1636,10 @@
       "changing_what_you_said_sending_takes_its": "보낸 메시지를 수정 중입니다. 보내면 이 메시지와 이후 내용이 모두 대체됩니다.",
       "dictated_tap_ok_to_send": "받아쓰기 · OK를 눌러 보내기",
       "discard": "버리기",
+      "draft_from_label": "%{label} 초안",
+      "draft_ready_append": "%{label} 초안 준비됨 — 삽입",
+      "draft_ready_replace": "%{label} 초안 준비됨 — 사용",
+      "drafting_label": "%{label} 초안 작성 중…",
       "for_the_next_session": "다음 세션에 적용",
       "fresh_sidecar": "새 보조 채팅",
       "handed": "받은 파일",
@@ -2450,6 +2458,7 @@
     "default": "기본값",
     "delete": "삭제",
     "disconnect": "연결 해제",
+    "dismiss": "닫기",
     "done": "완료",
     "edit": "편집",
     "error": "오류",
@@ -2486,6 +2495,7 @@
     "starting": "시작 중…",
     "stopped": "중지됨",
     "try_again": "다시 시도",
+    "undo": "실행 취소",
     "update": "업데이트"
   },
   "composer": {
@@ -4617,6 +4627,8 @@
       "asking": "컴퓨터들의 플러그인 정보를 확인하는 중…",
       "available": "사용 가능",
       "badge": {
+        "action_many": "작업 %{count}개",
+        "action_one": "작업 %{count}개",
         "bundled_available": "내장 v%{version} 사용 가능",
         "connected": "%{name} 연결됨",
         "needs": "%{name} 필요",

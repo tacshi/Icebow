@@ -1,6 +1,12 @@
 //! Styled `ui`-layer controls for `Settings → Plugins` (write-only secrets, trouble strips,
 //! and local plugin folder installation).
 
+mod actions;
+pub(crate) use actions::{
+    PluginActionChoice, PluginActionDoneFn, PluginActionOutcome, PluginActionsStyle, ReplyPluginActions,
+    RunPluginActionFn, SelectionPluginActions, plugin_actions_button,
+};
+
 use crate::ui::room;
 use std::rc::Rc;
 

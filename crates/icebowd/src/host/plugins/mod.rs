@@ -57,6 +57,7 @@ pub(crate) use self::{
     connectors::{HostConnectors, discover_oauth, identify_key, parse_cloudflare_api_key},
     extensions::{McpSpec, PluginOpenTarget, build_plugin_delete_request, build_plugin_save_request},
     intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch, fence_untrusted},
+    runtime::actions::cut_utf8_bytes,
     runtime::subprocess::{
         BridgeFuture, CanvasMutation, CanvasUpsert, HostBridge, MAX_APPROVAL_TEXT, PluginApprovalPrompt,
         PluginSessionCreate, PluginSessionSend, PluginSessionSetModel,
@@ -254,6 +255,7 @@ impl PluginSlot {
             hooks: scope.hook_names(),
             interceptors: scope.interceptor_names(),
             commands: if self.enabled { self.manifest.declared_command_specs() } else { Vec::new() },
+            actions: if self.enabled { self.manifest.declared_action_specs() } else { Vec::new() },
             skills: if self.enabled { self.manifest.skill_names() } else { Vec::new() },
             sources: if self.enabled { self.manifest.declared_source_specs() } else { Vec::new() },
             config_schema: self.manifest.config.clone(),
@@ -1722,7 +1724,7 @@ impl PluginManager {
         tokio::time::timeout(PREPARE_TURN_DEADLINE, fut).await.unwrap_or(fallback)
     }
 
-    async fn expand_leading_spell(&self, session: &SessionId, text: String) -> String {
+    pub(in crate::host) async fn expand_leading_spell(&self, session: &SessionId, text: String) -> String {
         let Some((cmd_name, args)) = parse_leading_spell(&text) else {
             return text;
         };
@@ -1756,7 +1758,15 @@ impl PluginManager {
             )
             .await
         {
-            Ok(res) => res["prompt"].as_str().map(str::trim).filter(|s| !s.is_empty()).map_or(text, str::to_owned),
+            Ok(res) => {
+                if let Some(prompt) = res["prompt"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    prompt.to_owned()
+                } else if let Some(draft) = res["draft"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    cut_utf8_bytes(draft, icebow_proto::MAX_PLUGIN_DRAFT_BYTES).0.to_owned()
+                } else {
+                    text
+                }
+            }
             Err(_) => text,
         }
     }

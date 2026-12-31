@@ -112,6 +112,9 @@ pub struct Step {
     pub seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub point: Option<Point>,
+    /// Turn number for `By::Answer` replies so reply actions point at the exact reply on the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

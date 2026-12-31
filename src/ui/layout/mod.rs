@@ -1958,7 +1958,7 @@ pub(crate) use hinge::INBOX;
 use hinge::Shelf;
 pub use hinge::{book_split_in, docks_beside, fold_gutter, line_glider, room_below, spans_fold_when};
 pub use lists::*;
-pub use menu::{anchored_menu, system_menu};
+pub use menu::{anchored_menu, anchored_menu_placed, system_menu};
 pub use pages::*;
 pub use pictures::*;
 #[cfg(test)]

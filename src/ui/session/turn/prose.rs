@@ -36,6 +36,8 @@ const CODE_ACTION_SIZE: f32 = 24.0;
 const CODE_COPIED: Duration = Duration::from_millis(1500);
 const QUOTE_WIDTH: f32 = 84.0;
 const QUOTE_HEIGHT: f32 = 30.0;
+const SELECTION_BAR_GAP: f32 = 4.0;
+const SELECTION_WITH_ACTIONS_WIDTH: f32 = QUOTE_WIDTH + SELECTION_BAR_GAP + QUOTE_HEIGHT;
 const REPLY_WIDTH: f32 = 320.0;
 const LINGER: Duration = Duration::from_millis(400);
 
@@ -290,8 +292,21 @@ impl Raised {
 
 #[derive(Clone, PartialEq)]
 struct Marked {
+    /// Collapsed single-line excerpt for `Quote`.
     words: SharedString,
+    /// Exact selected text with line breaks and indentation preserved for plugin actions.
+    raw: SharedString,
     over: Span,
+}
+
+impl Marked {
+    fn from_selection(text: &str, over: Span) -> Option<Self> {
+        let words = SharedString::from(text.split_whitespace().collect::<Vec<_>>().join(" "));
+        if words.is_empty() {
+            return None;
+        }
+        Some(Self { words, raw: SharedString::from(text.to_owned()), over })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -310,16 +325,13 @@ impl Span {
             && (self.top - Self::REACH..=self.bottom + Self::REACH).contains(&y)
     }
 
-    fn quote_at(self, let_go: Option<(f32, f32)>, room: f32) -> (f32, f32) {
+    fn quote_at(self, let_go: Option<(f32, f32)>, room: f32, width: f32) -> (f32, f32, bool) {
         let middle = (self.left + self.right) / 2.0;
         let x = let_go.filter(|&at| self.holds(at)).map_or(middle, |(x, _)| x);
-        let left = (x - QUOTE_WIDTH / 2.0).min(room - QUOTE_WIDTH).max(0.0);
-        let top = if try_os() == Some(Os::Android) || self.top < QUOTE_HEIGHT + 8.0 {
-            self.bottom + 8.0
-        } else {
-            self.top - QUOTE_HEIGHT - 8.0
-        };
-        (left, top)
+        let left = (x - width / 2.0).min(room - width).max(0.0);
+        let placed_above = try_os() != Some(Os::Android) && self.top >= QUOTE_HEIGHT + 8.0;
+        let top = if placed_above { self.top - QUOTE_HEIGHT - 8.0 } else { self.bottom + 8.0 };
+        (left, top, placed_above)
     }
 }
 
@@ -339,6 +351,26 @@ impl Replying {
     }
 }
 
+fn build_ios_selection_menu(
+    quote: impl Fn() + 'static,
+    choices: Vec<crate::ui::PluginActionChoice>,
+    run_action: impl Fn(&str) + Clone + 'static,
+) -> Option<Vec<MenuItem>> {
+    let mut items = vec![MenuItem::new(tr_string("sessions.turn.prose.quote")).on_select(quote)];
+    if !choices.is_empty() {
+        let sub: Vec<MenuItem> = choices
+            .into_iter()
+            .map(|choice| {
+                let key = choice.key;
+                let run_action = run_action.clone();
+                MenuItem::new(choice.label.to_string()).on_select(move || run_action(&key))
+            })
+            .collect();
+        items.push(MenuItem::submenu(tr_string("app.plugins_actions.actions"), sub));
+    }
+    selection_menu(items)
+}
+
 pub(super) fn quotable(
     shown: TextViewElement,
     context: impl Fn() -> SharedString + 'static,
@@ -347,7 +379,15 @@ pub(super) fn quotable(
     let marked = signal(None::<Marked>);
     let settled = signal(true);
     let replying = signal(None::<Replying>);
-    let quotes = move || marked.with(Option::is_some) || replying.with(Option::is_some);
+    let actions_open = signal(false);
+    let pinned_for_menu = signal(false);
+    let selection_active = stored(false);
+    let last_raw = stored(SharedString::default());
+    let sel_actions = use_context::<crate::ui::SelectionPluginActions>();
+    let sel_items = stored(sel_actions.as_ref().map(|a| Rc::clone(&a.items)));
+    let sel_run = stored(sel_actions.as_ref().map(|a| Rc::clone(&a.run)));
+    let has_plugin_actions = move || sel_items.with(|f| f.as_ref().is_some_and(|items| !items().is_empty()));
+    let quotes = move || marked.with(Option::is_some) || replying.with(Option::is_some) || actions_open.get();
     if let Some(row) = use_context::<Raised>() {
         row.0.track(quotes);
     }
@@ -358,37 +398,69 @@ pub(super) fn quotable(
     let let_go = signal(None::<(f32, f32)>);
     let room = signal((f32::INFINITY, 0.0_f32));
     let selected = move |text: &str, bounds: Option<Bounds<Points>>, dragging: bool| {
-        let words = SharedString::from(text.split_whitespace().collect::<Vec<_>>().join(" "));
-        match bounds {
-            Some(bounds) if !words.is_empty() => {
-                let (left, top) = (bounds.origin.x.0, bounds.origin.y.0);
-                let (right, bottom) = (left + bounds.size.width.0, top + bounds.size.height.0);
+        let next = bounds.and_then(|bounds| {
+            let (left, top) = (bounds.origin.x.0, bounds.origin.y.0);
+            let (right, bottom) = (left + bounds.size.width.0, top + bounds.size.height.0);
+            Marked::from_selection(text, Span { left, top, right, bottom })
+        });
+        match next {
+            Some(next) => {
+                selection_active.replace(true);
+                pinned_for_menu.set(false);
+                last_raw.replace(next.raw.clone());
                 settled.set(!dragging);
-                marked.set(Some(Marked { words, over: Span { left, top, right, bottom } }));
+                marked.set(Some(next));
             }
-            _ => {
+            None => {
+                selection_active.replace(false);
                 settled.set(true);
                 let was = marked.get_untracked();
                 spawn(async move {
                     timer(LINGER).await;
-                    if marked.get_untracked() == was {
+                    if !actions_open.get_untracked()
+                        && !pinned_for_menu.get_untracked()
+                        && marked.get_untracked() == was
+                    {
                         marked.set(None);
                     }
                 });
             }
         }
     };
+    let bar_width = move || if has_plugin_actions() { SELECTION_WITH_ACTIONS_WIDTH } else { QUOTE_WIDTH };
     let at = move || {
         let over = marked.with(|marked| marked.as_ref().map(|marked| marked.over));
-        over.map_or((0.0, 0.0), |over| over.quote_at(let_go.get(), room.get().0))
+        over.map_or((0.0, 0.0, true), |over| over.quote_at(let_go.get(), room.get().0, bar_width()))
     };
     let quote = move || {
         if let Some(marked) = marked.get_untracked() {
             typed.set(String::new());
-            replying.set(Some(Replying { words: marked.words, at: untracked(at) }));
+            let pos = untracked(at);
+            replying.set(Some(Replying { words: marked.words, at: (pos.0, pos.1) }));
         }
         marked.set(None);
+        pinned_for_menu.set(false);
     };
+    let was_actions_open = std::cell::Cell::new(false);
+    effect(move || {
+        let now = actions_open.get();
+        if was_actions_open.replace(now) && !now {
+            pinned_for_menu.set(false);
+            if !selection_active.get() {
+                let was = marked.get_untracked();
+                spawn(async move {
+                    timer(LINGER).await;
+                    if !actions_open.get_untracked()
+                        && !pinned_for_menu.get_untracked()
+                        && !selection_active.get()
+                        && marked.get_untracked() == was
+                    {
+                        marked.set(None);
+                    }
+                });
+            }
+        }
+    });
     let open_link = use_context::<OpenLink>();
     let shown = shown
         .links(TextViewLinks::Report)
@@ -404,11 +476,38 @@ pub(super) fn quotable(
             }
         })
         .selectable(true);
+    let run_selected_action = move |key: &str, on_done: Option<crate::ui::PluginActionDoneFn>| {
+        let text = marked.get_untracked().map(|m| m.raw).unwrap_or_else(|| last_raw.get());
+        if text.trim().is_empty() {
+            if let Some(done) = on_done {
+                done(crate::ui::PluginActionOutcome::Failed);
+            }
+            return;
+        }
+        let ran = sel_run.with(|f| {
+            if let Some(run) = f {
+                run(key, text, on_done.clone());
+                true
+            } else {
+                false
+            }
+        });
+        if !ran && let Some(done) = on_done {
+            done(crate::ui::PluginActionOutcome::Failed);
+        }
+    };
     let in_menu = os() == Os::Ios;
     let shown = if in_menu {
+        let context_menu = move || {
+            let choices = sel_items.with(|f| f.as_ref().map_or_else(Vec::new, |get| get()));
+            build_ios_selection_menu(quote, choices, move |key| {
+                run_selected_action(key, None);
+                marked.set(None);
+            })
+        };
         view()
             .selectable(true)
-            .context_menu(selection_menu(vec![MenuItem::new(tr_string("sessions.turn.prose.quote")).on_select(quote)]))
+            .context_menu(context_menu)
             .on_text_selection_change(move |event: &TextSelectionEvent| {
                 selected(&event.text, event.bounds, event.dragging)
             })
@@ -433,33 +532,65 @@ pub(super) fn quotable(
     };
     let offered = move || !in_menu && replying.with(Option::is_none) && marked.with(Option::is_some) && settled.get();
     let ask = when(offered, move || {
-        view().absolute().left(move || px(at().0)).top(move || px(at().1)).child(
-            nsh_base::button()
-                .w(px(QUOTE_WIDTH))
-                .h(px(QUOTE_HEIGHT))
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap_1p5()
-                .rounded(crate::ui::paint::CORNER_MD)
-                .border_1()
-                .border_color(crate::ui::paint::BORDER)
-                .bg(crate::ui::paint::CARD)
-                .text_color(crate::ui::paint::FOREGROUND)
-                .shadow_lg()
-                .transition_all()
-                .duration(motion::INSTANT)
-                .hover(|s| s.bg(crate::ui::paint::MUTED))
-                .focus_visible(focus_ring)
-                .accessibility_label(|| Some(tr("sessions.turn.prose.quote_a11y")))
-                .on_press(quote)
-                .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Quote, 13.0)))
-                .child(
-                    label(Tr("sessions.turn.prose.quote"), Type::Step)
-                        .font_weight(FontWeight::MEDIUM)
-                        .number_of_lines(1),
-                ),
-        )
+        let pick_action: crate::ui::RunPluginActionFn = Rc::new(move |key, on_done| {
+            pinned_for_menu.set(false);
+            run_selected_action(key, Some(on_done));
+        });
+        let plugin_btn = when(has_plugin_actions, move || {
+            let btn = crate::ui::plugin_actions_button(
+                crate::ui::PluginActionsStyle::SelectionPill,
+                move || sel_items.with(|f| f.as_ref().map_or_else(Vec::new, |get| get())),
+                pick_action.clone(),
+                move || if at().2 { Placement::Top } else { Placement::Bottom },
+                Align::End,
+                Some(actions_open),
+                "selection-plugin-actions",
+            );
+            view()
+                .on_mouse_enter(move |_: &MouseEvent| pinned_for_menu.set(true))
+                .on_mouse_leave(move |_: &MouseEvent| {
+                    if !actions_open.get_untracked() {
+                        pinned_for_menu.set(false);
+                    }
+                })
+                .child(btn)
+        });
+        view()
+            .absolute()
+            .left(move || px(at().0))
+            .top(move || px(at().1))
+            .flex_row()
+            .items_center()
+            .gap(px(SELECTION_BAR_GAP))
+            .test_id("selection-action-bar")
+            .child(
+                nsh_base::button()
+                    .w(px(QUOTE_WIDTH))
+                    .h(px(QUOTE_HEIGHT))
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap_1p5()
+                    .rounded(crate::ui::paint::CORNER_MD)
+                    .border_1()
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
+                    .text_color(crate::ui::paint::FOREGROUND)
+                    .shadow_lg()
+                    .transition_all()
+                    .duration(motion::INSTANT)
+                    .hover(|s| s.bg(crate::ui::paint::MUTED))
+                    .focus_visible(focus_ring)
+                    .accessibility_label(|| Some(tr("sessions.turn.prose.quote_a11y")))
+                    .on_press(quote)
+                    .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Quote, 13.0)))
+                    .child(
+                        label(Tr("sessions.turn.prose.quote"), Type::Step)
+                            .font_weight(FontWeight::MEDIUM)
+                            .number_of_lines(1),
+                    ),
+            )
+            .child(plugin_btn)
     });
     let reply = when(
         move || replying.with(Option::is_some),
@@ -569,14 +700,24 @@ mod tests {
     #[test]
     fn quote_goes_above_where_the_pointer_let_go_or_else_the_middle() {
         let two_lines = Span { left: 0.0, top: 40.0, right: 600.0, bottom: 82.0 };
-        let at = |let_go| two_lines.quote_at(let_go, 600.0).0;
-        assert_eq!(two_lines.quote_at(None, 600.0).1, 40.0 - QUOTE_HEIGHT - 8.0);
+        let at = |let_go| two_lines.quote_at(let_go, 600.0, QUOTE_WIDTH).0;
+        assert_eq!(two_lines.quote_at(None, 600.0, QUOTE_WIDTH).1, 40.0 - QUOTE_HEIGHT - 8.0);
+        assert!(two_lines.quote_at(None, 600.0, QUOTE_WIDTH).2);
         assert_eq!(at(Some((180.0, 75.0))), 180.0 - QUOTE_WIDTH / 2.0);
         assert_eq!(at(None), 300.0 - QUOTE_WIDTH / 2.0);
         assert_eq!(at(Some((180.0, 400.0))), 300.0 - QUOTE_WIDTH / 2.0, "a press elsewhere");
         assert_eq!(at(Some((10.0, 60.0))), 0.0, "kept inside on the left");
         assert_eq!(at(Some((595.0, 60.0))), 600.0 - QUOTE_WIDTH, "kept inside on the right");
-        assert_eq!(two_lines.quote_at(Some((40.0, 60.0)), 50.0).0, 0.0, "narrower than it, from the left");
+        assert_eq!(two_lines.quote_at(Some((40.0, 60.0)), 50.0, QUOTE_WIDTH).0, 0.0, "narrower than it, from the left");
+
+        // With the actions menu button beside Quote, the bar clamps using the wider width and
+        // never overlaps the selection span vertically.
+        let phone_width = 358.0;
+        let top_span = Span { left: 0.0, top: 12.0, right: phone_width, bottom: 54.0 };
+        let (left, top, above) = top_span.quote_at(Some((350.0, 30.0)), phone_width, SELECTION_WITH_ACTIONS_WIDTH);
+        assert!(!above, "falls below when not enough space above");
+        assert!(top >= top_span.bottom + 8.0, "placed strictly below selection: {top} vs {}", top_span.bottom);
+        assert_eq!(left, phone_width - SELECTION_WITH_ACTIONS_WIDTH, "kept inside right phone edge");
     }
 
     struct Knows;
@@ -751,5 +892,84 @@ mod tests {
         assert_eq!(code_line_numbers("fn a() {}\nfn b() {}"), "1\n2");
         assert_eq!(code_line_numbers("fn a() {}\nfn b() {}\n"), "1\n2");
         assert_eq!(code_line_numbers("a\n\nc"), "1\n2\n3");
+    }
+
+    #[test]
+    fn multiline_selection_preserves_line_breaks_for_actions_while_quote_collapses_spaces() -> Result<(), String> {
+        use nsh_core::element::desktop::popup_menu;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+
+        let span = Span { left: 0.0, top: 20.0, right: 240.0, bottom: 96.0 };
+        assert!(Marked::from_selection("  \n\t  ", span).is_none());
+
+        const MULTILINE: &str = "    fn main() {\n        println!(\"hi\");\n    }\n\nSecond paragraph.";
+        let marked = Marked::from_selection(MULTILINE, span).expect("non-empty selection");
+        assert_eq!(marked.raw, MULTILINE, "plugin actions receive exact line breaks and indentation");
+        assert_eq!(
+            marked.words, "fn main() { println!(\"hi\"); } Second paragraph.",
+            "Quote keeps single-line collapsed words"
+        );
+
+        #[component]
+        fn SelectionMenuBench() -> impl IntoElement {
+            let span = Span { left: 0.0, top: 20.0, right: 240.0, bottom: 96.0 };
+            let marked = Marked::from_selection(MULTILINE, span).unwrap();
+            let quoted = signal(String::new());
+            let acted = signal(String::new());
+            let words_for_quote = marked.words.clone();
+            let raw_for_action = marked.raw.clone();
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                let words_for_quote = words_for_quote.clone();
+                let raw_for_action = raw_for_action.clone();
+                view()
+                    .size_full()
+                    .p_4()
+                    .gap_2()
+                    .child(
+                        view()
+                            .test_id("prose-target")
+                            .w(px(200.0))
+                            .h(px(40.0))
+                            .on_context_menu(move |_: &ContextMenuEvent| {
+                                let words = words_for_quote.clone();
+                                let raw = raw_for_action.clone();
+                                let choices = vec![crate::ui::PluginActionChoice {
+                                    key: "helper:explain".into(),
+                                    label: "Explain this".into(),
+                                    icon: Icon::Sparkles,
+                                    symbol: "sparkles",
+                                }];
+                                if let Some(items) = build_ios_selection_menu(
+                                    move || quoted.set(words.to_string()),
+                                    choices,
+                                    move |key| acted.set(format!("{key}|{raw}")),
+                                ) {
+                                    drop(popup_menu(items));
+                                }
+                            })
+                            .child(text("Target")),
+                    )
+                    .child(text(move || format!("quoted:{}", quoted.get())))
+                    .child(text(move || format!("acted:{}", acted.get())))
+            })
+        }
+
+        let mut cfg = EngineConfig::new(Root::of::<SelectionMenuBench>());
+        cfg.environment.os = Os::MacOs;
+        cfg.viewport = Size::new(Points(640.0), Points(480.0));
+        let mut app = nsh_testing::Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("id:prose-target")?;
+
+        app.right_click("id:prose-target")?;
+        let labels: Vec<String> = app.menu().unwrap_or_default().into_iter().map(|e| e.label).collect();
+        assert!(labels.iter().any(|l| l == "Quote"), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "Actions > Explain this"), "{labels:?}");
+        app.choose_menu_item("Actions > Explain this")?;
+        app.wait_for(&format!("text:acted:helper:explain|{MULTILINE}"))?;
+
+        app.right_click("id:prose-target")?;
+        app.choose_menu_item("Quote")?;
+        app.wait_for("text:quoted:fn main() { println!(\"hi\"); } Second paragraph.")?;
+        Ok(())
     }
 }

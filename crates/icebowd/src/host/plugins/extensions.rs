@@ -441,6 +441,7 @@ fn placeholder_manifest(id: &str) -> PluginManifest {
         canvases: Vec::new(),
         tools: Vec::new(),
         commands: Vec::new(),
+        actions: Vec::new(),
         sources: Vec::new(),
         config: Vec::new(),
         secrets: Vec::new(),
@@ -734,6 +735,20 @@ pub(crate) fn build_plugin_save_request(
             lines.push("\u{26a0} Spawn/worktree interceptors can inject `PLUGIN_*` env, instructions, and tool filters into agents.".to_owned());
         }
     }
+    if !m.actions.is_empty() {
+        for action in &m.actions {
+            let label = action.label.trim();
+            let given = PluginManifest::describe_action_targets(&action.on);
+            if action.is_declarative() {
+                lines.push(format!("Action `{label}` (`{}`): drafts in Icebow from {given}.", action.id));
+            } else {
+                lines.push(format!(
+                    "\u{26a0} Action `{label}` (`{}`): sends {given} to the plugin when you press it.",
+                    action.id
+                ));
+            }
+        }
+    }
     if !m.recognizers.is_empty() {
         let online = match m.permissions.network.is_allowed() {
             true => "It can use the internet, and so could send that elsewhere.",
@@ -830,6 +845,29 @@ pub(crate) fn build_plugin_save_request(
             .collect();
         if !added_skills.is_empty() {
             lines.push(format!("\u{26a0} Newly added bundled skills: {}", added_skills.join(", ")));
+        }
+        for action in &m.actions {
+            match prev.actions.iter().find(|old| old.id == action.id) {
+                None => {
+                    let given = PluginManifest::describe_action_targets(&action.on);
+                    lines.push(format!(
+                        "\u{26a0} Newly added action `{}` (`{}`): given {given}.",
+                        action.label.trim(),
+                        action.id
+                    ));
+                }
+                Some(old) => {
+                    let added_on: Vec<_> = action.on.iter().copied().filter(|t| !old.on.contains(t)).collect();
+                    if !added_on.is_empty() {
+                        let given = PluginManifest::describe_action_targets(&added_on);
+                        lines.push(format!(
+                            "\u{26a0} Action `{}` (`{}`) is now also given {given}.",
+                            action.label.trim(),
+                            action.id
+                        ));
+                    }
+                }
+            }
         }
     }
     if staged.has_stored_secrets && !m.permissions.secrets.is_empty() {

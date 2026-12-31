@@ -74,6 +74,7 @@ pub(super) fn apply_step(
         at,
         seq,
         point: None,
+        turn: None,
     });
 }
 

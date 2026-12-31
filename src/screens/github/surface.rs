@@ -222,6 +222,44 @@ impl Surface for GitHubSurface {
         let btn_slop = if is_desktop() { 0.0 } else { ((touch_target() - btn_size) / 2.0).max(0.0) };
         let tool_btn =
             move |glyph: Icon, name: fn() -> SharedString| sized_icon_button(glyph, btn_icon, btn_size, btn_slop, name);
+        let desk = self.desk;
+        let make_pull_actions = move || {
+            let pick: crate::ui::RunPluginActionFn = std::rc::Rc::new(move |key, on_done| {
+                let Some(item) = untracked(|| stage.opened_github_item()) else {
+                    on_done(crate::ui::PluginActionOutcome::Failed);
+                    return;
+                };
+                if item.kind != GitHubKind::PullRequest {
+                    on_done(crate::ui::PluginActionOutcome::Failed);
+                    return;
+                }
+                crate::desk::plugins::actions::run_by_key(
+                    desk,
+                    item.host,
+                    icebow_proto::PluginActionTarget::Pull,
+                    key,
+                    icebow_proto::PluginActionItem::Pull { project: item.project, number: item.number },
+                    Some(on_done),
+                );
+            });
+            crate::ui::plugin_actions_button(
+                crate::ui::PluginActionsStyle::Toolbar,
+                move || {
+                    let Some(item) = stage.opened_github_item() else {
+                        return Vec::new();
+                    };
+                    if item.kind != GitHubKind::PullRequest {
+                        return Vec::new();
+                    }
+                    crate::desk::plugins::actions::choices_for(item.host, icebow_proto::PluginActionTarget::Pull)
+                },
+                pick,
+                || Placement::Bottom,
+                Align::End,
+                None,
+                "pull-plugin-actions",
+            )
+        };
         Some(
             dynamic(move || {
                 // When sharing the top row with multiple Stage tabs, fold the 3 GitHub tools into
@@ -256,7 +294,7 @@ impl Surface for GitHubSurface {
                         );
                         vec![MenuButtonItem::section(tr("app.sessions_bars.more"), out)]
                     };
-                    return system_menu(
+                    let more_menu = system_menu(
                         || tr("app.sessions_bars.more"),
                         items,
                         move |picked| match picked {
@@ -267,8 +305,14 @@ impl Surface for GitHubSurface {
                         },
                         trigger,
                     )
-                    .test_id("gh-stage-more")
-                    .into_element();
+                    .test_id("gh-stage-more");
+                    return view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(make_pull_actions())
+                        .child(more_menu)
+                        .into_element();
                 }
 
                 let spin = refresh_spin(move || loading.get());
@@ -310,6 +354,7 @@ impl Surface for GitHubSurface {
                     .flex_row()
                     .items_center()
                     .gap_1()
+                    .child(make_pull_actions())
                     .child(refresh_btn)
                     .child(external_btn)
                     .child(browse_btn)

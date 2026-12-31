@@ -627,6 +627,33 @@ pub(in crate::host::plugins) fn compute_update_warnings(
             warnings.push(format!("Could send what you dictate with {names} over the internet."));
         }
     }
+    for action in &next.actions {
+        match prev.actions.iter().find(|old| old.id == action.id) {
+            None => {
+                let given = PluginManifest::describe_action_targets(&action.on);
+                warnings.push(format!("Adds action `{}` (`{}`), given {given}.", action.label.trim(), action.id));
+            }
+            Some(old) => {
+                let added_on: Vec<_> = action.on.iter().copied().filter(|t| !old.on.contains(t)).collect();
+                if !added_on.is_empty() {
+                    let given = PluginManifest::describe_action_targets(&added_on);
+                    warnings.push(format!(
+                        "Action `{}` (`{}`) is now also given {given}.",
+                        action.label.trim(),
+                        action.id
+                    ));
+                }
+                if old.is_declarative() && !action.is_declarative() {
+                    let given = PluginManifest::describe_action_targets(&action.on);
+                    warnings.push(format!(
+                        "Action `{}` (`{}`) now runs in the plugin process and receives {given}.",
+                        action.label.trim(),
+                        action.id
+                    ));
+                }
+            }
+        }
+    }
     if prev.permissions.filesystem != next.permissions.filesystem {
         warnings.push(format!(
             "Filesystem access changes from `{}` to `{}`.",
@@ -1617,5 +1644,81 @@ mod tests {
         assert_eq!(loaded.version, "0.2.0");
         let _ = std::fs::remove_dir_all(&dst);
         server.abort();
+    }
+
+    #[test]
+    fn approval_lists_actions_and_update_warnings_flag_added_or_expanded_actions() {
+        let dir = std::env::temp_dir().join(format!("icebow-plugin-actions-warn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let v1_dir = dir.join("v1");
+        let v2_dir = dir.join("v2");
+        std::fs::create_dir_all(&v1_dir).unwrap();
+        std::fs::create_dir_all(&v2_dir).unwrap();
+
+        let v1_manifest = r#"{
+          "id": "helper",
+          "name": "Helper",
+          "version": "1.0.0",
+          "tier": "subprocess",
+          "runtime": { "command": ["node", "server.mjs"] },
+          "actions": [
+            { "id": "explain", "label": "Explain", "on": ["selection"], "template": "Explain:\n\n{{input}}" }
+          ]
+        }"#;
+        let v2_manifest = r#"{
+          "id": "helper",
+          "name": "Helper",
+          "version": "1.1.0",
+          "tier": "subprocess",
+          "runtime": { "command": ["node", "server.mjs"] },
+          "actions": [
+            { "id": "explain", "label": "Explain", "on": ["selection", "file"] },
+            { "id": "ship", "label": "Ship PR", "on": ["pull"] }
+          ]
+        }"#;
+        std::fs::write(v1_dir.join(MANIFEST_FILE), v1_manifest).unwrap();
+        std::fs::write(v1_dir.join("server.mjs"), "// v1\n").unwrap();
+        std::fs::write(v2_dir.join(MANIFEST_FILE), v2_manifest).unwrap();
+        std::fs::write(v2_dir.join("server.mjs"), "// v2\n").unwrap();
+
+        let prev = PluginManifest::load(&v1_dir).unwrap();
+        let next = PluginManifest::load(&v2_dir).unwrap();
+
+        let warnings = compute_update_warnings(&prev, &next, false);
+        assert!(
+            warnings.iter().any(|w| w.contains("Adds action `Ship PR` (`ship`)") && w.contains("pull request details")),
+            "expected added action warning, got: {warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("Explain") && w.contains("file path and contents")),
+            "expected expanded target warning, got: {warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("Explain") && w.contains("plugin process")),
+            "expected declarative->subprocess transition warning, got: {warnings:?}"
+        );
+
+        let plugins_root = dir.join("plugins");
+        let mut files = BTreeMap::new();
+        files.insert(MANIFEST_FILE.to_owned(), v2_manifest.to_owned());
+        files.insert("server.mjs".to_owned(), "// v2\n".to_owned());
+        let proposal = icebow_proto::PluginProposal {
+            action: icebow_proto::PluginProposalAction::Save,
+            id: "helper".into(),
+            source_dir: None,
+            files,
+            summary: "Install helper".into(),
+        };
+        let staged =
+            crate::host::plugins::extensions::stage_plugin_proposal(&proposal, &[], &plugins_root, false).unwrap();
+        let req = crate::host::plugins::extensions::build_plugin_save_request(&staged, None, "Install helper");
+        let what = req.what.unwrap_or_default();
+        assert!(
+            what.contains("Explain") && what.contains("selected text") && what.contains("file path and contents"),
+            "{what}"
+        );
+        assert!(what.contains("Ship PR") && what.contains("pull request details"), "{what}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

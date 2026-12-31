@@ -238,6 +238,8 @@ pub(super) fn bar(
             || drafts.has_attached()
             || drafts.quotes().with(|quotes| !quotes.is_empty())
             || drafts.editing().with(Option::is_some)
+            || drafts.waiting().with(Option::is_some)
+            || drafts.offered().with(Option::is_some)
         {
             return Vec::new();
         }

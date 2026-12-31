@@ -55,6 +55,7 @@ fn moment(text: &str) -> Step {
         todos: Vec::new(),
         at: 1,
         seq: 1,
+        turn: None,
         point: None,
     }
 }

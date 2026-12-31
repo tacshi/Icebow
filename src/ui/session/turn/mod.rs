@@ -222,7 +222,7 @@ fn when_said(at: impl Fn() -> u64 + 'static, now: Signal<f64>) -> impl IntoEleme
     )
 }
 
-fn acts(row: View, shown: Signal<bool>) -> View {
+fn acts(row: View, shown: impl Fn() -> bool + Copy + 'static) -> View {
     row.flex_row()
         .items_center()
         .gap_0p5()
@@ -233,7 +233,7 @@ fn acts(row: View, shown: Signal<bool>) -> View {
         .ease_out()
         .group_hover(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
         .focus_within(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
-        .style_when(move || shown.get(), |s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
+        .style_when(shown, |s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
 }
 
 fn said_acts(
@@ -262,7 +262,7 @@ fn said_acts(
     });
     let copy = when(move || !words().trim().is_empty(), move || copy_act(words));
     let row = view().child(when_said(at, now)).child(fork).child(rewind).child(edit).child(copy);
-    acts(row, shown)
+    acts(row, move || shown.get())
 }
 
 fn reply_acts(
@@ -284,9 +284,31 @@ fn reply_acts(
         },
     );
     let whole = move || reply().map(|reply| reply.whole).unwrap_or_default();
+    let menu_open = signal(false);
+    let plugin_acts = use_context::<crate::ui::ReplyPluginActions>().map(|pa| {
+        let items = stored(pa.items);
+        let run = pa.run;
+        let pick: crate::ui::RunPluginActionFn = Rc::new(move |key, on_done| {
+            let turn = untracked(reply).and_then(|r| r.turn);
+            run(key, turn, on_done);
+        });
+        crate::ui::plugin_actions_button(
+            crate::ui::PluginActionsStyle::Message,
+            move || items.with(|f| f()),
+            pick,
+            || Placement::Bottom,
+            Align::Start,
+            Some(menu_open),
+            "reply-plugin-actions",
+        )
+    });
     let secondary = acts(
-        view().child(copy_act(whole)).child(forks).child(when_said(move || reply().map_or(0, |reply| reply.at), now)),
-        shown,
+        view()
+            .child(copy_act(whole))
+            .child(forks)
+            .child(plugin_acts)
+            .child(when_said(move || reply().map_or(0, |reply| reply.at), now)),
+        move || shown.get() || menu_open.get(),
     );
     let send_main = use_context::<RoleCards>().map(|roles| {
         let has_main = roles.has_main;

@@ -1295,6 +1295,8 @@ impl Connection {
                 | Call::SetPluginScheduleHost { .. }
                 | Call::QueryPluginSource { .. }
                 | Call::PluginCardAction { .. }
+                | Call::PluginAction { .. }
+                | Call::PluginCommand { .. }
                 | Call::PluginCall { .. }
                 | Call::PluginToolCall { .. }
                 | Call::CanvasShareAccounts {}
