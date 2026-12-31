@@ -782,6 +782,9 @@ pub struct PluginSummary {
     /// project files: the host's system cannot limit it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_user_files: bool,
+    /// Its program can record with this host's microphone, which the host's system cannot refuse it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub records: bool,
     /// It starts once the host has downloaded the Node.js it runs on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waits_for_node: bool,
@@ -824,6 +827,8 @@ pub struct PluginSummary {
     pub forges: Vec<PluginForgeSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recognizers: Vec<crate::PluginRecognizer>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub trouble: String,
     /// Optional OS family allowlist (`"macos"`, `"windows"`, `"linux"`). Empty means all platforms.

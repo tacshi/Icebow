@@ -1,4 +1,6 @@
 use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -22,10 +24,13 @@ use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 
 use crate::{
+    audio::ONE_TEST_AT_A_TIME,
     desk::Desk,
     i18n::tr_string,
+    keybindings::ExternalMicProvider,
     screens::sessions::{inbox::gone, sessions, tests::mk_step},
     ui::pressable,
+    voice,
 };
 
 fn mk_task(id: &str, name: &str, state: TaskState) -> Task {
@@ -568,5 +573,99 @@ fn every_running_chip_source_shows_under_the_line_on_its_own_and_vanishes_when_c
         app.wait_for_gone("id:phone-running", Duration::from_secs(2))?;
         app.settle();
     }
+    Ok(())
+}
+
+#[test]
+fn what_is_dictated_goes_into_the_message_and_stays_there_when_it_fails() -> Result<(), String> {
+    /// Its first dictation is made out to the end, and the next fails midway.
+    #[component]
+    fn DictatingHarness() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("icebow-dictating-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        voice::tests::HEARS.set(true);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&root));
+        let host = untracked(|| desk.hosts())[0];
+        host.hear_for_test(Update::Link(Link::Connected));
+        let id = SessionId("w-dictating".into());
+        host.hear_for_test(Update::Sessions(vec![SessionSummary { state: SessionState::Done, ..gone(&id) }]));
+        desk.open_on(&host, &id);
+
+        let works = Rc::new(Cell::new(true));
+        voice::choose_by(move || {
+            let works = works.replace(false);
+            Some(Ok(Box::new(move |mut sound, tell| {
+                Box::pin(async move {
+                    while sound.recv().await.is_some() {
+                        let _ = tell.send(voice::Event::Partial("the build".into()));
+                        if !works {
+                            timer(Duration::from_millis(50)).await;
+                            return voice::Event::ChosenFailed {
+                                by: "Sharp ears".into(),
+                                why: "Out of memory.".into(),
+                            };
+                        }
+                    }
+                    voice::Event::Final("the build and run it".into())
+                })
+            })))
+        });
+        let kb = desk.keybindings();
+        let says = Rc::new(RefCell::new(None));
+        let let_go = Rc::clone(&says);
+        kb.set_external_mic_provider(
+            "remote",
+            Some(ExternalMicProvider {
+                label: "Remote mic",
+                start_pcm: Rc::new(move || {
+                    let (say, heard) = tokio::sync::mpsc::unbounded_channel();
+                    let _ = say.send(vec![0.5; 800]);
+                    says.replace(Some(say));
+                    Some(heard)
+                }),
+                stop_pcm: Rc::new(move || drop(let_go.replace(None))),
+                auto_send_on_release: Rc::new(|| false),
+            }),
+        );
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&root);
+        });
+        let mic = move |id: &'static str, pressed: bool| {
+            let edge = move || _ = kb.handle_external_mic("remote", "remote:mic".into(), pressed);
+            pressable().test_id(id).size(px(10.0)).on_press(edge)
+        };
+        let draft = desk.drafts().draft();
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .size_full()
+                .child(view().flex_1().child(sessions(desk)))
+                .child(mic("hold", true))
+                .child(mic("let-go", false))
+                .child(pressable().test_id("write").size(px(10.0)).on_press(move || draft.set("Fix".into())))
+                .child(text(move || format!("draft:{}", draft.get())))
+        })
+    }
+
+    let _alone = ONE_TEST_AT_A_TIME.blocking_lock();
+    let mut cfg = EngineConfig::new(Root::of::<DictatingHarness>());
+    cfg.environment.os = Os::MacOs;
+    cfg.viewport = Size::new(Points(1100.0), Points(800.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:write")?;
+
+    app.press("id:write")?;
+    app.press("id:hold")?;
+    app.wait_for("text:draft:Fix the build")?;
+    app.press("id:let-go")?;
+    app.wait_for("text:draft:Fix the build and run it")?;
+
+    app.press("id:write")?;
+    app.press("id:hold")?;
+    app.wait_until("why it failed", Duration::from_secs(5), |screen| !screen.dialogs().is_empty())?;
+    let [asked] = app.screen().dialogs() else { return Err("asked once".into()) };
+    assert_eq!(asked.title.as_deref(), Some("Couldn't dictate with Sharp ears"));
+    assert_eq!(asked.message.as_deref(), Some("Out of memory."));
+    app.wait_for("text:draft:Fix the build")?;
     Ok(())
 }

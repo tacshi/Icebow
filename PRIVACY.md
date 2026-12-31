@@ -60,6 +60,10 @@ and a dev server opened with Preview Tunnel is reached through Tailscale or Clou
 Dictation uses the speech recognition of your phone or Mac. Whether that sends sound to Apple or Google is a
 setting of the system.
 
+With a plugin's recognizer chosen in **Settings → General → Speech recognizer**, the sound goes to that plugin on your
+computer instead, and Icebow keeps none of it. Settings says whether the plugin can use the internet. With the Speech
+Server plugin, what you dictate goes to the address you set for it.
+
 ## Updates
 
 Icebow asks GitHub for its latest release shortly after it starts and twice a day, and GitHub sees your address

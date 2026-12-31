@@ -1,17 +1,65 @@
 //! Dictation held on a remote's mic button: heard by the remote's own microphone where it has one,
-//! else by this device's. And how what is said goes into a draft.
+//! else by this device's. How what is said goes into a draft, and what is asked when the recognizer the
+//! person chose fails.
 
 use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use crate::{keybindings::Keybindings, voice};
+use crate::{
+    i18n::{tr, tr_args},
+    keybindings::Keybindings,
+    voice,
+};
 
 /// Takes what has been heard so far in one hold, each time it grows.
 pub(crate) type Heard = Box<dyn Fn(&str)>;
 
 /// A mic button's press or release; `false` leaves it to whoever is next.
 pub(crate) type MicEdge = Rc<dyn Fn() -> bool>;
+
+/// How dictations are made out in one place: by the recognizer the person chose, unless that failed
+/// and they want this device's own for the next one.
+#[derive(Clone, Copy)]
+pub(crate) struct Dictating {
+    own_next: Stored<bool>,
+    own_now: Stored<bool>,
+}
+
+impl Dictating {
+    pub(crate) fn new() -> Self {
+        Self { own_next: stored(false), own_now: stored(false) }
+    }
+
+    pub(crate) fn start(self, source: voice::Source) -> voice::Dictation {
+        self.own_now.replace(self.own_next.replace(false));
+        self.start_over(source)
+    }
+
+    /// Starts the last one over from another `source`, made out by the same.
+    pub(crate) fn start_over(self, source: voice::Source) -> voice::Dictation {
+        if self.own_now.with(|own| *own) { voice::start_own(source) } else { voice::start(source) }
+    }
+
+    /// Says why the chosen recognizer, called `by`, failed. Once the person wants this device's own in
+    /// its place, the next dictation is made out by that, and `then` is called.
+    pub(crate) fn offer_own(self, by: &str, why: String, then: impl FnOnce() + 'static) {
+        let title = tr_args("app.dictation.failed_title", &[("name", &by)]);
+        spawn(async move {
+            let answer = nsh_base::alert_dialog()
+                .title(title)
+                .description(why)
+                .cancel("cancel", tr("common.cancel"))
+                .action("own", tr("app.dictation.use_own"))
+                .show()
+                .await;
+            if answer.is_ok_and(|answer| answer.action.as_deref() == Some("own")) {
+                self.own_next.replace(true);
+                then();
+            }
+        });
+    }
+}
 
 /// Combines existing draft text `prefix` with the live dictated transcript `spoken`.
 pub(crate) fn merge_dictation(prefix: &str, spoken: &str) -> String {
@@ -36,6 +84,7 @@ pub(crate) fn held_mic(
     let holds = stored(0_u64);
     // Whether the last press was taken here, so that its release is too.
     let taken = stored(false);
+    let dictating = Dictating::new();
     let drive = move |mut events: voice::Dictation, hold: u64, heard: Heard| {
         spawn(async move {
             while let Some(event) = events.recv().await {
@@ -48,6 +97,10 @@ pub(crate) fn held_mic(
                             heard(spoken.trim());
                         }
                     }
+                    voice::Event::ChosenFailed { by, why } => {
+                        dictating.offer_own(&by, why, || {});
+                        break;
+                    }
                     voice::Event::Stopped | voice::Event::Error(_) => break,
                     voice::Event::Started | voice::Event::Downloading { .. } | voice::Event::Level(_) => {}
                 }
@@ -59,7 +112,7 @@ pub(crate) fn held_mic(
             return false;
         };
         taken.replace(true);
-        if !voice::available_to_remotes() || holding.get_untracked() {
+        if !voice::available() || holding.get_untracked() {
             return true;
         }
         holding.set(true);
@@ -67,18 +120,9 @@ pub(crate) fn held_mic(
             *latest = latest.wrapping_add(1);
             *latest
         });
-        // The remote's microphone, where it has one and dictation can take it.
-        let remote = kb.start_external_mic_pcm().and_then(|(sound, _)| {
-            let events = voice::start_pcm_stream(16_000.0, sound).ok();
-            if events.is_none() {
-                kb.stop_external_mic_pcm();
-            }
-            events
-        });
-        match remote.or_else(|| voice::start().ok()) {
-            Some(events) => drive(events, hold, heard),
-            None => holding.set(false),
-        }
+        let source =
+            kb.start_external_mic_pcm().map_or(voice::Source::Microphone, |(sound, _)| voice::Source::Remote(sound));
+        drive(dictating.start(source), hold, heard);
         true
     });
     let release: MicEdge = Rc::new(move || {

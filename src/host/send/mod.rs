@@ -1,6 +1,7 @@
 mod team;
 
 use icebow_proto::AudioState;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::files::tree::{Browse, Browser};
 use super::pending::{record_pending_send, rollback_pending_send};
@@ -165,6 +166,11 @@ impl Host {
             self.own_host_id.replace(Some(id.clone()));
             Some(id)
         }
+    }
+
+    /// Whether `id` is its [`stable_host_id`](Self::stable_host_id), as a setting keeps it.
+    pub(crate) fn is_known_as(&self, id: &str) -> bool {
+        self.stable_host_id().is_some_and(|own| own.0 == id)
     }
 
     pub(crate) fn computers(&self) -> Vec<Computer> {
@@ -1822,6 +1828,18 @@ impl Host {
     pub(crate) fn answer_app(&self, request: String, went: Result<Vec<SettingNow>, String>) {
         let (settings, error) = went.map_or_else(|why| (Vec::new(), why), |settings| (settings, String::new()));
         let _ = self.ask(Call::AppAnswer { request, settings, error });
+    }
+
+    /// Hears what comes of `dictation` there, in place of any before it, until the host is lost.
+    pub(crate) fn hear_dictation(&self, dictation: String) -> UnboundedReceiver<SpeechNews> {
+        let (tell, news) = unbounded_channel();
+        self.dictated.replace(Some((dictation, tell)));
+        news
+    }
+
+    /// Whether this host is still one of the app's.
+    pub(crate) fn is_kept(&self) -> bool {
+        untracked(|| self.ended.try_get()) == Some(false)
     }
 
     /// What this host's plugins had to play or stop here since this was last called.

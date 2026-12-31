@@ -6,7 +6,10 @@ use std::{
     collections::VecDeque,
     ffi::c_void,
     mem::size_of,
-    sync::{Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -32,12 +35,21 @@ use windows::{
     core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement},
 };
 
-use super::sound::{FORMAT_IS_WAVEFORMATEX, Session, Sound, Volume, pcm_format};
-use crate::voice::Event;
+use crate::{
+    audio::{
+        Sound,
+        microphone::windows::{FORMAT_IS_WAVEFORMATEX, pcm_format},
+    },
+    voice::Event,
+};
 
 const POLL: Duration = Duration::from_millis(40);
 /// How long the last words get to be made out once the button is let go.
 const FINISH_WITHIN: Duration = Duration::from_millis(2_500);
+
+/// A remote's mic is quiet: speech from an RC003 peaks at a twelfth of full scale. This is the most
+/// it is turned up.
+const MAX_GAIN: f32 = 4.0;
 
 /// The language chosen for speech recognition in Windows, or that of Windows if there is none.
 pub(super) fn language() -> u16 {
@@ -50,11 +62,12 @@ pub(super) fn language() -> u16 {
     chosen().ok().filter(|language| *language != 0).unwrap_or_else(|| unsafe { GetUserDefaultUILanguage() })
 }
 
-/// Listens until told to finish or stop, and returns the event that ends the dictation.
-pub(super) fn dictate(sound: Sound, session: &Session, tx: &UnboundedSender<Event>) -> Result<Event> {
+/// Makes out `sound` to its end, and returns the event that ends the dictation.
+pub(super) fn make_out(sound: Sound, tell: &UnboundedSender<Event>, called_off: &dyn Fn() -> bool) -> Result<Event> {
+    let over = Arc::new(AtomicBool::new(false));
     unsafe {
         let recognizer: ISpRecognizer = CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_INPROC_SERVER)?;
-        let stream: ISpStreamFormat = PcmStream::new(sound).into();
+        let stream: ISpStreamFormat = PcmStream::new(sound, Arc::clone(&over)).into();
         recognizer.SetInput(&stream, true)?;
         let context = recognizer.CreateRecoContext()?;
         context.SetNotifyWin32Event()?;
@@ -63,18 +76,17 @@ pub(super) fn dictate(sound: Sound, session: &Session, tx: &UnboundedSender<Even
         let grammar = context.CreateGrammar(0)?;
         grammar.LoadDictation(PCWSTR::null(), SPLO_STATIC)?;
         grammar.SetDictationState(SPRS_ACTIVE)?;
-        let _ = tx.send(Event::Started);
 
         let mut transcript = Transcript::default();
         let mut finish_by = None;
         loop {
             // Times out with `S_FALSE`, which is as good a moment as any to look around.
             let _ = context.WaitForNotifyEvent(POLL.as_millis() as u32);
-            if session.cancelled() || tx.is_closed() {
+            if called_off() {
                 return Ok(Event::Stopped);
             }
-            let ended = take_events(&context, &mut transcript, tx);
-            if session.finishing() && finish_by.is_none() {
+            let ended = take_events(&context, &mut transcript, tell);
+            if over.load(Ordering::Acquire) && finish_by.is_none() {
                 finish_by = Some(Instant::now() + FINISH_WITHIN);
             }
             if ended || finish_by.is_some_and(|by| Instant::now() >= by) {
@@ -85,7 +97,7 @@ pub(super) fn dictate(sound: Sound, session: &Session, tx: &UnboundedSender<Even
 }
 
 /// Reads everything the recognizer has said. Returns whether its input ended.
-fn take_events(context: &ISpRecoContext, transcript: &mut Transcript, tx: &UnboundedSender<Event>) -> bool {
+fn take_events(context: &ISpRecoContext, transcript: &mut Transcript, tell: &UnboundedSender<Event>) -> bool {
     let mut ended = false;
     loop {
         let mut event = SPEVENT::default();
@@ -99,7 +111,7 @@ fn take_events(context: &ISpRecoContext, transcript: &mut Transcript, tx: &Unbou
             ended = true;
         } else if let Some(words) = result.and_then(|result| spoken(&result)) {
             transcript.hear(&words, id == SPEI_RECOGNITION.0);
-            let _ = tx.send(Event::Partial(transcript.text()));
+            let _ = tell.send(Event::Partial(transcript.text()));
         }
     }
 }
@@ -173,13 +185,12 @@ fn joined(before: &str, after: &str) -> String {
 /// Live audio as the stream SAPI reads its input from. A read waits for sound to come, and a short
 /// one says that the audio is over.
 #[implement(ISpStreamFormat)]
-struct PcmStream {
-    sample_rate: u32,
-    state: Mutex<PcmState>,
-}
+struct PcmStream(Mutex<PcmState>);
 
 struct PcmState {
     sound: Sound,
+    /// Set once all of the sound has been read.
+    over: Arc<AtomicBool>,
     /// SAPI makes speech out better when it is louder.
     volume: Volume,
     waiting: VecDeque<u8>,
@@ -187,12 +198,8 @@ struct PcmState {
 }
 
 impl PcmStream {
-    fn new(sound: Sound) -> Self {
-        let sample_rate = sound.sample_rate;
-        Self {
-            sample_rate,
-            state: Mutex::new(PcmState { sound, volume: Volume::default(), waiting: VecDeque::new(), read: 0 }),
-        }
+    fn new(sound: Sound, over: Arc<AtomicBool>) -> Self {
+        Self(Mutex::new(PcmState { sound, over, volume: Volume::default(), waiting: VecDeque::new(), read: 0 }))
     }
 }
 
@@ -200,10 +207,31 @@ impl PcmState {
     /// Waits for `wanted` bytes, or for the audio to end.
     fn fill(&mut self, wanted: usize) {
         while self.waiting.len() < wanted {
-            let Some(samples) = self.sound.next() else { return };
+            let Some(samples) = self.sound.blocking_recv() else {
+                self.over.store(true, Ordering::Release);
+                return;
+            };
             let gain = self.volume.gain(&samples);
             self.waiting.extend(samples.iter().flat_map(|s| to_i16(s * gain).to_le_bytes()));
         }
+    }
+}
+
+/// How far quiet speech is to be turned up: less so the louder it already is, as clipped speech
+/// can't be made out.
+#[derive(Default)]
+struct Volume {
+    /// The loudest sample lately, fading so that one click doesn't keep the rest quiet.
+    peak: f32,
+}
+
+impl Volume {
+    fn gain(&mut self, samples: &[f32]) -> f32 {
+        const FADE_PER_SAMPLE: f32 = 0.999_95;
+        const CEILING: f32 = 0.9;
+        let loudest = samples.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+        self.peak = loudest.max(self.peak * FADE_PER_SAMPLE.powi(samples.len() as i32));
+        (CEILING / self.peak.max(f32::EPSILON)).clamp(1.0, MAX_GAIN)
     }
 }
 
@@ -218,7 +246,7 @@ impl ISpStreamFormat_Impl for PcmStream_Impl {
             if format.is_null() || format_id.is_null() {
                 return Err(E_POINTER.into());
             }
-            format.write(pcm_format(self.sample_rate));
+            format.write(pcm_format());
             // An out parameter, whatever the binding says.
             format_id.cast_mut().write(FORMAT_IS_WAVEFORMATEX);
             Ok(format)
@@ -231,7 +259,7 @@ impl ISequentialStream_Impl for PcmStream_Impl {
         if into.is_null() {
             return E_POINTER;
         }
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         state.fill(wanted as usize);
         let count = state.waiting.len().min(wanted as usize);
         for (at, byte) in state.waiting.drain(..count).enumerate() {
@@ -253,7 +281,7 @@ impl IStream_Impl for PcmStream_Impl {
     /// SAPI only seeks to ask where it is.
     fn Seek(&self, _: i64, _: STREAM_SEEK, position: *mut u64) -> Result<()> {
         if !position.is_null() {
-            let read = self.state.lock().unwrap_or_else(PoisonError::into_inner).read;
+            let read = self.0.lock().unwrap_or_else(PoisonError::into_inner).read;
             unsafe { position.write(read) };
         }
         Ok(())
@@ -307,5 +335,20 @@ mod tests {
         assert_eq!(transcript.text(), "fix the build and run");
         assert_eq!(joined("修复构建", "然后运行"), "修复构建然后运行");
         assert_eq!(joined("", "hello"), "hello");
+    }
+
+    #[test]
+    fn quiet_speech_is_turned_up_and_loud_speech_is_not_clipped() {
+        let heard = |volume: &mut Volume, level: f32| level * volume.gain(&[level, -level]);
+        assert!((heard(&mut Volume::default(), 0.08) - 0.32).abs() < 0.001);
+        assert!((heard(&mut Volume::default(), 0.5) - 0.9).abs() < 0.001);
+        assert!((heard(&mut Volume::default(), 1.0) - 1.0).abs() < 0.001);
+
+        // A click holds the volume down for a moment, not for the rest of the dictation.
+        let mut volume = Volume::default();
+        heard(&mut volume, 0.9);
+        assert!(heard(&mut volume, 0.08) < 0.1);
+        volume.gain(&[0.0; 48_000]);
+        assert!((heard(&mut volume, 0.08) - 0.32).abs() < 0.001);
     }
 }

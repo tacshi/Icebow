@@ -134,6 +134,34 @@
       "the_computers_screen": "The computer’s screen",
       "the_simulators_screen": "The simulator’s screen"
     },
+    "dictation": {
+      "allow_microphone_android": "Allow Microphone access in Android Settings to dictate into the message box.",
+      "allow_microphone_ios": "Allow Microphone access in iOS Settings to dictate into the message box.",
+      "allow_microphone_mac": "Allow Microphone access in System Settings → Privacy & Security to dictate.",
+      "allow_microphone_windows": "Windows couldn't open the microphone. Check Settings → Privacy & security → Microphone.",
+      "allow_recognition_ios": "Allow Speech Recognition in iOS Settings to dictate into the message box.",
+      "allow_recognition_mac": "Allow Speech Recognition in System Settings → Privacy & Security to dictate.",
+      "failed_title": "Couldn't dictate with %{name}",
+      "lost": "The connection to %{name} was lost.",
+      "microphone_changing": "The microphone is switching over. Try again in a moment.",
+      "microphone_not_opened": "Couldn't listen to the microphone.",
+      "model_not_loaded": "Icebow couldn't load its speech recognition. Windows' own is used from now on.",
+      "no_microphone": "This device has no microphone to use.",
+      "no_network": "Speech recognition couldn't reach the network.",
+      "not_connected": "No computer that has it is connected.",
+      "own_microphone_only": "Android can only make out what this device's own microphone hears.",
+      "preparing": "It's still getting ready.",
+      "preparing_percent": "It's still getting ready (%{percent}%).",
+      "recognition_busy": "Speech recognition is busy. Try again in a moment.",
+      "recognition_not_here": "Speech recognition isn't available on this device.",
+      "recognition_not_in_language": "Speech recognition isn't available in your language.",
+      "recognition_not_now": "Speech recognition isn't available right now.",
+      "recognition_not_started": "Couldn't start speech recognition.",
+      "recognition_not_started_windows": "Windows couldn't start speech recognition. Check that a speech language is installed in Settings → Time & language → Speech.",
+      "recognition_stopped": "Speech recognition stopped.",
+      "unavailable": "It can't be used right now.",
+      "use_own": "Use this device's own"
+    },
     "drawing_flowchart": {
       "flowchart_said": "Flowchart: %{said}",
       "flowchart_title_said": "Flowchart %{title}: %{said}"
@@ -3294,6 +3322,29 @@
       "description": "List Slack channels, read and search messages, post updates, and reply instantly to @mentions and DMs via Socket Mode.",
       "name": "Slack Channels & Messages"
     },
+    "speech-server": {
+      "config": {
+        "address": {
+          "description": "Where the server takes recordings, such as http://127.0.0.1:8000/v1 or https://api.openai.com/v1. All that you dictate with it is sent there.",
+          "label": "Address"
+        },
+        "language": {
+          "description": "A code such as en, zh or ja. Leave empty to let the server tell from what you say.",
+          "label": "Language you speak"
+        },
+        "model": {
+          "description": "The model the server uses, by the name the server knows it by.",
+          "label": "Model"
+        }
+      },
+      "description": "Turns what you dictate into text on a speech server of your own, such as Whisper on this computer, or on a service with the same API as OpenAI's.",
+      "name": "Speech Server",
+      "recognizers": {
+        "server": {
+          "name": "Speech Server"
+        }
+      }
+    },
     "tv-remote": {
       "config": {
         "background_mode": {
@@ -4197,6 +4248,17 @@
         "unavailable": "Not currently available",
         "unpin": "Unpin"
       },
+      "speech": {
+        "about": "Turns what you dictate on this device into text.",
+        "any_computer": "Any that has it",
+        "computer": "Speech recognizer runs on",
+        "languages": "%{count} languages",
+        "offline": "No internet access",
+        "on": "On %{name}",
+        "online": "Can send sound over the internet",
+        "own": "This device's own",
+        "title": "Speech recognizer"
+      },
       "spelling": {
         "title": "Check spelling and grammar"
       },
@@ -4537,7 +4599,7 @@
         "mcp_http_note_connectors": "Connects over Streamable HTTP and syncs to your other computers. Attached connector credentials stay in each computer's Keychain.",
         "mcp_http_note_no_connectors": "Connects over Streamable HTTP and syncs to your other computers. Add accounts in Settings → Connectors to authenticate private servers.",
         "mcp_name_a11y": "MCP plugin name",
-        "mcp_reads_files_note": "This server will be able to read any file you can, not only your projects, as Windows cannot limit it. Add it only if you trust it. Servers run with `node` are limited to your projects.",
+        "mcp_reads_files_note": "This server will be able to read any file you can, not only your projects, and to record with the microphone, as Windows cannot limit it. Add it only if you trust it. Servers run with `node` are limited to your projects.",
         "mcp_stdio_note": "Runs locally and syncs to your other computers. Secrets stay in each computer's Keychain.",
         "mcp_transport_a11y": "MCP transport",
         "mcp_url_a11y": "Remote MCP server URL",
@@ -4624,6 +4686,7 @@
       "open_stage": "Open side panel",
       "open_stage_named": "Open side panel: %{name}",
       "reads_files": "On %{hosts}, this plugin can read any file you can, not only your projects. Keep it only if you trust it.",
+      "records": "On %{hosts}, this plugin can record with the microphone, as Windows cannot refuse it. Keep it only if you trust it.",
       "reconnect_name": "Reconnect %{name}",
       "reload": "Reload",
       "reload_plugin": "Reload plugin",

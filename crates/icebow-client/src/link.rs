@@ -3,7 +3,7 @@ use icebow_proto::{
     HandedFile, HostActivity, HostId, HostSettings, JobId, JobStatus, Opener, PasswordAsk, Permissions,
     PluginAudioCommand, PluginCardAction, PluginCardBlock, PluginCardTone, PluginHapticCommand, PluginSourceItem,
     PluginSummary, PluginUpdatePreview, Point, PreviewCommand, Project, ProjectId, SessionId, SessionSummary, Shell,
-    Simulator, SimulatorPicture, TerminalId,
+    Simulator, SimulatorPicture, SpeechNews, TerminalId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -338,6 +338,11 @@ pub enum Update {
     },
     PluginHaptic(PluginHapticCommand),
     PluginAudio(PluginAudioCommand),
+    /// What a plugin's recognizer made of the `dictation` this app asked for.
+    Speech {
+        dictation: String,
+        news: SpeechNews,
+    },
     SidecarInvoked {
         parent: SessionId,
         child: SessionId,

@@ -753,7 +753,7 @@ pub(in crate::screens::settings) fn general(desk: Desk, own: Option<Host>) -> im
 
     view()
         .child(this_computer_group(desk, own))
-        .child(group_of(Tr("settings.general.app"), view().children(app_rows)))
+        .child(group_of(Tr("settings.general.app"), view().children(app_rows).child(super::speech::rows(desk))))
         .child(pinned_quick_actions_group(desk))
 }
 

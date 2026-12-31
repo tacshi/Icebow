@@ -24,7 +24,7 @@ use super::super::{
         sha256_bytes, valid_github_repo, validate_url_syntax,
     },
     runtime::subprocess::PluginApprovalPrompt,
-    sandbox,
+    sandbox::Unasked,
     triggers::now_unix_ms,
 };
 
@@ -615,8 +615,17 @@ pub(in crate::host::plugins) fn compute_update_warnings(
     if !added_secrets.is_empty() {
         warnings.push(format!("Requests access to new secrets: {}.", added_secrets.join(", ")));
     }
-    if next.permissions.network.is_allowed() && !prev.permissions.network.is_allowed() {
+    let newly_online = next.permissions.network.is_allowed() && !prev.permissions.network.is_allowed();
+    if newly_online {
         warnings.push("Requests network access.".to_owned());
+    }
+    if !next.recognizers.is_empty() {
+        let names = next.recognizer_names();
+        if prev.recognizers.is_empty() {
+            warnings.push(format!("Hears what you dictate, if you choose {names} as your speech recognizer."));
+        } else if newly_online {
+            warnings.push(format!("Could send what you dictate with {names} over the internet."));
+        }
     }
     if prev.permissions.filesystem != next.permissions.filesystem {
         warnings.push(format!(
@@ -1383,11 +1392,9 @@ impl PluginManager {
         let files = list_plugin_files(&staging)?;
         let has_secrets = self.secrets.has_any_for_plugin(id);
         let mut warnings = compute_update_warnings(&slot.manifest, &manifest, has_secrets);
-        let reads_user_files =
-            |m: &PluginManifest, dir: &Path| sandbox::reads_user_files(&m.runtime.command, &m.permissions, dir);
-        if reads_user_files(&manifest, &staging) && !reads_user_files(&slot.manifest, &slot.dir) {
-            warnings.push(sandbox::READS_USER_FILES.to_owned());
-        }
+        let unasked = |m: &PluginManifest, dir: &Path| Unasked::of(&m.runtime.command, &m.permissions, dir);
+        let new = unasked(&manifest, &staging).beyond(unasked(&slot.manifest, &slot.dir));
+        warnings.extend(new.map(str::to_owned));
         let preview = PluginUpdatePreview {
             plugin: id.to_owned(),
             name: manifest.name.clone(),

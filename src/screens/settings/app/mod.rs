@@ -5,6 +5,7 @@ mod asked;
 mod fonts;
 mod general;
 mod shortcuts;
+mod speech;
 
 pub(crate) use asked::answer;
 #[cfg(test)]

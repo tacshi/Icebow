@@ -40,3 +40,7 @@ pub(crate) fn hush() {
 pub(super) fn hushed() -> Notified<'static> {
     HUSH.notified()
 }
+
+/// Held by each test that dictates or plays: all of them share the air.
+#[cfg(test)]
+pub(crate) static ONE_TEST_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

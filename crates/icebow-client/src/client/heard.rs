@@ -378,6 +378,7 @@ impl Keeper {
                 }
                 emit(&self.hear, Update::PluginAudio(command))
             }
+            Frame::Speech { dictation, news } => emit(&self.hear, Update::Speech { dictation, news }),
             Frame::Bye { reason } => return Err(reason),
             Frame::Hello(_) | Frame::Req { .. } => {}
         }

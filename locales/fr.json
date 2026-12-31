@@ -134,6 +134,34 @@
       "the_computers_screen": "L’écran de l’ordinateur",
       "the_simulators_screen": "L’écran du simulateur"
     },
+    "dictation": {
+      "allow_microphone_android": "Autorisez l'accès au micro dans les paramètres Android pour dicter dans la zone de message.",
+      "allow_microphone_ios": "Autorisez l'accès au micro dans Réglages iOS pour dicter dans la zone de message.",
+      "allow_microphone_mac": "Autorisez l'accès au micro dans Réglages Système → Confidentialité et sécurité pour dicter.",
+      "allow_microphone_windows": "Windows n'a pas pu ouvrir le micro. Vérifiez Paramètres → Confidentialité et sécurité → Microphone.",
+      "allow_recognition_ios": "Autorisez la reconnaissance vocale dans Réglages iOS pour dicter dans la zone de message.",
+      "allow_recognition_mac": "Autorisez la reconnaissance vocale dans Réglages Système → Confidentialité et sécurité pour dicter.",
+      "failed_title": "Impossible de dicter avec %{name}",
+      "lost": "La connexion à %{name} a été perdue.",
+      "microphone_changing": "Le micro est en train de changer. Réessayez dans un instant.",
+      "microphone_not_opened": "Impossible d'écouter le micro.",
+      "model_not_loaded": "Icebow n'a pas pu charger sa reconnaissance vocale. Celle de Windows est désormais utilisée.",
+      "no_microphone": "Cet appareil n'a pas de micro utilisable.",
+      "no_network": "La reconnaissance vocale n'a pas pu accéder au réseau.",
+      "not_connected": "Aucun ordinateur connecté n’en dispose.",
+      "own_microphone_only": "Android ne peut reconnaître que ce qu'entend le micro de cet appareil.",
+      "preparing": "Elle est encore en préparation.",
+      "preparing_percent": "Elle est encore en préparation (%{percent} %).",
+      "recognition_busy": "La reconnaissance vocale est occupée. Réessayez dans un instant.",
+      "recognition_not_here": "La reconnaissance vocale n'est pas disponible sur cet appareil.",
+      "recognition_not_in_language": "La reconnaissance vocale n'est pas disponible dans votre langue.",
+      "recognition_not_now": "La reconnaissance vocale n'est pas disponible pour le moment.",
+      "recognition_not_started": "Impossible de démarrer la reconnaissance vocale.",
+      "recognition_not_started_windows": "Windows n'a pas pu démarrer la reconnaissance vocale. Vérifiez qu'une langue vocale est installée dans Paramètres → Heure et langue → Voix.",
+      "recognition_stopped": "La reconnaissance vocale s'est arrêtée.",
+      "unavailable": "Elle est inutilisable pour le moment.",
+      "use_own": "Utiliser celle de cet appareil"
+    },
     "drawing_flowchart": {
       "flowchart_said": "Organigramme : %{said}",
       "flowchart_title_said": "Organigramme %{title} : %{said}"
@@ -3294,6 +3322,29 @@
       "description": "Liste les canaux Slack, lit et recherche les messages, publie des mises à jour et répond instantanément aux @mentions et messages privés via Socket Mode.",
       "name": "Canaux et messages Slack"
     },
+    "speech-server": {
+      "config": {
+        "address": {
+          "description": "Où le serveur reçoit les enregistrements, par exemple http://127.0.0.1:8000/v1 ou https://api.openai.com/v1. Tout ce que vous dictez avec lui y est envoyé.",
+          "label": "Adresse"
+        },
+        "language": {
+          "description": "Un code comme en, zh ou ja. Laissez vide pour que le serveur la déduise de ce que vous dites.",
+          "label": "Langue parlée"
+        },
+        "model": {
+          "description": "Le modèle utilisé par le serveur, sous le nom qu’il lui connaît.",
+          "label": "Modèle"
+        }
+      },
+      "description": "Transforme en texte ce que vous dictez, sur votre propre serveur vocal, comme Whisper sur cet ordinateur, ou sur un service doté de la même API que celle d’OpenAI.",
+      "name": "Serveur vocal",
+      "recognizers": {
+        "server": {
+          "name": "Serveur vocal"
+        }
+      }
+    },
     "tv-remote": {
       "config": {
         "background_mode": {
@@ -4197,6 +4248,17 @@
         "unavailable": "Indisponible actuellement",
         "unpin": "Désépingler"
       },
+      "speech": {
+        "about": "Transforme en texte ce que vous dictez sur cet appareil.",
+        "any_computer": "N’importe lequel qui en dispose",
+        "computer": "La reconnaissance vocale s’exécute sur",
+        "languages": "%{count} langues",
+        "offline": "Sans accès à Internet",
+        "on": "Sur %{name}",
+        "online": "Peut envoyer le son sur Internet",
+        "own": "Celle de cet appareil",
+        "title": "Reconnaissance vocale"
+      },
       "spelling": {
         "title": "Vérifier l’orthographe et la grammaire"
       },
@@ -4537,7 +4599,7 @@
         "mcp_http_note_connectors": "Se connecte via Streamable HTTP et se synchronise sur vos autres ordinateurs. Les identifiants des connecteurs associés restent dans le Keychain de chaque ordinateur.",
         "mcp_http_note_no_connectors": "Se connecte via Streamable HTTP et se synchronise sur vos autres ordinateurs. Ajoutez des comptes dans Réglages → Connecteurs pour authentifier les serveurs privés.",
         "mcp_name_a11y": "Nom de l’extension MCP",
-        "mcp_reads_files_note": "Ce serveur pourra lire tous les fichiers auxquels vous avez accès, pas seulement vos projets, car Windows ne peut pas le limiter. Ne l’ajoutez que si vous lui faites confiance. Les serveurs lancés avec `node` sont limités à vos projets.",
+        "mcp_reads_files_note": "Ce serveur pourra lire tous les fichiers auxquels vous avez accès, pas seulement vos projets, et enregistrer avec le micro, car Windows ne peut pas le limiter. Ne l’ajoutez que si vous lui faites confiance. Les serveurs lancés avec `node` sont limités à vos projets.",
         "mcp_stdio_note": "S’exécute localement et se synchronise sur vos autres ordinateurs. Les secrets restent dans le Keychain de chaque ordinateur.",
         "mcp_transport_a11y": "Transport MCP",
         "mcp_url_a11y": "URL du serveur MCP distant",
@@ -4624,6 +4686,7 @@
       "open_stage": "Ouvrir le panneau latéral",
       "open_stage_named": "Ouvrir le panneau latéral : %{name}",
       "reads_files": "Sur %{hosts}, ce plugin peut lire tous les fichiers auxquels vous avez accès, pas seulement vos projets. Ne le gardez que si vous lui faites confiance.",
+      "records": "Sur %{hosts}, ce plugin peut enregistrer avec le micro, car Windows ne peut pas l'en empêcher. Ne le gardez que si vous lui faites confiance.",
       "reconnect_name": "Reconnecter %{name}",
       "reload": "Recharger",
       "reload_plugin": "Recharger l’extension",

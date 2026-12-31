@@ -1253,7 +1253,7 @@ fn plugin_cmd(args: &[String]) -> Result<String, String> {
             let ans = icebow_client::ask_once(&home, Call::AddPlugin { path: spec })?;
             let p: icebow_proto::PluginSummary =
                 serde_json::from_value(ans["plugin"].clone()).map_err(|e| e.to_string())?;
-            Ok(format!("Installed plugin `{}` ({}) v{}.{}", p.id, p.name, p.version, reads_user_files_warning(&p)))
+            Ok(format!("Installed plugin `{}` ({}) v{}.{}", p.id, p.name, p.version, unasked_warnings(&p)))
         }
         [sub, rest @ ..] if sub == "check-updates" => {
             let mut json_out = false;
@@ -1344,7 +1344,7 @@ fn plugin_cmd(args: &[String]) -> Result<String, String> {
             )?;
             let p: icebow_proto::PluginSummary =
                 serde_json::from_value(ans["plugin"].clone()).map_err(|e| e.to_string())?;
-            let warning = reads_user_files_warning(&p);
+            let warning = unasked_warnings(&p);
             Ok(format!("Mounted MCP server `{}` ({}) with {} tool(s).{warning}", p.id, p.name, p.tools.len()))
         }
         [sub, id] if sub == "reload" => {
@@ -1378,13 +1378,16 @@ fn plugin_cmd(args: &[String]) -> Result<String, String> {
     }
 }
 
-/// A line to print after adding `plugin`, or nothing.
-fn reads_user_files_warning(plugin: &icebow_proto::PluginSummary) -> &'static str {
+/// What to print after adding `plugin`: a line for each thing Windows cannot keep from it.
+fn unasked_warnings(plugin: &icebow_proto::PluginSummary) -> String {
+    let mut warnings = String::new();
     if plugin.reads_user_files {
-        "\nWarning: Windows cannot limit this plugin's program. It can read any file you can, not only your projects."
-    } else {
-        ""
+        warnings += "\nWarning: Windows cannot limit this plugin's program. It can read any file you can, not only your projects.";
     }
+    if plugin.records {
+        warnings += "\nWarning: Windows cannot keep this plugin's program from the microphone. It can record with it.";
+    }
+    warnings
 }
 
 struct ParsedAddMcp {

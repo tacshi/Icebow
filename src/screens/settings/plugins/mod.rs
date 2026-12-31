@@ -412,6 +412,8 @@ fn plugins_body(desk: Desk, open: Open, aim: Signal<Option<Aim>>) -> impl IntoEl
             host_banner("settings.plugins.waits_for_node", || theme().muted_foreground, |plugin| plugin.waits_for_node);
         let reads_banner =
             host_banner("settings.plugins.reads_files", || ink(Ink::AttentionText), |plugin| plugin.reads_user_files);
+        let records_banner =
+            host_banner("settings.plugins.records", || ink(Ink::AttentionText), |plugin| plugin.records);
 
         let id_for_rule = stored(id.clone());
         let details = when(is_open, move || {
@@ -428,6 +430,7 @@ fn plugins_body(desk: Desk, open: Open, aim: Signal<Option<Aim>>) -> impl IntoEl
                     .child(trouble_banner)
                     .child(node_banner)
                     .child(reads_banner)
+                    .child(records_banner)
                     .child(details),
             )
             .child(when(move || !is_last_plugin(), rule))

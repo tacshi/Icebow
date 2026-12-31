@@ -23,6 +23,7 @@ mod triggers;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    future::Future,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, RwLock,
@@ -60,6 +61,7 @@ pub(crate) use self::{
         BridgeFuture, CanvasMutation, CanvasUpsert, HostBridge, MAX_APPROVAL_TEXT, PluginApprovalPrompt,
         PluginSessionCreate, PluginSessionSend, PluginSessionSetModel,
     },
+    runtime::{dictations::SpeechGiven, speech::SpeechAsk},
 };
 use self::{
     extensions::ProviderQuotaStore,
@@ -75,6 +77,8 @@ use self::{
     outbox::Outbox,
     runtime::{
         audio::{PluginSounds, Sounds},
+        calls::CallGuard,
+        dictations::{Dictations, PluginSpeech},
         dispatch::spawn_persistent_supervisor,
         mcp_bridge::{McpBridgeProcess, StreamableHttpMcpClient},
         node::NodeRuntime,
@@ -84,7 +88,8 @@ use self::{
             RpcCallError, is_plugin_peer, sanitize_plugin_link,
         },
     },
-    scope::{BreakerToken, EffectScope, PluginStorage},
+    sandbox::Unasked,
+    scope::{EffectScope, PluginStorage},
     skills::{format_skill_index, read_plugin_skill_file},
     sources::{expand_spell_template, extract_source_refs, parse_leading_spell},
     triggers::{Schedules, StoredSchedule, now_unix_ms},
@@ -125,43 +130,6 @@ impl SlotBackend {
     }
 }
 
-/// RAII guard ensuring half-open probe flags are released if a call future is cancelled mid-flight.
-struct CallGuard<'a> {
-    scope: &'a Mutex<EffectScope>,
-    token: Option<BreakerToken>,
-}
-
-impl<'a> CallGuard<'a> {
-    fn acquire(scope: &'a Mutex<EffectScope>) -> Option<Self> {
-        let tok = scope.lock().unwrap_or_else(|p| p.into_inner()).try_acquire_call()?;
-        Some(Self { scope, token: Some(tok) })
-    }
-
-    fn finish_ok(mut self, latency_ms: u64) {
-        if let Some(tok) = self.token.take() {
-            self.scope.lock().unwrap_or_else(|p| p.into_inner()).record_ok(tok, latency_ms);
-        }
-    }
-
-    fn finish_err(mut self, latency_ms: u64, err: &RpcCallError) {
-        if let Some(tok) = self.token.take() {
-            let mut g = self.scope.lock().unwrap_or_else(|p| p.into_inner());
-            match err {
-                RpcCallError::App(msg) => g.record_app_err(tok, latency_ms, msg.clone()),
-                RpcCallError::Transport(msg) => g.record_transport_err(tok, latency_ms, msg.clone()),
-            }
-        }
-    }
-}
-
-impl Drop for CallGuard<'_> {
-    fn drop(&mut self) {
-        if let Some(tok) = self.token.take() {
-            self.scope.lock().unwrap_or_else(|p| p.into_inner()).abort_call(tok);
-        }
-    }
-}
-
 struct PluginSlot {
     dir: PathBuf,
     manifest: PluginManifest,
@@ -177,6 +145,7 @@ struct PluginSlot {
     connectors: Arc<HostConnectors>,
     book: ScheduleBook,
     sounds: Arc<PluginSounds>,
+    speech: Arc<PluginSpeech>,
     pgids: PgidRegistry,
     node: Arc<NodeRuntime>,
     backend: Arc<tokio::sync::Mutex<SlotBackend>>,
@@ -197,6 +166,7 @@ impl PluginSlot {
                 self.manifest.runtime.persistent
                     || !self.manifest.sources.is_empty()
                     || !self.manifest.commands.is_empty()
+                    || !self.manifest.recognizers.is_empty()
                     || !self.manifest.interceptors.is_empty()
             }
             PluginTier::Declarative | PluginTier::Unknown => false,
@@ -258,6 +228,7 @@ impl PluginSlot {
         let installed_hash = record.map(|r| r.installed_hash.clone()).unwrap_or_default();
         let local_enabled_override = record.and_then(|r| r.local_enabled_override);
         let update = record.and_then(|r| r.update.as_ref().map(CachedUpdateCheck::to_status));
+        let unasked = Unasked::of(&self.manifest.runtime.command, &self.manifest.permissions, &self.dir);
         PluginSummary {
             id: self.manifest.id.clone(),
             name: self.manifest.name.clone(),
@@ -272,11 +243,8 @@ impl PluginSlot {
             enabled: self.enabled,
             running,
             sandboxed,
-            reads_user_files: sandbox::reads_user_files(
-                &self.manifest.runtime.command,
-                &self.manifest.permissions,
-                &self.dir,
-            ),
+            reads_user_files: unasked.reads_user_files,
+            records: unasked.records,
             waits_for_node: self.waits_for_node(),
             single_host: self.manifest.runtime.single_host,
             inject: self.manifest.inject.clone(),
@@ -301,6 +269,7 @@ impl PluginSlot {
             } else {
                 Vec::new()
             },
+            recognizers: if self.enabled { self.speech.recognizers(self.is_online()) } else { Vec::new() },
             trouble: if !scope.trouble().is_empty() {
                 scope.trouble().to_owned()
             } else if self.enabled && matches!(self.manifest.tier, PluginTier::Subprocess | PluginTier::Mcp) {
@@ -354,8 +323,14 @@ impl PluginSlot {
             triggers: triggers.clone(),
             kept: KeptSchedules::new(&self.manifest.id, &self.manifest.name, self.book.clone()),
             sounds: self.sounds.clone(),
+            speech: self.speech.clone(),
             pgids: self.pgids.clone(),
         })
+    }
+
+    /// Whether its program can use the internet: it may, or nothing keeps it from that.
+    fn is_online(&self) -> bool {
+        self.manifest.permissions.network.is_allowed() || sandbox::sandbox_disabled_by_env()
     }
 
     async fn ensure_process(
@@ -479,42 +454,37 @@ impl PluginSlot {
         params: Value,
         timeout: Duration,
     ) -> std::result::Result<Value, ForgeCallError> {
-        let Some(guard) = CallGuard::acquire(&self.scope) else {
-            return Err(ForgeCallError::Transport(format!(
-                "Plugin `{}` circuit breaker is open after repeated transport errors. Run `icebowd plugin reload {}`.",
-                self.manifest.id, self.manifest.id
-            )));
-        };
-        let started = Instant::now();
-        let fut = async {
+        let call = async {
             let proc = self.ensure_process(icebow_home, bridge, triggers).await?;
             proc.request(method, params, timeout).await
         };
-        match tokio::time::timeout(timeout, fut).await {
-            Ok(Ok(val)) => {
-                guard.finish_ok(started.elapsed().as_millis() as u64);
-                Ok(val)
-            }
-            Ok(Err(rpc_err)) => {
-                let msg = rpc_err.to_string();
-                guard.finish_err(started.elapsed().as_millis() as u64, &rpc_err);
-                match rpc_err {
-                    RpcCallError::App(_) => Err(ForgeCallError::App(msg)),
-                    RpcCallError::Transport(_) if msg.contains("timed out after") => Err(ForgeCallError::Timeout(msg)),
-                    RpcCallError::Transport(_) => Err(ForgeCallError::Transport(msg)),
-                }
-            }
-            Err(_) => {
-                let err = RpcCallError::Transport(format!(
-                    "Plugin `{}` timed out after {}ms on `{method}`.",
-                    self.manifest.id,
-                    timeout.as_millis()
-                ));
-                let msg = err.to_string();
-                guard.finish_err(started.elapsed().as_millis() as u64, &err);
-                Err(ForgeCallError::Timeout(msg))
-            }
-        }
+        self.bounded(method, timeout, call).await
+    }
+
+    /// Waits up to `timeout` for `call`, which asks the plugin's process for `method`, unless the
+    /// circuit breaker is open, and counts for that how it went.
+    async fn bounded<T>(
+        &self,
+        method: &str,
+        timeout: Duration,
+        call: impl Future<Output = std::result::Result<T, RpcCallError>>,
+    ) -> std::result::Result<T, ForgeCallError> {
+        let Some(guard) = CallGuard::acquire(&self.scope) else {
+            return Err(self.given_up_on());
+        };
+        let started = Instant::now();
+        let timed_out = |_| Err(RpcCallError::timed_out(&self.manifest.id, method, timeout));
+        let answer = tokio::time::timeout(timeout, call).await.unwrap_or_else(timed_out);
+        guard.finish(started.elapsed(), &answer);
+        answer.map_err(ForgeCallError::from)
+    }
+
+    /// Why nothing is asked of it while its circuit breaker is open.
+    fn given_up_on(&self) -> ForgeCallError {
+        ForgeCallError::Transport(format!(
+            "Plugin `{}` circuit breaker is open after repeated transport errors. Run `icebowd plugin reload {}`.",
+            self.manifest.id, self.manifest.id
+        ))
     }
 
     /// Executes a single deadline-bounded subprocess call (including spawn + handshake), enforcing
@@ -660,6 +630,7 @@ pub(crate) struct PluginManager {
     triggers: Arc<Schedules>,
     book: ScheduleBook,
     sounds: Arc<Sounds>,
+    dictations: Arc<Dictations>,
     state: Mutex<PluginsState>,
     slots: RwLock<BTreeMap<String, Arc<PluginSlot>>>,
     lifecycle_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -713,7 +684,8 @@ impl PluginManager {
             outbox: Arc::new(Outbox::new(shared.clone())),
             triggers: Arc::new(Schedules::new(shared.clone())),
             book: ScheduleBook::new(shared.clone()),
-            sounds: Arc::new(Sounds::new(shared)),
+            sounds: Arc::new(Sounds::new(shared.clone())),
+            dictations: Arc::new(Dictations::new(shared)),
             state: Mutex::new(state),
             slots: RwLock::new(BTreeMap::new()),
             lifecycle_locks: Mutex::new(HashMap::new()),
@@ -891,6 +863,7 @@ impl PluginManager {
         let owns_host = !manifest.runtime.single_host || self.owns_schedules(&manifest.id);
         let folder = storage.dir().to_path_buf();
         let sounds = Arc::new(PluginSounds::new(&manifest.id, &manifest.name, folder, self.sounds.clone()));
+        let speech = Arc::new(PluginSpeech::new(&manifest.id, &manifest.recognizers, self.dictations.clone()));
         let slot = Arc::new(PluginSlot {
             dir: dir.to_path_buf(),
             manifest,
@@ -906,6 +879,7 @@ impl PluginManager {
             connectors: self.connectors.clone(),
             book: self.book.clone(),
             sounds,
+            speech,
             pgids: self.pgids.clone(),
             node: self.node.clone(),
             backend: Arc::new(tokio::sync::Mutex::new(SlotBackend::None)),
@@ -1041,14 +1015,17 @@ impl PluginManager {
         self.sounds.heard(connection, play, state, error)
     }
 
-    /// Gives up what was to play on the app `connection`, which is gone.
-    pub(in crate::host) fn speaker_gone(&self, connection: u64) {
+    /// Gives up what was to play on the app `connection`, which is gone, and what it dictates.
+    pub(in crate::host) fn app_gone(&self, connection: u64) {
         self.sounds.left(connection);
+        self.dictations.call_off(connection, None);
     }
 
-    /// Gives up what was to play on the app `connection`, which missed some of what it was told.
-    pub(in crate::host) fn speaker_missed(&self, connection: u64) {
+    /// Gives up what was to play on the app `connection`, which missed some of what it was told, and
+    /// what it dictates.
+    pub(in crate::host) fn app_missed(&self, connection: u64) {
         self.sounds.missed(connection);
+        self.dictations.missed(connection);
     }
 
     fn unwind_removed_slot(&self, slot: &PluginSlot) {

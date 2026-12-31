@@ -31,8 +31,9 @@ pub use control::{
 pub use device::{
     Area, AudioKind, AudioPace, AudioPlay, AudioState, ClaimedDevice, ClipboardContent, Display, Edge, HostActivity,
     Key, KeyModifiers, MAX_AUDIO_BYTES, MouseButton, PasswordAsk, Permission, PermissionStep, Permissions, Picture,
-    PluginAudioCommand, PointerPhase, Prompt, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, System,
-    Touch, WebDoor, claimed_devices, format_claim_with_simulators, format_device_claim,
+    PluginAudioCommand, PluginRecognizer, PointerPhase, Prompt, RecognizerState, SPEECH_RATE, Simulator,
+    SimulatorButton, SimulatorId, SimulatorPicture, SpeechNews, Spot, System, Touch, WebDoor, claimed_devices,
+    format_claim_with_simulators, format_device_claim,
 };
 pub use errand::{
     Computer, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, GpuUtilization, JobId, JobShell,

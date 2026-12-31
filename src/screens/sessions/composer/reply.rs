@@ -41,9 +41,7 @@ pub(in crate::screens::sessions) fn reply_bar(desk: Desk, host: Host, id: Sessio
         field,
         ready: move || host.looks_connected(),
         on_send: move |text: String| host.send_reply(&id.get(), text, reply),
-        on_talk: None,
-        talking: None,
-        voice_level: None,
+        talk: None,
         stop: Some(Stop {
             going: Box::new(move || {
                 session().is_some_and(|s| matches!(s.state, SessionState::Running | SessionState::Waiting))

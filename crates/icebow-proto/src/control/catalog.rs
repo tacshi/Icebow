@@ -525,6 +525,14 @@ pub static SETTINGS: &[Setting] = &[
         .about("Session status, quota and Keep awake at hand.")
         .usual("true"),
     device("general", "notifications", "Show notifications", SWITCH).usual("true").guard(Ask),
+    device("general", "speech_recognizer", "Speech recognizer", line(90))
+        .about("What makes out what the person dictates on this device: a plugin's recognizer, as <plugin>:<recognizer>. Empty is the device's own.")
+        .usual("")
+        .guard(Ask),
+    device("general", "speech_computer", "Speech recognizer runs on", line(80))
+        .about("The host id of the only computer whose speech_recognizer is used. Empty is any that has it, this one first.")
+        .usual("")
+        .guard(Ask),
     device("general", "remote_editor", "Local editor", line(40))
         .about("The editor that opens files of paired computers. Empty is the first one found. Set remote_editor_uri before custom.")
         .usual("")

@@ -178,7 +178,10 @@ mod tests {
     use nsh_testing::Headless;
 
     use super::*;
-    use crate::host::{Place, Shared, take_asked};
+    use crate::{
+        audio::ONE_TEST_AT_A_TIME,
+        host::{Place, Shared, take_asked},
+    };
 
     /// What was reported since the last time, each as `play state`.
     fn reported() -> String {
@@ -246,6 +249,7 @@ mod tests {
             view().child(when(move || done.get(), || text("done")))
         }
 
+        let _alone = ONE_TEST_AT_A_TIME.blocking_lock();
         let mut app = Headless::start(EngineConfig::new(Root::of::<Playing>())).unwrap();
         app.wait_for("text:done").unwrap();
     }

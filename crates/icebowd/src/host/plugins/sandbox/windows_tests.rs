@@ -206,7 +206,7 @@ async fn node_fs_none_net_blocked_runs_stdio_rpc_and_blocks_esm_network_and_spaw
         r#"import fs from 'node:fs';
 import net from 'node:net';
 import { request as httpRequest } from 'node:http';
-import { spawn as cpSpawn } from 'node:child_process';
+import { ChildProcess, spawn as cpSpawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -219,6 +219,7 @@ rl.on('line', async (line) => {
     httpBlocked: false,
     fetchBlocked: false,
     spawnBlocked: false,
+    bareSpawnBlocked: false,
     siblingBlocked: false,
     localBlocked: false,
   };
@@ -248,6 +249,11 @@ rl.on('line', async (line) => {
     cpSpawn('cmd.exe', ['/c', 'echo', 'hi']);
   } catch (e) {
     res.spawnBlocked = e.code === 'EACCES';
+  }
+  try {
+    new ChildProcess().spawn({ file: 'cmd.exe', args: ['cmd.exe', '/c', 'echo', 'hi'], stdio: 'ignore' });
+  } catch (e) {
+    res.bareSpawnBlocked = e.code === 'EACCES';
   }
   try {
     fs.readFileSync(process.env.PROBE_SIBLING, 'utf8');
@@ -313,6 +319,7 @@ rl.on('line', async (line) => {
     assert_eq!(parsed["httpBlocked"], true, "ESM http.request must be blocked: {parsed}");
     assert_eq!(parsed["fetchBlocked"], true, "globalThis.fetch must be blocked: {parsed}");
     assert_eq!(parsed["spawnBlocked"], true, "ESM child_process.spawn must be blocked: {parsed}");
+    assert_eq!(parsed["bareSpawnBlocked"], true, "ChildProcess.spawn must be blocked: {parsed}");
     assert_eq!(parsed["siblingBlocked"], true, "sibling plugin data must stay sealed: {parsed}");
     assert_eq!(parsed["localBlocked"], true, "icebowd.local must stay sealed: {parsed}");
 
@@ -648,6 +655,30 @@ process.stdout.write(`${dep} ${lib} ${outside}`);
     drop(child.tree);
     let _ = std::fs::remove_dir_all(&tmp);
     assert_eq!(out, "dep lib blocked", "{err}");
+}
+
+#[test]
+fn only_a_limited_node_is_kept_from_the_microphone() {
+    let dir = std::env::temp_dir().join(format!("icebow-win-records-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("tool.cmd"), "").unwrap();
+    let records = |program: &str, filesystem: &str, network: NetworkPermission| {
+        let perms = PermissionsSpec { network, filesystem: filesystem.into(), secrets: Vec::new(), auth: Vec::new() };
+        can_record(program, &perms, &dir)
+    };
+    let open = || NetworkPermission::Unrestricted;
+    for filesystem in ["none", "worktree_read", "worktree_write", "host"] {
+        assert!(records("cmd.exe", filesystem, open()), "{filesystem}");
+        assert_eq!(records("node", filesystem, open()), filesystem == "host", "{filesystem}");
+        assert_eq!(records("tool", filesystem, open()), filesystem == "host", "{filesystem}");
+        assert!(!records("no-such-program", filesystem, open()), "{filesystem}");
+    }
+    // Without network, only an AppContainer starts another program than Node.js.
+    for filesystem in ["none", "worktree_read", "worktree_write", "host"] {
+        assert_eq!(records("cmd.exe", filesystem, NetworkPermission::Blocked), filesystem == "none", "{filesystem}");
+        assert_eq!(records("node", filesystem, NetworkPermission::Blocked), filesystem == "host", "{filesystem}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

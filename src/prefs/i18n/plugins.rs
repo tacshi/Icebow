@@ -52,6 +52,10 @@ pub(crate) fn plugin_command_description(plugin_id: &str, command_name: &str, ra
     lookup_matching(&format!("plugins.{plugin_id}.commands.{command_name}.description"), raw)
 }
 
+pub(crate) fn plugin_recognizer_name(plugin_id: &str, recognizer_id: &str, raw: &str) -> SharedString {
+    lookup_matching(&format!("plugins.{plugin_id}.recognizers.{recognizer_id}.name"), raw)
+}
+
 pub(crate) fn plugin_config_label(plugin_id: &str, field_key: &str, raw: &str) -> SharedString {
     lookup_matching(&format!("plugins.{plugin_id}.config.{field_key}.label"), raw)
 }
@@ -155,6 +159,11 @@ mod tests {
                         assert_en_key(en, &format!("plugins.{id}.commands.{cname}.description"), desc);
                     }
                 }
+            }
+            for recognizer in doc["recognizers"].as_array().into_iter().flatten() {
+                let rid = recognizer["id"].as_str().expect("recognizer id");
+                let name = recognizer["name"].as_str().expect("recognizer name");
+                assert_en_key(en, &format!("plugins.{id}.recognizers.{rid}.name"), name);
             }
             if let Some(config) = doc["config"].as_array() {
                 for field in config {

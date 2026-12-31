@@ -18,6 +18,11 @@
 //!   `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config/gh`, `~/.netrc`, `~/.npmrc`,
 //!   `~/.pypirc`, `~/.git-credentials`, and `~/.cargo/credentials*` (including canonical symlink
 //!   targets on both macOS and Linux) in every `filesystem` mode.
+//! - **No microphone or camera:** Icebow has the microphone for dictation, and a program it starts
+//!   could record by that permission. macOS denies both devices; on Linux neither they nor the
+//!   sockets of the sound servers are there. Windows keeps the microphone from no program,
+//!   not even in an AppContainer: only a Node.js whose files are limited cannot record, as it
+//!   neither loads native code nor starts programs. [`Unasked`] tells the user.
 
 #[cfg(windows)]
 mod windows;
@@ -267,25 +272,39 @@ pub(in crate::host::plugins) fn sandbox_disabled_by_env() -> bool {
     disabled
 }
 
-/// What to tell the user of a plugin for which [`reads_user_files`] holds.
-pub(in crate::host::plugins) const READS_USER_FILES: &str =
-    "Can read any file you can, not only your projects: Windows cannot limit this plugin's program.";
+/// What this computer cannot keep from a plugin, though the plugin does not ask for it. Only Windows has
+/// any of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::host::plugins) struct Unasked {
+    /// Whatever the user can read, by a plugin that asks for project files at most.
+    pub(in crate::host::plugins) reads_user_files: bool,
+    pub(in crate::host::plugins) records: bool,
+}
 
-/// Whether `command` can read whatever the user can, though its plugin asks for project files at
-/// most. Only on Windows, for a program other than Node.js.
-#[cfg_attr(not(windows), allow(unused_variables))]
-pub(in crate::host::plugins) fn reads_user_files(
-    command: &[String],
-    permissions: &PermissionsSpec,
-    plugin_dir: &Path,
-) -> bool {
-    #[cfg(windows)]
-    {
-        command.first().is_some_and(|program| windows::reads_user_files(program, permissions, plugin_dir))
+impl Unasked {
+    /// What a plugin run by `command` gets.
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    pub(in crate::host::plugins) fn of(command: &[String], permissions: &PermissionsSpec, plugin_dir: &Path) -> Self {
+        #[cfg(windows)]
+        if let Some(program) = command.first() {
+            return Self {
+                reads_user_files: windows::reads_user_files(program, permissions, plugin_dir),
+                records: windows::can_record(program, permissions, plugin_dir),
+            };
+        }
+        Self::default()
     }
-    #[cfg(not(windows))]
-    {
-        false
+
+    /// It in words for the user, but for what `known` had already.
+    pub(in crate::host::plugins) fn beyond(self, known: Self) -> impl Iterator<Item = &'static str> {
+        let reads = "Can read any file you can, not only your projects: Windows cannot limit this plugin's program.";
+        let records = "Can record with this computer's microphone: Windows cannot refuse it to this plugin's program.";
+        [
+            (self.reads_user_files && !known.reads_user_files).then_some(reads),
+            (self.records && !known.records).then_some(records),
+        ]
+        .into_iter()
+        .flatten()
     }
 }
 
@@ -606,6 +625,7 @@ pub(in crate::host::plugins) fn build_macos_sbpl(
            (global-name \"com.apple.dock.server\")\n  \
            (global-name \"com.apple.pasteboard.1\"))\n",
     );
+    rules.push_str("(deny device-microphone)\n(deny device-camera)\n");
 
     // 2. Network isolation when `permissions.network` is blocked, and unconditional local AF_UNIX socket block
     //    (allowing only `/var/run/mDNSResponder` for DNS resolution when network is permitted).
@@ -953,11 +973,14 @@ pub(in crate::host::plugins) fn build_linux_bwrap_args(
         }
     }
 
-    // Mask D-Bus session bus so `secret-tool` / `org.freedesktop.secrets` cannot be reached.
+    // Mask D-Bus session bus so `secret-tool` / `org.freedesktop.secrets` cannot be reached, and the
+    // sound servers, which hand out the microphone.
     if let Some(xdg) = xdg_runtime_dir {
-        let bus = xdg.join("bus");
-        if bus.exists() {
-            wrapped.extend(["--ro-bind".to_owned(), "/dev/null".to_owned(), bus.to_string_lossy().into_owned()]);
+        for socket in ["bus", "pipewire-0", "pipewire-0-manager", "pulse/native"] {
+            let socket = xdg.join(socket);
+            if socket.exists() {
+                wrapped.extend(["--ro-bind".to_owned(), "/dev/null".to_owned(), socket.to_string_lossy().into_owned()]);
+            }
         }
     }
 
@@ -990,7 +1013,10 @@ mod tests {
         std::fs::create_dir_all(fake_home.join(".ssh")).unwrap();
         std::fs::write(fake_home.join(".netrc"), "machine x password y").unwrap();
         std::fs::create_dir_all(&xdg).unwrap();
-        std::fs::write(xdg.join("bus"), "").unwrap();
+        std::fs::create_dir_all(xdg.join("pulse")).unwrap();
+        for socket in ["bus", "pipewire-0", "pulse/native"] {
+            std::fs::write(xdg.join(socket), "").unwrap();
+        }
 
         let perms = PermissionsSpec {
             network: NetworkPermission::Blocked,
@@ -1042,10 +1068,10 @@ mod tests {
         assert!(bwrap_args.iter().any(|a| a.contains("icebow-home")), "Linux bwrap must mask icebow_home");
         assert!(bwrap_args.iter().any(|a| a.contains(".ssh")), "Linux bwrap must mask ~/.ssh");
         assert!(bwrap_args.iter().any(|a| a.contains(".netrc")), "Linux bwrap must mask ~/.netrc");
-        assert!(
-            bwrap_args.iter().any(|a| Path::new(a).file_name() == Some(std::ffi::OsStr::new("bus"))),
-            "Linux bwrap must mask D-Bus session bus"
-        );
+        for socket in ["bus", "pipewire-0", "pulse/native"] {
+            let at = bwrap_args.iter().position(|a| *a == xdg.join(socket).to_string_lossy());
+            assert_eq!(at.map(|at| bwrap_args[at - 1].as_str()), Some("/dev/null"), "Linux bwrap must mask {socket}");
+        }
         assert!(bwrap_args.contains(&"--unshare-pid".to_owned()), "Linux bwrap must isolate PID namespace");
 
         // Regression test: when `$HOME` itself is in `workspace_roots` (e.g. a no-project session),
@@ -1336,18 +1362,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// A program running under a profile, and what macOS says it is refused.
+    #[cfg(target_os = "macos")]
+    struct Sealed(std::process::Child);
+
+    #[cfg(target_os = "macos")]
+    impl Sealed {
+        fn under(profile: &str) -> Self {
+            let child = std::process::Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", profile, "/bin/sleep", "30"])
+                .spawn()
+                .unwrap();
+            let sealed = Self(child);
+            // The profile holds only once `sandbox-exec` has become the program.
+            let applied = (0..500).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                sealed.refuses(c"appleevent-send")
+            });
+            assert!(applied, "the profile was never applied");
+            sealed
+        }
+
+        fn refuses(&self, operation: &std::ffi::CStr) -> bool {
+            // SAFETY: without a filter there are no further arguments.
+            unsafe { sandbox_check(self.0.id() as libc::pid_t, operation.as_ptr(), 0) == 1 }
+        }
+
+        fn refuses_service(&self, name: &std::ffi::CStr) -> bool {
+            const GLOBAL_NAME: libc::c_int = 2;
+            // SAFETY: this filter takes one C string, the service's name.
+            unsafe {
+                sandbox_check(self.0.id() as libc::pid_t, c"mach-lookup".as_ptr(), GLOBAL_NAME, name.as_ptr()) == 1
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Sealed {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    unsafe extern "C" {
+        /// Whether the process `pid` is refused `operation`, as libsystem_sandbox tells it.
+        fn sandbox_check(pid: libc::pid_t, operation: *const libc::c_char, filter: libc::c_int, ...) -> libc::c_int;
+    }
+
     /// A denied `network*` alone leaves macOS's own services, some of which look up names or
     /// download on behalf of whoever asks.
     #[cfg(target_os = "macos")]
     #[test]
     fn seatbelt_without_network_leaves_no_macos_service_to_reach_it_through() {
-        unsafe extern "C" {
-            fn sandbox_check(pid: libc::pid_t, operation: *const libc::c_char, filter: libc::c_int, ...)
-            -> libc::c_int;
-        }
-        const NO_FILTER: libc::c_int = 0;
-        const GLOBAL_NAME: libc::c_int = 2;
-
         if !macos_seatbelt_available() {
             return;
         }
@@ -1358,49 +1426,51 @@ mod tests {
         for (network, online) in [(NetworkPermission::Blocked, false), (NetworkPermission::Unrestricted, true)] {
             let perms = PermissionsSpec { network, filesystem: "none".into(), secrets: Vec::new(), auth: Vec::new() };
             let profile = build_macos_sbpl(&perms, &paths, None);
-            let run = |program: &str, arg: &str| {
-                let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
-                command.args(["-p", &profile, program, arg]);
-                command
-            };
-
-            let mut child = run("/bin/sleep", "30").spawn().unwrap();
-            let pid = child.id() as libc::pid_t;
-            let refuses =
-                |operation: &std::ffi::CStr| unsafe { sandbox_check(pid, operation.as_ptr(), NO_FILTER) == 1 };
-            let refuses_service = |name: &std::ffi::CStr| unsafe {
-                sandbox_check(pid, c"mach-lookup".as_ptr(), GLOBAL_NAME, name.as_ptr()) == 1
-            };
-            // The profile holds only once `sandbox-exec` has become the program.
-            let applied = (0..500).any(|_| {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                refuses(c"appleevent-send")
-            });
-            let opens = !refuses(c"lsopen");
-            let keychain = !refuses_service(c"com.apple.SecurityServer");
-            let accounts = !refuses_service(c"com.apple.system.opendirectoryd.libinfo");
-            let reached = [
+            let sealed = Sealed::under(&profile);
+            assert!(sealed.refuses(c"lsopen"), "online={online}: may open links in other apps");
+            assert!(sealed.refuses_service(c"com.apple.SecurityServer"), "online={online}: reaches the Keychain");
+            assert!(
+                !sealed.refuses_service(c"com.apple.system.opendirectoryd.libinfo"),
+                "online={online}: cannot look up who the user is"
+            );
+            for name in [
                 c"com.apple.dnssd.service",
                 c"com.apple.nsurlsessiond",
                 c"com.apple.trustd",
                 c"com.apple.trustd.agent",
                 c"com.apple.WebKit.Networking",
-            ]
-            .map(|name| (name, !refuses_service(name)));
-            let _ = child.kill();
-            let _ = child.wait();
-
-            assert!(applied, "the profile was never applied");
-            assert!(!opens, "online={online}: may open links in other apps");
-            assert!(!keychain, "online={online}: reaches the Keychain");
-            assert!(accounts, "online={online}: cannot look up who the user is");
-            for (name, reached) in reached {
-                assert_eq!(reached, online, "online={online}: {name:?}");
+            ] {
+                assert_eq!(!sealed.refuses_service(name), online, "online={online}: {name:?}");
             }
-            let who = run("/usr/bin/id", "-un").output().unwrap();
+            let who = std::process::Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", &profile, "/usr/bin/id", "-un"])
+                .output()
+                .unwrap();
             assert!(who.status.success() && !who.stdout.is_empty(), "online={online}: {who:?}");
         }
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_plugin_gets_neither_the_microphone_nor_the_camera() {
+        if !macos_seatbelt_available() {
+            return;
+        }
+        let tmp = std::env::temp_dir().join(format!("icebow-sbx-mic-{}", std::process::id()));
+        let paths = SandboxPaths { icebow_home: &tmp, plugin_dir: &tmp, data_dir: &tmp, workspace_roots: &[] };
+        for filesystem in ["none", "host"] {
+            let perms = PermissionsSpec {
+                network: NetworkPermission::Unrestricted,
+                filesystem: filesystem.into(),
+                secrets: Vec::new(),
+                auth: Vec::new(),
+            };
+            let sealed = Sealed::under(&build_macos_sbpl(&perms, &paths, None));
+            for device in [c"device-microphone", c"device-camera"] {
+                assert!(sealed.refuses(device), "{filesystem}: {device:?}");
+            }
+        }
     }
 
     #[cfg(target_os = "windows")]

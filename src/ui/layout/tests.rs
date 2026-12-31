@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::room;
+use crate::ui::{Talk, room};
 
 #[test]
 fn a_picture_shows_whole_in_its_room_and_no_larger_than_its_pixels() {
@@ -766,9 +766,7 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
                 field: LineField::default(),
                 ready: || true,
                 on_send: |_| {},
-                on_talk: None,
-                talking: None,
-                voice_level: None,
+                talk: None,
                 stop: None,
                 over: Vec::new(),
                 has_files: None,
@@ -928,9 +926,7 @@ fn mobile_composer_blur_covers_scope_and_hides_without_line_or_when_aside() -> R
                     field,
                     ready: || true,
                     on_send: |_| {},
-                    on_talk: None,
-                    talking: None,
-                    voice_level: None,
+                    talk: None,
                     stop: None,
                     over: vec![
                         view()
@@ -1278,9 +1274,12 @@ fn phone_capsule_foot_reduces_total_room_below_and_renders_nav_subtitle() -> Res
             field: LineField::default(),
             ready: || true,
             on_send: |_| {},
-            on_talk: Some(Box::new(|| {})),
-            talking: Some(signal(false)),
-            voice_level: Some(signal(0.0)),
+            talk: Some(Talk {
+                on_talk: Box::new(|| {}),
+                listening: signal(false),
+                level: signal(0.0),
+                waits: Box::new(|| None),
+            }),
             stop: Some(crate::ui::Stop { going: Box::new(|| true), on_stop: Box::new(|| {}) }),
             over: Vec::new(),
             has_files: None,

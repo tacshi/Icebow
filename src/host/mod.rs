@@ -20,7 +20,7 @@ use icebow_proto::{
     HostSettings, KeptFolder, ManagedProjectStatus, Opener, PasswordAsk, Patched, Permissions, PluginAudioCommand,
     PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState,
     SessionSummary, SettingNow, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode, SimulatorButton,
-    TeamSnapshot, TeamTaskEdit,
+    SpeechNews, TeamSnapshot, TeamTaskEdit,
 };
 use nsh_core::{element::create_root, platform::Lifecycle, prelude::*, time::unix_ms};
 
@@ -593,6 +593,8 @@ pub(crate) struct Host {
     preview_commands: Signal<Vec<IncomingPreviewCommand>>,
     app_asks: Signal<Vec<(String, AppAct)>>,
     sounds: Signal<AskedSounds>,
+    /// The dictation this host makes out now, and who hears what comes of it.
+    dictated: Stored<Option<(String, tokio::sync::mpsc::UnboundedSender<SpeechNews>)>>,
     source_items: Signal<Option<(String, String, Vec<PluginSourceItem>)>>,
     source_query_seq: Signal<u64>,
     role_invoked: Signal<Option<RoleInvocation>>,
@@ -615,11 +617,18 @@ impl Eq for Host {}
 thread_local! {
     /// What this thread asked of hosts, none of which hears it in a test.
     static ASKED: std::cell::RefCell<Vec<Call>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TAKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
 fn note_asked(call: &Call) {
     ASKED.with_borrow_mut(|asked| asked.push(call.clone()));
+}
+
+/// Has the hosts of this thread take what they are asked, as connected ones do.
+#[cfg(test)]
+pub(crate) fn take_all_asked() {
+    TAKEN.set(true);
 }
 
 /// Takes what was asked of hosts on this thread since the last time.
@@ -739,6 +748,7 @@ impl Host {
                 preview_commands: signal(Vec::new()),
                 app_asks: signal(Vec::new()),
                 sounds: signal(AskedSounds::default()),
+                dictated: stored(None),
                 source_items: signal(None),
                 source_query_seq: signal(0),
                 role_invoked: signal(None),
@@ -1135,6 +1145,7 @@ impl Host {
         self.preview_commands.set(Vec::new());
         self.app_asks.set(Vec::new());
         self.sounds.set(AskedSounds::afresh());
+        self.dictated.replace(None);
         self.source_items.set(None);
         self.source_query_seq.set(0);
         self.role_invoked.set(None);
@@ -1242,7 +1253,12 @@ impl Host {
 
     pub(crate) fn ask(&self, call: Call) -> bool {
         #[cfg(test)]
-        note_asked(&call);
+        {
+            note_asked(&call);
+            if TAKEN.get() {
+                return true;
+            }
+        }
         self.client.with(|client| client.ask(call))
     }
 

@@ -66,9 +66,7 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     pub field: LineField,
     pub ready: Ready,
     pub on_send: Send,
-    pub on_talk: Option<Box<dyn Fn()>>,
-    pub talking: Option<Signal<bool>>,
-    pub voice_level: Option<Signal<f32>>,
+    pub talk: Option<Talk>,
     pub stop: Option<Stop>,
     pub over: Vec<AnyElement>,
     /// Whether non-text payload (attached files, goal lead start, etc.) allows sending with an empty draft.
@@ -96,6 +94,17 @@ pub fn afloat() -> bool {
 /// there is none. Its shape is the caller's.
 pub fn afloat_surface(thing: View) -> View {
     frosted(thing)
+}
+
+/// Says what goes into the message, in place of typing it.
+pub struct Talk {
+    /// Starts to listen, or stops.
+    pub on_talk: Box<dyn Fn()>,
+    pub listening: Signal<bool>,
+    /// How loud it is, from 0 to 1.
+    pub level: Signal<f32>,
+    /// Why what is said can't be made out now, if it can't.
+    pub waits: Box<dyn Fn() -> Option<SharedString>>,
 }
 
 pub struct Stop {
@@ -323,9 +332,7 @@ struct LineInner {
     handle: LineField,
     ready: Stored<Rc<dyn Fn() -> bool>>,
     on_send: Stored<Rc<dyn Fn(String)>>,
-    on_talk: Option<Box<dyn Fn()>>,
-    talking: Option<Signal<bool>>,
-    voice_level: Option<Signal<f32>>,
+    talk: Option<Talk>,
     stop: Option<Stop>,
     over: Vec<AnyElement>,
     has_files: Option<Box<dyn Fn() -> bool>>,
@@ -389,9 +396,7 @@ where
             field: handle,
             ready,
             on_send,
-            on_talk,
-            talking,
-            voice_level,
+            talk,
             stop,
             over,
             has_files,
@@ -410,9 +415,7 @@ where
             handle,
             ready: stored(Rc::new(ready)),
             on_send: stored(Rc::new(on_send)),
-            on_talk,
-            talking,
-            voice_level,
+            talk,
             stop,
             over,
             has_files,
@@ -440,9 +443,7 @@ fn build_line(inner: LineInner) -> View {
         handle,
         ready,
         on_send,
-        on_talk,
-        talking,
-        voice_level,
+        talk,
         stop,
         over,
         has_files,
@@ -709,14 +710,19 @@ fn build_line(inner: LineInner) -> View {
         None => (None, None),
     };
     let going = computed(move || going.as_ref().is_some_and(|going| going()));
-    let listening = move || talking.is_some_and(|sig| sig.get());
+    let (listens, level) = talk.as_ref().map(|talk| (talk.listening, talk.level)).unzip();
+    let listening = move || listens.is_some_and(|listens| listens.get());
     let stops = move || !listening() && going.get() && empty();
     let line_owner = Owner::current();
-    let on_talk: Option<Rc<dyn Fn()>> = on_talk.map(|talk| {
-        let talk: Rc<dyn Fn()> = Rc::from(talk);
-        Rc::new(move || line_owner.run(|| talk())) as Rc<dyn Fn()>
-    });
-    let can_talk = on_talk.is_some();
+    let can_talk = talk.is_some();
+    let (on_talk, waits) = talk.map(|Talk { on_talk, waits, .. }| (on_talk, waits)).unzip();
+    let on_talk: Option<Rc<dyn Fn()>> = on_talk.map(|talk| Rc::new(move || line_owner.run(&talk)) as Rc<dyn Fn()>);
+    // Why what is said can't be made out yet, which a press tells of too.
+    let waits = computed(move || waits.as_ref().and_then(|waits| waits()));
+    let talk_name = move || match waits.get() {
+        Some(why) => SharedString::from(format!("{} \u{00b7} {why}", tr("app.ui_line.talk"))),
+        None => tr("app.ui_line.talk"),
+    };
     let talks = move || !listening() && !stops() && can_talk && fingers && empty();
     let show_commit = move || !listening() || !empty();
     let glyph = move || match (stops(), talks()) {
@@ -726,7 +732,7 @@ fn build_line(inner: LineInner) -> View {
     };
     let name = move || match (stops(), talks()) {
         (true, _) => tr("app.ui_line.stop"),
-        (_, true) => tr("app.ui_line.talk"),
+        (_, true) => talk_name(),
         _ => tr("app.ui_line.send"),
     };
     let talk_commit = on_talk.clone();
@@ -797,7 +803,7 @@ fn build_line(inner: LineInner) -> View {
                 view()
                     .w(px(3.0))
                     .h(move || {
-                        let level = voice_level.map_or(0.0, |sig| sig.get()).clamp(0.0, 1.0);
+                        let level = level.map_or(0.0, |level| level.get()).clamp(0.0, 1.0);
                         let h = if reduce_motion() {
                             idle
                         } else {
@@ -859,14 +865,15 @@ fn build_line(inner: LineInner) -> View {
     });
     let talk_extra = on_talk.map(|talk| {
         when(
-            move || can_talk && fingers && !listening() && !talks(),
+            move || !listening() && !talks(),
             move || {
                 let talk = talk.clone();
-                if capsule {
-                    capsule_secondary_commit_icon_button(Icon::Talk, || tr("app.ui_line.talk")).on_press(move || talk())
-                } else {
-                    secondary_commit_icon_button(Icon::Talk, || tr("app.ui_line.talk")).on_press(move || talk())
-                }
+                let button = match capsule {
+                    true => capsule_secondary_commit_icon_button(Icon::Talk, talk_name),
+                    false => secondary_commit_icon_button(Icon::Talk, talk_name),
+                };
+                let button = button.style_when(move || waits.get().is_some(), |s| s.opacity(0.5));
+                crate::ui::button::bindable(crate::keybindings::ActionId::ComposerTalk, button.on_press(move || talk()))
             },
         )
     });
