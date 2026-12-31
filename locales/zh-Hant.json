@@ -4644,7 +4644,9 @@
         "tool_many": "%{count} 個工具",
         "tool_one": "%{count} 個工具",
         "update_version": "更新 v%{version}",
-        "uses_connector": "使用 %{name} 連接器"
+        "uses_connector": "使用 %{name} 連接器",
+        "webhook_many": "%{count} 個 Webhook",
+        "webhook_one": "%{count} 個 Webhook"
       },
       "check_updates": "檢查更新",
       "connect_name": "連線 %{name}",
@@ -4704,8 +4706,8 @@
       "open_stage": "開啟側邊面板",
       "open_stage_named": "開啟側邊面板：%{name}",
       "reads_files": "在 %{hosts} 上，此外掛能讀取你可以讀取的任何檔案，而不僅是你的專案。請僅在信任它時保留。",
-      "records": "在 %{hosts} 上，此外掛能用麥克風錄音，因為 Windows 無法阻止它。請僅在信任它時保留。",
       "reconnect_name": "重新連線 %{name}",
+      "records": "在 %{hosts} 上，此外掛能用麥克風錄音，因為 Windows 無法阻止它。請僅在信任它時保留。",
       "reload": "重新載入",
       "reload_plugin": "重新載入外掛",
       "requires_newer_app": "需要較新版本的 Icebow 應用程式。",
@@ -4803,7 +4805,31 @@
         "update_to": "更新至 v%{version}",
         "updating": "正在更新"
       },
-      "waits_for_node": "正在 %{hosts} 上下載 Node.js。完成後此外掛會啟動。"
+      "waits_for_node": "正在 %{hosts} 上下載 Node.js。完成後此外掛會啟動。",
+      "webhooks": {
+        "address_unavailable": "位址尚未就緒",
+        "connected": "已連線",
+        "connecting": "正在連線…",
+        "copied": "已複製",
+        "copy": "複製",
+        "copy_a11y": "複製 %{name} 的 Webhook 位址",
+        "disabled": "Webhook 已關閉",
+        "disabled_off": "Webhook 已關閉（ICEBOW_HOOKS=off）。",
+        "disabled_reason": "Webhook 已關閉（%{reason}）。",
+        "down": "連線已中斷",
+        "down_reason": "連線已中斷：%{reason}",
+        "keys_unreadable": "金鑰已鎖定",
+        "keys_unreadable_detail": "無法從系統鑰匙圈讀取 Webhook 金鑰。請解鎖或重新載入此外掛程式；現有位址會保留。",
+        "plugin_verified": "由外掛自行驗證",
+        "replace": "更換",
+        "replace_a11y": "更換 %{name} 的 Webhook 位址",
+        "replace_about": "舊位址會立即失效，Icebow 會為此外掛產生新金鑰。",
+        "replace_title": "更換 Webhook 位址？",
+        "secret_missing": "在下方設定 %{secret} 前不會投遞請求。",
+        "title": "Webhook",
+        "waiting_keys": "等待金鑰",
+        "waiting_keys_detail": "正在等待已配對電腦同步 Webhook 金鑰。"
+      }
     },
     "projects": {
       "checking_work": "正在檢查本機變更…",

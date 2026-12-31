@@ -23,8 +23,8 @@ use super::{
     CanvasUpsert, INSTALL_SEQ, PluginManager, PluginSlot,
     intercept::is_valid_manifest_env_key,
     manifest::{
-        DeclaredOpener, DeclaredProvider, MANIFEST_FILE, McpTransport, NOTICES, PluginManifest, PluginSource,
-        SCHEDULES, is_safe_relative,
+        DeclaredOpener, DeclaredProvider, DeclaredWebhook, MANIFEST_FILE, McpTransport, NOTICES, PluginManifest,
+        PluginSource, SCHEDULES, WebhookVerify, is_safe_relative,
     },
     runtime::subprocess::PluginApprovalPrompt,
     sandbox::{Unasked, network::NetworkPermission},
@@ -448,6 +448,7 @@ fn placeholder_manifest(id: &str) -> PluginManifest {
         secrets: Vec::new(),
         schedules: Vec::new(),
         scheduled_sessions: Vec::new(),
+        webhooks: Vec::new(),
         openers: Vec::new(),
         dock: Vec::new(),
         auth: Vec::new(),
@@ -806,6 +807,22 @@ pub(crate) fn build_plugin_save_request(
         let scheds: Vec<&str> = m.schedules.iter().map(|s| s.id.as_str()).collect();
         lines.push(format!("Background schedules: {}", scheds.join(", ")));
     }
+    if !m.webhooks.is_empty() {
+        let labels: Vec<&str> = m.webhooks.iter().map(DeclaredWebhook::display_label).collect();
+        lines.push(format!("\u{26a0} Can be started from the internet (webhooks: {}).", labels.join(", ")));
+        let plugin_checked: Vec<&str> = m
+            .webhooks
+            .iter()
+            .filter(|w| matches!(w.verify, WebhookVerify::Plugin))
+            .map(DeclaredWebhook::display_label)
+            .collect();
+        if !plugin_checked.is_empty() {
+            lines.push(format!(
+                "\u{26a0} Only the plugin checks the signature for: {}. Icebow starts it before the request is verified.",
+                plugin_checked.join(", ")
+            ));
+        }
+    }
     for schedule in &m.shipped_schedules {
         lines.push(format!("\u{26a0} Starts a session on a schedule: {}", PluginApprovalPrompt::schedule(schedule)));
     }
@@ -895,6 +912,28 @@ pub(crate) fn build_plugin_save_request(
                 lines.push(format!("\u{26a0} {warning}"));
             }
         }
+        for wh in &m.webhooks {
+            match prev.webhooks.iter().find(|old| old.id == wh.id) {
+                None => {
+                    let note = if matches!(wh.verify, WebhookVerify::Plugin) {
+                        "only the plugin checks the signature"
+                    } else {
+                        "can be started from the internet"
+                    };
+                    lines.push(format!("\u{26a0} Adds webhook `{}` ({note}).", wh.display_label()));
+                }
+                Some(old)
+                    if old.verify == icebow_proto::PluginWebhookVerifyKind::HmacSha256
+                        && matches!(wh.verify, WebhookVerify::Plugin) =>
+                {
+                    lines.push(format!(
+                        "\u{26a0} Weakens webhook `{}`: Icebow no longer checks its signature before starting the plugin.",
+                        wh.display_label()
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
     }
     if staged.has_stored_secrets && !m.permissions.secrets.is_empty() {
         lines.push(
@@ -975,7 +1014,7 @@ impl PluginManager {
         proposal: &PluginProposal,
         session_folders: &[PathBuf],
     ) -> Result<StagedPluginProposal> {
-        let has_stored_secrets = self.secrets.has_any_for_plugin(proposal.id.trim());
+        let has_stored_secrets = self.has_plugin_secrets(proposal.id.trim());
         stage_plugin_proposal(proposal, session_folders, &self.plugins_root, has_stored_secrets)
     }
 

@@ -182,6 +182,14 @@ pub(super) fn installed_badges(desk: Desk, item: ReadSignal<MergedPlugin>) -> im
                 );
                 pills.push(badge(text.to_string(), None).into_element());
             }
+            if !p.webhooks.is_empty() {
+                let text = tr_count(
+                    "settings.plugins.badge.webhook_one",
+                    "settings.plugins.badge.webhook_many",
+                    p.webhooks.len(),
+                );
+                pills.push(badge(text.to_string(), None).into_element());
+            }
         } else if let Some(catalog_entry) = built_ins().into_iter().find(|b| p.is_built_in() && b.id == p.id) {
             pills.extend(built_in_capability_pills_with(&catalog_entry, p.secrets.is_empty(), m.platforms.is_empty()));
         }

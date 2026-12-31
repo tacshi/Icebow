@@ -449,6 +449,9 @@ pub struct SyncedPlugin {
     /// LWW toggle for whether this plugin may send notices (`updated_ms == 0` means default on).
     #[serde(default, skip_serializing_if = "is_default_synced_bool")]
     pub notices: SyncedBool,
+    /// Synced non-secret metadata for the plugin's webhook inbox keys/tokens (values never enter `SharedConfig`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_inbox: Option<SyncedSecretMeta>,
 }
 
 /// Portable cross-device LWW sync snapshot for user settings (instructions, non-secret
@@ -599,6 +602,10 @@ impl SyncedPlugin {
             self.notices = SyncedBool::default();
             changed = true;
         }
+        if self.webhook_inbox.as_ref().is_some_and(|w| w.updated_ms <= cutoff) {
+            self.webhook_inbox = None;
+            changed = true;
+        }
         changed
     }
 
@@ -643,6 +650,21 @@ impl SyncedPlugin {
         {
             self.notices = incoming.notices.clone();
             changed = true;
+        }
+        if let Some(inc_inbox) = &incoming.webhook_inbox
+            && inc_inbox.updated_ms > cutoff
+        {
+            match &self.webhook_inbox {
+                None => {
+                    self.webhook_inbox = Some(inc_inbox.clone());
+                    changed = true;
+                }
+                Some(cur) if lww_wins(cur.updated_ms, cur, inc_inbox.updated_ms, inc_inbox) => {
+                    self.webhook_inbox = Some(inc_inbox.clone());
+                    changed = true;
+                }
+                _ => {}
+            }
         }
         changed |= self.normalize();
         changed
@@ -880,6 +902,7 @@ mod tests {
                 tool_auto_allow: BTreeMap::new(),
                 secrets: BTreeMap::new(),
                 notices: SyncedBool { updated_ms: 500, value: false },
+                webhook_inbox: Some(SyncedSecretMeta { updated_ms: 600, configured: true, secret_version: 1 }),
             },
         );
         // Inert untouched seeded entry (`updated_ms == 0`) must be pruned.
@@ -920,6 +943,7 @@ mod tests {
                 tool_auto_allow: BTreeMap::new(),
                 secrets: c_sec,
                 notices: SyncedBool { updated_ms: 2_003, value: false },
+                webhook_inbox: Some(SyncedSecretMeta { updated_ms: 2_003, configured: true, secret_version: 2 }),
             },
         );
         c.pinned_dock = SyncedStringList { updated_ms: 3_000, items: vec!["linear:board".into()] };

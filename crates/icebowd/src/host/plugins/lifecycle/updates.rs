@@ -768,6 +768,41 @@ pub(in crate::host::plugins) fn compute_update_warnings(
             warnings.push(format!("Modifies bundled agent skills (instructions): {}.", changed_skills.join(", ")));
         }
     }
+    if !next.webhooks.is_empty() {
+        let prev_by_id: BTreeMap<&str, &super::super::manifest::DeclaredWebhook> =
+            prev.webhooks.iter().map(|w| (w.id.as_str(), w)).collect();
+        for wh in &next.webhooks {
+            let label = wh.display_label();
+            match prev_by_id.get(wh.id.as_str()).copied() {
+                None => {
+                    if matches!(wh.verify, super::super::manifest::WebhookVerify::Plugin) {
+                        warnings.push(format!(
+                            "Adds webhook `{label}` (can be started from the internet; only the plugin checks the signature)."
+                        ));
+                    } else {
+                        warnings.push(format!("Adds webhook `{label}` (can be started from the internet)."));
+                    }
+                }
+                Some(old) => {
+                    use super::super::manifest::WebhookVerify;
+                    match (&old.verify, &wh.verify) {
+                        (WebhookVerify::HmacSha256 { .. }, WebhookVerify::Plugin) => {
+                            warnings.push(format!(
+                                "Weakens webhook `{label}`: Icebow no longer checks its signature before starting the plugin."
+                            ));
+                        }
+                        (
+                            WebhookVerify::HmacSha256 { header: h1, secret: s1, encoding: e1, prefix: p1 },
+                            WebhookVerify::HmacSha256 { header: h2, secret: s2, encoding: e2, prefix: p2 },
+                        ) if !h1.eq_ignore_ascii_case(h2) || s1 != s2 || e1 != e2 || p1 != p2 => {
+                            warnings.push(format!("Changes how webhook `{label}` is checked."));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
     if !next.providers.is_empty() {
         let provs: Vec<&str> = next.providers.iter().map(|p| p.id.as_str()).collect();
         warnings.push(format!("Declares unsandboxed custom agent providers: {}.", provs.join(", ")));
@@ -1420,7 +1455,7 @@ impl PluginManager {
         }
         let staged_hash = hash_plugin_dir(&staging)?;
         let files = list_plugin_files(&staging)?;
-        let has_secrets = self.secrets.has_any_for_plugin(id);
+        let has_secrets = self.has_plugin_secrets(id);
         let mut warnings = compute_update_warnings(&slot.manifest, &manifest, has_secrets);
         let unasked =
             |m: &PluginManifest, dir: &Path| Unasked::of(&m.runtime.command, m.permissions.sandbox_policy(), dir);

@@ -4644,7 +4644,9 @@
         "tool_many": "%{count} tools",
         "tool_one": "%{count} tool",
         "update_version": "Update v%{version}",
-        "uses_connector": "Uses %{name} connector"
+        "uses_connector": "Uses %{name} connector",
+        "webhook_many": "%{count} webhooks",
+        "webhook_one": "%{count} webhook"
       },
       "check_updates": "Check for updates",
       "connect_name": "Connect %{name}",
@@ -4704,8 +4706,8 @@
       "open_stage": "Open side panel",
       "open_stage_named": "Open side panel: %{name}",
       "reads_files": "On %{hosts}, this plugin can read any file you can, not only your projects. Keep it only if you trust it.",
-      "records": "On %{hosts}, this plugin can record with the microphone, as Windows cannot refuse it. Keep it only if you trust it.",
       "reconnect_name": "Reconnect %{name}",
+      "records": "On %{hosts}, this plugin can record with the microphone, as Windows cannot refuse it. Keep it only if you trust it.",
       "reload": "Reload",
       "reload_plugin": "Reload plugin",
       "requires_newer_app": "Requires a newer Icebow app.",
@@ -4803,7 +4805,31 @@
         "update_to": "Update to v%{version}",
         "updating": "Updating"
       },
-      "waits_for_node": "Downloading Node.js on %{hosts}. This plugin starts when that is done."
+      "waits_for_node": "Downloading Node.js on %{hosts}. This plugin starts when that is done.",
+      "webhooks": {
+        "address_unavailable": "Address not ready yet",
+        "connected": "Connected",
+        "connecting": "Connecting…",
+        "copied": "Copied",
+        "copy": "Copy",
+        "copy_a11y": "Copy %{name} webhook address",
+        "disabled": "Webhooks are off",
+        "disabled_off": "Webhooks are off (ICEBOW_HOOKS=off).",
+        "disabled_reason": "Webhooks are off (%{reason}).",
+        "down": "Connection down",
+        "down_reason": "Connection down: %{reason}",
+        "keys_unreadable": "Keys locked",
+        "keys_unreadable_detail": "Could not read webhook keys from the system keychain. Unlock it or reload this plugin; existing addresses are kept.",
+        "plugin_verified": "Checked by plugin",
+        "replace": "Replace",
+        "replace_a11y": "Replace %{name} webhook address",
+        "replace_about": "The old address stops working right away, and Icebow makes new keys for this plugin.",
+        "replace_title": "Replace webhook address?",
+        "secret_missing": "Nothing is delivered until %{secret} is set below.",
+        "title": "Webhooks",
+        "waiting_keys": "Waiting for keys",
+        "waiting_keys_detail": "Waiting for webhook keys from a paired computer."
+      }
     },
     "projects": {
       "checking_work": "Checking local work…",

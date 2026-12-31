@@ -1294,6 +1294,7 @@ impl Connection {
                 | Call::ImportPluginBundle { .. }
                 | Call::SharePlugin { .. }
                 | Call::SetPluginScheduleHost { .. }
+                | Call::ReplacePluginWebhook { .. }
                 | Call::QueryPluginSource { .. }
                 | Call::PluginCardAction { .. }
                 | Call::PluginAction { .. }

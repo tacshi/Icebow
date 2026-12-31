@@ -159,6 +159,7 @@ impl Desk {
             oauth_apps: Vec<String>,
             accounts: Vec<String>,
             plugins: Vec<PluginSecretRef>,
+            webhook_inboxes: Vec<String>,
         }
         let mut batches: HashMap<(PathBuf, PathBuf), (Host, Host, Batch)> = HashMap::new();
         fn enqueue<'a>(
@@ -252,7 +253,7 @@ impl Desk {
         }
 
         for (plugin_id, meta) in &merged.plugins {
-            if meta.deleted || meta.secrets.is_empty() {
+            if meta.deleted {
                 continue;
             }
             for (key, sm) in &meta.secrets {
@@ -289,6 +290,28 @@ impl Desk {
                     }
                 }
             }
+            if let Some(wm) = meta.webhook_inbox.as_ref().filter(|w| w.configured && w.secret_version > 0) {
+                let Some((src_h, src_home, _)) = online.iter().find(|(_, _, s)| {
+                    s.plugins.iter().any(|p| p.id == *plugin_id && p.webhook_inbox_version >= wm.secret_version)
+                }) else {
+                    continue;
+                };
+                for (dst_h, dst_home, dst_s) in &online {
+                    if dst_home == src_home {
+                        continue;
+                    }
+                    let Some(local_plugin) = dst_s.plugins.iter().find(|p| p.id == *plugin_id) else {
+                        continue;
+                    };
+                    if local_plugin.webhook_inbox_version < wm.secret_version
+                        && claim(dst_home, format!("webhook:{plugin_id}"), wm.secret_version)
+                    {
+                        enqueue(&mut batches, **src_h, src_home, **dst_h, dst_home)
+                            .webhook_inboxes
+                            .push(plugin_id.clone());
+                    }
+                }
+            }
         }
 
         for (_, (src_host, dst_host, batch)) in batches {
@@ -303,6 +326,7 @@ impl Desk {
                                 oauth_apps: batch.oauth_apps,
                                 accounts: batch.accounts,
                                 plugins: batch.plugins,
+                                webhook_inboxes: batch.webhook_inboxes,
                             },
                             Duration::from_secs(15),
                         )

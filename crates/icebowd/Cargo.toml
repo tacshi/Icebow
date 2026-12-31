@@ -31,6 +31,7 @@ portable-pty = "0.9"
 resvg = { version = "0.48", default-features = false }
 reqwest = { workspace = true }
 ring = "0.17"
+curve25519-dalek = "5"
 rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
 tokio-rustls = { workspace = true }

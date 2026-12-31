@@ -1,6 +1,6 @@
 ---
 name: icebow-plugins
-description: 'Author, test, and propose Icebow host plugins (`icebow-plugin.json` + `icebow-plugin/1` stdio JSON-RPC + `"tier": "mcp"` bridges). Use whenever creating or modifying plugins in `~/.icebow/plugins/`, `plugins/`, Stage Canvases (`window.icebow.call`), `/spells` (prompt or draft), context-menu `"actions"`, `@prefix:` context sources, durable schedules, sessions on a schedule (`scheduled_sessions`), custom providers/quotas, custom file openers, speech recognizers for dictation (`recognizers`), or calling `propose_plugin`.'
+description: 'Author, test, and propose Icebow host plugins (`icebow-plugin.json` + `icebow-plugin/1` stdio JSON-RPC + `"tier": "mcp"` bridges). Use whenever creating or modifying plugins in `~/.icebow/plugins/`, `plugins/`, Stage Canvases (`window.icebow.call`), `/spells` (prompt or draft), context-menu `"actions"`, `@prefix:` context sources, durable schedules, sessions on a schedule (`scheduled_sessions`), incoming webhooks (`webhooks` / `plugin.webhook`), custom providers/quotas, custom file openers, speech recognizers for dictation (`recognizers`), or calling `propose_plugin`.'
 ---
 
 # Icebow Plugins
@@ -46,6 +46,13 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
   "hooks": ["session.turn.after", "ci.failed"],
   "interceptors": ["session.turn.before"],
   "schedules": [{ "id": "heartbeat", "every_secs": 300 }],
+  "webhooks": [
+    {
+      "id": "issues",
+      "label": "Linear issues",
+      "verify": { "kind": "hmac-sha256", "header": "Linear-Signature", "secret": "WEBHOOK_SECRET" }
+    }
+  ],
   "scheduled_sessions": [{ "id": "triage", "title": "Morning triage", "request": "Triage new issues.", "time": "09:00", "days": ["mon", "tue", "wed", "thu", "fri"] }],
   "canvases": [{ "id": "panel", "title": "My Panel", "file": "ui/panel.html", "focus": "passive", "state": {} }],
   "dock": [{ "id": "panel", "label": "My Panel", "icon": "sparkles", "canvas": "panel" }],
@@ -98,6 +105,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
 - **`sources[].prefix`:** `2..=24` chars, starts with `a-z`, not `w`, `file`, `session`, `role`, `agent`, `icebow`, `host`. Source item IDs must be `1..=64` ASCII chars (`a-zA-Z0-9-_.:/`).
 - **`recognizers`:** Up to 8, `subprocess` tier with `"speech"` in `inject`. See [Speech Recognizers](#speech-recognizers-recognizers). `languages` is optional: leave it out for one that takes any.
 - **`actions` & draft `"commands"`:** Up to 6 `"actions"` per plugin (`on`: `"reply"`, `"selection"`, `"file"`, `"diff"`, `"pull"`). With `"template"` or `"prompt"` (no process needed), an action works in any tier and produces a draft; otherwise `subprocess` handles `plugin.action`. A command with `"gives": "draft"` puts its answer in the message box instead of sending (`"gives": "prompt"` is the default). See [Actions & Drafts](#actions--drafts).
+- **`webhooks`:** Up to 8, `subprocess` tier only. See [Webhooks](#webhooks-webhooks). Secret keys starting with `__icebow_` are reserved for Icebow.
 - **Bundled skills (`"skills"`):** Optional relative directory (works in all tiers, no `inject` needed) containing `<name>/SKILL.md` subdirectories (plus optional sibling UTF-8 reference files). Each `SKILL.md` starts with YAML frontmatter (`name` matching the folder slug, non-empty `description` ≤ 1 KB). Icebow appends a compact `<plugin_skills>` index (`<plugin>/<skill>: <description>`) to main-session agent spawn instructions (skipped for `@role` sidecars) and exposes a read-only, auto-allowed `read_plugin_skill` MCP tool (`{ plugin, skill, path? }`) only while at least one enabled plugin declares skills. Limits: `SKILL.md` and each reference file ≤ 64 KB, ≤ 16 skills per plugin, no symlinks, no `scripts/` execution.
 - **Sibling assets (`file`, `prompt`):** Must be clean relative paths inside the plugin folder (no `..` or symlinks).
 - **Named-server network & sandbox isolation:** `permissions.network` accepts `false`/`[]` (network blocked), `true`/`["*"]` (any server, shown plainly in approvals and `Settings -> Plugins`), or a list of named servers: exact domains (`"api.linear.app"`), wildcards with `*.` before at least two labels (`"*.slack.com"`, excluding the apex itself), optional `:port` (default `443`, HTTPS only, public IPs only), and `"config:<key>"` referencing a declared `string` setting (the only way to allow `localhost`, local/private networks, raw IPs, or plain `http://`; empty allows nothing, updates live when the setting changes, closes open connections if a server is removed, and names any non-empty `default_value` server in install approvals and update warnings). `icebowd` enforces named servers via a per-process proxy with OS sandbox rules (macOS Seatbelt denying `network*`, `lsopen`, and all `mach-lookup` except `com.apple.system.opendirectoryd.libinfo`, opening only `localhost:<port>`; Linux `bwrap --unshare-net` with Unix-socket forwarder; Windows Node.js preload script — non-Node programs with named servers are refused on Windows). On macOS a plugin without unrestricted network can ask no system service but the one for user accounts, so programs that need another one (the pasteboard, `cfprefsd`) must do without it. As that includes `trustd`, native macOS programs that validate TLS certificates through `Security.framework` / `trustd` (including Go's default `crypto/x509` verifier, unless using an in-process root pool) need `["*"]`; Node.js, Python (OpenSSL), and Rust (`webpki-roots`/OpenSSL) validate certificates in-process and work with named servers. Plugins with named servers receive standard `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` plus `NODE_USE_ENV_PROXY=1`; Node.js must be `>= 24.5.0` or `>= 22.21.0` (older system `node` binaries are refused or wait for Icebow's Node.js 24 download). Plugin subprocesses run with `env_clear()` and cannot access `<ICEBOW_HOME>` (`icebowd.sock`, `state.sqlite*`, `plugins/secrets`), OS Keychain IPC, or user credential dotfiles.
@@ -142,6 +150,7 @@ Newline-delimited JSON-RPC 2.0 over `stdin` / `stdout` (`stderr` logs to `host.l
 - `plugin.hook` (`{ seq, event, session?, payload, at_ms }`) — durable `Seq` post-hook for the events named in `"hooks"` (see below)
 - `plugin.canvas_event` (`{ session, canvas, action, payload }`) — sent when a Canvas this plugin opened calls `window.icebow.emit(action, payload)`; `subprocess` tier only
 - `plugin.trigger` (`{ id, scheduled_ms, fired_ms, payload }`) — durable cron/interval fire
+- `plugin.webhook` (`{ id, delivery, headers, body, body_encoding?, received_ms }`) — incoming webhook verified and stored by `icebowd` (15 s deadline, tried up to 3 times; `body_encoding: "base64"` when the raw body is not valid UTF-8)
 - `plugin.speech.start`, `plugin.speech.sound`, `plugin.speech.finish`, `plugin.speech.cancel` — see [Speech Recognizers](#speech-recognizers-recognizers)
 - `plugin.steps` (`{ session, turn }`) — notification (no `id`) pushed while following `session` via `sessions.follow`, each time its `sessions.steps` answer changes (at most once a second per session, always with the latest state; the turn's end is always told once)
 - `plugin.config_changed` (`{ config }`), `plugin.host_changed` (`{ owns_host }`), `plugin.connector_changed` (`{ provider, accounts }`) & `plugin.shutdown` (`{}`)
@@ -188,6 +197,20 @@ Spell names exactly: the manifest does not validate them, so a misspelled hook n
 - `"triggers"`: `triggers.schedule` (`{ id, every_secs? | cron?, payload? }`), `triggers.cancel`, `triggers.list`
 - `"schedules"`: `schedules.set` (one of `scheduled_sessions`, with `request` rather than `prompt`; also takes `project` and `once: "YYYY-MM-DD HH:MM"`; adds it, or changes the one of that `id`), `schedules.remove` (`{ id }`), `schedules.list` (each with `on`, `when`, `next_ms` and its last 5 `runs`), `schedules.start` (`{ id }`, only one that is on; counts toward the wakes per minute). Those in the manifest can only be changed there
 - `"providers"`: `providers.report_quota` (`{ agent, quota: { windows: [...], credits?: ... } }`)
+
+## Webhooks (`"webhooks"`)
+
+Let external services (`Linear`, `Sentry`, `GitHub`, etc.) push events to a `subprocess` plugin without polling or keeping a service-specific socket open. Up to 8 webhooks per plugin.
+
+- **Verification (`verify`):**
+  - `{ "kind": "hmac-sha256", "header": "<Header-Name>", "secret": "<SECRET_KEY>", "encoding"?: "hex" | "base64", "prefix"?: "<prefix>" }`: `icebowd` checks the HMAC-SHA256 signature over the raw body bytes in constant time **before** starting the plugin. Declare `<SECRET_KEY>` in `"secrets"` (it does not need to be in `"permissions.secrets"` unless the plugin itself also reads it). Until the person sets that secret in Settings, nothing is delivered.
+    - Linear: `{ "kind": "hmac-sha256", "header": "Linear-Signature", "secret": "WEBHOOK_SECRET" }`
+    - Sentry: `{ "kind": "hmac-sha256", "header": "Sentry-Hook-Signature", "secret": "WEBHOOK_SECRET" }`
+    - GitHub: `{ "kind": "hmac-sha256", "header": "X-Hub-Signature-256", "secret": "WEBHOOK_SECRET", "prefix": "sha256=" }`
+    - Base64 HMAC (e.g. Shopify): `{ "kind": "hmac-sha256", "header": "X-Shopify-Hmac-Sha256", "secret": "WEBHOOK_SECRET", "encoding": "base64" }`
+  - `"plugin"`: for services with custom or timestamped schemes (Stripe, Slack, Discord). Icebow starts the plugin before verification and warns the person plainly on install and update.
+- **Delivery:** `plugin.webhook` receives `{ id, delivery, headers, body, received_ms }` (`headers` are lowercase, with `cf-*`, `x-forwarded-*`, and `x-real-ip` stripped). If the raw body is not valid UTF-8, `body` is base64-encoded and `body_encoding: "base64"` is set. Deliveries have 15 s to answer, are tried up to 3 times across restarts (deferrals while a plugin's circuit breaker is resting do not count as tries), run in order within a plugin and concurrently across plugins, and drop duplicate `delivery` ids (though a plugin may still see one twice after a crash). Verified deliveries held locally while a plugin is disabled or unavailable are kept for up to 24 hours, then dropped. External senders always get `202` at once; services requiring synchronous challenge responses are not supported.
+- **Limits & ownership:** 256 KB body, 16 KB headers, 60/min and 2,000/day per inbox, 100 held / 8 MB held for up to 24 h on the relay (`429` with `Retry-After` past limits). Only the single paired computer chosen for the plugin connects; inbox keys and tokens sync with the plugin's secrets so the address stays the same across computers, and are never exposed to the plugin process. Any sessions started stay within the 6 wakes/minute budget.
 
 ## Speech Recognizers (`"recognizers"`)
 

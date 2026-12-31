@@ -1,6 +1,6 @@
 # Privacy
 
-*For Icebow 0.1.0. Last changed on 25 December 2026.*
+*For Icebow 0.1.0. Last changed on 1 January 2027.*
 
 Icebow has no accounts, no analytics and no advertising. Your code, sessions, files and keys stay on your
 own computers. This page says what leaves them, to whom, and how to stop it.
@@ -56,6 +56,18 @@ the servers they list — or any server if they ask for it, which is shown befor
 
 What you share is shared only when you say so: a Canvas published to Cloudflare goes to your own account there,
 and a dev server opened with Preview Tunnel is reached through Tailscale or Cloudflare until you close it.
+
+## Webhooks
+
+A plugin that declares webhooks receives external requests through Icebow's webhook relay
+(`hooks.icebow.dev`, on Cloudflare Workers and Durable Objects). The external service sends its request
+over HTTPS to the relay, so the relay could read the body and headers as they arrive. It strips
+Cloudflare and sender-IP headers (`cf-*`, `x-forwarded-*`, `x-real-ip`), seals the payload at once for
+the inbox's public key, and stores only the sealed copy for up to 24 hours until your computer saves it
+and acknowledges it. The relay never logs bodies, headers, tokens, or full webhook addresses. An inbox
+with no host connected for 30 days deletes itself, and replacing a webhook or removing the plugin
+deletes its inbox at once. `ICEBOW_HOOKS=off` on a computer turns webhooks off, and `ICEBOW_HOOKS=<url>`
+points it at a relay of your own.
 
 ## Dictation
 

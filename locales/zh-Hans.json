@@ -4644,7 +4644,9 @@
         "tool_many": "%{count} 个工具",
         "tool_one": "%{count} 个工具",
         "update_version": "更新 v%{version}",
-        "uses_connector": "使用 %{name} 连接器"
+        "uses_connector": "使用 %{name} 连接器",
+        "webhook_many": "%{count} 个 Webhook",
+        "webhook_one": "%{count} 个 Webhook"
       },
       "check_updates": "检查更新",
       "connect_name": "连接 %{name}",
@@ -4704,8 +4706,8 @@
       "open_stage": "打开侧边面板",
       "open_stage_named": "打开侧边面板：%{name}",
       "reads_files": "在 %{hosts} 上，此插件能读取你可以读取的任何文件，而不仅是你的项目。请仅在信任它时保留。",
-      "records": "在 %{hosts} 上，此插件能用麦克风录音，因为 Windows 无法阻止它。请仅在信任它时保留。",
       "reconnect_name": "重新连接 %{name}",
+      "records": "在 %{hosts} 上，此插件能用麦克风录音，因为 Windows 无法阻止它。请仅在信任它时保留。",
       "reload": "重新加载",
       "reload_plugin": "重新加载插件",
       "requires_newer_app": "需要更新版本的 Icebow 应用。",
@@ -4803,7 +4805,31 @@
         "update_to": "更新至 v%{version}",
         "updating": "正在更新"
       },
-      "waits_for_node": "正在 %{hosts} 上下载 Node.js。完成后此插件会启动。"
+      "waits_for_node": "正在 %{hosts} 上下载 Node.js。完成后此插件会启动。",
+      "webhooks": {
+        "address_unavailable": "地址尚未就绪",
+        "connected": "已连接",
+        "connecting": "正在连接…",
+        "copied": "已复制",
+        "copy": "复制",
+        "copy_a11y": "复制 %{name} 的 Webhook 地址",
+        "disabled": "Webhook 已关闭",
+        "disabled_off": "Webhook 已关闭（ICEBOW_HOOKS=off）。",
+        "disabled_reason": "Webhook 已关闭（%{reason}）。",
+        "down": "连接已断开",
+        "down_reason": "连接已断开：%{reason}",
+        "keys_unreadable": "密钥已锁定",
+        "keys_unreadable_detail": "无法从系统钥匙串读取 Webhook 密钥。请解锁或重新加载此插件；现有地址会保留。",
+        "plugin_verified": "由插件自行验证",
+        "replace": "更换",
+        "replace_a11y": "更换 %{name} 的 Webhook 地址",
+        "replace_about": "旧地址会立即失效，Icebow 会为此插件生成新密钥。",
+        "replace_title": "更换 Webhook 地址？",
+        "secret_missing": "在下方设置 %{secret} 前不会投递请求。",
+        "title": "Webhook",
+        "waiting_keys": "等待密钥",
+        "waiting_keys_detail": "正在等待已配对电脑同步 Webhook 密钥。"
+      }
     },
     "projects": {
       "checking_work": "正在检查本地更改…",

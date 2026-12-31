@@ -3,6 +3,7 @@
 pub(super) mod builtin;
 pub(super) mod sync;
 pub(super) mod updates;
+pub(super) mod webhooks;
 
 use std::{collections::BTreeMap, sync::atomic::Ordering};
 
@@ -222,7 +223,9 @@ impl PluginManager {
     pub(crate) fn set_secret(&self, id: &str, key: &str, value: Option<&str>) -> Result<PluginSummary> {
         let slot = self.get_slot(id)?;
         let key = key.trim();
-        if !slot.manifest.secrets.iter().any(|s| s.key == key) {
+        if key.starts_with(super::manifest::INTERNAL_SECRET_PREFIX)
+            || !slot.manifest.secrets.iter().any(|s| s.key == key)
+        {
             bail!("Plugin `{}` does not declare a secret named `{key}`.", slot.manifest.id);
         }
         self.secrets.set(&slot.manifest.id, key, value)?;

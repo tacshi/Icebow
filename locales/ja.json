@@ -4644,7 +4644,9 @@
         "tool_many": "ツール %{count} 件",
         "tool_one": "ツール %{count} 件",
         "update_version": "v%{version} に更新",
-        "uses_connector": "%{name} コネクタを使用"
+        "uses_connector": "%{name} コネクタを使用",
+        "webhook_many": "%{count} 件の Webhook",
+        "webhook_one": "%{count} 件の Webhook"
       },
       "check_updates": "アップデートを確認",
       "connect_name": "%{name} を接続",
@@ -4704,8 +4706,8 @@
       "open_stage": "サイドパネルを開く",
       "open_stage_named": "サイドパネルを開く: %{name}",
       "reads_files": "%{hosts} では、このプラグインはプロジェクトだけでなく、あなたが読めるすべてのファイルを読み取れます。信頼できる場合にのみ残してください。",
-      "records": "%{hosts} では、Windows が拒否できないため、このプラグインはマイクで録音できます。信頼できる場合にのみ残してください。",
       "reconnect_name": "%{name} に再接続",
+      "records": "%{hosts} では、Windows が拒否できないため、このプラグインはマイクで録音できます。信頼できる場合にのみ残してください。",
       "reload": "再読み込み",
       "reload_plugin": "プラグインを再読み込み",
       "requires_newer_app": "より新しい Icebow アプリが必要です。",
@@ -4803,7 +4805,31 @@
         "update_to": "v%{version} にアップデート",
         "updating": "アップデート中"
       },
-      "waits_for_node": "%{hosts} に Node.js をダウンロードしています。完了すると、このプラグインが起動します。"
+      "waits_for_node": "%{hosts} に Node.js をダウンロードしています。完了すると、このプラグインが起動します。",
+      "webhooks": {
+        "address_unavailable": "アドレスの準備ができていません",
+        "connected": "接続済み",
+        "connecting": "接続中…",
+        "copied": "コピーしました",
+        "copy": "コピー",
+        "copy_a11y": "%{name} の Webhook アドレスをコピー",
+        "disabled": "Webhook はオフです",
+        "disabled_off": "Webhook はオフです (ICEBOW_HOOKS=off)。",
+        "disabled_reason": "Webhook はオフです（%{reason}）。",
+        "down": "接続が切れています",
+        "down_reason": "接続が切れています: %{reason}",
+        "keys_unreadable": "キーがロック中",
+        "keys_unreadable_detail": "システムのキーチェーンから Webhook のキーを読み取れませんでした。ロックを解除するかプラグインを再読み込みしてください。既存のアドレスは保持されます。",
+        "plugin_verified": "プラグイン側で検証",
+        "replace": "置き換える",
+        "replace_a11y": "%{name} の Webhook アドレスを置き換える",
+        "replace_about": "古いアドレスはすぐに使えなくなり、このプラグイン用に新しい鍵が作成されます。",
+        "replace_title": "Webhook アドレスを置き換えますか？",
+        "secret_missing": "下で %{secret} を設定するまで配信されません。",
+        "title": "Webhook",
+        "waiting_keys": "キー待機中",
+        "waiting_keys_detail": "ペアリング済みのコンピューターから Webhook のキーが届くのを待っています。"
+      }
     },
     "projects": {
       "checking_work": "ローカルの作業状態を確認中…",

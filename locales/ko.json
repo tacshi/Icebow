@@ -4644,7 +4644,9 @@
         "tool_many": "도구 %{count}개",
         "tool_one": "도구 %{count}개",
         "update_version": "v%{version} 업데이트",
-        "uses_connector": "%{name} 커넥터 사용"
+        "uses_connector": "%{name} 커넥터 사용",
+        "webhook_many": "웹훅 %{count}개",
+        "webhook_one": "웹훅 %{count}개"
       },
       "check_updates": "업데이트 확인",
       "connect_name": "%{name} 연결",
@@ -4704,8 +4706,8 @@
       "open_stage": "측면 패널 열기",
       "open_stage_named": "측면 패널 열기: %{name}",
       "reads_files": "%{hosts}에서 이 플러그인은 프로젝트뿐 아니라 사용자가 읽을 수 있는 모든 파일을 읽을 수 있습니다. 신뢰하는 경우에만 유지하세요.",
-      "records": "%{hosts}에서 이 플러그인은 마이크로 녹음할 수 있습니다. Windows가 이를 막을 수 없기 때문입니다. 신뢰하는 경우에만 유지하세요.",
       "reconnect_name": "%{name} 다시 연결",
+      "records": "%{hosts}에서 이 플러그인은 마이크로 녹음할 수 있습니다. Windows가 이를 막을 수 없기 때문입니다. 신뢰하는 경우에만 유지하세요.",
       "reload": "다시 불러오기",
       "reload_plugin": "플러그인 다시 불러오기",
       "requires_newer_app": "더 새로운 Icebow 앱이 필요합니다.",
@@ -4803,7 +4805,31 @@
         "update_to": "v%{version}(으)로 업데이트",
         "updating": "업데이트 중"
       },
-      "waits_for_node": "%{hosts}에 Node.js를 다운로드하는 중입니다. 완료되면 이 플러그인이 시작됩니다."
+      "waits_for_node": "%{hosts}에 Node.js를 다운로드하는 중입니다. 완료되면 이 플러그인이 시작됩니다.",
+      "webhooks": {
+        "address_unavailable": "주소가 아직 준비되지 않았습니다",
+        "connected": "연결됨",
+        "connecting": "연결 중…",
+        "copied": "복사됨",
+        "copy": "복사",
+        "copy_a11y": "%{name} 웹훅 주소 복사",
+        "disabled": "웹훅이 꺼져 있습니다",
+        "disabled_off": "웹훅이 꺼져 있습니다(ICEBOW_HOOKS=off).",
+        "disabled_reason": "웹훅이 꺼져 있습니다(%{reason}).",
+        "down": "연결 끊김",
+        "down_reason": "연결 끊김: %{reason}",
+        "keys_unreadable": "키 잠김",
+        "keys_unreadable_detail": "시스템 키체인에서 웹훅 키를 읽지 못했습니다. 잠금을 해제하거나 이 플러그인을 다시 불러오세요. 기존 주소는 유지됩니다.",
+        "plugin_verified": "플러그인에서 검증",
+        "replace": "교체",
+        "replace_a11y": "%{name} 웹훅 주소 교체",
+        "replace_about": "이전 주소는 즉시 작동이 중단되며 이 플러그인의 새 키가 생성됩니다.",
+        "replace_title": "웹훅 주소를 교체할까요?",
+        "secret_missing": "아래에서 %{secret}을(를) 설정할 때까지 전달되지 않습니다.",
+        "title": "웹훅",
+        "waiting_keys": "키 대기 중",
+        "waiting_keys_detail": "페어링된 컴퓨터에서 웹훅 키를 기다리는 중입니다."
+      }
     },
     "projects": {
       "checking_work": "로컬 작업 확인 중…",

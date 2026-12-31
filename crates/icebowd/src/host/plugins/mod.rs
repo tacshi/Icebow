@@ -38,7 +38,8 @@ use icebow_proto::PluginProposal;
 use icebow_proto::{
     AudioState, BuiltInPlugin, CanvasDisplay, CanvasScope, KeeperState, PluginNetworkAccess, PluginScheduleSummary,
     PluginSecretStatus, PluginSourceInfo, PluginSourceKind, PluginSummary, PluginSyncState, PluginTier,
-    PluginToolApproval, PluginToolSpec, PluginToolSummary, SessionId, valid_plugin_id,
+    PluginToolApproval, PluginToolSpec, PluginToolSummary, PluginWebhookStatus, PluginWebhookSummary, SessionId,
+    valid_plugin_id,
 };
 use serde_json::{Value, json};
 
@@ -91,6 +92,7 @@ use self::{
             self, CALL_TIMEOUT, DeclaredToolPolicy, HostContext, PgidRegistry, PluginProcess, RpcCallError,
             is_plugin_peer,
         },
+        webhooks::Webhooks,
     },
     sandbox::{Unasked, network::SharedNetworkPolicy},
     scope::{EffectScope, PluginStorage},
@@ -180,6 +182,9 @@ impl PluginSlot {
     fn summary(
         &self,
         schedules: Vec<PluginScheduleSummary>,
+        webhooks: Vec<PluginWebhookSummary>,
+        webhook_status: Option<PluginWebhookStatus>,
+        webhook_inbox_version: u64,
         source: PluginSourceInfo,
         record: Option<&manifest::PluginRecord>,
     ) -> PluginSummary {
@@ -280,6 +285,9 @@ impl PluginSlot {
             config_values,
             secrets,
             schedules: if self.enabled { schedules } else { Vec::new() },
+            webhooks,
+            webhook_status,
+            webhook_inbox_version,
             openers: if self.enabled { self.manifest.declared_opener_specs() } else { Vec::new() },
             dock: if self.enabled { self.manifest.declared_dock_items(|id| scope.dock_badge(id)) } else { Vec::new() },
             auth: self.manifest.declared_auth_specs(),
@@ -506,6 +514,23 @@ impl PluginSlot {
         self.bounded(method, timeout, call).await
     }
 
+    /// Waits up to `timeout` for `call`, which asks the plugin's process for `method`, if the
+    /// circuit breaker currently admits a call (or a single-flight half-open probe), and counts
+    /// for that how it went. Returns `None` while the breaker is open.
+    async fn try_bounded<T>(
+        &self,
+        method: &str,
+        timeout: Duration,
+        call: impl Future<Output = std::result::Result<T, RpcCallError>>,
+    ) -> Option<std::result::Result<T, ForgeCallError>> {
+        let guard = CallGuard::acquire(&self.scope)?;
+        let started = Instant::now();
+        let timed_out = |_| Err(RpcCallError::timed_out(&self.manifest.id, method, timeout));
+        let answer = tokio::time::timeout(timeout, call).await.unwrap_or_else(timed_out);
+        guard.finish(started.elapsed(), &answer);
+        Some(answer.map_err(ForgeCallError::from))
+    }
+
     /// Waits up to `timeout` for `call`, which asks the plugin's process for `method`, unless the
     /// circuit breaker is open, and counts for that how it went.
     async fn bounded<T>(
@@ -514,14 +539,7 @@ impl PluginSlot {
         timeout: Duration,
         call: impl Future<Output = std::result::Result<T, RpcCallError>>,
     ) -> std::result::Result<T, ForgeCallError> {
-        let Some(guard) = CallGuard::acquire(&self.scope) else {
-            return Err(self.given_up_on());
-        };
-        let started = Instant::now();
-        let timed_out = |_| Err(RpcCallError::timed_out(&self.manifest.id, method, timeout));
-        let answer = tokio::time::timeout(timeout, call).await.unwrap_or_else(timed_out);
-        guard.finish(started.elapsed(), &answer);
-        answer.map_err(ForgeCallError::from)
+        self.try_bounded(method, timeout, call).await.unwrap_or_else(|| Err(self.given_up_on()))
     }
 
     /// Why nothing is asked of it while its circuit breaker is open.
@@ -530,6 +548,25 @@ impl PluginSlot {
             "Plugin `{}` circuit breaker is open after repeated transport errors. Run `icebowd plugin reload {}`.",
             self.manifest.id, self.manifest.id
         ))
+    }
+
+    /// Executes a deadline-bounded subprocess call ONLY if the plugin's circuit breaker currently
+    /// admits a call (or a single-flight half-open probe). Returns `None` when the breaker is open
+    /// so callers like webhooks can defer without burning retry attempts.
+    async fn call_subprocess_if_breaker_allows(
+        &self,
+        icebow_home: &Path,
+        bridge: &Arc<dyn HostBridge>,
+        triggers: &Arc<Schedules>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Option<Result<Value>> {
+        let call = async {
+            let proc = self.ensure_process(icebow_home, bridge, triggers).await?;
+            proc.request(method, params, timeout).await
+        };
+        self.try_bounded(method, timeout, call).await.map(|res| res.map_err(|e| anyhow!("{e}")))
     }
 
     /// Executes a single deadline-bounded subprocess call (including spawn + handshake), enforcing
@@ -682,6 +719,7 @@ pub(crate) struct PluginManager {
     bridge: Arc<dyn HostBridge>,
     outbox: Arc<Outbox>,
     triggers: Arc<Schedules>,
+    webhooks: Arc<Webhooks>,
     book: ScheduleBook,
     sounds: Arc<Sounds>,
     dictations: Arc<Dictations>,
@@ -730,7 +768,7 @@ impl PluginManager {
             plugins_root,
             data_root,
             shared: shared.clone(),
-            secrets,
+            secrets: secrets.clone(),
             connectors,
             forges: std::sync::OnceLock::new(),
             self_program: Arc::new(std::sync::OnceLock::new()),
@@ -740,6 +778,7 @@ impl PluginManager {
             bridge,
             outbox: Arc::new(Outbox::new(shared.clone())),
             triggers: Arc::new(Schedules::new(shared.clone())),
+            webhooks: Webhooks::new(shared.clone(), secrets),
             book: ScheduleBook::new(shared.clone()),
             sounds: Arc::new(Sounds::new(shared.clone())),
             dictations: Arc::new(Dictations::new(shared.clone())),
@@ -813,6 +852,7 @@ impl PluginManager {
                 true
             })
         });
+        self.start_webhooks();
         let warm_slots: Vec<Arc<PluginSlot>> =
             self.slots.read().unwrap_or_else(|p| p.into_inner()).values().filter(|s| s.enabled).cloned().collect();
         for slot in warm_slots {
@@ -857,6 +897,7 @@ impl PluginManager {
         let bridge = self.bridge.clone();
         let triggers = self.triggers.clone();
         let outbox = self.outbox.clone();
+        let webhooks = self.webhooks.clone();
         let stop = self.update_stop.clone();
         let stop_notify = self.update_stop_notify.clone();
         tokio::spawn(async move {
@@ -869,11 +910,18 @@ impl PluginManager {
                 Err(why) => format!("{why:#}"),
             };
             slot.scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(trouble);
+            let plugin_id = slot.manifest.id.clone();
             spawn_persistent_supervisor(slot, home, bridge.clone(), triggers, stop, stop_notify);
             outbox.nudge();
+            webhooks.resume_plugin_delivery(&plugin_id);
             bridge.on_settings_changed();
         });
         started.unwrap_or(Ok(()))
+    }
+
+    /// Whether the plugin has any user-configured secret stored (excluding Icebow's internal keys).
+    pub(super) fn has_plugin_secrets(&self, plugin_id: &str) -> bool {
+        self.secrets.has_any_matching(plugin_id, |k| !k.starts_with(manifest::INTERNAL_SECRET_PREFIX))
     }
 
     fn discover_installed(&self) {
@@ -1072,6 +1120,7 @@ impl PluginManager {
             let _ = self.bridge.remove_plugin_links(&plugin_id);
             self.quotas.clear_plugin(&plugin_id);
         }
+        self.reconcile_slot_webhooks(&fresh, prev.as_deref());
         crate::agent::sync_plugin_tool_policies(&self.tools());
         prev
     }
@@ -1172,7 +1221,8 @@ impl PluginManager {
         let schedules = if slot.enabled { self.schedule_summaries_for(&slot.manifest.id) } else { Vec::new() };
         let source = self.resolved_source(slot).to_info();
         let record = self.state.lock().unwrap_or_else(|p| p.into_inner()).record(&slot.manifest.id).cloned();
-        slot.summary(schedules, source, record.as_ref())
+        let (webhooks, webhook_status, webhook_inbox_version) = self.webhook_summary_parts(slot, record.as_ref());
+        slot.summary(schedules, webhooks, webhook_status, webhook_inbox_version, source, record.as_ref())
     }
 
     fn get_slot(&self, id: &str) -> Result<Arc<PluginSlot>> {
@@ -1511,6 +1561,7 @@ impl PluginManager {
         };
         self.unwind_removed_slot(&slot);
         slot.stop_process().await;
+        self.cleanup_removed_webhooks(id).await;
         self.secrets.forget_plugin(id);
         self.outbox.forget(id);
         self.triggers.forget(id);
@@ -1799,6 +1850,7 @@ impl PluginManager {
         self.sync_notify.notify_waiters();
         self.outbox.stop();
         self.triggers.stop();
+        self.webhooks.stop();
         self.staged_updates.lock().unwrap_or_else(|p| p.into_inner()).clear();
         let slots: Vec<Arc<PluginSlot>> =
             self.slots.read().unwrap_or_else(|p| p.into_inner()).values().cloned().collect();
@@ -1832,6 +1884,7 @@ impl Drop for PluginManager {
         self.sync_notify.notify_waiters();
         self.outbox.stop();
         self.triggers.stop();
+        self.webhooks.stop();
         if let Ok(slots) = self.slots.read() {
             for slot in slots.values() {
                 slot.decommissioned.store(true, Ordering::SeqCst);

@@ -1,6 +1,6 @@
 # Six More Plugin Abilities
 
-Status: 1 to 5 implemented; 6 design, not implemented. Speech recognition is in [`speech-plugins.md`](speech-plugins.md).
+Status: all six are implemented. Speech recognition is in [`speech-plugins.md`](speech-plugins.md).
 
 | | Ability | What it adds | Size |
 | --- | --- | --- | --- |
@@ -233,25 +233,49 @@ from another service. This needs a small service of its own beside `services/pus
 }]
 ```
 
-- **The address.** An inbox is a key pair, and the host proves it owns the inbox by signing, so there are no accounts. The
-  key is kept with the plugin's secrets and synced between paired computers, so the address stays the same when another
-  computer takes over the plugin. The plugin's page shows the address with Copy, and a button to replace it.
-- **Checked before the plugin starts.** The host checks the signature over the raw body, so a forged request never runs
-  plugin code. `"verify": "plugin"` leaves it to a plugin whose service signs in another way, and the approval says so.
-- **Delivery.** `plugin.webhook { id, delivery, headers, body, received_ms }`, 15 s to answer, tried three times like a
-  hook, and stored until then. A plugin may see one twice after a crash, with the same `delivery`.
-- **Limits.** 256 KB each, 60 a minute per inbox, 100 held while the host is away. Past these the sender gets `429`.
+- **The address.** An inbox is a key pair (Ed25519 for proving ownership + X25519 for sealing), and the host proves it
+  owns the inbox by signing a fresh challenge bound to the service origin, inbox, and action, so there are no accounts.
+  The keys and per-webhook tokens are kept with the plugin's secrets and synced between paired computers, so the address
+  stays the same when another computer takes over the plugin. The plugin's page shows each address with Copy and Replace
+  (which asks first, deletes the old inbox at once, and makes new keys). An inbox idle for 30 days deletes itself;
+  connecting again with the same keys brings the same address back.
+- **Checked before the plugin starts.** The host opens the seal, matches the webhook token in constant time, and checks
+  the `hmac-sha256` signature (with optional `encoding: "hex" | "base64"` and `prefix`, e.g. `"sha256="` for GitHub)
+  over the raw body in constant time, so a forged request never runs plugin code. If the secret isn't set, nothing is
+  delivered and Settings says why. `"verify": "plugin"` leaves it to a plugin whose service signs in another way, and
+  the approval and update warnings say so plainly.
+- **Delivery.** `plugin.webhook { id, delivery, headers, body, body_encoding?, received_ms }` (`body_encoding: "base64"`
+  when the raw body is not valid UTF-8), 15 s to answer, tried three times (calls deferred while a plugin's circuit
+  breaker rests do not count as a try), stored in SQLite before acknowledging the relay and across restarts, with
+  duplicates dropped by `delivery`. Verified deliveries held locally while a plugin is disabled or unavailable are left
+  untouched until it can take them and dropped after 24 h. A plugin may see one twice after a crash, with the same
+  `delivery`. Delivery runs in order within a plugin and side by side across plugins. At most 8 webhooks per plugin,
+  `subprocess` tier only.
+- **Limits.** 256 KB body (checked while streaming, never trusting `Content-Length`), 16 KB headers (stripping `cf-*`,
+  `x-forwarded-*`, `x-real-ip`), 60 a minute and 2,000 a day per inbox, 100 held and at most 8 MB held for up to 24 h.
+  Past these the sender gets `429` with `Retry-After`. Unknown inboxes and unknown tokens return identical `404`s and
+  write nothing.
 - **The sender always gets `202`** at once. A service that needs an answer in the response, such as a setup challenge, is
   not covered in the first version.
 - **What comes in is untrusted.** Sessions it leads to stay within the 6 wakes a minute. The approval says "Can be started
-  from the internet".
-- **Only the chosen computer** connects, as with a plugin's schedules.
+  from the internet", and an update that adds a webhook or weakens verification warns.
+- **Only the chosen computer** connects, following Icebow's proxy setting, keeping the socket alive with RFC 6455
+  protocol pings so the Durable Object stays hibernated, and reconnecting with exponential jittered pauses up to 5 min.
 
-**Privacy.** The sender's request is encrypted on the way to the service, which could read it as it arrives, and holds
-only the sealed copy. `PRIVACY.md` has to say this. It is less private than push notices, which arrive already sealed.
+**Privacy.** The sender's request is encrypted on the way to the service, which could read it as it arrives, strips
+Cloudflare and sender-IP headers, and holds only the sealed copy for up to 24 h without logging bodies, headers, tokens,
+or full addresses. `PRIVACY.md` states this. It is less private than push notices, which arrive already sealed.
 
-**Cost.** Each connected host keeps a connection and a small store on Cloudflare, which Icebow would pay for. This is
-the one design here with a running cost and a public service to look after.
+**Cost.** Runs on Cloudflare's free plan using Workers + SQLite Durable Objects with the WebSocket Hibernation API
+(protocol pings answer at the edge with zero DO duration). Limits are shared across the Cloudflare account with
+`services/push` and `services/auth`: 100,000 Worker requests/day (10 ms CPU, 128 MB), 100,000 DO requests/day,
+13,000 GB-s/day, 100,000 SQLite rows written/day, and 5 GB total. Over a limit, calls fail until midnight UTC and
+nothing is billed. Each delivered and acknowledged webhook writes 3 SQLite rows in steady state (4 when the first
+webhook of a 24 h window updates the expiry alarm), while refused requests, unknown inboxes, and unknown tokens write
+0 rows. Worker rate limiters stop floods per inbox and per connection before calling any Durable Object (protecting DO
+requests and SQLite writes without throttling shared sender IPs like GitHub, Linear, or Sentry). Requests refused by
+the Worker still count toward the 100,000/day Worker limit, so an HTTP flood can exhaust the day's Worker budget—for
+`services/push` too if both share one account; only a Cloudflare WAF rule in front of the Worker prevents that.
 
 ## Order
 
@@ -268,4 +292,5 @@ Each is its own pull request, with the authoring guide updated in it.
 - **Actions:** confirmed on phone sizes. On iOS, selected-text actions live as an Actions submenu inside the native edit menu (which stays clear of the selection); on Android and other platforms, the floating selection bar sits away from the selection and opens its menu away from it without dismissing the selection. Still to spot-check on a physical iPhone and Android device.
 - **Named servers:** tried on macOS with Node.js 24.24 and 26.15, and section 5 says what came of it. Still to try: the
   forwarder on Linux, and the script on Windows that lets only the proxy through.
-- **Webhooks:** each service's signature header against its current documentation.
+- **Webhooks:** confirmed against current docs — Linear (`Linear-Signature`, HMAC-SHA256 hex), Sentry
+  (`Sentry-Hook-Signature`, HMAC-SHA256 hex), GitHub (`X-Hub-Signature-256`, `sha256=<hex>`).

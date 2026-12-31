@@ -1,0 +1,54 @@
+{
+  "sign_seed_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+  "sign_pub_b64u": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+  "seal_priv_hex": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+  "seal_pub_b64u": "WGmv9FBUlzLLqu1eXfmzCm2jHLDldCutWtShp2jxpns",
+  "inbox_id": "6gHrBRupAPjyBUgpn_jSckUKi_6YLbXZ",
+  "token": "AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+  "token_hash": "vZkga3rooPYji9CEvlokmh5_nM_k5xmWoY7u7Y9BgK4",
+  "origin": "https://hooks.icebow.dev",
+  "challenge_nonce_b64u": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8",
+  "auth_connect": {
+    "action": "connect",
+    "payload_hex": "696365626f772d686f6f6b732f76312f617574680068747470733a2f2f686f6f6b732e696365626f772e64657600366748724252757041506a79425567706e5f6a53636b554b695f36594c62585a00636f6e6e65637400a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+    "sig_b64u": "Sp5Zl4sH-83mpYk5o9G5s_LagZmnvB55Qsb6eEuamKWmwngHH6YwbzZG6NRcpYccNdVFxlLCJiqBe0Cu91YNAw"
+  },
+  "auth_delete": {
+    "action": "delete",
+    "payload_hex": "696365626f772d686f6f6b732f76312f617574680068747470733a2f2f686f6f6b732e696365626f772e64657600366748724252757041506a79425567706e5f6a53636b554b695f36594c62585a0064656c65746500a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+    "sig_b64u": "ysiXHnCZaqqvlvY1nsTc6juGTqOxXw78tXIA7m8XMBsRxO84Ul9xI3vjWQxPYmSS674ZhiAuMP5srtHrFD0ABw"
+  },
+  "seal_utf8": {
+    "eph_priv_hex": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+    "eph_pub_b64u": "ZLEBsdC-WocEvQePmJUAH8A-jp-VIvGI3RKNmEbUhGY",
+    "nonce_hex": "1112131415161718191a1b1c",
+    "meta": {
+      "v": 1,
+      "token": "AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+      "delivery": "deliv_utf8_00000000001",
+      "received_ms": 1798761600123,
+      "headers": {
+        "content-type": "application/json",
+        "x-github-event": "issues"
+      }
+    },
+    "body_hex": "7b22616374696f6e223a226f70656e6564222c226e756d626572223a34327d",
+    "sealed_b64": "AWSxAbHQvlqHBL0Hj5iVAB/APo6flSLxiN0SjZhG1IRmERITFBUWFxgZGhscoclnD04wivqzxZnyc4V7FtgYJqQojNzwgXpcdiCG6xPLxwt/SoHsOvwjsCdk9u0xdjsHrCXWTgqBTZ8ylkMnMcxGWxgqhz1WghTlvgijMS2bRNgAE1HWCns9w41LoDCT/EAi+QvK8yQONRm7EMrZ22upAzngPy6R8NZMm+6hrHHhndlBE6pskSfZjUS5/GSfkTuGmvU67lBHSqZRxqMChePI0KGxHF8TjxKP997w7SmXRa6as14oBDiWq949C6rQ8nZzs42dhmJb16egMWU0/Rls2OPY6N4zgJ+1KW1nelt1B6jD5ga5UYjmihY5"
+  },
+  "seal_binary": {
+    "eph_priv_hex": "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80",
+    "eph_pub_b64u": "JE_juWPomd0pW6_84kjTUw86mnR5ugYwAmgOv-etrUk",
+    "nonce_hex": "2122232425262728292a2b2c",
+    "meta": {
+      "v": 1,
+      "token": "AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+      "delivery": "deliv_bin_000000000002",
+      "received_ms": 1798761600456,
+      "headers": {
+        "content-type": "application/octet-stream"
+      }
+    },
+    "body_hex": "00ff80fe010203a0c0",
+    "sealed_b64": "ASRP47lj6JndKVuv/OJI01MPOpp0eboGMAJoDr/nra1JISIjJCUmJygpKissT0y1WfZO+4WD0Wi8Ug9TJGVwfpR7SANldKyZAVeMIC0z6W9CPvLU4CviemVcCH5FIhbyHDVpxBqiJblZFKry7FnQklTJ5PgcK541DQ/1UHvNkAWQ1NRLVVVW0S4xh+U/qiEMEpEcpvkX0hAwy9b7/5LSBqcDoNG/NvdMZ/kQdmnYZEB+7qEnMYf8T88z/fcbBMk5M0uPH4xF/6Eb5HuYYxPuNIfx1O7gQTK1diYx7ImTdEfLjWlZja8w9qSEFZuBhG38fHI="
+  }
+}

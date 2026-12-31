@@ -26,6 +26,7 @@ mod agent_model;
 mod badges;
 mod details;
 mod fleet;
+mod webhooks;
 
 use add::{creator_card, install_section};
 use badges::{

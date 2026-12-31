@@ -60,15 +60,32 @@ fn service_name(plugin_id: &str) -> String {
 /// How many of a plugin's latest short-lived tokens are redacted.
 const MAX_EPHEMERAL_SCRUB: usize = 16;
 
+/// Distinction between an absent secret, a readable secret, and a secret recorded in the vault
+/// index whose value could not be read (for example a locked or refused OS Keychain item, or an
+/// unreadable/corrupt local vault file).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SecretRead {
+    Present(String),
+    Absent,
+    Unreadable(String),
+}
+
 /// Manages configured secret metadata (`index.json`) and secret values in the OS Keychain
 /// (with a `0600` local vault fallback inside `<ICEBOW_HOME>/plugins/secrets`, masked from all plugins).
 pub(crate) struct SecretVault {
     root: PathBuf,
     configured: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    /// Structured secret values registered per `(plugin_id, key)` by higher layers so individual
+    /// fields (such as keys/tokens inside a JSON secret) are redacted without the vault knowing
+    /// their schema.
+    keyed_scrub: Mutex<BTreeMap<String, BTreeMap<String, Vec<String>>>>,
     /// Ephemeral tokens (such as short-lived OAuth access tokens returned via `auth.get_token`)
     /// tracked in memory solely for stderr / `host.log` redaction.
     /// Oldest first.
     ephemeral_scrub: Mutex<BTreeMap<String, VecDeque<String>>>,
+    /// How many times a secret was read.
+    #[cfg(test)]
+    pub(crate) reads: std::sync::atomic::AtomicUsize,
 }
 
 impl SecretVault {
@@ -77,15 +94,44 @@ impl SecretVault {
         let root = home.join("secrets");
         ensure_private_dir(&root)?;
         let configured = super::read_json_or_set_aside(&root.join(INDEX_FILE));
-        Ok(Self { root, configured: Mutex::new(configured), ephemeral_scrub: Mutex::new(BTreeMap::new()) })
+        Ok(Self {
+            root,
+            configured: Mutex::new(configured),
+            keyed_scrub: Mutex::new(BTreeMap::new()),
+            ephemeral_scrub: Mutex::new(BTreeMap::new()),
+            #[cfg(test)]
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        })
     }
 
     pub(crate) fn is_configured(&self, plugin_id: &str, key: &str) -> bool {
         self.configured.lock().unwrap_or_else(|p| p.into_inner()).get(plugin_id).is_some_and(|keys| keys.contains(key))
     }
 
-    pub(crate) fn has_any_for_plugin(&self, plugin_id: &str) -> bool {
-        self.configured.lock().unwrap_or_else(|p| p.into_inner()).get(plugin_id).is_some_and(|keys| !keys.is_empty())
+    /// Returns whether `plugin_id` has at least one configured secret key matching `predicate`.
+    pub(crate) fn has_any_matching(&self, plugin_id: &str, predicate: impl Fn(&str) -> bool) -> bool {
+        self.configured
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(plugin_id)
+            .is_some_and(|keys| keys.iter().any(|k| predicate(k)))
+    }
+
+    /// Registers explicit secret substrings to redact for `(plugin_id, key)` (e.g. individual
+    /// fields extracted from a structured secret), replacing any previous set for that key.
+    pub(crate) fn set_scrub_values(&self, plugin_id: &str, key: &str, values: Vec<String>) {
+        let filtered: Vec<String> = values.into_iter().filter(|s| s.len() >= 6).collect();
+        let mut guard = self.keyed_scrub.lock().unwrap_or_else(|p| p.into_inner());
+        if filtered.is_empty() {
+            if let Some(map) = guard.get_mut(plugin_id) {
+                map.remove(key);
+                if map.is_empty() {
+                    guard.remove(plugin_id);
+                }
+            }
+        } else {
+            guard.entry(plugin_id.to_owned()).or_default().insert(key.to_owned(), filtered);
+        }
     }
 
     /// Registers a short-lived runtime token (e.g. an OAuth access token issued via `auth.get_token`)
@@ -114,8 +160,23 @@ impl SecretVault {
             .into_iter()
             .flatten()
             .collect();
-        let mut out: Vec<String> =
-            keys.into_iter().filter_map(|k| self.get(plugin_id, &k).ok().flatten()).filter(|v| v.len() >= 6).collect();
+        let keyed_for_plugin: BTreeMap<String, Vec<String>> =
+            self.keyed_scrub.lock().unwrap_or_else(|p| p.into_inner()).get(plugin_id).cloned().unwrap_or_default();
+        let mut out: Vec<String> = Vec::new();
+        for key in keys {
+            if let Some(custom) = keyed_for_plugin.get(&key) {
+                for val in custom {
+                    if val.len() >= 6 && !out.contains(val) {
+                        out.push(val.clone());
+                    }
+                }
+                continue;
+            }
+            let Ok(Some(val)) = self.get(plugin_id, &key) else { continue };
+            if val.len() >= 6 && !out.contains(&val) {
+                out.push(val);
+            }
+        }
         if let Some(ephemeral) = self.ephemeral_scrub.lock().unwrap_or_else(|p| p.into_inner()).get(plugin_id) {
             for val in ephemeral {
                 if !out.contains(val) {
@@ -154,24 +215,48 @@ impl SecretVault {
                         guard.remove(plugin_id);
                     }
                 }
+                self.set_scrub_values(plugin_id, key, Vec::new());
                 self.save_index(&guard)?;
             }
         }
         Ok(())
     }
 
-    pub(crate) fn get(&self, plugin_id: &str, key: &str) -> Result<Option<String>> {
+    /// Reads a secret while distinguishing absent entries from indexed or on-disk entries whose
+    /// value could not be read (locked/refused Keychain or unreadable/corrupt vault file).
+    pub(crate) fn read_state(&self, plugin_id: &str, key: &str) -> SecretRead {
+        #[cfg(test)]
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let key = key.trim();
         if !valid_secret_key(key) {
-            return Ok(None);
+            return SecretRead::Absent;
         }
-        let _guard = self.configured.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = self.configured.lock().unwrap_or_else(|p| p.into_inner());
+        let indexed = guard.get(plugin_id).is_some_and(|keys| keys.contains(key));
         if !use_file_backend_only(&self.root)
             && let Some(val) = os_keychain_get(plugin_id, key)
         {
-            return Ok(Some(val));
+            return SecretRead::Present(val);
         }
-        self.read_file_secret(plugin_id, key)
+        match self.read_file_secret_state(plugin_id, key) {
+            SecretRead::Present(val) => SecretRead::Present(val),
+            SecretRead::Unreadable(why) => SecretRead::Unreadable(why),
+            SecretRead::Absent => {
+                if indexed {
+                    SecretRead::Unreadable("Could not read secret from keychain or vault".to_owned())
+                } else {
+                    SecretRead::Absent
+                }
+            }
+        }
+    }
+
+    pub(crate) fn get(&self, plugin_id: &str, key: &str) -> Result<Option<String>> {
+        match self.read_state(plugin_id, key) {
+            SecretRead::Present(val) => Ok(Some(val)),
+            SecretRead::Absent => Ok(None),
+            SecretRead::Unreadable(why) => bail!("{why}"),
+        }
     }
 
     pub(crate) fn forget_plugin(&self, plugin_id: &str) {
@@ -182,6 +267,7 @@ impl SecretVault {
                 let _ = os_keychain_delete(plugin_id, key);
             }
         }
+        self.keyed_scrub.lock().unwrap_or_else(|p| p.into_inner()).remove(plugin_id);
         self.ephemeral_scrub.lock().unwrap_or_else(|p| p.into_inner()).remove(plugin_id);
         let _ = std::fs::remove_file(self.plugin_vault_path(plugin_id));
         let _ = self.save_index(&guard);
@@ -191,18 +277,27 @@ impl SecretVault {
         self.root.join(format!("{plugin_id}.vault.json"))
     }
 
-    fn read_file_secret(&self, plugin_id: &str, key: &str) -> Result<Option<String>> {
+    fn read_file_secret_state(&self, plugin_id: &str, key: &str) -> SecretRead {
         let path = self.plugin_vault_path(plugin_id);
-        let Ok(raw) = std::fs::read_to_string(&path) else { return Ok(None) };
-        let map: BTreeMap<String, String> = serde_json::from_str(&raw).unwrap_or_default();
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return SecretRead::Absent,
+            Err(err) => return SecretRead::Unreadable(format!("could not read vault file: {err}")),
+        };
+        let Ok(map) = serde_json::from_str::<BTreeMap<String, String>>(&raw) else {
+            return SecretRead::Unreadable("vault file is corrupted".to_owned());
+        };
         let Some(stored) = map.get(key).filter(|v| !v.is_empty()) else {
-            return Ok(None);
+            return SecretRead::Absent;
         };
         #[cfg(target_os = "windows")]
         if let Some(hex_cipher) = stored.strip_prefix("dpapi:") {
-            return Ok(windows_dpapi::decrypt(&service_name(plugin_id), key, hex_cipher));
+            return match windows_dpapi::decrypt(&service_name(plugin_id), key, hex_cipher) {
+                Some(plain) => SecretRead::Present(plain),
+                None => SecretRead::Unreadable("could not decrypt Windows DPAPI vault entry".to_owned()),
+            };
         }
-        Ok(Some(stored.clone()))
+        SecretRead::Present(stored.clone())
     }
 
     fn write_file_secret(&self, plugin_id: &str, key: &str, value: Option<&str>) -> Result<()> {
@@ -662,7 +757,10 @@ mod tests {
             vault.save_index(&g).unwrap();
         }
         assert!(vault.is_configured("linear", "LINEAR_API_KEY"));
-        assert_eq!(vault.read_file_secret("linear", "LINEAR_API_KEY").unwrap().as_deref(), Some("lin_api_secret_123"));
+        assert_eq!(
+            vault.read_file_secret_state("linear", "LINEAR_API_KEY"),
+            SecretRead::Present("lin_api_secret_123".into())
+        );
 
         #[cfg(unix)]
         {
@@ -671,9 +769,25 @@ mod tests {
             assert_eq!(mode, 0o600, "secret fallback file must be 0600");
         }
 
+        // Indexed secret whose backing store cannot be read reports Unreadable, not Absent.
+        std::fs::remove_file(vault.plugin_vault_path("linear")).unwrap();
+        assert!(matches!(vault.read_state("linear", "LINEAR_API_KEY"), SecretRead::Unreadable(_)));
+
+        // Custom per-key scrub values hide individual fields without the vault parsing JSON,
+        // and predicates let callers filter keys without embedding prefix knowledge in the vault.
+        vault.set("linear", "STRUCTURED_KEY", Some(r#"{"a":"secret_part_1","b":"secret_part_2"}"#)).unwrap();
+        vault.set_scrub_values("linear", "STRUCTURED_KEY", vec!["secret_part_1".into(), "secret_part_2".into()]);
+        let scrubbed = vault.configured_values_for_scrubbing("linear");
+        assert!(scrubbed.contains(&"secret_part_1".to_owned()));
+        assert!(scrubbed.contains(&"secret_part_2".to_owned()));
+        assert!(vault.has_any_matching("linear", |k| k == "STRUCTURED_KEY"));
+        assert!(!vault.has_any_matching("linear", |k| k == "NONEXISTENT"));
+
         vault.forget_plugin("linear");
         assert!(!vault.is_configured("linear", "LINEAR_API_KEY"));
-        assert!(vault.read_file_secret("linear", "LINEAR_API_KEY").unwrap().is_none());
+        assert_eq!(vault.read_file_secret_state("linear", "LINEAR_API_KEY"), SecretRead::Absent);
+        assert_eq!(vault.read_state("linear", "LINEAR_API_KEY"), SecretRead::Absent);
+        assert!(vault.configured_values_for_scrubbing("linear").is_empty());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

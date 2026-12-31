@@ -8,7 +8,8 @@ use std::{
 
 use icebow_proto::{
     BuiltInPlugin, MAX_PINNED_DOCK_ITEMS, PluginConfigField, PluginSourceInfo, PluginSourceKind, PluginSummary,
-    PluginSyncState, PluginTier, Schedule, SharedConfig, SyncedPlugin, SyncedPluginSource,
+    PluginSyncState, PluginTier, PluginWebhookStatus, PluginWebhookSummary, Schedule, SharedConfig, SyncedPlugin,
+    SyncedPluginSource,
 };
 use nsh_core::prelude::*;
 use serde_json::Value;
@@ -184,6 +185,9 @@ pub(super) fn stub_summary_from_synced(id: &str, synced: &SyncedPlugin, built_in
         config_values: synced.config.iter().map(|(k, v)| (k.clone(), v.value.clone())).collect(),
         secrets: Vec::new(),
         schedules: Vec::new(),
+        webhooks: Vec::new(),
+        webhook_status: None,
+        webhook_inbox_version: 0,
         openers: Vec::new(),
         dock: Vec::new(),
         auth: Vec::new(),
@@ -386,11 +390,17 @@ pub(super) fn merge_plugin_snapshots(
                 snap.plugins.iter().find(|p| p.id == id && is_portable_kind(p.source.kind)).cloned()
             };
             let missing_secret = match (&summary, meta) {
-                (Some(s), Some(m)) if snap.connected => m.secrets.iter().any(|(k, sm)| {
-                    sm.configured
-                        && sm.secret_version > 0
-                        && s.secrets.iter().any(|ls| ls.key == *k && ls.secret_version < sm.secret_version)
-                }),
+                (Some(s), Some(m)) if snap.connected => {
+                    let missing_declared = m.secrets.iter().any(|(k, sm)| {
+                        sm.configured
+                            && sm.secret_version > 0
+                            && s.secrets.iter().any(|ls| ls.key == *k && ls.secret_version < sm.secret_version)
+                    });
+                    let missing_inbox = m.webhook_inbox.as_ref().is_some_and(|wm| {
+                        wm.configured && wm.secret_version > 0 && s.webhook_inbox_version < wm.secret_version
+                    });
+                    missing_declared || missing_inbox
+                }
                 _ => false,
             };
             if let Some(ref s) = summary {
@@ -569,6 +579,25 @@ pub(super) fn agents_host_for_plugin(desk: Desk, mp: &MergedPlugin) -> Option<Ho
         return Some(host);
     }
     target_host_for_plugin(desk, mp)
+}
+
+/// The host to send `ReplacePluginWebhook` to: prefers the connected `schedule_host` owning the
+/// plugin's webhook relay connection, falling back to `target_host_for_plugin`.
+pub(super) fn webhook_host_for_plugin(desk: Desk, mp: &MergedPlugin) -> Option<Host> {
+    agents_host_for_plugin(desk, mp)
+}
+
+/// Returns the webhook summaries and live relay status from the owning computer (`schedule_host`)
+/// when present, falling back to `mp.canonical`.
+pub(super) fn webhook_view_for_plugin(mp: &MergedPlugin) -> (Vec<PluginWebhookSummary>, Option<PluginWebhookStatus>) {
+    if let Some(owner_id) = mp.schedule_host.as_deref().filter(|id| !id.is_empty())
+        && let Some(owner) = mp.hosts.iter().find(|h| h.host_id == owner_id)
+        && let Some(summary) = &owner.summary
+        && !summary.webhooks.is_empty()
+    {
+        return (summary.webhooks.clone(), summary.webhook_status.clone());
+    }
+    (mp.canonical.webhooks.clone(), mp.canonical.webhook_status.clone())
 }
 
 pub(super) fn stage_host_for_plugin(desk: Desk, mp: &MergedPlugin) -> Option<Host> {
@@ -765,6 +794,9 @@ mod tests {
             config_values: BTreeMap::new(),
             secrets: Vec::new(),
             schedules: Vec::new(),
+            webhooks: Vec::new(),
+            webhook_status: None,
+            webhook_inbox_version: 0,
             openers: Vec::new(),
             dock: Vec::new(),
             auth: Vec::new(),

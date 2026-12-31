@@ -252,7 +252,7 @@ impl PluginManager {
                 continue;
             }
             let overrides = slot.storage.raw_config_overrides();
-            let has_secret = self.secrets.has_any_for_plugin(id);
+            let has_secret = self.has_plugin_secrets(id);
             let is_untouched_seeded =
                 seeded.contains(id.as_str()) && !slot.enabled && overrides.is_empty() && !has_secret;
             if is_untouched_seeded {
@@ -426,7 +426,7 @@ impl PluginManager {
         describe(entry, manifest);
         entry.installed_hash = installed_hash.to_owned();
         entry.platforms = normalize_platforms(&manifest.platforms);
-        if manifest.has_schedules() {
+        if manifest.runs_on_one_host() {
             if entry.schedule_host.is_none() || was_deleted {
                 entry.schedule_host = own_host_id.map(str::to_owned);
             }
@@ -442,6 +442,7 @@ impl PluginManager {
             entry.config.clear();
             entry.secrets.clear();
             entry.notices = SyncedBool::default();
+            entry.webhook_inbox = None;
         }
         entry.normalize();
     }
@@ -590,6 +591,38 @@ impl PluginManager {
         }
     }
 
+    pub(in crate::host::plugins) fn record_local_webhook_inbox_in(
+        st: &mut PluginsState,
+        manifest: &PluginManifest,
+        source: &PluginSource,
+        plugin_dir: &Path,
+        own_host_id: Option<&str>,
+        enabled: bool,
+        configured: bool,
+    ) {
+        let id = &manifest.id;
+        let prev_rec = st.record(id).and_then(|r| r.webhook_inbox.clone()).unwrap_or_default();
+        let prev_des = st.desired(id).and_then(|p| p.webhook_inbox.clone()).unwrap_or_default();
+        let prev_ts = prev_rec.updated_ms.max(prev_des.updated_ms).max(st.desired(id).map_or(0, |p| p.purged_ms));
+        let ts = bump_ms(prev_ts);
+        let next_version =
+            if configured { prev_rec.secret_version.max(prev_des.secret_version).saturating_add(1).max(1) } else { 0 };
+        if let Some(entry) = ensure_desired_entry(st, manifest, source, plugin_dir, own_host_id, enabled) {
+            let final_ts = ts.max(entry.purged_ms.saturating_add(1));
+            entry.webhook_inbox =
+                Some(SyncedSecretMeta { updated_ms: final_ts, configured, secret_version: next_version });
+            let rec_ts = entry.updated_ms;
+            let rec = st.record_mut(id);
+            rec.updated_ms = rec.updated_ms.max(rec_ts);
+            rec.webhook_inbox = Some(StoredSecretSync {
+                updated_ms: final_ts,
+                configured,
+                secret_version: next_version,
+                local_secret_version: next_version,
+            });
+        }
+    }
+
     pub(in crate::host::plugins) fn record_local_remove_in(st: &mut PluginsState, id: &str) {
         let prev = st.desired(id).map_or(0, |p| p.updated_ms.max(p.purged_ms));
         let ts = bump_ms(prev);
@@ -609,6 +642,7 @@ impl PluginManager {
             tool_auto_allow: BTreeMap::new(),
             secrets: BTreeMap::new(),
             notices: SyncedBool::default(),
+            webhook_inbox: None,
         };
     }
 
@@ -745,6 +779,18 @@ impl PluginManager {
                             if !sm.configured {
                                 local.local_secret_version = 0;
                                 secrets_to_clear.push((id.clone(), key.clone()));
+                            }
+                            rec_changed = true;
+                        }
+                    }
+                    if let Some(wm) = &desired.webhook_inbox {
+                        let local = updated_rec.webhook_inbox.get_or_insert_with(StoredSecretSync::default);
+                        if wm.updated_ms > local.updated_ms {
+                            local.updated_ms = wm.updated_ms;
+                            local.configured = wm.configured;
+                            local.secret_version = if wm.configured { wm.secret_version } else { 0 };
+                            if !wm.configured {
+                                local.local_secret_version = 0;
                             }
                             rec_changed = true;
                         }
@@ -996,12 +1042,12 @@ impl PluginManager {
             changed = true;
         }
 
-        // Claim single-host ownership when unset so synced schedules and persistent listeners
-        // never double-run across paired computers.
+        // Claim single-host ownership when unset so synced schedules, webhooks, and persistent
+        // listeners never double-run across paired computers.
         if slot.manifest.runs_on_one_host() && desired.schedule_host.as_deref().is_none_or(str::is_empty) {
             let _ = self.owns_schedules(id);
         }
-        if slot.manifest.runtime.single_host {
+        if slot.manifest.runs_on_one_host() {
             self.refresh_host_ownership(id);
         }
 
@@ -1022,6 +1068,18 @@ impl PluginManager {
                         local.configured = sm.configured;
                         local.secret_version = if sm.configured { sm.secret_version } else { 0 };
                         if !sm.configured {
+                            local.local_secret_version = 0;
+                        }
+                        rec_changed = true;
+                    }
+                }
+                if let Some(wm) = &desired.webhook_inbox {
+                    let local = next.webhook_inbox.get_or_insert_with(StoredSecretSync::default);
+                    if wm.updated_ms > local.updated_ms {
+                        local.updated_ms = wm.updated_ms;
+                        local.configured = wm.configured;
+                        local.secret_version = if wm.configured { wm.secret_version } else { 0 };
+                        if !wm.configured {
                             local.local_secret_version = 0;
                         }
                         rec_changed = true;
@@ -1256,6 +1314,17 @@ impl PluginManager {
             if let Some(entry) = st.desired_mut(id) {
                 entry.source = Some(SyncedPluginSource::Bundle { byte_size, file_count });
             }
+            if !slot.manifest.webhooks.is_empty() && self.webhooks.load_keys(id).is_some() {
+                Self::record_local_webhook_inbox_in(
+                    &mut st,
+                    &slot.manifest,
+                    &PluginSource::Custom,
+                    &slot.dir,
+                    own_id.as_deref(),
+                    slot.enabled,
+                    true,
+                );
+            }
             st.save(&self.plugins_root)?;
         }
         self.shared.tell(Change::Settings);
@@ -1272,8 +1341,10 @@ impl PluginManager {
             let trimmed = host_id.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
         };
-        if next_owner.is_none() && self.get_slot(id).is_ok_and(|slot| slot.manifest.runtime.single_host) {
-            bail!("Single-host plugin `{id}` must be assigned to a specific computer.");
+        if next_owner.is_none()
+            && self.get_slot(id).is_ok_and(|slot| slot.manifest.runtime.single_host || slot.manifest.has_webhooks())
+        {
+            bail!("Plugin `{id}` must be assigned to a specific computer.");
         }
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -1298,10 +1369,19 @@ impl PluginManager {
         Ok(())
     }
 
-    /// Recomputes `owns_host` for a `runtime.single_host` plugin and notifies its live subprocess
-    /// whenever single-host ownership changes across paired computers.
+    /// Starts or stops the plugin's outgoing webhook relay socket to match enabled + host ownership.
+    pub(in crate::host::plugins) fn sync_plugin_webhook(&self, slot: &PluginSlot) {
+        let owns_here = slot.enabled && !slot.manifest.webhooks.is_empty() && self.owns_schedules(&slot.manifest.id);
+        self.webhooks.sync_connection(&slot.manifest.id, &slot.manifest.webhooks, slot.enabled, owns_here);
+    }
+
+    /// Recomputes `owns_host` for single-host / webhook plugins, notifies live subprocesses, and
+    /// starts or stops the outgoing webhook relay socket when ownership moves across computers.
     pub(in crate::host::plugins) fn refresh_host_ownership(&self, id: &str) {
         let Ok(slot) = self.get_slot(id) else { return };
+        if slot.manifest.has_webhooks() {
+            self.sync_plugin_webhook(&slot);
+        }
         if !slot.enabled || !slot.manifest.runtime.single_host {
             return;
         }

@@ -323,6 +323,20 @@ impl EffectScope {
         self.breaker_opened_at.is_some_and(|at| at.elapsed() < BREAKER_COOLDOWN || self.probe_in_flight)
     }
 
+    /// Remaining time until the circuit breaker allows a call or half-open probe, or `None` when
+    /// calls are currently allowed.
+    pub(super) fn breaker_remaining(&self) -> Option<Duration> {
+        let opened_at = self.breaker_opened_at?;
+        let elapsed = opened_at.elapsed();
+        if elapsed < BREAKER_COOLDOWN {
+            Some(BREAKER_COOLDOWN.saturating_sub(elapsed).max(Duration::from_secs(1)))
+        } else if self.probe_in_flight {
+            Some(Duration::from_secs(1))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn reset_breaker(&mut self) {
         self.breaker_gen = self.breaker_gen.wrapping_add(1);
         self.breaker_opened_at = None;
