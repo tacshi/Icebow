@@ -4740,6 +4740,14 @@
       },
       "share_computers": "分享至其他電腦",
       "share_note": "將轉換為同步複本；後續在原資料夾所做的編輯不會自動匯入。",
+      "network": {
+        "any_badge": "任意伺服器",
+        "none": "網路：無網路存取",
+        "any": "網路：可存取任意伺服器",
+        "servers": "網路：%{servers}",
+        "config_set": "%{server}（%{label}）",
+        "config_unset": "%{label}（未設定）"
+      },
       "source": {
         "built_in": "內建",
         "custom": "自訂",

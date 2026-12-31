@@ -4740,6 +4740,14 @@
       },
       "share_computers": "Partager sur d’autres ordinateurs",
       "share_note": "Transforme ceci en copie synchronisée ; les modifications ultérieures dans le dossier d’origine ne seront plus répercutées.",
+      "network": {
+        "any_badge": "Tout serveur",
+        "none": "Réseau : Aucun accès réseau",
+        "any": "Réseau : Peut joindre n'importe quel serveur",
+        "servers": "Réseau : %{servers}",
+        "config_set": "%{server} (%{label})",
+        "config_unset": "%{label} (non défini)"
+      },
       "source": {
         "built_in": "Intégrée",
         "custom": "Personnalisée",

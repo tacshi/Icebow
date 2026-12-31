@@ -12,7 +12,7 @@
   },
   "inject": ["speech", "secrets"],
   "permissions": {
-    "network": true,
+    "network": ["config:address"],
     "filesystem": "none",
     "secrets": ["SPEECH_SERVER_KEY"]
   },

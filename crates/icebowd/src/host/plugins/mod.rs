@@ -36,9 +36,9 @@ use anyhow::{Context, Result, anyhow, bail};
 #[cfg(test)]
 use icebow_proto::PluginProposal;
 use icebow_proto::{
-    AudioState, BuiltInPlugin, CanvasDisplay, CanvasScope, KeeperState, PluginScheduleSummary, PluginSecretStatus,
-    PluginSourceInfo, PluginSourceKind, PluginSummary, PluginSyncState, PluginTier, PluginToolApproval, PluginToolSpec,
-    PluginToolSummary, SessionId, valid_plugin_id,
+    AudioState, BuiltInPlugin, CanvasDisplay, CanvasScope, KeeperState, PluginNetworkAccess, PluginScheduleSummary,
+    PluginSecretStatus, PluginSourceInfo, PluginSourceKind, PluginSummary, PluginSyncState, PluginTier,
+    PluginToolApproval, PluginToolSpec, PluginToolSummary, SessionId, valid_plugin_id,
 };
 use serde_json::{Value, json};
 
@@ -48,10 +48,12 @@ use super::shared::{
 };
 use crate::{
     files::forge::{ForgeCallError, ForgeConnectors},
-    machine::{disk::folders, vault::SecretVault},
+    machine::{disk::folders, program::Program, vault::SecretVault},
 };
 
 pub(crate) use self::runtime::forge::enabled_plugin_forge_for_host;
+#[cfg(unix)]
+pub use self::sandbox::network::forwarder::run_forwarder as run_plugin_proxy_forward;
 
 pub(crate) use self::{
     connectors::{HostConnectors, discover_oauth, identify_key, parse_cloudflare_api_key},
@@ -90,7 +92,7 @@ use self::{
             is_plugin_peer,
         },
     },
-    sandbox::Unasked,
+    sandbox::{Unasked, network::SharedNetworkPolicy},
     scope::{EffectScope, PluginStorage},
     skills::{format_skill_index, read_plugin_skill_file},
     triggers::{Schedules, StoredSchedule, now_unix_ms},
@@ -148,6 +150,8 @@ struct PluginSlot {
     notices: Arc<PluginNotices>,
     pgids: PgidRegistry,
     node: Arc<NodeRuntime>,
+    network_policy: Option<Arc<SharedNetworkPolicy>>,
+    self_program: Arc<std::sync::OnceLock<Program>>,
     backend: Arc<tokio::sync::Mutex<SlotBackend>>,
 }
 
@@ -228,7 +232,21 @@ impl PluginSlot {
         let installed_hash = record.map(|r| r.installed_hash.clone()).unwrap_or_default();
         let local_enabled_override = record.and_then(|r| r.local_enabled_override);
         let update = record.and_then(|r| r.update.as_ref().map(CachedUpdateCheck::to_status));
-        let unasked = Unasked::of(&self.manifest.runtime.command, &self.manifest.permissions, &self.dir);
+        let unasked =
+            Unasked::of(&self.manifest.runtime.command, self.manifest.permissions.sandbox_policy(), &self.dir);
+        let config_values = self.storage.resolved_config(&self.manifest.config);
+        let network = match self.manifest.tier {
+            PluginTier::Declarative => None,
+            PluginTier::Mcp if self.manifest.runtime.transport == McpTransport::StreamableHttp => {
+                self.manifest.runtime.url.as_deref().and_then(sandbox::network::parse_config_target).map(|target| {
+                    PluginNetworkAccess::Servers {
+                        servers: vec![target.display_host_port()],
+                        config_servers: Vec::new(),
+                    }
+                })
+            }
+            _ => Some(self.manifest.permissions.network.to_proto_access(&self.manifest.config, &config_values)),
+        };
         PluginSummary {
             id: self.manifest.id.clone(),
             name: self.manifest.name.clone(),
@@ -259,7 +277,7 @@ impl PluginSlot {
             skills: if self.enabled { self.manifest.skill_names() } else { Vec::new() },
             sources: if self.enabled { self.manifest.declared_source_specs() } else { Vec::new() },
             config_schema: self.manifest.config.clone(),
-            config_values: self.storage.resolved_config(&self.manifest.config),
+            config_values,
             secrets,
             schedules: if self.enabled { schedules } else { Vec::new() },
             openers: if self.enabled { self.manifest.declared_opener_specs() } else { Vec::new() },
@@ -289,6 +307,7 @@ impl PluginSlot {
             },
             platforms: sync::normalize_platforms(&self.manifest.platforms),
             local_enabled_override,
+            network,
             scorecard: scope.scorecard(),
         }
     }
@@ -337,12 +356,20 @@ impl PluginSlot {
             steps: self.steps.clone(),
             notices: self.notices.clone(),
             pgids: self.pgids.clone(),
+            network_policy: self.network_policy.clone(),
+            forwarder_exe: self.self_program.get().and_then(Program::now),
         })
+    }
+
+    pub(super) fn refresh_network_policy(&self) {
+        if let Some(policy) = &self.network_policy {
+            policy.refresh(&self.storage.resolved_config(&self.manifest.config));
+        }
     }
 
     /// Whether its program can use the internet: it may, or nothing keeps it from that.
     fn is_online(&self) -> bool {
-        self.manifest.permissions.network.is_allowed() || sandbox::sandbox_disabled_by_env()
+        self.manifest.permissions.network.can_use_network() || sandbox::sandbox_disabled_by_env()
     }
 
     async fn ensure_process(
@@ -377,7 +404,10 @@ impl PluginSlot {
                 existing.terminate();
             }
         }
-        let command = self.node.command(&self.manifest.runtime.command).map_err(RpcCallError::App)?;
+        let command = self
+            .node
+            .command_for(&self.manifest.runtime.command, self.manifest.permissions.network.is_named(), Some(&self.dir))
+            .map_err(RpcCallError::App)?;
         let ctx = self.build_host_context(bridge, triggers);
         let child_env = self.manifest.runtime.resolve_child_env(&self.manifest.id, &self.secrets);
         let spawned =
@@ -414,7 +444,10 @@ impl PluginSlot {
                 existing.terminate();
             }
         }
-        let command = self.node.command(&self.manifest.runtime.command).map_err(RpcCallError::App)?;
+        let command = self
+            .node
+            .command_for(&self.manifest.runtime.command, self.manifest.permissions.network.is_named(), Some(&self.dir))
+            .map_err(RpcCallError::App)?;
         let ctx = self.build_host_context(bridge, triggers);
         let child_env = self.manifest.runtime.resolve_child_env(&self.manifest.id, &self.secrets);
         let spawned =
@@ -517,7 +550,8 @@ impl PluginSlot {
 
     /// Whether it starts once the Node.js it runs on is downloaded.
     fn waits_for_node(&self) -> bool {
-        self.enabled && self.node.is_awaited_by(&self.manifest.runtime.command)
+        self.enabled
+            && self.node.is_awaited_by_for(&self.manifest.runtime.command, self.manifest.permissions.network.is_named())
     }
 
     async fn ensure_warm(
@@ -527,7 +561,13 @@ impl PluginSlot {
         triggers: &Arc<Schedules>,
     ) -> Result<()> {
         if self.enabled {
-            self.node.command(&self.manifest.runtime.command).map_err(|why| anyhow!(why))?;
+            self.node
+                .command_for(
+                    &self.manifest.runtime.command,
+                    self.manifest.permissions.network.is_named(),
+                    Some(&self.dir),
+                )
+                .map_err(|why| anyhow!(why))?;
         }
         if !self.should_prewarm() {
             return Ok(());
@@ -635,6 +675,7 @@ pub(crate) struct PluginManager {
     secrets: Arc<SecretVault>,
     connectors: Arc<HostConnectors>,
     forges: std::sync::OnceLock<Arc<ForgeConnectors>>,
+    self_program: Arc<std::sync::OnceLock<Program>>,
     quotas: Arc<ProviderQuotaStore>,
     pgids: PgidRegistry,
     node: Arc<NodeRuntime>,
@@ -692,6 +733,7 @@ impl PluginManager {
             secrets,
             connectors,
             forges: std::sync::OnceLock::new(),
+            self_program: Arc::new(std::sync::OnceLock::new()),
             quotas: Arc::new(ProviderQuotaStore::default()),
             pgids: PgidRegistry::default(),
             node,
@@ -731,6 +773,12 @@ impl PluginManager {
 
     pub(in crate::host) fn attach_tsnet(&self, tsnet: Arc<icebow_link::TsnetSupervisor>) {
         self.pgids.attach_tsnet(tsnet);
+    }
+
+    pub(in crate::host) fn attach_program(&self, program: Option<Program>) {
+        if let Some(p) = program {
+            let _ = self.self_program.set(p);
+        }
     }
 
     pub(crate) fn is_plugin_peer_pid(&self, peer_pid: u32) -> bool {
@@ -786,7 +834,11 @@ impl PluginManager {
     /// caller does not wait for.
     async fn warm(&self, slot: &Arc<PluginSlot>) -> Result<()> {
         if slot.enabled {
-            let _begins_the_download = slot.node.command(&slot.manifest.runtime.command);
+            let _begins_the_download = slot.node.command_for(
+                &slot.manifest.runtime.command,
+                slot.manifest.permissions.network.is_named(),
+                Some(&slot.dir),
+            );
         }
         let is_coming = slot.enabled && slot.node.is_coming_for(&slot.manifest.runtime.command);
         let started = if slot.waits_for_node() {
@@ -898,6 +950,10 @@ impl PluginManager {
         let steps = Arc::new(PluginSteps::new(&manifest.id, self.steps.clone()));
         self.notices.set_allowed(&manifest.id, notices_enabled);
         let notices = Arc::new(PluginNotices::new(&manifest.id, &manifest.name, self.notices.clone()));
+        let network_policy = manifest.permissions.network.is_named().then(|| {
+            let cfg_vals = storage.resolved_config(&manifest.config);
+            SharedNetworkPolicy::new(manifest.permissions.network.rules().to_vec(), &cfg_vals)
+        });
         let slot = Arc::new(PluginSlot {
             dir: dir.to_path_buf(),
             manifest,
@@ -918,6 +974,8 @@ impl PluginManager {
             notices,
             pgids: self.pgids.clone(),
             node: self.node.clone(),
+            network_policy,
+            self_program: self.self_program.clone(),
             backend: Arc::new(tokio::sync::Mutex::new(SlotBackend::None)),
         });
         Ok((slot, seeds))
@@ -1644,14 +1702,6 @@ impl PluginManager {
             CALL_TIMEOUT,
         )
         .await
-    }
-
-    pub(crate) fn is_built_in_update(&self, id: &str) -> bool {
-        let id = id.trim();
-        if let Some(staged) = self.staged_updates.lock().unwrap_or_else(|p| p.into_inner()).get(id) {
-            return staged.source == PluginSource::BuiltIn;
-        }
-        self.is_built_in(id)
     }
 
     /// Executes any due durable schedules from `plugin_schedules` (`every_secs` or `cron`).

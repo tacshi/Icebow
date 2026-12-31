@@ -899,6 +899,35 @@ pub enum PluginSyncState {
     Unknown,
 }
 
+/// One `config:<key>` network permission entry reported on [`PluginSummary`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginConfigServer {
+    pub key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server: String,
+}
+
+/// Network access declared by a plugin, reported on [`PluginSummary`] for Settings → Plugins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PluginNetworkAccess {
+    /// Network access is blocked (`false` / `[]`).
+    None,
+    /// May reach any server on the internet or local network (`true` / `["*"]`).
+    Any,
+    /// May reach only the named servers (and any servers configured in listed settings).
+    Servers {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        servers: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        config_servers: Vec<PluginConfigServer>,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
 /// Host-reported status and contributions of one installed plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginSummary {
@@ -990,6 +1019,8 @@ pub struct PluginSummary {
     /// Host-local enable/disable override when diverging from the synced fleet toggle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_enabled_override: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<PluginNetworkAccess>,
     #[serde(default)]
     pub scorecard: PluginScorecard,
 }
@@ -1913,5 +1944,50 @@ mod tests {
         assert_eq!(ok_ans, PluginActionAnswer::default());
         let say_ans: PluginActionAnswer = serde_json::from_str(r#"{"say":"Added to ENG-41"}"#).unwrap();
         assert_eq!(say_ans.say.as_deref(), Some("Added to ENG-41"));
+    }
+
+    #[test]
+    fn plugin_network_access_wire_backward_and_forward_compatible() {
+        // Older host omitting `network` deserializes cleanly to `None`.
+        let older: PluginSummary = serde_json::from_value(serde_json::json!({
+            "id": "linear",
+            "name": "Linear",
+            "version": "0.1.0",
+            "enabled": true
+        }))
+        .unwrap();
+        assert_eq!(older.network, None);
+
+        // Newer host variant unknown to an older app deserializes to `Unknown`.
+        let future: PluginSummary = serde_json::from_value(serde_json::json!({
+            "id": "future",
+            "name": "Future",
+            "version": "0.1.0",
+            "enabled": true,
+            "network": { "kind": "mesh_only", "peers": ["a"] }
+        }))
+        .unwrap();
+        assert_eq!(future.network, Some(PluginNetworkAccess::Unknown));
+
+        // Round-trip all known variants.
+        for access in [
+            PluginNetworkAccess::None,
+            PluginNetworkAccess::Any,
+            PluginNetworkAccess::Servers {
+                servers: vec!["api.atlassian.com".into()],
+                config_servers: vec![
+                    PluginConfigServer {
+                        key: "site_url".into(),
+                        label: "Site URL".into(),
+                        server: "acme.atlassian.net".into(),
+                    },
+                    PluginConfigServer { key: "backup".into(), label: "Backup".into(), server: String::new() },
+                ],
+            },
+        ] {
+            let encoded = serde_json::to_string(&access).unwrap();
+            let decoded: PluginNetworkAccess = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, access);
+        }
     }
 }

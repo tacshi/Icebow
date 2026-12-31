@@ -14,7 +14,7 @@
   "observe_own_turns": true,
   "hooks": ["session.turn.after", "session.asked"],
   "permissions": {
-    "network": true,
+    "network": ["discord.com", "*.discord.gg"],
     "filesystem": "none",
     "auth": ["discord"]
   },

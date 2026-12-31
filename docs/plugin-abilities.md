@@ -1,6 +1,6 @@
 # Six More Plugin Abilities
 
-Status: 1 to 4 implemented; 5 and 6 design, not implemented. Speech recognition is in [`speech-plugins.md`](speech-plugins.md).
+Status: 1 to 5 implemented; 6 design, not implemented. Speech recognition is in [`speech-plugins.md`](speech-plugins.md).
 
 | | Ability | What it adds | Size |
 | --- | --- | --- | --- |
@@ -143,7 +143,9 @@ It uses the same shape, so a plugin that polls today keeps its drawing code and 
 
 ## 5. Named servers
 
-`permissions.network` is all or nothing today, so every built-in plugin that uses the network may reach any server.
+Status: implemented.
+
+`permissions.network` was all or nothing, so every built-in plugin that used the network could reach any server.
 
 ```json
 "permissions": { "network": ["slack.com", "*.slack.com", "config:server_url"] }
@@ -168,18 +170,17 @@ proxy in `icebowd` that knows which plugin is calling.
 
 | | How the only way out is kept |
 | --- | --- |
-| macOS | deny `network*` and the lookup of `com.apple.dnssd.service`, allow `(remote tcp4 "localhost:<port>")` |
+| macOS | deny `network*`, `lsopen`, and all `mach-lookup` except `com.apple.system.opendirectoryd.libinfo`, allow `(remote tcp4 "localhost:<port>")` |
 | Linux | `--unshare-net`, with the proxy's socket brought in and a small forwarder from `icebowd` inside |
-| Windows, Node.js | the script that blocks the network today, letting only the proxy through |
+| Windows, Node.js | the script that blocks the network for others, letting only the proxy through |
 | Windows, other programs | refused with named servers; an AppContainer can't reach localhost |
 
-- On macOS `network*` alone leaves that service reachable, by which a program can still have names looked up, and so send
-  data out in them. This holds for `"network": false` today too, and is closed in the same change.
+- On macOS `network*` alone leaves system Mach/XPC services reachable (`com.apple.dnssd.service`, `com.apple.nsurlsessiond`, `trustd`, `WebKit.Networking`, etc.), by which a program can still have names looked up or pages fetched outside our sandbox. Denying all `mach-lookup` except `com.apple.system.opendirectoryd.libinfo` closes those for both named servers and `"network": false`.
 - The proxy looks names up itself, and refuses names that lead to private or local addresses, except through `config:`.
 - For a `config:` server with an `http://` address it also passes on plain requests (`GET http://…`), as Node.js does not
-  send `CONNECT` for those.
+  send `CONNECT` for those. The one protocol such a request may switch to is WebSocket.
 - It doesn't open the encrypted traffic. It sees the server's name and the amount.
-- It follows Icebow's own proxy setting, which plugins don't seem to be given today.
+- It follows Icebow's own proxy setting, which plugins were not given before.
 - The process gets the usual proxy variables, and `NODE_USE_ENV_PROXY=1` for Node.js, whose `fetch`, `node:https` and
   `WebSocket` all follow it. That takes Node.js 24.5, or 22.21. The computer's own older one is refused with named servers,
   rather than left to fail at each request.
@@ -187,9 +188,12 @@ proxy in `icebowd` that knows which plugin is calling.
 - An update that adds a server warns and names it.
 
 **What it doesn't do.** A plugin can still send data to a server it lists. The gain is that the person knows which ones.
-On Windows the Node.js limit is a script inside the process, so it is weaker than on macOS and Linux.
+When Icebow itself is configured with an HTTP or `socks5h` proxy, names are looked up by that proxy rather than locally
+(so Icebow does not leak the names to local DNS), which means Icebow's check for private or local IP addresses does not
+apply to those lookups. On Windows the Node.js limit is a script inside the process, so it is weaker than on macOS and
+Linux.
 
-Mobile OTA and Preview Tunnel start tunnel programs and stay at `["*"]`. The others move:
+Mobile OTA and Preview Tunnel start tunnel programs and stay at `["*"]`. The others have moved:
 
 | Plugin | Servers |
 | --- | --- |
@@ -200,8 +204,8 @@ Mobile OTA and Preview Tunnel start tunnel programs and stay at `["*"]`. The oth
 | Azure DevOps | `dev.azure.com`, `app.vssps.visualstudio.com` |
 | Speech server | the server in its address setting |
 
-Azure DevOps sends a request with a bad token on to a sign-in page elsewhere. Its plugin has to stop following that, to go
-on saying what is wrong.
+Azure DevOps sends a request with a bad token on to a sign-in page elsewhere. Its plugin no longer
+follows that, and says what is wrong instead.
 
 ## 6. Webhooks
 

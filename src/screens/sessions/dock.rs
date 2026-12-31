@@ -318,6 +318,7 @@ mod tests {
             notices_enabled: true,
             running: false,
             sandboxed: false,
+            network: None,
             reads_user_files: false,
             records: false,
             waits_for_node: false,

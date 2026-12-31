@@ -374,6 +374,8 @@ fn notices_methods_require_notices_capability_in_host_dispatch() {
         steps: Arc::new(PluginSteps::new("muted-cap", Arc::new(Steps::new(shared)))),
         notices: Arc::new(PluginNotices::new("muted-cap", "Muted", all)),
         pgids: PgidRegistry::default(),
+        network_policy: None,
+        forwarder_exe: None,
     };
 
     for method in ["notices.post", "notices.clear"] {

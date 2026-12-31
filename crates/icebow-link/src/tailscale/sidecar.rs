@@ -1083,7 +1083,7 @@ async fn handle_forwarded_inbound(
     let Ok(hdr) = serde_json::from_str::<ForwardHeader>(&line) else {
         return;
     };
-    if !constant_time_eq(hdr.token.as_bytes(), expected_token.as_bytes()) {
+    if !crate::constant_time_eq(hdr.token.as_bytes(), expected_token.as_bytes()) {
         return;
     }
     let handler = inbound.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1150,17 +1150,6 @@ async fn connect_dial_endpoint(spec: &str) -> Result<BoxStream> {
     let stream = TcpStream::connect(addr).await.with_context(|| format!("connect {addr}"))?;
     let _ = stream.set_nodelay(true);
     Ok(Box::new(stream))
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 struct PrefixedStream<S> {

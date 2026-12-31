@@ -33,7 +33,10 @@ use tokio::{
 use super::super::{
     connectors::HostConnectors,
     manifest::{NOTICES, PermissionsSpec, SCHEDULES, SPEECH},
-    sandbox::{self, SandboxPaths, SpawnConfig},
+    sandbox::{
+        self, SandboxPaths, SpawnConfig,
+        network::{PluginProxy, SharedNetworkPolicy},
+    },
     scope::{EffectScope, MAX_CONCURRENT_PLUGIN_JOBS, PluginStorage},
     triggers::{ScheduleSpec, Schedules, min_interval_secs, now_unix_ms},
 };
@@ -548,6 +551,42 @@ pub(in crate::host::plugins) struct HostContext {
     pub(in crate::host::plugins) steps: Arc<PluginSteps>,
     pub(in crate::host::plugins) notices: Arc<PluginNotices>,
     pub(in crate::host::plugins) pgids: PgidRegistry,
+    pub(in crate::host::plugins) network_policy: Option<Arc<SharedNetworkPolicy>>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(in crate::host::plugins) forwarder_exe: Option<PathBuf>,
+}
+
+/// Starts a per-process proxy for a plugin declaring named servers (`permissions.network`),
+/// failing closed whenever the proxy or Linux forwarder cannot be prepared.
+pub(super) async fn start_process_proxy(
+    plugin_id: &str,
+    permissions: &PermissionsSpec,
+    ctx: &HostContext,
+) -> std::result::Result<Option<PluginProxy>, RpcCallError> {
+    if !permissions.network.is_named() {
+        return Ok(None);
+    }
+    let Some(policy) = ctx.network_policy.clone() else {
+        return Err(RpcCallError::Transport(format!(
+            "Plugin `{plugin_id}` lists named servers, but no network policy is active; refusing to start."
+        )));
+    };
+    #[cfg(target_os = "linux")]
+    if !sandbox::sandbox_disabled_by_env() {
+        let exe = ctx.forwarder_exe.clone().filter(|p| crate::machine::program::is_executable(p)).ok_or_else(|| {
+            RpcCallError::Transport(format!(
+                "Plugin `{plugin_id}` lists named servers, but `icebowd` executable for the Linux sandbox proxy forwarder could not be found; refusing to start with open network."
+            ))
+        })?;
+        let proxy = PluginProxy::start_unix(plugin_id, policy, exe).await.map_err(|e| {
+            RpcCallError::Transport(format!("could not start network proxy for plugin `{plugin_id}`: {e:#}"))
+        })?;
+        return Ok(Some(proxy));
+    }
+    let proxy = PluginProxy::start_tcp(plugin_id, policy).await.map_err(|e| {
+        RpcCallError::Transport(format!("could not start network proxy for plugin `{plugin_id}`: {e:#}"))
+    })?;
+    Ok(Some(proxy))
 }
 
 type PendingMap = Mutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, RpcCallError>>>>;
@@ -594,6 +633,7 @@ pub(in crate::host::plugins) struct PluginProcess {
     child_pid: Option<u32>,
     pgids: PgidRegistry,
     tree: Arc<Option<Tree>>,
+    proxy: Arc<Option<PluginProxy>>,
     sandboxed: bool,
     alive: Arc<AtomicBool>,
     stop_tx: tokio::sync::watch::Sender<bool>,
@@ -615,6 +655,7 @@ impl PluginProcess {
         let Some((program, args)) = command.split_first() else {
             return Err(RpcCallError::Transport("empty plugin command".into()));
         };
+        let proxy = Arc::new(start_process_proxy(&ctx.plugin_id, permissions, &ctx).await?);
         let roots = ctx.bridge.workspace_roots();
         let sbx_paths = SandboxPaths { icebow_home, plugin_dir, data_dir: ctx.storage.dir(), workspace_roots: &roots };
         let extra_env = [
@@ -629,10 +670,14 @@ impl PluginProcess {
             current_dir: plugin_dir,
             env,
             extra_env: &extra_env,
-            permissions,
+            permissions: permissions.sandbox_policy(),
             paths: &sbx_paths,
+            proxy: proxy.as_ref().as_ref().map(PluginProxy::endpoint),
         })
         .map_err(|e| {
+            if let Some(p) = proxy.as_ref() {
+                p.shutdown();
+            }
             RpcCallError::Transport(format!("could not spawn plugin `{}` (`{program}`): {e:#}", ctx.plugin_id))
         })?;
 
@@ -744,6 +789,7 @@ impl PluginProcess {
         let read_pending = pending.clone();
         let reply_tx = to_process.clone();
         let read_tree = tree.clone();
+        let read_proxy = proxy.clone();
         let read_pgids = ctx.pgids.clone();
         let read_plugin_id = ctx.plugin_id.clone();
         let read_scope = ctx.scope.clone();
@@ -804,6 +850,9 @@ impl PluginProcess {
             if let Some(t) = read_tree.as_ref() {
                 t.end();
             }
+            if let Some(p) = read_proxy.as_ref() {
+                p.shutdown();
+            }
             child_handle.kill_and_wait().await;
             unregister_pgid(&read_pgids, child_pid);
             let (cleared_badges, active_haptics) = {
@@ -828,6 +877,7 @@ impl PluginProcess {
             child_pid,
             pgids: ctx.pgids.clone(),
             tree,
+            proxy,
             sandboxed,
             alive,
             stop_tx,
@@ -927,6 +977,9 @@ impl PluginProcess {
         if let Some(tree) = self.tree.as_ref() {
             tree.end();
         }
+        if let Some(proxy) = self.proxy.as_ref() {
+            proxy.shutdown();
+        }
     }
 
     /// Terminates the process tree and waits until the child has exited and released OS handles
@@ -942,6 +995,9 @@ impl Drop for PluginProcess {
     fn drop(&mut self) {
         let _ = self.stop_tx.send(true);
         unregister_pgid(&self.pgids, self.child_pid);
+        if let Some(proxy) = self.proxy.as_ref() {
+            proxy.shutdown();
+        }
         if self.alive.swap(false, Ordering::SeqCst)
             && let Some(tree) = self.tree.as_ref()
         {

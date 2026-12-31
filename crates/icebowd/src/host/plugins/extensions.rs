@@ -23,11 +23,11 @@ use super::{
     CanvasUpsert, INSTALL_SEQ, PluginManager, PluginSlot,
     intercept::is_valid_manifest_env_key,
     manifest::{
-        DeclaredOpener, DeclaredProvider, MANIFEST_FILE, NOTICES, PluginManifest, PluginSource, SCHEDULES,
-        is_safe_relative,
+        DeclaredOpener, DeclaredProvider, MANIFEST_FILE, McpTransport, NOTICES, PluginManifest, PluginSource,
+        SCHEDULES, is_safe_relative,
     },
     runtime::subprocess::PluginApprovalPrompt,
-    sandbox::Unasked,
+    sandbox::{Unasked, network::NetworkPermission},
     triggers::now_unix_ms,
 };
 use crate::machine::vault::SecretVault;
@@ -687,12 +687,28 @@ pub(crate) fn build_plugin_save_request(
     if !m.inject.is_empty() {
         lines.push(format!("Capabilities (`inject`): {}", m.inject.join(", ")));
     }
-    let net = if m.permissions.network.is_allowed() { "all outbound/inbound (unfiltered)" } else { "blocked" };
+    let is_remote_mcp = m.tier == PluginTier::Mcp && m.runtime.transport == McpTransport::StreamableHttp;
+    let net = if is_remote_mcp {
+        "remote endpoint only".to_owned()
+    } else {
+        match &m.permissions.network {
+            NetworkPermission::Blocked | NetworkPermission::Invalid(_) => "blocked".to_owned(),
+            NetworkPermission::Unrestricted => "any server (unrestricted)".to_owned(),
+            NetworkPermission::Named(_) => {
+                format!("named servers only ({})", m.permissions.network.describe_servers(&m.config))
+            }
+        }
+    };
     lines.push(format!(
         "Sandbox permissions: network={net} \u{00b7} filesystem={}",
         describe_fs_mode(&m.permissions.filesystem)
     ));
-    for access in Unasked::of(&m.runtime.command, &m.permissions, &staged.dir).beyond(Unasked::default()) {
+    if m.tier != PluginTier::Declarative && !is_remote_mcp && m.permissions.network.is_unrestricted() {
+        lines.push("\u{26a0} Can reach any server on the internet or local network.".to_owned());
+    }
+    for access in
+        Unasked::of(&m.runtime.command, m.permissions.sandbox_policy(), &staged.dir).beyond(Unasked::default())
+    {
         lines.push(format!("\u{26a0} {access}"));
     }
     if !m.permissions.secrets.is_empty() {
@@ -751,10 +767,7 @@ pub(crate) fn build_plugin_save_request(
         }
     }
     if !m.recognizers.is_empty() {
-        let online = match m.permissions.network.is_allowed() {
-            true => "It can use the internet, and so could send that elsewhere.",
-            false => "It has no internet access.",
-        };
+        let online = m.permissions.network.describe_dictation_reach(&m.config);
         lines.push(format!("\u{26a0} Hears what you dictate, if you choose it as your speech recognizer. {online}"));
     }
     if m.can(NOTICES) {
@@ -871,6 +884,15 @@ pub(crate) fn build_plugin_save_request(
                         ));
                     }
                 }
+            }
+        }
+        if !is_remote_mcp
+            && m.tier != PluginTier::Declarative
+            && let Some(prev_net) = prev.network.as_ref().and_then(NetworkPermission::from_proto_access)
+        {
+            let diff = NetworkPermission::diff(&prev_net, &prev.config_schema, &m.permissions.network, &m.config);
+            for warning in diff.warnings(&m.config) {
+                lines.push(format!("\u{26a0} {warning}"));
             }
         }
     }
@@ -1089,5 +1111,122 @@ impl PluginManager {
         }
         execute_command_opener(&slot.dir, &opener.command, target.worktree, target.landings)?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use icebow_proto::{PluginConfigServer, PluginNetworkAccess};
+
+    use super::*;
+
+    fn stage_inline(dir: &Path, manifest: Value) -> StagedPluginProposal {
+        std::fs::create_dir_all(dir).unwrap();
+        let raw = serde_json::to_string_pretty(&manifest).unwrap();
+        std::fs::write(dir.join(MANIFEST_FILE), &raw).unwrap();
+        let parsed = PluginManifest::load(dir).unwrap();
+        StagedPluginProposal {
+            dir: dir.to_path_buf(),
+            cleanup_dir: None,
+            manifest: parsed,
+            file_names: vec![MANIFEST_FILE.into()],
+            manifest_raw: raw,
+            file_details: Vec::new(),
+            has_stored_secrets: false,
+        }
+    }
+
+    #[test]
+    fn approval_card_names_servers_warns_plainly_for_any_server_and_diffs_updates() {
+        let tmp = std::env::temp_dir().join(format!("icebow-ext-net-approval-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let named_staged = stage_inline(
+            &tmp.join("named"),
+            json!({
+                "id": "demo-net",
+                "name": "Demo Net",
+                "version": "0.1.0",
+                "tier": "subprocess",
+                "runtime": { "command": ["node", "server.mjs"] },
+                "inject": ["speech"],
+                "permissions": { "network": ["api.example.com", "config:server_url"] },
+                "config": [{ "key": "server_url", "label": "Server URL", "kind": "string", "default_value": "https://starter.example" }],
+                "recognizers": [{ "id": "rec", "name": "Rec" }]
+            }),
+        );
+        let named_req = build_plugin_save_request(&named_staged, None, "");
+        let named_what = named_req.what.unwrap();
+        assert!(named_what.contains("named servers only"), "{named_what}");
+        assert!(named_what.contains("api.example.com"), "{named_what}");
+        assert!(
+            named_what.contains("server in setting `server_url` (Server URL, defaults to `starter.example`)"),
+            "{named_what}"
+        );
+        assert!(!named_what.contains("Can reach any server"), "{named_what}");
+        assert!(
+            named_what.contains("It can send that only to:") && named_what.contains("starter.example"),
+            "{named_what}"
+        );
+
+        let any_staged = stage_inline(
+            &tmp.join("any"),
+            json!({
+                "id": "demo-net",
+                "name": "Demo Net",
+                "version": "0.2.0",
+                "tier": "subprocess",
+                "runtime": { "command": ["node", "server.mjs"] },
+                "permissions": { "network": ["*"] }
+            }),
+        );
+        let any_req = build_plugin_save_request(&any_staged, None, "");
+        let any_what = any_req.what.unwrap();
+        assert!(any_what.contains("network=any server (unrestricted)"), "{any_what}");
+        assert!(any_what.contains("Can reach any server on the internet or local network."), "{any_what}");
+
+        let prev: PluginSummary = serde_json::from_value(json!({
+            "id": "demo-net",
+            "name": "Demo Net",
+            "version": "0.1.0",
+            "enabled": true,
+            "config_schema": [{ "key": "server_url", "label": "Server URL", "kind": "string", "default_value": "https://starter.example" }],
+            "network": PluginNetworkAccess::Servers {
+                servers: vec!["api.example.com".into()],
+                config_servers: vec![PluginConfigServer {
+                    key: "server_url".into(),
+                    label: "Server URL".into(),
+                    server: "starter.example".into(),
+                }],
+            }
+        }))
+        .unwrap();
+
+        let widen_req = build_plugin_save_request(&any_staged, Some(&prev), "");
+        assert!(
+            widen_req.what.unwrap().contains("Requests unrestricted network access (can reach any server)."),
+            "updating from named servers to any server must warn plainly"
+        );
+
+        let added_staged = stage_inline(
+            &tmp.join("added"),
+            json!({
+                "id": "demo-net",
+                "name": "Demo Net",
+                "version": "0.2.0",
+                "tier": "subprocess",
+                "runtime": { "command": ["node", "server.mjs"] },
+                "permissions": { "network": ["api.example.com", "extra.example.com", "config:server_url"] },
+                "config": [{ "key": "server_url", "label": "Server URL", "kind": "string", "default_value": "https://moved.example" }]
+            }),
+        );
+        let added_what = build_plugin_save_request(&added_staged, Some(&prev), "").what.unwrap();
+        assert!(added_what.contains("Adds network access to `extra.example.com`."), "{added_what}");
+        assert!(
+            added_what.contains("Changes default server for setting `server_url` (Server URL) to `moved.example`."),
+            "{added_what}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

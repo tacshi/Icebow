@@ -843,6 +843,7 @@ async fn bundled_notion_and_figma_plugins_use_connector_auth() {
         builtin::stage(id, &dir).unwrap();
         let manifest_path = dir.join(MANIFEST_FILE);
         let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        manifest["permissions"]["network"] = json!(["*"]);
         manifest["runtime"]["env"] = if id == "atlassian" {
             json!({ env_key: base_url, "ATLASSIAN_API_URL": base_url })
         } else {
@@ -973,6 +974,7 @@ async fn bundled_slack_discord_and_atlassian_plugins_use_connector_auth() {
         builtin::stage(id, &dir).unwrap();
         let manifest_path = dir.join(MANIFEST_FILE);
         let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        manifest["permissions"]["network"] = json!(["*"]);
         manifest["runtime"]["env"] = if id == "atlassian" {
             json!({ env_key: base_url, "ATLASSIAN_API_URL": base_url })
         } else {

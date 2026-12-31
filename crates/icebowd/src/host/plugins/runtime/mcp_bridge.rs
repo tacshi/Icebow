@@ -24,10 +24,10 @@ use tokio::{
 use super::super::{
     connectors::{HostConnectors, auth_header_for},
     manifest::PermissionsSpec,
-    sandbox::{self, SandboxPaths, SpawnConfig},
+    sandbox::{self, SandboxPaths, SpawnConfig, network::PluginProxy},
     subprocess::{
         HostContext, MAX_STDERR_LINE_BYTES, MAX_STDOUT_LINE_BYTES, PgidRegistry, RpcCallError, read_bounded_line,
-        register_pgid, scrub_secret_values, unregister_pgid,
+        register_pgid, scrub_secret_values, start_process_proxy, unregister_pgid,
     },
 };
 use crate::{http, machine::terminals::job::Tree};
@@ -72,6 +72,7 @@ pub(in crate::host::plugins) struct McpBridgeProcess {
     child_pid: Option<u32>,
     pgids: PgidRegistry,
     tree: Arc<Option<Tree>>,
+    proxy: Arc<Option<PluginProxy>>,
     sandboxed: bool,
     alive: Arc<AtomicBool>,
     exited: tokio::sync::watch::Receiver<bool>,
@@ -100,6 +101,7 @@ impl McpBridgeProcess {
         let Some((program, args)) = command.split_first() else {
             return Err(RpcCallError::Transport("empty MCP server command".into()));
         };
+        let proxy = Arc::new(start_process_proxy(&ctx.plugin_id, permissions, &ctx).await?);
         let roots = ctx.bridge.workspace_roots();
         let sbx_paths = SandboxPaths { icebow_home, plugin_dir, data_dir: ctx.storage.dir(), workspace_roots: &roots };
         let spawned = sandbox::spawn_child(&SpawnConfig {
@@ -109,10 +111,14 @@ impl McpBridgeProcess {
             current_dir: plugin_dir,
             env,
             extra_env: &[],
-            permissions,
+            permissions: permissions.sandbox_policy(),
             paths: &sbx_paths,
+            proxy: proxy.as_ref().as_ref().map(PluginProxy::endpoint),
         })
         .map_err(|e| {
+            if let Some(p) = proxy.as_ref() {
+                p.shutdown();
+            }
             RpcCallError::Transport(format!("could not spawn MCP plugin `{}` (`{program}`): {e:#}", ctx.plugin_id))
         })?;
 
@@ -164,6 +170,7 @@ impl McpBridgeProcess {
             child_pid,
             pgids: ctx.pgids.clone(),
             tree: tree.clone(),
+            proxy: proxy.clone(),
             sandboxed,
             alive: alive.clone(),
             exited,
@@ -179,6 +186,7 @@ impl McpBridgeProcess {
         let read_proc = Arc::downgrade(&proc);
         let read_ctx = ctx.clone();
         let read_pgids = ctx.pgids.clone();
+        let read_proxy = proxy.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             let mut buf = Vec::with_capacity(4096);
@@ -229,6 +237,9 @@ impl McpBridgeProcess {
             let how = child_handle.exit_note().await;
             if let Some(t) = tree.as_ref() {
                 t.end();
+            }
+            if let Some(p) = read_proxy.as_ref() {
+                p.shutdown();
             }
             child_handle.kill_and_wait().await;
             unregister_pgid(&read_pgids, child_pid);
@@ -472,6 +483,9 @@ impl McpBridgeProcess {
         if let Some(tree) = self.tree.as_ref() {
             tree.end();
         }
+        if let Some(proxy) = self.proxy.as_ref() {
+            proxy.shutdown();
+        }
     }
 
     /// Terminates the MCP process tree and waits until the child has exited and released OS handles
@@ -486,6 +500,9 @@ impl McpBridgeProcess {
 impl Drop for McpBridgeProcess {
     fn drop(&mut self) {
         unregister_pgid(&self.pgids, self.child_pid);
+        if let Some(proxy) = self.proxy.as_ref() {
+            proxy.shutdown();
+        }
         if self.alive.swap(false, Ordering::SeqCst)
             && let Some(tree) = self.tree.as_ref()
         {

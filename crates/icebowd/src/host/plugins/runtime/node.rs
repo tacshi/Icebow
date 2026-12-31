@@ -5,8 +5,9 @@
 //! it is there, and where Icebow has none for the computer, the `node` on `PATH` is used.
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -123,6 +124,8 @@ pub(in crate::host::plugins) struct NodeRuntime {
     release: Option<Release>,
     /// Whether the computer has a Node.js of its own.
     has_system: fn() -> bool,
+    /// Reads the `(major, minor, patch)` version of a `node` executable.
+    version_of: fn(&str) -> Option<(u32, u32, u32)>,
     fetch: watch::Sender<Fetch>,
 }
 
@@ -131,27 +134,62 @@ impl NodeRuntime {
         let stays_offline = cfg!(test) || crate::current_host_overrides().is_some_and(|o| o.no_node_download);
         let release = if stays_offline { None } else { Release::for_this_computer() };
         let chosen = std::env::var_os(NODE_ENV).filter(|named| !named.is_empty()).map(PathBuf::from);
-        Self::with(icebow_home, chosen, release, || on_path("node").is_some())
+        Self::with_version_probe(icebow_home, chosen, release, || on_path("node").is_some(), detect_node_version)
     }
 
+    #[cfg(test)]
     fn with(
         icebow_home: &Path,
         chosen: Option<PathBuf>,
         release: Option<Release>,
         has_system: fn() -> bool,
     ) -> Arc<Self> {
+        Self::with_version_probe(icebow_home, chosen, release, has_system, detect_node_version)
+    }
+
+    fn with_version_probe(
+        icebow_home: &Path,
+        chosen: Option<PathBuf>,
+        release: Option<Release>,
+        has_system: fn() -> bool,
+        version_of: fn(&str) -> Option<(u32, u32, u32)>,
+    ) -> Arc<Self> {
         let folder = icebow_home.join(RUNTIMES).join("node");
-        Arc::new(Self { folder, chosen, release, has_system, fetch: watch::Sender::new(Fetch::Idle) })
+        Arc::new(Self { folder, chosen, release, has_system, version_of, fetch: watch::Sender::new(Fetch::Idle) })
     }
 
     /// `command` with the program to start in place of a plain `node`, or why there is none to
     /// start yet. Begins the download of a copy that is missing.
+    #[cfg(test)]
     pub(in crate::host::plugins) fn command(self: &Arc<Self>, command: &[String]) -> Result<Vec<String>, String> {
+        self.command_for(command, false, None)
+    }
+
+    /// Like [`Self::command`], additionally enforcing Node.js >= 24.5.0 (or >= 22.21.0 on v22 LTS)
+    /// when `needs_env_proxy` is true (named-server plugins) so an older system `node` is refused
+    /// or waited out rather than silently ignoring `NODE_USE_ENV_PROXY=1`.
+    pub(in crate::host::plugins) fn command_for(
+        self: &Arc<Self>,
+        command: &[String],
+        needs_env_proxy: bool,
+        plugin_dir: Option<&Path>,
+    ) -> Result<Vec<String>, String> {
         if !names_node(command) {
+            if needs_env_proxy
+                && let Some(program) = command.first()
+                && looks_like_node_path(program)
+                && !is_inside_plugin_dir(program, plugin_dir)
+            {
+                self.require_env_proxy_version(program, program)?;
+            }
             return Ok(command.to_vec());
         }
         self.fetch_missing();
-        let program = self.program().ok_or_else(|| self.why_none())?;
+        let program = if needs_env_proxy {
+            self.program_for_env_proxy()?
+        } else {
+            self.program().ok_or_else(|| self.why_none())?
+        };
         Ok(std::iter::once(program).chain(command.iter().skip(1).cloned()).collect())
     }
 
@@ -161,8 +199,20 @@ impl NodeRuntime {
     }
 
     /// Whether `command` can start only once the download under way is done.
+    #[cfg(test)]
     pub(in crate::host::plugins) fn is_awaited_by(&self, command: &[String]) -> bool {
-        self.is_coming_for(command) && self.program().is_none()
+        self.is_awaited_by_for(command, false)
+    }
+
+    pub(in crate::host::plugins) fn is_awaited_by_for(&self, command: &[String], needs_env_proxy: bool) -> bool {
+        if !self.is_coming_for(command) {
+            return false;
+        }
+        if needs_env_proxy {
+            self.chosen.is_none() && self.usable_program_for_env_proxy().is_none()
+        } else {
+            self.program().is_none()
+        }
     }
 
     /// Returns once no download is under way.
@@ -170,16 +220,73 @@ impl NodeRuntime {
         let _ = self.fetch.subscribe().wait_for(|fetch| !matches!(fetch, Fetch::Coming)).await;
     }
 
+    fn own(&self) -> Option<PathBuf> {
+        let current = self.release.as_ref().map(|release| self.folder.join(&release.version).join(PROGRAM));
+        current.filter(|program| program.is_file()).or_else(|| self.before())
+    }
+
     fn program(&self) -> Option<String> {
-        let own = || {
-            let current = self.release.as_ref().map(|release| self.folder.join(&release.version).join(PROGRAM));
-            current.filter(|program| program.is_file()).or_else(|| self.before())
-        };
-        if let Some(program) = self.chosen.clone().or_else(own) {
+        if let Some(program) = self.chosen.clone().or_else(|| self.own()) {
             return Some(program.to_string_lossy().into_owned());
         }
         // The sandbox finds it again, on the `PATH` it gives the plugin.
         (self.has_system)().then(|| "node".to_owned())
+    }
+
+    fn usable_program_for_env_proxy(&self) -> Option<String> {
+        if let Some(own) = self.own() {
+            let s = own.to_string_lossy().into_owned();
+            if (self.version_of)(&s).is_some_and(supports_env_proxy) {
+                return Some(s);
+            }
+        }
+        if (self.has_system)() && (self.version_of)("node").is_some_and(supports_env_proxy) {
+            return Some("node".to_owned());
+        }
+        None
+    }
+
+    fn program_for_env_proxy(&self) -> Result<String, String> {
+        if let Some(chosen) = &self.chosen {
+            let s = chosen.to_string_lossy().into_owned();
+            self.require_env_proxy_version(&s, &format!("{NODE_ENV} (`{s}`)"))?;
+            return Ok(s);
+        }
+        if let Some(usable) = self.usable_program_for_env_proxy() {
+            return Ok(usable);
+        }
+        if self.release.is_some() && matches!(*self.fetch.borrow(), Fetch::Coming) {
+            return Err(
+                "Icebow is downloading Node.js, which this plugin needs for named-server network access. Try again in a minute."
+                    .to_owned(),
+            );
+        }
+        if (self.has_system)() {
+            let found = match (self.version_of)("node") {
+                Some((maj, min, pat)) => format!("v{maj}.{min}.{pat}"),
+                None => "too old or did not report its version".to_owned(),
+            };
+            let suffix = match &*self.fetch.borrow() {
+                Fetch::Failed { why, .. } => format!(" Icebow's own Node.js could not be downloaded: {why}."),
+                _ => String::new(),
+            };
+            return Err(format!(
+                "This plugin lists named servers and needs Node.js 24.5 or 22.21 or later to use the proxy, but the computer's Node.js is {found}.{suffix} Update Node.js, then reload the plugin."
+            ));
+        }
+        Err(self.why_none())
+    }
+
+    fn require_env_proxy_version(&self, program: &str, label: &str) -> Result<(), String> {
+        match (self.version_of)(program) {
+            Some(ver) if supports_env_proxy(ver) => Ok(()),
+            Some((maj, min, pat)) => Err(format!(
+                "This plugin lists named servers and needs Node.js 24.5 or 22.21 or later to use the proxy, but {label} is v{maj}.{min}.{pat}. Update Node.js, then reload the plugin."
+            )),
+            None => Err(format!(
+                "This plugin lists named servers and needs Node.js 24.5 or 22.21 or later to use the proxy, but {label} did not report its version. Update Node.js, then reload the plugin."
+            )),
+        }
     }
 
     /// The copy an earlier Icebow installed, to go on with while its successor is downloaded.
@@ -247,6 +354,71 @@ fn names_node(command: &[String]) -> bool {
         program == "node"
             || cfg!(windows) && (program.eq_ignore_ascii_case("node") || program.eq_ignore_ascii_case("node.exe"))
     })
+}
+
+fn looks_like_node_path(program: &str) -> bool {
+    let p = Path::new(program);
+    p.file_stem().and_then(|s| s.to_str()).is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
+}
+
+fn is_inside_plugin_dir(program: &str, plugin_dir: Option<&Path>) -> bool {
+    let Some(dir) = plugin_dir else { return false };
+    let candidate = Path::new(program);
+    let abs = if candidate.is_absolute() { candidate.to_path_buf() } else { dir.join(candidate) };
+    match (std::fs::canonicalize(dir), std::fs::canonicalize(&abs)) {
+        (Ok(base), Ok(target)) => target.starts_with(&base),
+        _ => false,
+    }
+}
+
+/// Parses `node --version` output (e.g. `v24.24.0\n`) into `(major, minor, patch)`.
+pub(in crate::host::plugins) fn parse_node_version(stdout: &str) -> Option<(u32, u32, u32)> {
+    let trimmed = stdout.trim().strip_prefix('v')?;
+    let core = trimmed.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next()?.parse().ok()?;
+    let patch: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+/// Whether a Node.js release supports `NODE_USE_ENV_PROXY=1` across `fetch`, `node:http`,
+/// `node:https`, and `WebSocket` (added in v24.5.0 and backported to v22.21.0).
+pub(in crate::host::plugins) fn supports_env_proxy((major, minor, _): (u32, u32, u32)) -> bool {
+    major >= 25 || (major == 24 && minor >= 5) || (major == 22 && minor >= 21)
+}
+
+fn detect_node_version(program: &str) -> Option<(u32, u32, u32)> {
+    type VersionCache = Mutex<HashMap<PathBuf, (u32, u32, u32)>>;
+    static CACHE: OnceLock<VersionCache> = OnceLock::new();
+    let resolved = if program == "node" || (cfg!(windows) && program.eq_ignore_ascii_case("node.exe")) {
+        on_path("node")?
+    } else {
+        PathBuf::from(program)
+    };
+    let key = std::fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(&cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Some(cached);
+    }
+    let mut cmd = std::process::Command::new(&resolved);
+    cmd.arg("--version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let ver = cmd
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| parse_node_version(&String::from_utf8_lossy(&o.stdout)))?;
+    // Cache only versions usable with `NODE_USE_ENV_PROXY` so upgrading Node.js takes effect immediately.
+    if supports_env_proxy(ver) {
+        cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, ver);
+    }
+    Some(ver)
 }
 
 #[cfg(test)]
@@ -372,5 +544,66 @@ mod tests {
         let node = NodeRuntime::with(&std::env::temp_dir().join("icebow-node-none"), None, None, || false);
         assert!(node.command(&plain_node()).unwrap_err().contains("Install it"));
         assert!(!node.is_awaited_by(&plain_node()));
+    }
+
+    #[test]
+    fn env_proxy_version_threshold_matches_node_24_5_and_22_21() {
+        assert_eq!(parse_node_version("v24.24.0\n"), Some((24, 24, 0)));
+        assert_eq!(parse_node_version("v22.21.0-rc.1\r\n"), Some((22, 21, 0)));
+        assert_eq!(parse_node_version("not-a-version"), None);
+
+        assert!(!supports_env_proxy((20, 19, 0)));
+        assert!(!supports_env_proxy((22, 20, 9)));
+        assert!(supports_env_proxy((22, 21, 0)));
+        assert!(!supports_env_proxy((23, 11, 1)));
+        assert!(!supports_env_proxy((24, 4, 9)));
+        assert!(supports_env_proxy((24, 5, 0)));
+        assert!(supports_env_proxy((24, 24, 0)));
+        assert!(supports_env_proxy((26, 15, 1)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn named_servers_refuses_explicit_node_too_old_for_env_proxy_and_accepts_new_enough() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("icebow-node-ver-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let plugin_dir = dir.join("plugin");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        let make_fake_node = |subdir: &str, ver: &str| -> PathBuf {
+            let folder = dir.join(subdir);
+            std::fs::create_dir_all(&folder).unwrap();
+            let p = folder.join("node");
+            std::fs::write(&p, format!("#!/bin/sh\necho '{ver}'\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+
+        let old_node = make_fake_node("old-bin", "v20.18.0");
+        let new_node = make_fake_node("new-bin", "v24.5.0");
+
+        let runtime_old = NodeRuntime::with(&dir, Some(old_node.clone()), None, || false);
+        let err = runtime_old.command_for(&plain_node(), true, Some(&plugin_dir)).unwrap_err();
+        assert!(err.contains("24.5") && err.contains("22.21") && err.contains("v20.18.0"), "{err}");
+
+        // Without named servers, the old override is still allowed by command_for.
+        assert!(runtime_old.command_for(&plain_node(), false, Some(&plugin_dir)).is_ok());
+
+        // Explicit command path pointing at an old node binary outside plugin_dir is also refused for named servers.
+        let explicit_old = vec![old_node.to_string_lossy().into_owned(), "server.mjs".into()];
+        let err_explicit = runtime_old.command_for(&explicit_old, true, Some(&plugin_dir)).unwrap_err();
+        assert!(err_explicit.contains("24.5") && err_explicit.contains("v20.18.0"), "{err_explicit}");
+
+        // A node >= 24.5.0 succeeds for named servers.
+        let runtime_new = NodeRuntime::with(&dir, Some(new_node.clone()), None, || false);
+        assert_eq!(
+            runtime_new.command_for(&plain_node(), true, Some(&plugin_dir)).unwrap()[0],
+            new_node.to_string_lossy()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -49,7 +49,10 @@ service (`auth.icebow.dev`, on Cloudflare), which holds the secrets those servic
 the sign-in's codes and tokens on to your computer and does not store or log them. With a sign-in app or a key of
 your own, it isn't used.
 
-Plugins you add from elsewhere are their makers' own, and can reach the addresses they ask for.
+Built-in plugins only reach the servers they list in **Settings → Plugins** (except Preview Tunnel and Mobile OTA,
+which open tunnels and can reach any server). Plugins you add from elsewhere are their makers' own, and reach only
+the servers they list — or any server if they ask for it, which is shown before you install them and in
+**Settings → Plugins**.
 
 What you share is shared only when you say so: a Canvas published to Cloudflare goes to your own account there,
 and a dev server opened with Preview Tunnel is reached through Tailscale or Cloudflare until you close it.

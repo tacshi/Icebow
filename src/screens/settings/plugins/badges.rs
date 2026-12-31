@@ -1,6 +1,6 @@
 //! The small labels on plugin rows that say what a plugin adds and what it needs.
 
-use icebow_proto::{BuiltInPlugin, ConnectorStatus, PluginAuthSpec};
+use icebow_proto::{BuiltInPlugin, ConnectorStatus, PluginAuthSpec, PluginNetworkAccess};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -136,6 +136,11 @@ pub(super) fn installed_badges(desk: Desk, item: ReadSignal<MergedPlugin>) -> im
         }
         if let Some(plat_label) = format_platforms_label(&m.platforms) {
             pills.push(badge(plat_label, None).into_element());
+        }
+        if m.any_installed && matches!(p.network, Some(PluginNetworkAccess::Any)) {
+            pills.push(
+                badge(tr_string("settings.plugins.network.any_badge"), Some(BadgeTone::Attention)).into_element(),
+            );
         }
         if p.enabled && m.any_installed {
             for src in &p.sources {

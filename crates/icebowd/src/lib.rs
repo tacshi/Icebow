@@ -39,6 +39,8 @@ macro_rules! host_log {
 use anyhow::Result;
 
 pub use agent::{KnownAgent, Listing, profiles, serve_tools};
+#[cfg(unix)]
+pub use host::plugins::run_plugin_proxy_forward;
 pub use host::{door_at, run_git_credential};
 use machine::terminals::Terminals;
 pub use machine::{

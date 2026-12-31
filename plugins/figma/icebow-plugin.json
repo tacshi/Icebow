@@ -11,7 +11,7 @@
   },
   "inject": ["tools", "auth"],
   "permissions": {
-    "network": true,
+    "network": ["api.figma.com"],
     "filesystem": "none",
     "auth": ["figma"]
   },

@@ -11,7 +11,7 @@
   },
   "inject": ["canvas", "tools", "sources", "sessions.wake", "auth"],
   "permissions": {
-    "network": true,
+    "network": ["api.linear.app"],
     "filesystem": "none",
     "auth": ["linear"]
   },

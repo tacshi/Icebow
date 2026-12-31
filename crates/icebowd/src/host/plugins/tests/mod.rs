@@ -652,6 +652,7 @@ fn stage_linear_plugin_with_url(plugins_root: &Path, dst: &Path, api_url: &str) 
     std::fs::copy(src.join("ui/board.html"), dst.join("ui/board.html")).unwrap();
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(src.join(MANIFEST_FILE)).unwrap()).unwrap();
     manifest["runtime"]["env"] = json!({ "LINEAR_API_URL": api_url });
+    manifest["permissions"]["network"] = json!(["*"]);
     std::fs::write(dst.join(MANIFEST_FILE), serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
 }
 
