@@ -633,4 +633,36 @@ mod tests {
         mobile.wait_for("text:state latin=fam:Inter cjk=none mono=none").unwrap();
         mobile.wait_for_gone("id:done-choosing", std::time::Duration::from_secs(2)).unwrap();
     }
+
+    #[test]
+    fn a_sheet_that_gets_shorter_keeps_the_chosen_font_in_view() {
+        #[component]
+        fn Bench() -> impl IntoElement {
+            grouped_here();
+            let desk = fresh_desk("shorter-sheet");
+            desk.prefs().set_fonts(Fonts { latin: LatinFont::Family("Font 060".into()), cjk: None, mono: None });
+            let fonts = (0..120).map(|i| font(&format!("Font {i:03}"), &format!("Font {i:03}"), true, false, false));
+            view().size_full().child(font_rows_with(desk, fonts.collect::<Vec<_>>()))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<Bench>().translations(translations()));
+        config.environment.os = Os::Ios;
+        config.environment.reduce_motion = true;
+        config.viewport = nsh_core::Size::new(Points(390.0), Points(844.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:Latin font: Font 060").unwrap();
+        app.press("label:Latin font: Font 060").unwrap();
+        app.wait_for("role:option[Latin font: Font 060]").unwrap();
+        for height in [844.0, 480.0] {
+            app.set_viewport(nsh_core::Size::new(Points(390.0), Points(height))).unwrap();
+            app.settle();
+            let bounds = |what: &str| app.screen().layout(what).unwrap().unwrap_or_else(|| panic!("no {what}")).bounds;
+            let (list, row) = (bounds("role:listbox[Latin font]"), bounds("role:option[Latin font: Font 060]"));
+            let foot = |b: &Bounds<Points>| b.origin.y.0 + b.size.height.0;
+            assert!(
+                row.origin.y.0 >= list.origin.y.0 && foot(&row) <= foot(&list),
+                "{height}: the chosen font at {row:?} is within the list at {list:?}"
+            );
+        }
+    }
 }

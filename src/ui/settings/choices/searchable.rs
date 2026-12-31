@@ -230,6 +230,8 @@ fn picker_panel(
     let search_ref = element_ref();
     let visible = stored(None::<(usize, usize)>);
     let pending_reveal = stored(None::<(usize, Percentage)>);
+    let scrolled = stored(false);
+    let list_height = stored(0.0_f32);
 
     let all_items = computed(all);
     let filtered = computed(move || {
@@ -263,8 +265,22 @@ fn picker_panel(
         let len = filtered.with_untracked(Vec::len);
         let current = chosen();
         let idx = filtered.with_untracked(|items| items.iter().position(|one| one.key == current));
+        scrolled.replace(false);
         highlighted.set(idx.or_else(|| (len > 0).then_some(0)));
         reveal(idx.unwrap_or(0), Percentage(if idx.is_some() { 0.5 } else { 0.0 }));
+    };
+
+    // A sheet is laid out at its full height before it settles at half of it, and a keyboard makes it
+    // shorter: what was in the middle of the list is kept there, until the person scrolls.
+    let keep_in_view = move |bounds: &Bounds<Points>| {
+        let height = bounds.size.height.0;
+        if list_height.replace(height) != height
+            && !scrolled.get()
+            && let Some(row) = highlighted.get_untracked()
+            && row < filtered.with_untracked(Vec::len)
+        {
+            list_ref.scroll_to_index(row as u32, Percentage(0.5), px(0.0), false);
+        }
     };
 
     let was_open = stored(false);
@@ -535,7 +551,15 @@ fn picker_panel(
         .role(AccessibilityRole::Listbox)
         .label(name)
         .keyboard_taps(KeyboardTaps::Handled)
-        .when(in_sheet, |s| s.flex_1().min_h(px(0.0)).keyboard_dismiss_mode(KeyboardDismissMode::OnDrag))
+        .when(in_sheet, |s| {
+            s.flex_1()
+                .min_h(px(0.0))
+                .keyboard_dismiss_mode(KeyboardDismissMode::OnDrag)
+                .on_layout(keep_in_view)
+                .on_scroll_drag_start(move |_: &Point<Points>| {
+                    scrolled.replace(true);
+                })
+        })
         .when(!in_sheet, |s| s.max_h(px(PICK_LIST - 56.0)))
         .style_when(move || is_empty.get(), |s| s.hidden())
         .element_ref(&scroll_ref)

@@ -403,7 +403,8 @@ const RING: f32 = 2.0;
 const RINGED: f32 = SWATCH + 2.0 * (RING_GAP + RING);
 
 /// One width for every swatch, whatever its name, so wrapped rows stay in columns: three fit beside
-/// each other on the narrowest phone, and a longest word fits at every text size.
+/// each other on the narrowest phone, and a longest word fits at every text size. In a wide font
+/// the person chose, a word that doesn't fit makes its own swatch wider.
 fn swatch_column() -> f32 {
     72.0 * font_scale().max(1.0)
 }
@@ -453,7 +454,8 @@ pub fn swatches<S: IntoReactive<SharedString> + 'static>(
             })
         };
         nsh_base::button()
-            .style_with(|s| s.w(px(swatch_column())))
+            .min_w(auto())
+            .style_with(|s| s.basis(px(swatch_column())))
             // From the start of its column, which is where the heading above starts. A name is in
             // the middle under its picture until it is wider, and then goes on past it.
             .items_start()

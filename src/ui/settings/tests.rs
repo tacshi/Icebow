@@ -746,6 +746,44 @@ fn swatches_start_where_their_heading_does_at_every_text_size() -> Result<(), St
 }
 
 #[test]
+fn a_swatch_widens_for_a_word_its_column_is_too_narrow_for() -> Result<(), String> {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::choices::swatches;
+
+    const MARK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path d="M0 0h8v8z"/></svg>"##;
+    const LONG: &str = "Extraordinarily";
+
+    #[component]
+    fn Colors() -> impl IntoElement {
+        let icons =
+            ["Mint", LONG, "High contrast", "Nord"].map(|name| (name, SharedString::from(name), MARK.to_owned()));
+        nsh_core::element::desktop::window()
+            .id("main")
+            .open(true)
+            .content(move || view().w(px(600.0)).child(swatches("Colors", icons.to_vec(), || "Mint", |_| {})))
+    }
+
+    let mut config = EngineConfig::new(Root::of::<Colors>());
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    config.viewport = nsh_core::Size::new(Points(600.0), Points(400.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("text:Mint")?;
+    let bounds = |what: &str| -> Result<_, String> {
+        Ok(app.screen().layout(what)?.ok_or_else(|| format!("no {what}"))?.bounds)
+    };
+    let (short, long, two) = (bounds("text:Mint")?, bounds(&format!("text:{LONG}"))?, bounds("text:High contrast")?);
+    assert_eq!(long.size.height, short.size.height, "the word is on one line");
+    assert!(two.size.height > short.size.height, "and two words are still on two");
+    let button = |name: &str| bounds(&format!("role:button[{name}]"));
+    let column = button("Nord")?.size.width;
+    assert_eq!(button("High contrast")?.size.width, column, "names that fit keep one width");
+    assert!(button(LONG)?.size.width > column, "only the long word's swatch is wider");
+    Ok(())
+}
+
+#[test]
 fn the_tab_of_the_settings_page_shown_stays_in_view_as_a_window_opens_and_narrows() -> Result<(), String> {
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
