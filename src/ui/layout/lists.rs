@@ -311,8 +311,8 @@ pub fn find_field<M>(
 }
 
 /// The field that searches the list under it, with a reactive placeholder and screen-reader label
-/// (`Search` / `Search Rex`). On a computer it is quiet until it is pointed at or focused; on touch,
-/// where nothing points, it shows at rest, and the keyboard's Search key puts the keyboard away.
+/// (`Search` / `Search Rex`): quiet until it is pointed at, focused, or holding a query. On touch,
+/// the keyboard's Search key puts the keyboard away.
 pub fn side_search_with(
     at: ElementRef,
     placeholder: impl Fn() -> SharedString + Copy + 'static,
@@ -321,12 +321,12 @@ pub fn side_search_with(
     on_type: impl Fn(String) + 'static,
     on_end: impl Fn() + Copy + 'static,
 ) -> View {
-    let quiet = is_desktop();
-    let submits = if quiet { SubmitBehavior::Submit } else { SubmitBehavior::BlurAndSubmit };
+    let submits = if is_desktop() { SubmitBehavior::Submit } else { SubmitBehavior::BlurAndSubmit };
+    let wash = || if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted };
     search_frame()
-        .border_color(move || theme().border.opacity(if quiet { 0.0 } else { 1.0 }))
-        .when(!quiet, |s| s.bg(crate::ui::paint::CARD))
-        .hover(|s| s.bg(|| if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted }))
+        .border_color(|| theme().border.opacity(0.0))
+        .style_when(move || !typed().is_empty(), move |s| s.bg(wash))
+        .hover(move |s| s.bg(wash))
         .focus_within(|s| s.bg(crate::ui::paint::CARD).border_color(crate::ui::paint::RING))
         .child(
             search_input(at, move || placeholder().to_string(), named, typed, on_type, escape_ends(on_end))
@@ -368,4 +368,157 @@ pub fn keyed_search(
                 .submit_behavior(SubmitBehavior::Submit),
         )
         .child(when(move || !typed().is_empty(), move || stop_searching(on_end)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn side_search_is_quiet_at_rest_frames_on_focus_and_tints_active_query() {
+        use nsh_core::{
+            ApproxTextEngine, Core, EventKind, EventPayload, MountItem, ViewStyle,
+            element::{Environment, Root},
+            platform::{Idiom, Os},
+            tailwind::state::FOCUSED,
+        };
+
+        #[component]
+        fn SearchBench() -> impl IntoElement {
+            let query = signal(String::new());
+            side_search_with(
+                element_ref(),
+                || "Search Rex".into(),
+                || "Search Rex sessions".into(),
+                move || query.get(),
+                move |text| query.set(text),
+                move || query.set(String::new()),
+            )
+            .test_id("side-search")
+        }
+
+        let style_of = |items: &[MountItem], target: nsh_core::NodeId| -> Option<ViewStyle> {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == target => Some((**style).clone()),
+                _ => None,
+            })
+        };
+
+        for (os, idiom) in
+            [(Os::Ios, Idiom::Phone), (Os::Android, Idiom::Phone), (Os::Ios, Idiom::Pad), (Os::MacOs, Idiom::Desktop)]
+        {
+            let mut core = Core::new(ApproxTextEngine, Size::new(Points(400.0), Points(200.0)));
+            core.set_environment(Environment { os, idiom, ..Default::default() });
+            core.mount_root(&Root::of::<SearchBench>());
+            let initial = core.commit().expect("commit initial layout");
+
+            let find_id = |test_id: &str| {
+                initial
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        MountItem::ViewProps { id, props } if props.test_id.as_deref() == Some(test_id) => Some(*id),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{os:?} ({idiom:?}): missing test_id `{test_id}`"))
+            };
+            let frame_id = find_id("side-search");
+            let input_id = find_id("search");
+
+            let resting = style_of(&initial.items, frame_id).expect("resting frame style");
+            assert!(
+                resting.background_color.is_transparent(),
+                "{os:?} ({idiom:?}): search box should have no solid fill at rest, got {:?}",
+                resting.background_color
+            );
+            assert!(
+                !resting.borders.is_visible(),
+                "{os:?} ({idiom:?}): search box should have no resting border, got {:?}",
+                resting.borders
+            );
+
+            core.set_states(input_id, FOCUSED);
+            let focused_batch = core.commit().expect("commit focused layout");
+            let focused = style_of(&focused_batch.items, frame_id).expect("focused frame style");
+            assert!(
+                !focused.background_color.is_transparent(),
+                "{os:?} ({idiom:?}): focused search box should paint its card surface"
+            );
+            assert!(
+                focused.borders.is_visible(),
+                "{os:?} ({idiom:?}): focused search box should show its focus ring border"
+            );
+
+            core.set_states(input_id, 0);
+            // Blurs wait for the next display frame (`blur_held`) in case focus moves in two messages.
+            core.run_frame(nsh_core::time::now());
+            let blurred_batch = core.commit().expect("commit blurred layout");
+            let blurred = style_of(&blurred_batch.items, frame_id).expect("blurred frame style");
+            assert!(
+                blurred.background_color.is_transparent(),
+                "{os:?} ({idiom:?}): blurred empty search box should clear its fill"
+            );
+            assert!(!blurred.borders.is_visible(), "{os:?} ({idiom:?}): blurred search box should clear its border");
+
+            // Focus and enter a query: focused CARD + RING must still win while typing.
+            core.set_states(input_id, FOCUSED);
+            let _ = core.commit().expect("commit refocused layout");
+            assert!(
+                core.component_event(
+                    input_id,
+                    EventKind::ChangeText,
+                    &EventPayload::Text { text: "rex".into(), count: 1 }
+                ),
+                "{os:?} ({idiom:?}): input should handle text change"
+            );
+            let typed_batch = core.commit().expect("commit typed layout");
+            let focused_active = style_of(&typed_batch.items, frame_id).unwrap_or_else(|| focused.clone());
+            assert_eq!(
+                focused_active.background_color, focused.background_color,
+                "{os:?} ({idiom:?}): focused search box with text should keep its card fill"
+            );
+            assert!(
+                focused_active.borders.is_visible(),
+                "{os:?} ({idiom:?}): focused search box with text should keep its focus ring border"
+            );
+
+            // Blur with text still present (e.g. touch Search key `BlurAndSubmit`): keep a muted wash.
+            core.set_states(input_id, 0);
+            core.run_frame(nsh_core::time::now());
+            let active_blurred_batch = core.commit().expect("commit active blurred layout");
+            let active_blurred = style_of(&active_blurred_batch.items, frame_id).expect("active blurred frame style");
+            assert!(
+                !active_blurred.background_color.is_transparent(),
+                "{os:?} ({idiom:?}): blurred search box with an active query should paint a muted wash"
+            );
+            assert_ne!(
+                active_blurred.background_color, focused.background_color,
+                "{os:?} ({idiom:?}): active blurred search box should use a muted wash rather than the focused card fill"
+            );
+            assert!(
+                !active_blurred.borders.is_visible(),
+                "{os:?} ({idiom:?}): blurred active search box should clear its focus ring border"
+            );
+
+            // Clearing the query while blurred returns the box to transparent at rest.
+            assert!(
+                core.component_event(
+                    input_id,
+                    EventKind::ChangeText,
+                    &EventPayload::Text { text: String::new(), count: 2 }
+                ),
+                "{os:?} ({idiom:?}): input should handle clearing text"
+            );
+            let cleared_batch = core.commit().expect("commit cleared layout");
+            let cleared = style_of(&cleared_batch.items, frame_id).expect("cleared frame style");
+            assert!(
+                cleared.background_color.is_transparent(),
+                "{os:?} ({idiom:?}): cleared search box should return to transparent at rest"
+            );
+            assert!(
+                !cleared.borders.is_visible(),
+                "{os:?} ({idiom:?}): cleared search box should have no resting border"
+            );
+        }
+    }
 }
