@@ -2,6 +2,7 @@ mod polish;
 mod remote_nav;
 mod schedules;
 mod shortcuts;
+mod webhooks;
 
 use icebow_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentModelChoice, AgentOffer, AgentSource, AgentTeamAccess, EmbeddedTailscaleState,

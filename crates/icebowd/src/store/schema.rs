@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::team;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 12;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 13;
 
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
@@ -400,7 +400,28 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
     taken_over INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS schedule_runs_by_schedule ON schedule_runs (schedule_id, begun_ms DESC, id DESC);
-CREATE INDEX IF NOT EXISTS schedule_runs_by_session ON schedule_runs (session_id);";
+CREATE INDEX IF NOT EXISTS schedule_runs_by_session ON schedule_runs (session_id);
+CREATE TABLE IF NOT EXISTS plugin_webhook_queue (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    plugin TEXT NOT NULL,
+    webhook_id TEXT NOT NULL,
+    delivery_id TEXT NOT NULL,
+    headers_json TEXT NOT NULL,
+    body BLOB NOT NULL,
+    received_ms INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_try_ms INTEGER NOT NULL DEFAULT 0,
+    queued_ms INTEGER NOT NULL,
+    UNIQUE (plugin, delivery_id)
+);
+CREATE INDEX IF NOT EXISTS plugin_webhook_queue_due ON plugin_webhook_queue (next_try_ms, seq);
+CREATE TABLE IF NOT EXISTS plugin_webhook_seen (
+    plugin TEXT NOT NULL,
+    delivery_id TEXT NOT NULL,
+    seen_ms INTEGER NOT NULL,
+    PRIMARY KEY (plugin, delivery_id)
+);
+CREATE INDEX IF NOT EXISTS plugin_webhook_seen_age ON plugin_webhook_seen (seen_ms);";
 
 /// Calls agy by the name it goes by now wherever its earlier one, Antigravity, was kept to be matched
 /// or shown: sessions and their sidecars, team members, and what it offers. What was said in a session
@@ -777,6 +798,32 @@ fn migrate(tx: &Transaction<'_>) -> Result<()> {
 
     if version < 12 && !table_has_column(tx, "sessions", "started_by")? {
         tx.execute("ALTER TABLE sessions ADD COLUMN started_by TEXT", [])?;
+    }
+
+    if version < 13 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS plugin_webhook_queue (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                plugin TEXT NOT NULL,
+                webhook_id TEXT NOT NULL,
+                delivery_id TEXT NOT NULL,
+                headers_json TEXT NOT NULL,
+                body BLOB NOT NULL,
+                received_ms INTEGER NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                next_try_ms INTEGER NOT NULL DEFAULT 0,
+                queued_ms INTEGER NOT NULL,
+                UNIQUE (plugin, delivery_id)
+            );
+            CREATE INDEX IF NOT EXISTS plugin_webhook_queue_due ON plugin_webhook_queue (next_try_ms, seq);
+            CREATE TABLE IF NOT EXISTS plugin_webhook_seen (
+                plugin TEXT NOT NULL,
+                delivery_id TEXT NOT NULL,
+                seen_ms INTEGER NOT NULL,
+                PRIMARY KEY (plugin, delivery_id)
+            );
+            CREATE INDEX IF NOT EXISTS plugin_webhook_seen_age ON plugin_webhook_seen (seen_ms);",
+        )?;
     }
 
     if version < CURRENT_SCHEMA_VERSION {

@@ -1574,7 +1574,7 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
         })),
         "secrets.get" => {
             let key = params["key"].as_str().context("`secrets.get` requires `key`")?.trim();
-            if !ctx.allowed_secrets.contains(key) {
+            if key.starts_with(super::super::manifest::INTERNAL_SECRET_PREFIX) || !ctx.allowed_secrets.contains(key) {
                 bail!("Secret `{key}` is not listed in `permissions.secrets` for plugin `{}`.", ctx.plugin_id);
             }
             Ok(json!({ "value": ctx.secrets.get(&ctx.plugin_id, key)? }))

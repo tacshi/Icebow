@@ -1044,6 +1044,9 @@ pub enum Call {
     /// Sets which paired host owns global `schedules` for a synced plugin (empty clears ownership).
     #[serde(rename = "plugins.setScheduleHost")]
     SetPluginScheduleHost { plugin: String, host_id: String },
+    /// Replaces a plugin's webhook inbox keys and tokens, deleting the old inbox immediately.
+    #[serde(rename = "plugins.replaceWebhook")]
+    ReplacePluginWebhook { plugin: String },
     #[serde(rename = "plugins.call")]
     PluginCall {
         plugin: String,
@@ -1196,6 +1199,8 @@ pub enum Call {
         accounts: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         plugins: Vec<crate::PluginSecretRef>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        webhook_inboxes: Vec<String>,
     },
     /// Imports connection secrets synced from a paired host into this host's Keychain vault.
     #[serde(rename = "connectors.importSecrets")]

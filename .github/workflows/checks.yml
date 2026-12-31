@@ -90,6 +90,12 @@ jobs:
         run: node --test services/push/test.mjs
       - name: Test the sign-in service
         run: node --test services/auth/test.mjs
+      - name: Test the webhooks service
+        run: node --test services/hooks/test.mjs
+      - name: Test the webhooks service in workerd
+        run: |
+          npm --prefix services/hooks ci --ignore-scripts
+          node --test services/hooks/workerd.test.mjs
       - name: Test the Mobile OTA plugin
         run: node --test plugins/mobile-ota.test.mjs
       - name: Test the Speech Server plugin

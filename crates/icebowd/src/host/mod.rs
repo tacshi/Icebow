@@ -966,6 +966,10 @@ impl Host {
                 self.plugins.set_schedule_host(&plugin, &host_id)?;
                 Ok(json!({ "plugins": self.plugins.list() }))
             }
+            Call::ReplacePluginWebhook { plugin } => {
+                let summary = self.plugins.replace_webhook(&plugin).await?;
+                Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
+            }
             Call::SetPluginConfig { plugin, key, value } => {
                 let summary = self.plugins.set_config(&plugin, &key, value).await?;
                 self.shared.tell(Change::Settings);
@@ -1032,27 +1036,14 @@ impl Host {
                 let (authorize_url, token_url) = plugins::discover_oauth(&issuer).await?;
                 Ok(json!({ "authorize_url": authorize_url, "token_url": token_url }))
             }
-            Call::ExportConnectorSecrets { forges, oauth_apps, accounts, plugins } => {
+            Call::ExportConnectorSecrets { forges, oauth_apps, accounts, plugins, webhook_inboxes } => {
                 self.require_own_or_paired_computer(screen, from, "Connection secrets are exported")?;
-                let bundle = icebow_proto::ConnectorSecretBundle {
-                    forges: self.forges.export_secrets(&forges),
-                    oauth_apps: self.connectors.export_app_secrets(&oauth_apps),
-                    accounts: self.connectors.export_account_secrets(&accounts),
-                    plugins: self.plugins.export_secrets(&plugins),
-                };
+                let bundle = self.export_connector_secrets(&forges, &oauth_apps, &accounts, &plugins, &webhook_inboxes);
                 Ok(json!({ "bundle": bundle }))
             }
             Call::ImportConnectorSecrets { bundle } => {
                 self.require_own_or_paired_computer(screen, from, "Connection secrets are imported")?;
-                let mut imported = false;
-                imported |= self.forges.import_secrets(&bundle.forges)?;
-                imported |= self.connectors.import_app_secrets(&bundle.oauth_apps)?;
-                imported |= self.connectors.import_account_secrets(&bundle.accounts)?;
-                imported |= self.plugins.import_secrets(&bundle.plugins)?;
-                if imported {
-                    self.plugins.notify_connector_changed(None);
-                    self.shared.tell(Change::Settings);
-                }
+                let imported = self.import_connector_secrets(&bundle)?;
                 Ok(json!({ "imported": imported }))
             }
             Call::StartConnectorAuth { provider, scopes, mobile_callback } => {
@@ -1679,6 +1670,8 @@ impl Host {
                     setup.probe_agents();
                 } else if key == "prefer_global_agents" {
                     setup.refresh_all_agents();
+                } else if key.starts_with("proxy") {
+                    self.plugins.on_proxy_changed();
                 } else if let Some(id) = key.strip_prefix("agent-source:").or_else(|| key.strip_prefix("agent-path:")) {
                     setup.refresh_agent(id);
                 } else if let Some(id) = key.strip_prefix(setup::AGENT_PIN) {

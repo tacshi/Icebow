@@ -1,4 +1,6 @@
-//! Shared TLS + proxy-aware `reqwest::Client` factory for `icebowd`.
+//! Shared TLS + proxy-aware `reqwest::Client` factory and outbound proxy dialer for `icebowd`.
+
+pub(crate) mod dial;
 
 use std::{
     sync::{Arc, OnceLock},
@@ -8,7 +10,7 @@ use std::{
 use anyhow::Result;
 use icebow_proto::{ProxyMode, ProxySettings};
 
-pub(crate) fn shared_tls_config() -> Result<rustls::ClientConfig> {
+fn shared_tls_config() -> Result<rustls::ClientConfig> {
     static TLS: OnceLock<rustls::ClientConfig> = OnceLock::new();
     if let Some(cfg) = TLS.get() {
         return Ok(cfg.clone());
@@ -19,6 +21,11 @@ pub(crate) fn shared_tls_config() -> Result<rustls::ClientConfig> {
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(TLS.get_or_init(|| tls).clone())
+}
+
+/// Shared TLS connector using `ring` + `webpki-roots` for outbound TLS streams (such as webhooks).
+pub(crate) fn tls_connector() -> Result<tokio_rustls::TlsConnector> {
+    Ok(tokio_rustls::TlsConnector::from(Arc::new(shared_tls_config()?)))
 }
 
 /// Updates the process-wide `icebow_link` proxy unless this host is running in an isolated test bench.

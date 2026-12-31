@@ -4644,7 +4644,9 @@
         "tool_many": "%{count} outils",
         "tool_one": "%{count} outil",
         "update_version": "Mise à jour v%{version}",
-        "uses_connector": "Utilise le connecteur %{name}"
+        "uses_connector": "Utilise le connecteur %{name}",
+        "webhook_many": "%{count} webhooks",
+        "webhook_one": "%{count} webhook"
       },
       "check_updates": "Rechercher des mises à jour",
       "connect_name": "Connecter %{name}",
@@ -4704,8 +4706,8 @@
       "open_stage": "Ouvrir le panneau latéral",
       "open_stage_named": "Ouvrir le panneau latéral : %{name}",
       "reads_files": "Sur %{hosts}, ce plugin peut lire tous les fichiers auxquels vous avez accès, pas seulement vos projets. Ne le gardez que si vous lui faites confiance.",
-      "records": "Sur %{hosts}, ce plugin peut enregistrer avec le micro, car Windows ne peut pas l'en empêcher. Ne le gardez que si vous lui faites confiance.",
       "reconnect_name": "Reconnecter %{name}",
+      "records": "Sur %{hosts}, ce plugin peut enregistrer avec le micro, car Windows ne peut pas l'en empêcher. Ne le gardez que si vous lui faites confiance.",
       "reload": "Recharger",
       "reload_plugin": "Recharger l’extension",
       "requires_newer_app": "Nécessite une version plus récente d’Icebow.",
@@ -4803,7 +4805,31 @@
         "update_to": "Mettre à jour vers v%{version}",
         "updating": "Mise à jour"
       },
-      "waits_for_node": "Téléchargement de Node.js sur %{hosts}. Ce plugin démarrera ensuite."
+      "waits_for_node": "Téléchargement de Node.js sur %{hosts}. Ce plugin démarrera ensuite.",
+      "webhooks": {
+        "address_unavailable": "Adresse pas encore prête",
+        "connected": "Connecté",
+        "connecting": "Connexion…",
+        "copied": "Copié",
+        "copy": "Copier",
+        "copy_a11y": "Copier l’adresse du webhook %{name}",
+        "disabled": "Les webhooks sont désactivés",
+        "disabled_off": "Les webhooks sont désactivés (ICEBOW_HOOKS=off).",
+        "disabled_reason": "Les webhooks sont désactivés (%{reason}).",
+        "down": "Connexion interrompue",
+        "down_reason": "Connexion interrompue : %{reason}",
+        "keys_unreadable": "Clés verrouillées",
+        "keys_unreadable_detail": "Impossible de lire les clés du webhook dans le trousseau du système. Déverrouillez-le ou rechargez ce plugin ; les adresses existantes sont conservées.",
+        "plugin_verified": "Vérifié par l’extension",
+        "replace": "Remplacer",
+        "replace_a11y": "Remplacer l’adresse du webhook %{name}",
+        "replace_about": "L’ancienne adresse cesse aussitôt de fonctionner et Icebow crée de nouvelles clés pour cette extension.",
+        "replace_title": "Remplacer l’adresse du webhook ?",
+        "secret_missing": "Rien n’est livré tant que %{secret} n’est pas défini ci-dessous.",
+        "title": "Webhooks",
+        "waiting_keys": "En attente des clés",
+        "waiting_keys_detail": "En attente des clés du webhook depuis un ordinateur associé."
+      }
     },
     "projects": {
       "checking_work": "Vérification du travail local…",

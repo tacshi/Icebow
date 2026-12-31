@@ -1,7 +1,7 @@
 # Running parts of Icebow yourself
 
 Icebow works with nothing to set up. This is for a host on a server, a relay of your own, and your own
-copies of the two services Icebow runs.
+copies of the three services Icebow runs.
 
 ## A host with no screen
 
@@ -160,4 +160,39 @@ npm install
 npx cf deploy
 openssl rand -base64 32 | npx cf workers secrets update STATE_SECRET --worker icebow-auth --type secret_text
 # Repeat <PROVIDER>_CLIENT_ID (and <PROVIDER>_CLIENT_SECRET when needed) for each provider you register.
+```
+
+## Webhooks for plugins
+
+Plugins with `"webhooks"` receive external HTTP `POST` requests through a Cloudflare Worker and SQLite
+Durable Object in `services/hooks`, reached at `https://hooks.icebow.dev`. There are no accounts: each
+plugin's host generates an Ed25519 + X25519 key pair, derives its inbox address from the public keys,
+and proves ownership with a signed challenge. Incoming requests are stripped of `cf-*`, `x-forwarded-*`,
+and `x-real-ip`, sealed at once for the inbox's X25519 public key, and held for up to 24 hours until
+the host acknowledges storing them over a hibernating WebSocket.
+
+`ICEBOW_HOOKS=off` turns webhooks off on a host, and `ICEBOW_HOOKS=<url>` points hosts at your own
+deployment. The host refuses any challenge whose origin does not match `ICEBOW_HOOKS`, so if your
+worker sits behind a reverse proxy or custom domain where `request.url` has a different origin from
+the public address, set `PUBLIC_ORIGIN` on the worker to match the public `https://...` origin. To
+restrict host connections on a private deployment, set `HOOKS_TOKEN` on the worker and the same value
+as `ICEBOW_HOOKS_TOKEN` on each host (external webhook senders still `POST` without it).
+
+On Cloudflare's free plan, `services/hooks` shares daily account limits with `services/push` and
+`services/auth` (100,000 Worker requests, 100,000 Durable Object requests, and 100,000 SQLite rows
+written per day; over a limit calls fail until midnight UTC and nothing is billed). The Worker's rate
+limiters stop floods per inbox and per connection before any Durable Object runs (saving DO requests
+and SQLite writes, without throttling shared GitHub/Linear/Sentry sender IPs). Requests refused inside
+the Worker still count toward the 100,000/day Worker request budget, so an HTTP flood can still use up
+the day's Worker quota (including for `services/push` in the same account); only a Cloudflare WAF
+rate-limiting rule in front of the Worker stops that before the Worker runs.
+
+```sh
+cd services/hooks
+node --test test.mjs         # unit tests (no npm install needed)
+npm install                  # once: cf, vite, @cloudflare/vite-plugin, miniflare/workerd
+node --test workerd.test.mjs # real workerd + SQLite Durable Object tests
+npx cf deploy
+# Optional for private deployments:
+# npx cf workers secrets update HOOKS_TOKEN --worker icebow-hooks --type secret_text
 ```

@@ -8,13 +8,7 @@
 //! `http://` only for `config:<key>` targets configured with `http://`, logs refusals with only
 //! plugin ID and `host:port`, enforces header/connection limits, and shuts down with the plugin.
 
-use std::{
-    future::Future,
-    net::{IpAddr, SocketAddr},
-    pin::Pin,
-    sync::Arc,
-    time::Duration,
-};
+use std::{future::Future, sync::Arc, time::Duration};
 #[cfg(unix)]
 use std::{
     path::PathBuf,
@@ -23,7 +17,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
-use icebow_proto::{ProxyMode, ProxySettings};
+use icebow_proto::ProxySettings;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -32,38 +26,20 @@ use tokio::{
 };
 
 use super::policy::{Decision, RequestKind, SharedNetworkPolicy};
-use crate::http::{is_blocked_ip, percent_decode, shared_tls_config};
+pub(in crate::host::plugins) use crate::http::dial::HostResolver;
+#[cfg(test)]
+pub(super) use crate::http::dial::ResolveFuture;
+use crate::http::dial::{SystemResolver, UpstreamError, connect_plain_http, connect_tunnel};
 
 pub(in crate::host::plugins) const MAX_CONCURRENT_CONNS: usize = 64;
 pub(in crate::host::plugins) const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
 const MAX_EARLY_CLIENT_BYTES: usize = 64 * 1024;
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
-const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const PROXY_USER: &str = "icebow";
 
 #[cfg(unix)]
 static SOCKET_SEQ: AtomicU64 = AtomicU64::new(1);
-
-pub(in crate::host::plugins) type ResolveFuture<'a> =
-    Pin<Box<dyn Future<Output = std::io::Result<Vec<SocketAddr>>> + Send + 'a>>;
-
-/// DNS resolver used by [`PluginProxy`]; defaults to `tokio::net::lookup_host` and is
-/// injectable in tests to deterministically exercise private-IP refusal and DNS rebinding.
-pub(in crate::host::plugins) trait HostResolver: Send + Sync + 'static {
-    fn resolve<'a>(&'a self, host: &'a str, port: u16) -> ResolveFuture<'a>;
-}
-
-struct SystemResolver;
-
-impl HostResolver for SystemResolver {
-    fn resolve<'a>(&'a self, host: &'a str, port: u16) -> ResolveFuture<'a> {
-        Box::pin(async move {
-            let iter = tokio::net::lookup_host((host, port)).await?;
-            Ok(iter.collect())
-        })
-    }
-}
 
 pub(in crate::host::plugins) type ProxySettingsProvider = Arc<dyn Fn() -> ProxySettings + Send + Sync>;
 pub(in crate::host::plugins) type RefusalObserver = Arc<dyn Fn(&str) + Send + Sync>;
@@ -396,7 +372,7 @@ async fn read_http_head<S: AsyncRead + Unpin>(
             }
             let scan_from = buf.len().saturating_sub(3);
             buf.extend_from_slice(&tmp[..n]);
-            if let Some(pos) = find_header_end(&buf[scan_from..]) {
+            if let Some(pos) = buf[scan_from..].windows(4).position(|w| w == b"\r\n\r\n") {
                 let end = scan_from + pos + 4;
                 if end > max_bytes {
                     return Err(ReadHeadError::TooLarge);
@@ -409,10 +385,6 @@ async fn read_http_head<S: AsyncRead + Unpin>(
         }
     };
     tokio::time::timeout(timeout, read_fut).await.map_err(|_| ReadHeadError::Timeout)?
-}
-
-fn find_header_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
 async fn write_error<S: AsyncWrite + Unpin>(
@@ -581,39 +553,31 @@ where
     };
 
     let settings = (state.upstream_proxy)();
-    let (mut upstream, early_upstream_bytes) = match connect_upstream_tunnel(
-        host_unbracketed,
-        port,
-        allow_private,
-        &settings,
-        state.resolver.as_ref(),
-    )
-    .await
-    {
-        Ok(conn) => conn,
-        Err(UpstreamError::BlockedIp) => {
-            state.log_refusal(
-                &format!("{}:{port}", sanitize_host_for_log(&raw_host)),
-                "resolved to private or local address",
-            );
-            let _ = write_error(&mut client, 403, "Forbidden", &[]).await;
-            return Ok(());
-        }
-        Err(UpstreamError::Connect(why)) => {
-            crate::host_log!(
-                "plugin {}: upstream connect failed for {}:{port} ({why})",
-                state.plugin_id,
-                sanitize_host_for_log(&raw_host)
-            );
-            let _ = write_error(&mut client, 502, "Bad Gateway", &[]).await;
-            return Ok(());
-        }
-    };
+    let mut upstream =
+        match connect_tunnel(host_unbracketed, port, allow_private, true, &settings, Some(state.resolver.as_ref()))
+            .await
+        {
+            Ok(conn) => conn,
+            Err(UpstreamError::BlockedIp) => {
+                state.log_refusal(
+                    &format!("{}:{port}", sanitize_host_for_log(&raw_host)),
+                    "resolved to private or local address",
+                );
+                let _ = write_error(&mut client, 403, "Forbidden", &[]).await;
+                return Ok(());
+            }
+            Err(UpstreamError::Connect(why)) => {
+                crate::host_log!(
+                    "plugin {}: upstream connect failed for {}:{port} ({why})",
+                    state.plugin_id,
+                    sanitize_host_for_log(&raw_host)
+                );
+                let _ = write_error(&mut client, 502, "Bad Gateway", &[]).await;
+                return Ok(());
+            }
+        };
 
     client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
-    if !early_upstream_bytes.is_empty() {
-        client.write_all(&early_upstream_bytes).await?;
-    }
     client.flush().await?;
     if !leftover.is_empty() {
         upstream.write_all(leftover).await?;
@@ -736,51 +700,27 @@ where
 
     let host_unbracketed = raw_host.trim_start_matches('[').trim_end_matches(']');
     let settings = (state.upstream_proxy)();
-    let upstream_cfg = resolve_upstream_proxy(&settings, RequestKind::PlainHttp, host_unbracketed);
-
-    let (mut upstream, forward_absolute, upstream_proxy_auth) = match upstream_cfg {
-        Some(UpstreamProxy::Http { host: phost, port: pport, tls, auth_header }) => {
-            let stream = match connect_proxy_socket(&phost, pport, tls).await {
-                Ok(s) => s,
-                Err(_) => {
-                    let _ = write_error(&mut client, 502, "Bad Gateway", &[]).await;
-                    return Ok(());
-                }
-            };
-            (stream, true, auth_header)
-        }
-        other => {
-            let stream = match connect_tcp_or_socks(
-                host_unbracketed,
-                port,
-                allow_private,
-                other.as_ref(),
-                state.resolver.as_ref(),
-            )
-            .await
-            {
-                Ok(s) => s,
-                Err(UpstreamError::BlockedIp) => {
-                    state.log_refusal(
-                        &format!("{}:{port}", sanitize_host_for_log(raw_host)),
-                        "resolved to private or local address",
-                    );
-                    let _ = write_error(&mut client, 403, "Forbidden", &[]).await;
-                    return Ok(());
-                }
-                Err(UpstreamError::Connect(why)) => {
-                    crate::host_log!(
-                        "plugin {}: upstream connect failed for {}:{port} ({why})",
-                        state.plugin_id,
-                        sanitize_host_for_log(raw_host)
-                    );
-                    let _ = write_error(&mut client, 502, "Bad Gateway", &[]).await;
-                    return Ok(());
-                }
-            };
-            (stream, false, None)
-        }
-    };
+    let (mut upstream, forward_absolute, upstream_proxy_auth) =
+        match connect_plain_http(host_unbracketed, port, allow_private, &settings, state.resolver.as_ref()).await {
+            Ok(conn) => conn,
+            Err(UpstreamError::BlockedIp) => {
+                state.log_refusal(
+                    &format!("{}:{port}", sanitize_host_for_log(raw_host)),
+                    "resolved to private or local address",
+                );
+                let _ = write_error(&mut client, 403, "Forbidden", &[]).await;
+                return Ok(());
+            }
+            Err(UpstreamError::Connect(why)) => {
+                crate::host_log!(
+                    "plugin {}: upstream connect failed for {}:{port} ({why})",
+                    state.plugin_id,
+                    sanitize_host_for_log(raw_host)
+                );
+                let _ = write_error(&mut client, 502, "Bad Gateway", &[]).await;
+                return Ok(());
+            }
+        };
 
     let is_upgrade = asks_only_for_websocket(headers);
     let req_target = if forward_absolute {
@@ -1325,349 +1265,4 @@ fn host_header_matches(header_val: &str, url_host: &str, url_port: u16) -> bool 
     let clean_hdr = h.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
     let clean_url = url_host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
     clean_hdr.eq_ignore_ascii_case(clean_url) && hdr_port == url_port
-}
-
-enum UpstreamError {
-    BlockedIp,
-    Connect(anyhow::Error),
-}
-
-enum UpstreamStream {
-    Tcp(TcpStream),
-    Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
-}
-
-impl AsyncRead for UpstreamStream {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        match self.get_mut() {
-            Self::Tcp(s) => Pin::new(s).poll_read(cx, buf),
-            Self::Tls(s) => Pin::new(s).poll_read(cx, buf),
-        }
-    }
-}
-
-impl AsyncWrite for UpstreamStream {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        match self.get_mut() {
-            Self::Tcp(s) => Pin::new(s).poll_write(cx, buf),
-            Self::Tls(s) => Pin::new(s).poll_write(cx, buf),
-        }
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
-        match self.get_mut() {
-            Self::Tcp(s) => Pin::new(s).poll_flush(cx),
-            Self::Tls(s) => Pin::new(s).poll_flush(cx),
-        }
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
-        match self.get_mut() {
-            Self::Tcp(s) => Pin::new(s).poll_shutdown(cx),
-            Self::Tls(s) => Pin::new(s).poll_shutdown(cx),
-        }
-    }
-}
-
-enum UpstreamProxy {
-    Http { host: String, port: u16, tls: bool, auth_header: Option<String> },
-    Socks5 { host: String, port: u16, remote_dns: bool, username: Option<String>, password: Option<String> },
-}
-
-fn parse_upstream_proxy_url(raw: &str) -> Option<UpstreamProxy> {
-    let url = reqwest::Url::parse(raw.trim()).ok()?;
-    let host = url.host_str()?.trim_start_matches('[').trim_end_matches(']').to_owned();
-    if host.is_empty() {
-        return None;
-    }
-    let user = (!url.username().is_empty()).then(|| percent_decode(url.username()));
-    let pass = url.password().map(percent_decode);
-    match url.scheme() {
-        "http" | "https" => {
-            let tls = url.scheme() == "https";
-            let port = url.port().unwrap_or(if tls { 443 } else { 80 });
-            let auth_header = user.map(|u| format_basic_auth(&u, pass.as_deref().unwrap_or_default()));
-            Some(UpstreamProxy::Http { host, port, tls, auth_header })
-        }
-        "socks5" | "socks5h" => {
-            let port = url.port().unwrap_or(1080);
-            Some(UpstreamProxy::Socks5 {
-                host,
-                port,
-                remote_dns: url.scheme() == "socks5h",
-                username: user,
-                password: pass,
-            })
-        }
-        _ => None,
-    }
-}
-
-fn resolve_upstream_proxy(settings: &ProxySettings, kind: RequestKind, target_host: &str) -> Option<UpstreamProxy> {
-    if icebow_link::is_loopback_host(target_host) {
-        return None;
-    }
-    match settings.mode {
-        ProxyMode::None => None,
-        ProxyMode::System => {
-            let sys = icebow_link::detect_system_proxy();
-            if sys.is_empty() {
-                return None;
-            }
-            let no_proxy = icebow_link::merge_no_proxy_with_loopback(sys.no_proxy.as_deref());
-            if icebow_link::host_matches_no_proxy(target_host, &no_proxy) {
-                return None;
-            }
-            let raw = match kind {
-                RequestKind::Connect => sys.https.as_deref().or(sys.all.as_deref()).or(sys.http.as_deref()),
-                RequestKind::PlainHttp => sys.http.as_deref().or(sys.all.as_deref()).or(sys.https.as_deref()),
-            }?;
-            parse_upstream_proxy_url(raw)
-        }
-        ProxyMode::Custom => {
-            let valid = ProxySettings::validate_url(&settings.url).ok()?;
-            let no_proxy = icebow_link::merge_no_proxy_with_loopback(Some(&settings.no_proxy));
-            if icebow_link::host_matches_no_proxy(target_host, &no_proxy) {
-                return None;
-            }
-            parse_upstream_proxy_url(&valid)
-        }
-    }
-}
-
-async fn resolve_checked_addrs(
-    host: &str,
-    port: u16,
-    allow_private: bool,
-    resolver: &dyn HostResolver,
-) -> std::result::Result<Vec<SocketAddr>, UpstreamError> {
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if !allow_private && is_blocked_ip(ip) {
-            return Err(UpstreamError::BlockedIp);
-        }
-        return Ok(vec![SocketAddr::new(ip, port)]);
-    }
-    let resolved = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, resolver.resolve(host, port))
-        .await
-        .map_err(|_| UpstreamError::Connect(anyhow!("DNS resolution timed out")))?
-        .map_err(|e| UpstreamError::Connect(anyhow!("DNS resolution failed: {e}")))?;
-    if resolved.is_empty() {
-        return Err(UpstreamError::Connect(anyhow!("no addresses resolved")));
-    }
-    if !allow_private && resolved.iter().any(|addr| is_blocked_ip(addr.ip())) {
-        return Err(UpstreamError::BlockedIp);
-    }
-    Ok(resolved)
-}
-
-async fn connect_direct(
-    host: &str,
-    port: u16,
-    allow_private: bool,
-    resolver: &dyn HostResolver,
-) -> std::result::Result<UpstreamStream, UpstreamError> {
-    let addrs = resolve_checked_addrs(host, port, allow_private, resolver).await?;
-    let mut last_err = None;
-    for addr in addrs {
-        match tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
-            Ok(Ok(stream)) => {
-                let _ = stream.set_nodelay(true);
-                return Ok(UpstreamStream::Tcp(stream));
-            }
-            Ok(Err(e)) => last_err = Some(anyhow!("{e}")),
-            Err(_) => last_err = Some(anyhow!("connect timed out")),
-        }
-    }
-    Err(UpstreamError::Connect(last_err.unwrap_or_else(|| anyhow!("could not connect"))))
-}
-
-async fn connect_proxy_socket(proxy_host: &str, proxy_port: u16, tls: bool) -> Result<UpstreamStream> {
-    let tcp = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect((proxy_host, proxy_port)))
-        .await
-        .context("upstream proxy connect timed out")??;
-    let _ = tcp.set_nodelay(true);
-    if !tls {
-        return Ok(UpstreamStream::Tcp(tcp));
-    }
-    let cfg = Arc::new(shared_tls_config()?);
-    let server_name = rustls_pki_types::ServerName::try_from(proxy_host.to_owned())
-        .map_err(|_| anyhow!("invalid upstream proxy server name"))?;
-    let connector = tokio_rustls::TlsConnector::from(cfg);
-    let tls_stream = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, connector.connect(server_name, tcp))
-        .await
-        .context("upstream proxy TLS handshake timed out")??;
-    Ok(UpstreamStream::Tls(Box::new(tls_stream)))
-}
-
-async fn connect_upstream_tunnel(
-    target_host: &str,
-    target_port: u16,
-    allow_private: bool,
-    settings: &ProxySettings,
-    resolver: &dyn HostResolver,
-) -> std::result::Result<(UpstreamStream, Vec<u8>), UpstreamError> {
-    let upstream_cfg = resolve_upstream_proxy(settings, RequestKind::Connect, target_host);
-    match upstream_cfg {
-        None => Ok((connect_direct(target_host, target_port, allow_private, resolver).await?, Vec::new())),
-        Some(UpstreamProxy::Http { host: phost, port: pport, tls, auth_header }) => {
-            let mut stream = connect_proxy_socket(&phost, pport, tls).await.map_err(UpstreamError::Connect)?;
-            let authority = if target_host.contains(':') {
-                format!("[{target_host}]:{target_port}")
-            } else {
-                format!("{target_host}:{target_port}")
-            };
-            let mut req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
-            if let Some(auth) = auth_header {
-                req.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
-            }
-            req.push_str("\r\n");
-            stream.write_all(req.as_bytes()).await.map_err(|e| UpstreamError::Connect(e.into()))?;
-            stream.flush().await.map_err(|e| UpstreamError::Connect(e.into()))?;
-            let (raw, end) = read_http_head(&mut stream, MAX_HEADER_BYTES, UPSTREAM_CONNECT_TIMEOUT)
-                .await
-                .map_err(|_| UpstreamError::Connect(anyhow!("upstream proxy returned invalid CONNECT response")))?;
-            let mut hdrs = [httparse::EMPTY_HEADER; MAX_HEADERS];
-            let mut resp = httparse::Response::new(&mut hdrs);
-            let ok = matches!(resp.parse(&raw[..end]), Ok(httparse::Status::Complete(_)))
-                && resp.code.is_some_and(|c| (200..=299).contains(&c));
-            if !ok {
-                return Err(UpstreamError::Connect(anyhow!("upstream proxy refused CONNECT")));
-            }
-            Ok((stream, raw[end..].to_vec()))
-        }
-        Some(UpstreamProxy::Socks5 { .. }) => {
-            let s =
-                connect_tcp_or_socks(target_host, target_port, allow_private, upstream_cfg.as_ref(), resolver).await?;
-            Ok((s, Vec::new()))
-        }
-    }
-}
-
-async fn connect_tcp_or_socks(
-    target_host: &str,
-    target_port: u16,
-    allow_private: bool,
-    upstream: Option<&UpstreamProxy>,
-    resolver: &dyn HostResolver,
-) -> std::result::Result<UpstreamStream, UpstreamError> {
-    let Some(UpstreamProxy::Socks5 { host: phost, port: pport, remote_dns, username, password }) = upstream else {
-        return connect_direct(target_host, target_port, allow_private, resolver).await;
-    };
-    let resolved_ip = if *remote_dns {
-        None
-    } else {
-        let addrs = resolve_checked_addrs(target_host, target_port, allow_private, resolver).await?;
-        Some(addrs[0].ip())
-    };
-    let stream =
-        connect_socks5(phost, *pport, target_host, target_port, resolved_ip, username.as_deref(), password.as_deref())
-            .await
-            .map_err(UpstreamError::Connect)?;
-    Ok(UpstreamStream::Tcp(stream))
-}
-
-async fn connect_socks5(
-    proxy_host: &str,
-    proxy_port: u16,
-    target_host: &str,
-    target_port: u16,
-    resolved_ip: Option<IpAddr>,
-    username: Option<&str>,
-    password: Option<&str>,
-) -> Result<TcpStream> {
-    let mut tcp = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect((proxy_host, proxy_port)))
-        .await
-        .context("SOCKS5 proxy connect timed out")??;
-    let _ = tcp.set_nodelay(true);
-
-    let has_auth = username.is_some();
-    if has_auth {
-        tcp.write_all(&[0x05, 0x02, 0x00, 0x02]).await?;
-    } else {
-        tcp.write_all(&[0x05, 0x01, 0x00]).await?;
-    }
-    let mut greet = [0u8; 2];
-    tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, tcp.read_exact(&mut greet))
-        .await
-        .context("SOCKS5 greeting timed out")??;
-    if greet[0] != 0x05 {
-        bail!("invalid SOCKS5 version");
-    }
-    match greet[1] {
-        0x00 => {}
-        0x02 => {
-            let u = username.unwrap_or_default().as_bytes();
-            let p = password.unwrap_or_default().as_bytes();
-            if u.len() > 255 || p.len() > 255 {
-                bail!("SOCKS5 credentials exceed 255 bytes");
-            }
-            let mut auth = Vec::with_capacity(3 + u.len() + p.len());
-            auth.push(0x01);
-            auth.push(u.len() as u8);
-            auth.extend_from_slice(u);
-            auth.push(p.len() as u8);
-            auth.extend_from_slice(p);
-            tcp.write_all(&auth).await?;
-            let mut auth_resp = [0u8; 2];
-            tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, tcp.read_exact(&mut auth_resp))
-                .await
-                .context("SOCKS5 auth timed out")??;
-            if auth_resp[1] != 0x00 {
-                bail!("SOCKS5 authentication rejected");
-            }
-        }
-        _ => bail!("SOCKS5 proxy requires unsupported auth method"),
-    }
-
-    let mut req = vec![0x05, 0x01, 0x00];
-    match resolved_ip {
-        Some(IpAddr::V4(v4)) => {
-            req.push(0x01);
-            req.extend_from_slice(&v4.octets());
-        }
-        Some(IpAddr::V6(v6)) => {
-            req.push(0x04);
-            req.extend_from_slice(&v6.octets());
-        }
-        None => {
-            let hb = target_host.as_bytes();
-            if hb.is_empty() || hb.len() > 255 {
-                bail!("SOCKS5 domain name length invalid");
-            }
-            req.push(0x03);
-            req.push(hb.len() as u8);
-            req.extend_from_slice(hb);
-        }
-    }
-    req.extend_from_slice(&target_port.to_be_bytes());
-    tcp.write_all(&req).await?;
-
-    let mut head = [0u8; 4];
-    tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, tcp.read_exact(&mut head))
-        .await
-        .context("SOCKS5 reply timed out")??;
-    if head[0] != 0x05 || head[1] != 0x00 {
-        bail!("SOCKS5 connect failed (code {})", head[1]);
-    }
-    let skip_len: usize = match head[3] {
-        0x01 => 4 + 2,
-        0x04 => 16 + 2,
-        0x03 => {
-            let mut dlen = [0u8; 1];
-            tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, tcp.read_exact(&mut dlen)).await??;
-            dlen[0] as usize + 2
-        }
-        _ => bail!("SOCKS5 reply has invalid address type"),
-    };
-    let mut skip = vec![0u8; skip_len];
-    tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, tcp.read_exact(&mut skip)).await??;
-    Ok(tcp)
 }

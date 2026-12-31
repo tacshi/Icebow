@@ -19,6 +19,37 @@ impl Host {
         self.sessions.check_team_live_limit(session)
     }
 
+    pub(super) fn export_connector_secrets(
+        &self,
+        forges: &[String],
+        oauth_apps: &[String],
+        accounts: &[String],
+        plugins: &[icebow_proto::PluginSecretRef],
+        webhook_inboxes: &[String],
+    ) -> icebow_proto::ConnectorSecretBundle {
+        icebow_proto::ConnectorSecretBundle {
+            forges: self.forges.export_secrets(forges),
+            oauth_apps: self.connectors.export_app_secrets(oauth_apps),
+            accounts: self.connectors.export_account_secrets(accounts),
+            plugins: self.plugins.export_secrets(plugins),
+            webhook_inboxes: self.plugins.export_webhook_inboxes(webhook_inboxes),
+        }
+    }
+
+    pub(super) fn import_connector_secrets(&self, bundle: &icebow_proto::ConnectorSecretBundle) -> Result<bool> {
+        let mut imported = false;
+        imported |= self.forges.import_secrets(&bundle.forges)?;
+        imported |= self.connectors.import_app_secrets(&bundle.oauth_apps)?;
+        imported |= self.connectors.import_account_secrets(&bundle.accounts)?;
+        imported |= self.plugins.import_secrets(&bundle.plugins)?;
+        imported |= self.plugins.import_webhook_inboxes(&bundle.webhook_inboxes)?;
+        if imported {
+            self.plugins.notify_connector_changed(None);
+            self.shared.tell(super::Change::Settings);
+        }
+        Ok(imported)
+    }
+
     pub(crate) async fn check_team_live_limit_async(&self, session: &SessionId) -> Result<()> {
         self.sessions.check_team_live_limit_async(session).await
     }

@@ -37,6 +37,7 @@ use super::fleet::{
     kept_schedules, now_unix_ms, stage_host_for_plugin, synced_pinned_dock, target_host_for_plugin, toggle_pin_key,
     update_host_for_plugin, write_synced_pinned_dock,
 };
+use super::webhooks::webhooks_section;
 
 pub(super) fn plugin_notices_row(
     show: impl Fn() -> bool + Copy + 'static,
@@ -309,7 +310,7 @@ pub(super) fn plugin_details(
             let choices = move || {
                 item.with(|m| {
                     let mut opts: Vec<Pick> = Vec::new();
-                    if !m.canonical.single_host {
+                    if !m.canonical.single_host && m.canonical.webhooks.is_empty() {
                         opts.push(Pick {
                             key: SharedString::default(),
                             name: tr("settings.plugins.schedule.every_computer"),
@@ -1142,6 +1143,7 @@ pub(super) fn plugin_details(
             label(text, Type::Micro).text_pretty().text_color(color)
         },
     );
+    let webhooks_row = webhooks_section(desk, item, pid.clone());
 
     view()
         .gap_3()
@@ -1156,6 +1158,7 @@ pub(super) fn plugin_details(
         .child(schedules_row)
         .child(kept_schedules_section)
         .child(schedule_owner_row)
+        .child(webhooks_row)
         .child(canvases_row)
         .child(dock_row)
         .child(spells_row)

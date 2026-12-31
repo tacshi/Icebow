@@ -4644,7 +4644,9 @@
         "tool_many": "%{count} herramientas",
         "tool_one": "%{count} herramienta",
         "update_version": "Actualizar v%{version}",
-        "uses_connector": "Usa el conector %{name}"
+        "uses_connector": "Usa el conector %{name}",
+        "webhook_many": "%{count} webhooks",
+        "webhook_one": "%{count} webhook"
       },
       "check_updates": "Buscar actualizaciones",
       "connect_name": "Conectar %{name}",
@@ -4704,8 +4706,8 @@
       "open_stage": "Abrir panel lateral",
       "open_stage_named": "Abrir panel lateral: %{name}",
       "reads_files": "En %{hosts}, este plugin puede leer cualquier archivo que tú puedas leer, no solo tus proyectos. Consérvalo solo si confías en él.",
-      "records": "En %{hosts}, este plugin puede grabar con el micrófono, ya que Windows no puede impedírselo. Consérvalo solo si confías en él.",
       "reconnect_name": "Reconectar %{name}",
+      "records": "En %{hosts}, este plugin puede grabar con el micrófono, ya que Windows no puede impedírselo. Consérvalo solo si confías en él.",
       "reload": "Recargar",
       "reload_plugin": "Recargar complemento",
       "requires_newer_app": "Requiere una app de Icebow más reciente.",
@@ -4803,7 +4805,31 @@
         "update_to": "Actualizar a v%{version}",
         "updating": "Actualizando"
       },
-      "waits_for_node": "Descargando Node.js en %{hosts}. Este plugin se iniciará cuando termine."
+      "waits_for_node": "Descargando Node.js en %{hosts}. Este plugin se iniciará cuando termine.",
+      "webhooks": {
+        "address_unavailable": "Dirección aún no disponible",
+        "connected": "Conectado",
+        "connecting": "Conectando…",
+        "copied": "Copiado",
+        "copy": "Copiar",
+        "copy_a11y": "Copiar dirección del webhook %{name}",
+        "disabled": "Los webhooks están desactivados",
+        "disabled_off": "Los webhooks están desactivados (ICEBOW_HOOKS=off).",
+        "disabled_reason": "Los webhooks están desactivados (%{reason}).",
+        "down": "Conexión caída",
+        "down_reason": "Conexión caída: %{reason}",
+        "keys_unreadable": "Claves bloqueadas",
+        "keys_unreadable_detail": "No se pudieron leer las claves del webhook desde el llavero del sistema. Desbloquéalo o recarga este complemento; se conservan las direcciones actuales.",
+        "plugin_verified": "Verificado por el complemento",
+        "replace": "Reemplazar",
+        "replace_a11y": "Reemplazar dirección del webhook %{name}",
+        "replace_about": "La dirección anterior dejará de funcionar de inmediato y Icebow creará nuevas claves para este complemento.",
+        "replace_title": "¿Reemplazar la dirección del webhook?",
+        "secret_missing": "No se entregará nada hasta que configures %{secret} abajo.",
+        "title": "Webhooks",
+        "waiting_keys": "Esperando claves",
+        "waiting_keys_detail": "Esperando las claves del webhook desde un ordenador vinculado."
+      }
     },
     "projects": {
       "checking_work": "Comprobando trabajo local…",

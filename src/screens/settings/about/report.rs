@@ -101,6 +101,7 @@ impl Hidden {
             (r#"(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/"'\r\n]+"#, "~"),
             (r#"(?:/Users|/home)/[^/\s"':]+"#, "~"),
             (r"://[^/\s@]+@", "://<hidden>@"),
+            (r"/[A-Za-z0-9_-]{32}/[A-Za-z0-9_-]{32}\b", "/<webhook>"),
             (r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "<email>"),
             (r"\b(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|AKIA|eyJ)[\w.-]{8,}", "<key>"),
             (r"(?i)\b(bearer\s+|(?:token|password|secret|api[_-]?key)\s*[=:]\s*)[^\s,;]+", "${1}<key>"),
