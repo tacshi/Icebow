@@ -28,6 +28,10 @@
 //! opens as the app has it, and takes the keyboard focus back to where it
 //! was in the one it replaces.
 //!
+//! The app's `header` is the menu's popup's or sheet's first child after
+//! the grabber, above the items and outside their scroll view: a sheet
+//! covers its trigger, so the header says what the items are about.
+//!
 //! Each level's items are in a scroll view inside its popup, which is held
 //! to the room its overlay is told on its side (`onPosition`'s
 //! `available`), so the core chooses the side at the popup's natural size
@@ -69,6 +73,13 @@ use crate::{
 /// (less than the platforms' long press, so it opens while the finger is
 /// still down), and how far it may move meanwhile.
 const HOLD: Duration = Duration::from_millis(400);
+/// How wide a popup with a `header` is at least. Its items give it its
+/// width, and a menu of narrow items (a column of icons, two-letter
+/// labels) would wrap a short title over them: a dropdown's list has its
+/// trigger's width as this floor, a menu has none. What menus commonly take
+/// as their least width (shadcn/ui's `min-w-[8rem]`); the app's `min-w-*`
+/// on `popupClass` asks for more.
+const HEADER_FLOOR: Points = px(128.0);
 /// How long the pointer rests on a submenu's trigger before the submenu
 /// opens: sweeping down a column of triggers opens none of them on the
 /// way, as the desktops' menus wait (GTK's popover menus, Windows' menu
@@ -508,6 +519,10 @@ struct Rows {
     count: Prop<u32>,
     /// The level the list is in.
     level: u32,
+    /// The path of the menu the list is in, which tells it from another
+    /// menu's: a row may hold a menu of its own, whose levels count from 0
+    /// too.
+    path: Option<Signal<Vec<u32>>>,
     /// The items of the rows made.
     items: RefCell<Vec<RowItem>>,
     /// The positions of the list's cells: the rows made.
@@ -580,6 +595,92 @@ impl Rows {
 struct MenuRow {
     rows: Rc<Rows>,
     index: usize,
+}
+
+/// The rows of a sheet's [`MenuList`]s whose submenu was opened, which the
+/// sheet places outside of their list. Provided in a sheet only, as
+/// [`RowAgain`] is: an item of a popup copies neither.
+#[derive(Clone, Copy)]
+struct LiftedRows(Signal<Vec<Lifted>>);
+
+/// What a sheet places a list's row again with ([`Lifted`]).
+#[derive(Clone)]
+struct RowAgain {
+    render: Renderer<MenuListEntry>,
+    /// The run that made the row in its cell.
+    cell: Owner,
+}
+
+/// What `render` draws for row `index`. Placed twice (see [`Lifted`])
+/// `render_item` runs once: the two share what it made, not what a component
+/// in it makes.
+fn row_content(render: &Renderer<MenuListEntry>, index: usize) -> Rendered {
+    render.render(
+        index.to_string(),
+        MenuListEntry {
+            index: index as u32,
+        },
+    )
+}
+
+impl MenuRow {
+    /// Its list is among the items of `menu`'s level.
+    fn is_in(&self, menu: &MenuContext) -> bool {
+        self.rows.level == menu.level && self.rows.path == Some(menu.path)
+    }
+}
+
+/// A row of a [`MenuList`] in a sheet, its `Submenu` opened. The items of a
+/// sheet's submenu take the place of the ones around it: the list is hidden,
+/// and the submenu's items would be with it, nor do they fit in a row of a
+/// list with a height of its own. So the sheet places the row once more,
+/// after its items. The `Submenu` in the list is only the row's trigger; the
+/// one placed here is the submenu, which opens as it comes, reports, and
+/// takes the row away as it closes.
+#[derive(Clone)]
+struct Lifted {
+    key: u32,
+    /// The `Submenu` in the list.
+    of: u32,
+    row: MenuRow,
+    again: RowAgain,
+    /// A press on the trigger opened it, not asked for yet.
+    pressed: Rc<Cell<bool>>,
+}
+
+impl PartialEq for Lifted {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl Lifted {
+    /// Takes away the row of the `Submenu` `of` of a list (the menu's own
+    /// state may have gone before it).
+    fn remove(lifted: Signal<Vec<Self>>, of: u32) {
+        let mut rows = untracked(|| lifted.try_get()).unwrap_or_default();
+        if rows.iter().any(|l| l.of == of) {
+            rows.retain(|l| l.of != of);
+            lifted.try_set(rows);
+        }
+    }
+
+    /// The rows, after the sheet's items.
+    fn place(lifted: Signal<Vec<Self>>) -> AnyElement {
+        each(
+            lifted,
+            |l| l.key,
+            |l, _| {
+                let l = l.get_untracked();
+                dynamic(move || {
+                    // As in its cell, whatever is provided on the way there.
+                    l.again.cell.__provide_context_here();
+                    provide_context(l.clone());
+                    row_content(&l.again.render, l.row.index)
+                })
+            },
+        )
+    }
 }
 
 /// Which way a walk of a level's items goes.
@@ -1652,7 +1753,7 @@ fn close_other_submenu(level: Level, keep: Option<u32>, reason: OpenChangeReason
 /// past it instead of running out of the window, as `gpui-component`'s
 /// menu scrolls its items past its `max_h`. The keys bring the item they
 /// focus into view ([`Items::reveal`]).
-fn items_scroll(items: &Items, level: u32, children: Prop<Children>) -> AnyElement {
+fn items_scroll(items: &Items, level: u32, children: Prop<Children>) -> Scroll {
     let me = element_ref();
     let (offset, reported) = (signal(Points::ZERO), signal(Points::ZERO));
     items.add_scroll(level, me, offset, reported);
@@ -1672,7 +1773,6 @@ fn items_scroll(items: &Items, level: u32, children: Prop<Children>) -> AnyEleme
             offset.set(e.offset.y);
         })
         .child(children)
-        .into_element()
 }
 
 /// How a [`Menu`] or [`ContextMenu`], or the list or calendar of a
@@ -1714,6 +1814,8 @@ struct Surface {
     grabber_style: Prop<Style>,
     grabber_content: Prop<Option<Slot>>,
     grabber_accessibility_label: Prop<Option<SharedString>>,
+    /// The app's content above the items of the popup or sheet (`header`).
+    header: Prop<Option<Slot>>,
     /// As a popup: a press outside closes it (`closeOnPressOutside`).
     close_on_press_outside: Prop<bool>,
     /// The popup's, the submenus' popups' and the sheet's platform props.
@@ -1864,6 +1966,7 @@ fn surface(
     let Asked { keyed, why } = asked;
     let sheet = at.is_none();
     let path = signal(Vec::<u32>::new());
+    let lifted = signal(Vec::<Lifted>::new());
     let open_sub = signal(None::<u32>);
     let close = {
         let change = change.clone();
@@ -1937,6 +2040,9 @@ fn surface(
                 untracked(|| regain.set(None));
             }
         });
+    }
+    if sheet {
+        provide_context(LiftedRows(lifted));
     }
     provide_context(MenuContext {
         close,
@@ -2209,7 +2315,8 @@ fn surface(
                         move || parts.grabber.get(),
                         move || parts.grabber_view(),
                     ))
-                    .child(items_scroll(&items, 0, children));
+                    .child(parts.header.place(|header| header))
+                    .child(items_scroll(&items, 0, children).child(Lifted::place(lifted)));
                 return vec![backdrop.into_element(), panel.into_element()];
             };
             // The press outside a popup on a touch screen is the menu's
@@ -2247,6 +2354,35 @@ fn surface(
             let placed = placed.clone();
             let kept = emit.clone();
             let room = signal(None::<Points>);
+            // A popup fits its items, not its header: a title longer than
+            // every item would widen it to the window. The header is as
+            // wide as the popup's inside, which a margin as wide takes back
+            // from what it asks of the popup (as the dropdown's list holds
+            // its `empty` and footer, `listbox.rs`). A view of no height
+            // across the popup tells that width, and keeps it from going
+            // under `HEADER_FLOOR`.
+            let fitted = !is_terminal();
+            let inside = signal(None::<Points>);
+            let given = move || inside.get().unwrap_or_default();
+            let header = parts.header.place(move |header| match fitted {
+                true => header
+                    .w(move || Length::from(given()))
+                    .me(move || Length::from(-given())),
+                false => header,
+            });
+            let sizer = when(
+                move || fitted && parts.header.with(Option::is_some),
+                move || {
+                    view()
+                        .h(px(0.0))
+                        .self_stretch()
+                        .pointer_events(PointerEvents::None)
+                        .accessible(false)
+                        .accessibility_elements_hidden(true)
+                        .on_layout(move |frame: &Bounds<Points>| inside.set(Some(frame.size.width)))
+                        .child(view().w(HEADER_FLOOR))
+                },
+            );
             let popup = presence
                 .part(popup)
                 .placement(parts.placement)
@@ -2279,6 +2415,8 @@ fn surface(
                     }
                 })
                 .on_cancel(cancel.clone())
+                .child(header)
+                .child(sizer)
                 .child(items_scroll(&items, 0, children));
             backdrop
                 .into_iter()
@@ -2391,6 +2529,12 @@ pub struct MenuProps {
     pub grabber_content: Prop<Option<Slot>>,
     /// As a sheet: what screen readers call the grabber.
     pub grabber_accessibility_label: Prop<Option<SharedString>>,
+    /// What the popup or sheet shows above the items: a title. It stays in
+    /// place while the items scroll and while a submenu's items take their
+    /// place in a sheet; a submenu's popup has none. Its element is the
+    /// app's, styled by its own classes. The keys stay with the items, so
+    /// it holds no controls.
+    pub header: Prop<Option<Slot>>,
     /// What opens it when pressed.
     pub trigger: Prop<Option<Slot>>,
     /// The items (`MenuItem`, `MenuSeparator`, `Submenu`, anything else),
@@ -2533,6 +2677,7 @@ pub fn Menu(props: MenuProps, cx: Scope<MenuEvent>) -> impl IntoElement {
         grabber_style: props.grabber_style,
         grabber_content: props.grabber_content,
         grabber_accessibility_label: props.grabber_accessibility_label,
+        header: props.header,
         close_on_press_outside: props.close_on_press_outside,
         platform: PopupPlatform {
             macos: props.popup_macos,
@@ -2741,6 +2886,9 @@ pub struct ContextMenuProps {
     pub grabber_content: Prop<Option<Slot>>,
     /// As a sheet: what screen readers call the grabber.
     pub grabber_accessibility_label: Prop<Option<SharedString>>,
+    /// What the popup or sheet shows above the items, as `Menu`'s `header`.
+    /// Not used by the system's menu (`items`), which has `title`.
+    pub header: Prop<Option<Slot>>,
     /// What it is about: the secondary button on it (desktops), a finger
     /// held on it (touch screens), Shift+F10 or the Menu key while it has
     /// the focus (the web, Linux, Windows, Android) or a screen reader's "show menu" action (macOS,
@@ -2754,9 +2902,10 @@ pub struct ContextMenuProps {
     /// place of the children; a chosen item comes back as
     /// `onSelect({ id })`. `MenuButton`'s items: ids, labels, SF Symbols
     /// (SVG icons on Android), checks, single choices, disabled and
-    /// destructive items, submenus and sections. On every other platform
-    /// `items`, `title` and `onSelect` are not used: the children are the
-    /// menu, drawn as without `items`.
+    /// destructive items, submenus and sections, and items that keep the
+    /// menu open (`closeOnSelect`); new items change an open menu at once.
+    /// On every other platform `items`, `title` and `onSelect` are not used:
+    /// the children are the menu, drawn as without `items`.
     #[prop(default)]
     pub items: Prop<Vec<MenuButtonItem>>,
     /// iOS and Android: the system's menu's title, above its items
@@ -2766,11 +2915,13 @@ pub struct ContextMenuProps {
     /// place of the trigger (a message's or a document's content, a
     /// conversation's last lines). Made when a finger goes down on the
     /// trigger and laid out at its own size out of sight, then shown as a
-    /// picture of how it looked when the menu opened; gone once the menu
-    /// closed. A press on it closes the menu and reports `onPreviewPress`.
-    /// Without it, or when it is not laid out yet, the trigger lifts. Not
-    /// used on the other platforms, nor for the secondary click's compact
-    /// menu, which has no preview.
+    /// picture that redraws when its content changes (throttled for rapid
+    /// updates, with running animations showing their end state rather than
+    /// moving frame by frame); gone once the menu closed. A press on it
+    /// closes the menu and reports `onPreviewPress`. Without it, or when it
+    /// is not laid out yet, the trigger lifts. Not used on the other
+    /// platforms, nor for the secondary click's compact menu, which has no
+    /// preview.
     pub preview: Prop<Option<Slot>>,
     /// The items, made on each opening.
     #[prop(lazy)]
@@ -2910,6 +3061,7 @@ pub fn ContextMenu(props: ContextMenuProps, cx: Scope<ContextMenuEvents>) -> imp
         grabber_style: props.grabber_style,
         grabber_content: props.grabber_content,
         grabber_accessibility_label: props.grabber_accessibility_label,
+        header: props.header,
         close_on_press_outside: props.close_on_press_outside,
         platform: PopupPlatform {
             macos: props.popup_macos,
@@ -3260,6 +3412,13 @@ fn system_menu(
                     };
                     change(true, reason);
                     cx.emit(ContextMenuEvents::Open);
+                }
+                // An item that keeps the menu open: the choice alone, as a
+                // drawn menu's item with `closeOnSelect` false.
+                "selectOpen" => {
+                    if let Some(id) = event.data.as_str() {
+                        cx.emit(ContextMenuEvents::Select(SharedString::from(id.to_owned())));
+                    }
                 }
                 "select" => {
                     if let Some(id) = event.data.as_str() {
@@ -3640,17 +3799,19 @@ pub struct MenuListProps {
 /// its height with a style (`h`, `max_h`); `render_item` draws each row
 /// from its index. A row's
 /// `Submenu` closes with its row when the list scrolls the row away and
-/// reuses its cell.
+/// reuses its cell; in a menu's sheet its items take the place of the list.
 #[component]
 pub fn MenuList(props: MenuListProps, cx: Scope<NoEvent>) -> impl IntoElement {
     let _ = cx;
     let menu = use_context::<MenuContext>();
     let list = element_ref();
     let count = props.count;
+    let in_sheet = menu.as_ref().is_some_and(|m| m.sheet);
     let rows = Rc::new(Rows {
         list,
         count,
         level: menu.as_ref().map_or(0, |m| m.level),
+        path: menu.as_ref().map(|m| m.path),
         items: RefCell::new(Vec::new()),
         cells: RefCell::new(Vec::new()),
         next_cell: Cell::new(0),
@@ -3677,21 +3838,26 @@ pub fn MenuList(props: MenuListProps, cx: Scope<NoEvent>) -> impl IntoElement {
             dynamic(move || {
                 let index = at.index();
                 let render = render.get()?;
+                if in_sheet {
+                    provide_context(RowAgain {
+                        render: render.clone(),
+                        cell: Owner::current(),
+                    });
+                }
                 provide_context(MenuRow {
                     rows: rows.clone(),
                     index,
                 });
-                Some(render.render(
-                    index.to_string(),
-                    MenuListEntry {
-                        index: index as u32,
-                    },
-                ))
+                Some(row_content(&render, index))
             })
         },
     )
     .bounces(false)
     .scrollbar(false)
+    // A row acts on the first tap while the software keyboard is up, as the
+    // items around the list do ([`items_scroll`]): a tap asks the nearest
+    // scroll view.
+    .keyboard_taps(KeyboardTaps::Handled)
     .element_ref(&list)
     .viewability(Viewability {
         item_visible_threshold: Some(Percentage(0.995)),
@@ -3706,6 +3872,69 @@ pub fn MenuList(props: MenuListProps, cx: Scope<NoEvent>) -> impl IntoElement {
     .when_some(sheet, |v, m| {
         v.style_when(move || !m.shown(), |s| s.hidden())
     })
+}
+
+/// A `Submenu` in a sheet's [`MenuList`]: the row's trigger, which has the
+/// sheet place the row outside of the list ([`Lifted`]), as the app's `open`
+/// does.
+fn list_submenu(
+    menu: MenuContext,
+    LiftedRows(lifted): LiftedRows,
+    (row, again): (MenuRow, RowAgain),
+    props: SubmenuProps,
+) -> AnyElement {
+    let next = menu.next;
+    let new_id = move || {
+        next.with(|n| {
+            *n += 1;
+            *n
+        })
+    };
+    let id = new_id();
+    let lift = move |pressed: bool| {
+        let row = Lifted {
+            key: new_id(),
+            of: id,
+            row: row.clone(),
+            again: again.clone(),
+            pressed: Rc::new(Cell::new(pressed)),
+        };
+        lifted.update(|l| {
+            l.retain(|l| l.of != id);
+            l.push(row);
+        });
+    };
+    {
+        let lift = lift.clone();
+        effect(move || {
+            if props.open.get() == Some(true) {
+                untracked(|| {
+                    if !lifted.with(|l| l.iter().any(|l| l.of == id)) {
+                        lift(false);
+                    }
+                });
+            }
+        });
+    }
+    cleanup(move || Lifted::remove(lifted, id));
+    // A `MenuItem` as the trigger opens the submenu instead of selecting.
+    provide_context(SubmenuTrigger(menu.level));
+    view()
+        .child(when(
+            move || menu.shown(),
+            move || {
+                let lift = lift.clone();
+                let into = move || {
+                    if !props.disabled.get_untracked() {
+                        lift(true);
+                    }
+                };
+                props
+                    .trigger
+                    .place(move |t| t.role(AccessibilityRole::Menuitem).on_press(into.clone()))
+            },
+        ))
+        .into_element()
 }
 
 /// The props of [`Submenu`].
@@ -3773,6 +4002,22 @@ pub fn Submenu(props: SubmenuProps, cx: Scope<SubmenuEvent>) -> impl IntoElement
         // Outside a menu: nothing to open.
         return view().child(props.trigger.place(|t| t)).into_element();
     };
+    // A row of a sheet's list, placed outside of it to open; in the list it
+    // is only the trigger.
+    let (rows, lifted) = match menu.sheet {
+        true => (
+            use_context::<LiftedRows>(),
+            use_context::<Lifted>().filter(|l| l.row.is_in(&menu)),
+        ),
+        false => (None, None),
+    };
+    if lifted.is_none()
+        && let Some(rows) = rows
+        && let Some(row) = use_context::<MenuRow>().filter(|r| r.is_in(&menu))
+        && let Some(again) = use_context::<RowAgain>()
+    {
+        return list_submenu(menu, rows, (row, again), props);
+    }
     let id = menu.next.with(|n| {
         *n += 1;
         *n
@@ -3936,10 +4181,38 @@ pub fn Submenu(props: SubmenuProps, cx: Scope<SubmenuEvent>) -> impl IntoElement
                 }
             }
         };
-        let back = move || request(false, OpenChangeReason::Cancel);
+        let back = {
+            let request = request.clone();
+            move || request(false, OpenChangeReason::Cancel)
+        };
+        // A list's row, placed outside of the list to open: no trigger.
+        let is_lifted = lifted.is_some();
+        if let (Some(Lifted { of, pressed, .. }), Some(LiftedRows(rows))) = (lifted, rows) {
+            let was = stored(false);
+            effect(move || {
+                let on = path.with(|p| p.contains(&id));
+                untracked(|| {
+                    if pressed.replace(false) {
+                        request(true, OpenChangeReason::TriggerPress);
+                    }
+                    if was.replace(on) && !on {
+                        Lifted::remove(rows, of);
+                    }
+                });
+            });
+            // The row went from the list while it was open: the sheet is
+            // back at the items around it.
+            cleanup(move || {
+                let mut open = untracked(|| path.try_get()).unwrap_or_default();
+                if let Some(at) = open.iter().position(|&l| l == id) {
+                    open.truncate(at);
+                    path.try_set(open);
+                }
+            });
+        }
         return view()
             .child(when(
-                move || shown.shown(),
+                move || !is_lifted && shown.shown(),
                 move || {
                     let into = into.clone();
                     props

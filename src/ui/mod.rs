@@ -122,7 +122,7 @@ pub(crate) use settings::{
 pub(crate) use status::{
     Tone, away_mark, crisp_ring, news_strip, offline_peers_strip, project_mark, show_project_logos, tell_projects_apart,
 };
-pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
+pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted, selection_menu};
 pub(crate) use tokens::{
     Corner, Ink, TILE, blur_tint, corner, ground, grouped, grouped_here, ink, paint, palette_picture,
     take_the_systems_colours,

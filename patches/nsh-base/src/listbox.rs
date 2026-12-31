@@ -45,9 +45,10 @@
 //!   `focus:` (projected: the keyboard's focus stays on the trigger or the
 //!   search field), the selected ones `selected:` (and selected for screen
 //!   readers; [`Hooks::selected`] says which: the select's one value, the
-//!   combobox's set), a disabled one `disabled:`; a footer part below the
-//!   rows (the combobox's, [`Footer`]). The app's `renderItem` gets what
-//!   an item is ([`SelectEntry`]), never its state, so a row's drawing is
+//!   combobox's set), a disabled one `disabled:`; the app's `header` above
+//!   them and the search field, and a footer part below them (the
+//!   combobox's, [`Footer`]), stay in place while the rows scroll. The
+//!   app's `renderItem` gets what an item is ([`SelectEntry`]), never its state, so a row's drawing is
 //!   made once per item and a move of the highlight or a choice draws
 //!   nothing again (the content follows the row's states with `group-*:`
 //!   classes).
@@ -300,6 +301,17 @@ impl Shown {
     }
 }
 
+/// Shows the padding of `scroll`, the scroll view around a list of `rows`,
+/// beyond the first or the last row once the list scrolled to it: a list
+/// scrolls only as far as its own rows go.
+pub(crate) fn show_padding(scroll: ElementRef, row: usize, rows: usize) {
+    if row + 1 == rows {
+        scroll.scroll_to_end(false);
+    } else if row == 0 {
+        scroll.scroll_to_offset(px(0.0), false);
+    }
+}
+
 /// Where the highlight goes by `by` among `order` (the enabled items
 /// shown, `(row, item)`, both increasing) from the item on row `at` (none,
 /// or a row that is no enabled item's: from its place); `None` when no
@@ -512,6 +524,8 @@ pub(crate) struct Listbox {
     visible: Stored<Option<(usize, usize)>>,
     /// A row to reveal once the list says what is in view.
     reveal: Stored<Option<usize>>,
+    /// The row the list last scrolled to, until it says it is in view.
+    landing: Stored<Option<usize>>,
     /// The list, which scrolls the popup to a row.
     list: ElementRef,
     /// Where the pointer last was over the rows.
@@ -588,6 +602,7 @@ impl Listbox {
             there: stored(false),
             visible: stored(None),
             reveal: stored(None),
+            landing: stored(None),
             list: element_ref(),
             pointer: stored(None),
             pointed: stored(None),
@@ -626,9 +641,9 @@ impl Listbox {
                         here.or_else(|| shown.follow(items, value))
                     })
                 });
-                if next != lb.highlight.get_untracked() {
-                    lb.set_highlight(next, Via::Pointer);
-                }
+                // Always update `highlighted` to match `next`'s current item value;
+                // `set_highlight` itself skips signal writes when the index is unchanged.
+                lb.set_highlight(next, Via::Pointer);
             });
         });
         // The search field went away (searchable turned off, the list
@@ -763,6 +778,7 @@ impl Listbox {
         self.pointer.replace(None);
         self.visible.replace(None);
         self.reveal.replace(None);
+        self.landing.replace(None);
         self.a11y.set(None);
         self.typeahead.with(Typeahead::clear);
         let item = self
@@ -845,13 +861,12 @@ impl Listbox {
                 self.shown
                     .with_untracked(|s| matches!(s.rows.get(r), Some(Row::Header { .. })))
             });
-            self.list.scroll_to_index(
-                header.unwrap_or(row) as u32,
-                Percentage(0.0),
-                px(0.0),
-                false,
-            );
+            let row = header.unwrap_or(row);
+            self.landing.replace(Some(row));
+            self.list
+                .scroll_to_index(row as u32, Percentage(0.0), px(0.0), false);
         } else {
+            self.landing.replace(Some(row));
             self.list
                 .scroll_to_index(row as u32, Percentage(1.0), px(0.0), false);
         }
@@ -860,6 +875,10 @@ impl Listbox {
     /// The rows wholly in view changed.
     fn viewable(self, items: &ViewableItems) {
         self.visible.replace(items.viewable);
+        if let Some(row) = self.landing.replace(None) {
+            let rows = self.shown.with_untracked(|shown| shown.rows.len());
+            show_padding(self.listbox, row, rows);
+        }
         if let Some(visible) = items.viewable
             && let Some(row) = self.reveal.replace(None)
         {
@@ -1153,6 +1172,8 @@ pub(crate) struct Parts {
     pub(crate) item_style: Prop<TextPartStyle>,
     pub(crate) group_class: Prop<Option<SharedString>>,
     pub(crate) group_style: Prop<Style>,
+    /// The app's content above the search field and the rows (`header`).
+    pub(crate) header: Prop<Option<Slot>>,
     /// The search field above the rows, while the list is searchable
     /// (`Select`'s); none when the component's own field searches
     /// (`Combobox`'s input).
@@ -1253,8 +1274,9 @@ pub(crate) fn present(
     )
 }
 
-/// What the popup or sheet holds: the search field, the rows, the `empty`
-/// slot while no item shows, and the footer. `width` is the trigger's.
+/// What the popup or sheet holds: the app's header, the search field, the
+/// rows, the `empty` slot while no item shows, and the footer. `width` is
+/// the trigger's.
 fn content(
     lb: Listbox,
     width: Signal<Option<Points>>,
@@ -1341,9 +1363,10 @@ fn content(
         .child(rows);
     // A popup fits its items, not what else it holds: what `empty` and the
     // footer say often follows the query (`Create "…"`), and the popup would
-    // change its width under the user's typing. They are as wide as the
-    // popup's inside, which a margin as wide takes back from what they ask
-    // of it.
+    // change its width under the user's typing; a header's title longer
+    // than every row would widen it past its trigger's side of the window.
+    // They are as wide as the popup's inside, which a margin as wide takes
+    // back from what they ask of it.
     let fitted = !is_terminal() && !sheet;
     let inside = signal(None::<Points>);
     let given = move || inside.get().or(width.get()).unwrap_or_default();
@@ -1368,6 +1391,12 @@ fn content(
     );
     let sizer = fitted.then(|| sizer(lb, width, inside, parts));
     let mut content = vec![
+        parts.header.place(move |h| match fitted {
+            true => h
+                .w(move || Length::from(given()))
+                .me(move || Length::from(-given())),
+            false => h,
+        }),
         search.into_element(),
         rule.into_element(),
         list.into_element(),

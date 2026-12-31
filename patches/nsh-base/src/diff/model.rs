@@ -10,6 +10,7 @@
 use std::ops::Range;
 
 use imara_diff::{Algorithm, Diff, InternedInput};
+use rustc_hash::FxHashMap;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// One hunk: lines `old.start..old.end` of the old text became `new.start..new.end` of the new one (either may be
@@ -87,23 +88,15 @@ impl DiffModel {
     pub(crate) fn compute_with(old: &str, new: &str, ignore_whitespace: bool) -> DiffModel {
         let old_starts = line_starts(old);
         let new_starts = line_starts(new);
-        let hunks = if ignore_whitespace {
-            let old_lines = without_whitespace(old, &old_starts);
-            let new_lines = without_whitespace(new, &new_starts);
-            let mut input = InternedInput::default();
-            input.reserve(old_lines.len() as u32, new_lines.len() as u32);
-            input.update_before(old_lines.iter().map(String::as_str));
-            input.update_after(new_lines.iter().map(String::as_str));
-            let hunks = diff_hunks(&input);
-            debug_assert_eq!(old_lines.len(), input.before.len());
-            debug_assert_eq!(new_lines.len(), input.after.len());
-            hunks
-        } else {
-            let input = InternedInput::new(old, new);
-            debug_assert_eq!(old_starts.len(), input.before.len());
-            debug_assert_eq!(new_starts.len(), input.after.len());
-            diff_hunks(&input)
-        };
+        let hunks = diff_range(
+            old,
+            &old_starts,
+            0..old_starts.len(),
+            new,
+            &new_starts,
+            0..new_starts.len(),
+            ignore_whitespace,
+        );
         DiffModel {
             old_lines: old_starts.len(),
             new_lines: new_starts.len(),
@@ -270,11 +263,20 @@ impl DiffModel {
         (ra, rb)
     }
 
-    /// A model of `old` and `new` whose changes are `blocks`, those of a patch ([`FilePatch::blocks`](super::patch::FilePatch::blocks)):
-    /// each block's lines are diffed alone, as [`DiffModel::compute`] does, to
-    /// leave out the lines both sides have in it. The lines between blocks
-    /// are equal, so no diff runs over them.
-    pub(crate) fn within(old: &str, new: &str, blocks: &[Hunk]) -> DiffModel {
+    /// A model of `old` and `new` whose changes lie inside `blocks`, those of a
+    /// patch ([`FilePatch::blocks`](super::patch::FilePatch::blocks) for exact
+    /// matching, or [`FilePatch::runs`](super::patch::FilePatch::runs) when
+    /// ignoring whitespace): each range's lines are diffed alone, as
+    /// [`DiffModel::compute_with`] does, to leave out the lines both sides have
+    /// in it (ignoring whitespace when `ignore_whitespace`). The lines between
+    /// ranges are equal, or skipped by the patch headers, so no diff runs
+    /// across them.
+    pub(crate) fn within(
+        old: &str,
+        new: &str,
+        blocks: &[Hunk],
+        ignore_whitespace: bool,
+    ) -> DiffModel {
         let mut model = DiffModel::joined(old, new, Vec::new());
         let mut hunks = Vec::with_capacity(blocks.len());
         // A malformed patch can count a line the text does not have.
@@ -292,13 +294,22 @@ impl DiffModel {
                 hunks.push(block);
                 continue;
             }
-            let before = &old[lines_span(old, &model.old_starts, block.old.clone())];
-            let after = &new[lines_span(new, &model.new_starts, block.new.clone())];
-            let input = InternedInput::new(before, after);
-            hunks.extend(diff_hunks(&input).into_iter().map(|hunk| Hunk {
-                old: hunk.old.start + block.old.start..hunk.old.end + block.old.start,
-                new: hunk.new.start + block.new.start..hunk.new.end + block.new.start,
-            }));
+            hunks.extend(
+                diff_range(
+                    old,
+                    &model.old_starts,
+                    block.old.clone(),
+                    new,
+                    &model.new_starts,
+                    block.new.clone(),
+                    ignore_whitespace,
+                )
+                .into_iter()
+                .map(|hunk| Hunk {
+                    old: hunk.old.start + block.old.start..hunk.old.end + block.old.start,
+                    new: hunk.new.start + block.new.start..hunk.new.end + block.new.start,
+                }),
+            );
         }
         model.hunks = hunks;
         model
@@ -389,14 +400,43 @@ fn diff_hunks<T: AsRef<[u8]>>(input: &InternedInput<T>) -> Vec<Hunk> {
         .collect()
 }
 
-/// The lines of `text` (by the index `starts`) without their whitespace, each
-/// with its line break as it is: a line's whitespace removed, the line break
-/// kept, so a missing final line break still differs.
-fn without_whitespace(text: &str, starts: &[usize]) -> Vec<String> {
-    starts
-        .iter()
-        .enumerate()
-        .map(|(line, &start)| {
+/// The hunks of `old_lines` in `old` against `new_lines` in `new`.
+fn diff_range(
+    old: &str,
+    old_starts: &[usize],
+    old_lines: Range<usize>,
+    new: &str,
+    new_starts: &[usize],
+    new_lines: Range<usize>,
+    ignore_whitespace: bool,
+) -> Vec<Hunk> {
+    if ignore_whitespace {
+        let before = without_whitespace(old, old_starts, old_lines);
+        let after = without_whitespace(new, new_starts, new_lines);
+        let mut input = InternedInput::default();
+        input.reserve(before.len() as u32, after.len() as u32);
+        input.update_before(before.iter().map(String::as_str));
+        input.update_after(after.iter().map(String::as_str));
+        debug_assert_eq!(before.len(), input.before.len());
+        debug_assert_eq!(after.len(), input.after.len());
+        diff_hunks(&input)
+    } else {
+        let before = &old[lines_span(old, old_starts, old_lines.clone())];
+        let after = &new[lines_span(new, new_starts, new_lines.clone())];
+        let input = InternedInput::new(before, after);
+        debug_assert_eq!(old_lines.len(), input.before.len());
+        debug_assert_eq!(new_lines.len(), input.after.len());
+        diff_hunks(&input)
+    }
+}
+
+/// The lines `lines` of `text` (by the index `starts`) without their whitespace,
+/// each with its line break as it is: a line's whitespace removed, the line
+/// break kept, so a missing final line break still differs.
+fn without_whitespace(text: &str, starts: &[usize], lines: Range<usize>) -> Vec<String> {
+    lines
+        .map(|line| {
+            let start = starts[line];
             let end = starts.get(line + 1).copied().unwrap_or(text.len());
             let (content, line_break) = match text[start..end].strip_suffix('\n') {
                 Some(content) => (content, "\n"),
@@ -468,8 +508,18 @@ fn splice(into: &str, lines: Range<usize>, from: &str, from_lines: Range<usize>)
 /// the most total similarity (a weighted longest common subsequence).
 fn align(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
     let (n, m) = (a.len(), b.len());
-    let ta: Vec<Vec<&str>> = a.iter().map(|line| content_tokens(line)).collect();
-    let tb: Vec<Vec<&str>> = b.iter().map(|line| content_tokens(line)).collect();
+    // Both sides must use the same ordering. Assign each distinct token
+    // an id once so the pairwise comparisons only merge integers.
+    let mut ids = FxHashMap::default();
+    let mut ranges = Vec::new();
+    let ta: Vec<_> = a
+        .iter()
+        .map(|line| content_tokens(line, &mut ids, &mut ranges))
+        .collect();
+    let tb: Vec<_> = b
+        .iter()
+        .map(|line| content_tokens(line, &mut ids, &mut ranges))
+        .collect();
     let width = m + 1;
     let mut score = vec![0.0_f32; (n + 1) * width];
     // 0: paired, 1: skip the old line, 2: skip the new line.
@@ -517,7 +567,7 @@ fn align(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
 /// and suffix over the longer (ignoring indentation), which finds an edit in
 /// place, and the share of word tokens they have in common, which finds
 /// words moved.
-fn similarity(a: &str, b: &str, ta: &[&str], tb: &[&str]) -> f32 {
+fn similarity(a: &str, b: &str, ta: &[u32], tb: &[u32]) -> f32 {
     let (a, b) = (a.trim().as_bytes(), b.trim().as_bytes());
     if a == b {
         return 1.0;
@@ -557,13 +607,23 @@ fn similarity(a: &str, b: &str, ta: &[&str], tb: &[&str]) -> f32 {
     affix.max(dice)
 }
 
-/// A line's non-whitespace tokens in sorted order, including repeats.
-fn content_tokens(line: &str) -> Vec<&str> {
-    let mut tokens: Vec<_> = word_tokens(line)
-        .into_iter()
-        .map(|range| &line[range])
-        .filter(|token| !token.trim().is_empty())
-        .collect();
+/// A line's non-whitespace token ids in sorted order, including repeats.
+/// `ranges` is scratch space the lines share, so only the ids stay.
+fn content_tokens<'a>(
+    line: &'a str,
+    ids: &mut FxHashMap<&'a str, u32>,
+    ranges: &mut Vec<Range<usize>>,
+) -> Vec<u32> {
+    ranges.clear();
+    push_word_tokens(line, ranges);
+    let mut tokens = Vec::with_capacity(ranges.len());
+    for range in ranges.iter() {
+        let token = &line[range.clone()];
+        if !token.trim().is_empty() {
+            let next = ids.len() as u32;
+            tokens.push(*ids.entry(token).or_insert(next));
+        }
+    }
     tokens.sort_unstable();
     tokens
 }
@@ -575,8 +635,7 @@ enum Class {
     Other,
 }
 
-fn class_of(grapheme: &str) -> Class {
-    let c = grapheme.chars().next().unwrap_or(' ');
+fn class_of(c: char) -> Class {
     if c.is_whitespace() {
         Class::Space
     } else if (c.is_alphanumeric() || c == '_') && !is_wide_script(c) {
@@ -600,18 +659,37 @@ fn is_wide_script(c: char) -> bool {
 
 /// Words: runs of word graphemes, runs of whitespace, any other grapheme alone.
 fn word_tokens(line: &str) -> Vec<Range<usize>> {
-    let mut out: Vec<Range<usize>> = Vec::new();
+    let mut out = Vec::new();
+    push_word_tokens(line, &mut out);
+    out
+}
+
+/// Adds the [`word_tokens`] of `line` to `out`, which is empty.
+fn push_word_tokens(line: &str, out: &mut Vec<Range<usize>>) {
     let mut last = Class::Other;
-    for (at, grapheme) in line.grapheme_indices(true) {
-        let class = class_of(grapheme);
-        let end = at + grapheme.len();
+    let mut push = |at, end, c| {
+        let class = class_of(c);
         match out.last_mut() {
             Some(range) if class == last && class != Class::Other => range.end = end,
             _ => out.push(at..end),
         }
         last = class;
+    };
+    // The only multi-byte grapheme in ASCII is CRLF, already joined
+    // by the whitespace rule.
+    if line.is_ascii() {
+        for (at, byte) in line.bytes().enumerate() {
+            push(at, at + 1, char::from(byte));
+        }
+    } else {
+        for (at, grapheme) in line.grapheme_indices(true) {
+            push(
+                at,
+                at + grapheme.len(),
+                grapheme.chars().next().unwrap_or(' '),
+            );
+        }
     }
-    out
 }
 
 fn grapheme_tokens(line: &str) -> Vec<Range<usize>> {
@@ -807,12 +885,42 @@ mod tests {
 
     #[test]
     fn similarity_counts_each_repeated_word_only_as_often_as_both_lines_have_it() {
-        let score = |a: &str, b: &str| similarity(a, b, &content_tokens(a), &content_tokens(b));
+        let score = |a: &str, b: &str| {
+            let mut ids = FxHashMap::default();
+            similarity(
+                a,
+                b,
+                &content_tokens(a, &mut ids, &mut Vec::new()),
+                &content_tokens(b, &mut ids, &mut Vec::new()),
+            )
+        };
         // No common prefix or suffix. One x and one y are shared, even
         // when the other line has several copies of one of them.
         assert_eq!(score("a x x x y b", "c y y x d"), 4.0 / 11.0);
         assert_eq!(score("c y y x d", "a x x x y b"), 4.0 / 11.0);
         assert_eq!(score("a 甲甲乙 b", "c 乙甲甲 d"), 6.0 / 10.0);
+    }
+
+    #[test]
+    fn ascii_word_ranges_match_grapheme_segmentation() {
+        // A non-ASCII suffix forces the grapheme path. Its separate token
+        // leaves the ranges in the ASCII prefix unchanged.
+        for a in 0..=127u8 {
+            for b in 0..=127u8 {
+                let bytes = [a, b];
+                let line = std::str::from_utf8(&bytes).unwrap();
+                let mut expected = word_tokens(&format!("{line}中"));
+                assert_eq!(expected.pop(), Some(2..5));
+                assert_eq!(word_tokens(line), expected, "{line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn alignment_shares_ids_across_lines_and_keeps_repeats() {
+        let old = ["one two", "red red blue", "甲乙丙"];
+        let new = ["unrelated words", "two one", "blue red red", "丙乙甲"];
+        assert_eq!(align(&old, &new), [(0, 1), (1, 2), (2, 3)]);
     }
 
     #[test]

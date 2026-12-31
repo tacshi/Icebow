@@ -45,8 +45,8 @@ fn every_starter_node() {
     round_trip("<hr>", "<hr>");
     round_trip("<p>a<br>b</p>", "<p>a<br>b</p>");
     round_trip(
-        r#"<p><img src="x.png" alt="X"></p>"#,
-        r#"<p><img src="x.png" alt="X"></p>"#,
+        r#"<img src="x.png" alt="X">"#,
+        r#"<img src="x.png" alt="X">"#,
     );
     round_trip(
         "<pre><code class=\"language-rust\">fn x() {\n  1\n}</code></pre><pre><code>plain</code></pre>",
@@ -257,7 +257,27 @@ fn callbacks_render() {
 #[test]
 fn null_attributes_are_left_out() {
     // The image's null `title` and `alt` write nothing.
-    round_trip(r#"<p><img src="a.png"></p>"#, r#"<p><img src="a.png"></p>"#);
+    round_trip(r#"<img src="a.png">"#, r#"<img src="a.png">"#);
+}
+
+#[test]
+fn an_image_keeps_its_size() {
+    for html in [
+        r#"<img src="a.png" width="120">"#,
+        r#"<img src="a.png" alt="A" title="T" width="120" height="50%">"#,
+    ] {
+        round_trip(html, html);
+    }
+    // As the app gives it in JSON: a number.
+    let doc = starter::schema()
+        .node_from_json(&json!({"type": "doc", "content": [
+            {"type": "image", "attrs": {"src": "a.png", "width": 120, "height": 80.5}},
+        ]}))
+        .unwrap();
+    assert_eq!(
+        doc_to_html(&doc),
+        r#"<img src="a.png" width="120" height="80.5">"#
+    );
 }
 
 #[test]

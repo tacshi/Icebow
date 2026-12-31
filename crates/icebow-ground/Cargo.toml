@@ -7,7 +7,7 @@ license = "Apache-2.0"
 description = "What Icebow's app stands on where it runs: threads, files and a process, or a page in a browser."
 
 [dependencies]
-nsh-core = "0.11.1"
+nsh-core = "0.12.0"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"

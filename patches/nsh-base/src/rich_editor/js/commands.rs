@@ -11,9 +11,12 @@ use super::json::{AttrsJson, Content};
 use crate::rich_editor::{
     commands::{self as cmd, BoxCommand, CommandRegistry, Dispatch, command},
     extensions::{history, input_rules},
-    formats::{DocFormat, DomParser, MarkdownFormat, MarkdownNames, ParseOptions, slice_from_text},
+    formats::{
+        DocFormat, DomParser, MarkdownFormat, MarkdownNames, ParseOptions, slice_from_text,
+        split_fragment,
+    },
     model::{Attrs, Fragment, Node, Schema, Slice},
-    state::{EditorState, NodeSelection, TextSelection},
+    state::{EditorState, NodeSelection},
     transform::MarkMatch,
 };
 
@@ -210,15 +213,17 @@ pub(crate) fn fragment_of(
 ) -> Result<Fragment, String> {
     match content {
         Content::Json(json @ JsonValue::Array(_)) => {
-            Fragment::from_json(schema, json).map_err(|e| e.to_string())
+            let content = Fragment::from_json(schema, json).map_err(|e| e.to_string())?;
+            Ok(split_fragment(&content).unwrap_or(content))
         }
         Content::Json(json) => {
             let node = Node::from_json(schema, json).map_err(|e| e.to_string())?;
-            Ok(if node.ty() == &schema.top_node_type() {
+            let content = if node.ty() == &schema.top_node_type() {
                 node.content().clone()
             } else {
                 Fragment::from(vec![node])
-            })
+            };
+            Ok(split_fragment(&content).unwrap_or(content))
         }
         Content::Text(text) => match format.unwrap_or_default() {
             RichFormat::Json => {
@@ -256,12 +261,13 @@ pub(crate) fn doc_of(
     // `createDocument` does; other content fills a new one.
     let (attrs, content) = match content {
         Content::Json(json @ JsonValue::Object(_)) => {
-            let node = Node::from_json(schema, json).map_err(|e| e.to_string())?;
-            if node.ty() == &schema.top_node_type() {
+            let node = schema.node_from_json(json).map_err(|e| e.to_string())?;
+            let (attrs, content) = if node.ty() == &schema.top_node_type() {
                 (Some(node.attrs().clone()), node.content().clone())
             } else {
                 (None, Fragment::from(vec![node]))
-            }
+            };
+            (attrs, split_fragment(&content).unwrap_or(content))
         }
         _ => (None, fragment_of(schema, content, format)?),
     };
@@ -447,19 +453,7 @@ pub(crate) fn resolve_with(
         }
         N::SetTextSelection => {
             let anchor = command.pos.ok_or("setTextSelection needs a `pos`")?;
-            let head = command.head;
-            command_fn(move |state, dispatch| {
-                let size = state.doc().content().size();
-                if anchor > size || head.is_some_and(|head| head > size) {
-                    return false;
-                }
-                if let Some(dispatch) = dispatch {
-                    let mut tr = state.tr();
-                    tr.set_selection(TextSelection::create(state.doc(), anchor, head));
-                    dispatch(tr);
-                }
-                true
-            })
+            cmd::tiptap::set_text_selection(anchor, command.head.unwrap_or(anchor))
         }
         N::SetNodeSelection => {
             let pos = command.pos.ok_or("setNodeSelection needs a `pos`")?;
@@ -564,6 +558,27 @@ mod tests {
         );
         assert_eq!(json.child_count(), 1);
         assert_eq!(json.child(0).text_content(), "aXbc");
+    }
+
+    #[test]
+    fn set_text_selection_keeps_both_ends_inside_the_text() {
+        let s = schema();
+        let state = state(n(&s, "doc", vec![p(&s, "abc")]), 1, 1);
+        for (anchor, head, expected) in [
+            (99, None, (4, 4)),
+            (0, Some(99), (1, 4)),
+            (99, Some(2), (4, 2)),
+        ] {
+            let command = RichCommand {
+                pos: Some(anchor),
+                head,
+                ..RichCommand::plain(RichCommandName::SetTextSelection)
+            };
+            let command = resolve(&command, &s).unwrap();
+            let selected = apply(&state, command.as_ref()).unwrap();
+            let selection = selected.selection();
+            assert_eq!((selection.anchor(), selection.head()), expected);
+        }
     }
 
     #[test]

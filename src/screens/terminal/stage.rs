@@ -44,7 +44,8 @@ use crate::{
             pane_head_height, pane_header_shell, pane_lead_icon, pane_minimized_floating_bar, pane_split_divider,
             tab_drag::over_tab_strip,
         },
-        panes, swipe_committed, swipe_spring, terminal_minimap_hud_at, terminal_tab_dock, terminal_tab_switcher,
+        panes, selection_menu, swipe_committed, swipe_spring, terminal_minimap_hud_at, terminal_tab_dock,
+        terminal_tab_switcher,
     },
 };
 
@@ -455,10 +456,10 @@ fn shell_view(
         Rc::new(move || upload_and_insert(desk, host, TerminalUploadSource::Files, uploading, paste_text.clone()))
     };
     let menu_id = id.clone();
-    let selection_menu = move || {
+    let context_menu = move || {
         let quote = selected.with(|raw| !terminal_quote_text(raw).is_empty()).then(|| quote_selection.clone());
         let is_agent = shells.shell(&menu_id).is_some_and(|shell| shell.agent);
-        if is_agent {
+        selection_menu(if is_agent {
             quote
                 .map(|q| vec![MenuItem::new(tr_string("app.terminal_stage.quote")).on_select(move || q())])
                 .unwrap_or_default()
@@ -469,7 +470,7 @@ fn shell_view(
                 Some(menu_upload_photo.clone()),
                 Some(menu_upload_files.clone()),
             )
-        }
+        })
     };
     let (typing, sizing) = (id.clone(), id.clone());
     let first_size = Cell::new(true);
@@ -500,7 +501,7 @@ fn shell_view(
             .overflow_hidden()
             .on_layout(move |b: &Bounds<Points>| record_size.record(b))
             .selectable(true)
-            .selection_menu(selection_menu)
+            .context_menu(context_menu)
             .on_text_selection_change(move |event: &TextSelectionEvent| {
                 selected.set(event.text.clone());
             })

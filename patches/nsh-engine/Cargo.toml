@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.97"
 name = "nsh-engine"
-version = "0.11.1"
+version = "0.12.0"
 build = false
 autolib = false
 autobins = false
@@ -44,6 +44,7 @@ js-core = [
     "dep:nsh-updater",
     "dep:oxc_sourcemap",
 ]
+link-gates = ["nsh-core/shader-gate"]
 net = ["dep:ureq"]
 shader = [
     "dep:wgpu",
@@ -76,19 +77,19 @@ version = "0.5"
 version = "0.4"
 
 [dependencies.nsh-core]
-version = "=0.11.1"
+version = "=0.12.0"
 
 [dependencies.nsh-gpu]
-version = "=0.11.1"
+version = "=0.12.0"
 optional = true
 
 [dependencies.nsh-js]
-version = "=0.11.1"
+version = "=0.12.0"
 optional = true
 default-features = false
 
 [dependencies.nsh-package]
-version = "=0.11.1"
+version = "=0.12.0"
 optional = true
 
 [dependencies.oxc_sourcemap]
@@ -109,6 +110,7 @@ version = "1"
 version = "1"
 features = [
     "rt",
+    "sync",
     "time",
 ]
 default-features = false
@@ -139,7 +141,7 @@ default-features = false
 version = "0.5"
 
 [dev-dependencies.nsh-base]
-version = "=0.11.1"
+version = "=0.12.0"
 features = [
     "editor",
     "emoji-picker",
@@ -151,19 +153,19 @@ features = [
 default-features = false
 
 [dev-dependencies.nsh-bundler]
-version = "=0.11.1"
+version = "=0.12.0"
 features = ["bundle"]
 default-features = false
 
 [dev-dependencies.nsh-core]
-version = "=0.11.1"
+version = "=0.12.0"
 features = ["shader"]
 
 [dev-dependencies.nsh-i18n]
-version = "=0.11.1"
+version = "=0.12.0"
 
 [dev-dependencies.nsh-js]
-version = "=0.11.1"
+version = "=0.12.0"
 features = ["websocket"]
 default-features = false
 
@@ -192,7 +194,7 @@ version = "2"
 default-features = false
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies.nsh-updater]
-version = "=0.11.1"
+version = "=0.12.0"
 optional = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies.tokio]

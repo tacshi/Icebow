@@ -15,21 +15,27 @@
 use nsh_core::{
     BorderStyle, Borders, Color, CornerRadii, ImageRendering, ObjectPosition, Points, ResizeMode,
     SharedResize, ViewStyle,
-    geometry::{Point, px, size},
+    geometry::{Point, Size, px, size},
 };
-use nsh_platform_apple::border_parts::parts_path;
+pub(crate) use nsh_platform_apple::outline::{add_rounded, inset, rounded};
+use nsh_platform_apple::{
+    border_parts::{self, parts_path},
+    gradient_layer, outline,
+};
 use objc2::{
     MainThreadMarker, MainThreadOnly, Message, msg_send, rc::Retained, runtime::AnyObject,
 };
-use objc2_core_foundation::{CFRetained, CGFloat, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGColor, CGImage, CGMutablePath};
-use objc2_foundation::{NSArray, NSNumber, NSString, ns_string};
+use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{CGColor, CGImage};
+use objc2_foundation::{NSArray, NSNumber, NSString, NSValue, ns_string};
 use objc2_quartz_core::{
-    CABasicAnimation, CACornerMask, CALayer, CAMediaTiming, CAShapeLayer, CATransaction,
-    CATransform3D, kCACornerCurveCircular, kCACornerCurveContinuous, kCAFillRuleEvenOdd,
-    kCAFilterLinear, kCAFilterNearest, kCAGravityResize, kCALineCapRound,
+    CAAnimation, CABasicAnimation, CACornerMask, CAGradientLayer, CALayer, CAMediaTiming,
+    CAShapeLayer, CASpringAnimation, CATransaction, CATransform3D, kCACornerCurveCircular,
+    kCACornerCurveContinuous, kCAFilterLinear, kCAFilterNearest, kCAGravityResize,
 };
-use objc2_ui_kit::{UIBezierPath, UIColor, UIImage, UIView, UIViewAutoresizing};
+use objc2_ui_kit::{
+    NSValueUIGeometryExtensions as _, UIBezierPath, UIColor, UIImage, UIView, UIViewAutoresizing,
+};
 
 /// Fills sit behind the children. Borders too (CSS), except where the
 /// children are clipped: there the layer's own border, which Core Animation
@@ -72,6 +78,10 @@ pub(crate) struct Decor {
     /// Image content (image views only): clips the picture to the view's
     /// shape.
     image: Option<Retained<CALayer>>,
+    /// Clip shape of [`Decor::image`] for corners of different radii, kept
+    /// across sizes: a resize UIKit animates only moves layers that were
+    /// there before it ([`Decor::apply_along`]).
+    image_mask: Option<Retained<CAShapeLayer>>,
     /// The image itself, inside [`Decor::image`], framed where the resize
     /// mode and the position put it.
     picture: Option<Retained<CALayer>>,
@@ -83,13 +93,26 @@ pub(crate) struct Decor {
     rendering: ImageRendering,
     /// The image, kept to switch between plain and tinted display.
     contents: Option<(Retained<CGImage>, CGFloat)>,
+    /// Its natural size in points (the source's, not the decoded raster's
+    /// pixels over the screen scale), for `none` and `scale-down`.
+    natural: (f32, f32),
     /// `tintColor`: the image layer shows this color through a mask of the
     /// image.
     tint: Option<(Color, Retained<CALayer>)>,
-    /// Borders whose sides differ: one even-odd ring per color.
+    /// Borders whose sides differ: one ring per color, or a stroke per dashed
+    /// or dotted side (`stroked`).
     ring: Vec<Retained<CAShapeLayer>>,
+    stroked: bool,
+    /// On scroll views, viewport-fixed layers pinned by `NshScrollView`:
+    /// `back` holds `fill`, gradients and inset shadows (below content, as on
+    /// a view); `front` holds `stroke`, `ring`, outline and brightness veil.
+    back_overlay: Option<Retained<CALayer>>,
+    front_overlay: Option<Retained<CALayer>>,
     /// The shapes depend on the view's size: update them on resize.
     sized: bool,
+    /// The style's radius for the corners the layer draws itself. They get
+    /// it only where they have room for it.
+    radius: f32,
     /// Layered shadows, gradients, outline, backdrop blur.
     visual: crate::visual::Visual,
     /// A shared element's move runs (`MountItem::FrameContent`): the
@@ -171,17 +194,20 @@ impl Decor {
         self.effect.clone()
     }
 
-    /// True if [`Decor::apply`] must run again when the view is resized.
+    /// True if [`Decor::apply`] must run again now that the view is resized
+    /// to `size`: what it draws depends on the size, or the corners have no
+    /// room in it.
     #[inline]
-    pub(crate) fn sized(&self) -> bool {
-        self.sized
+    pub(crate) fn sized(&self, size: Size<Points>) -> bool {
+        self.sized || self.radius > size.width.0.min(size.height.0) / 2.0
     }
 
-    /// Shows `image` (fading in over `fade` seconds); an animated image
-    /// plays its frames, forever.
-    pub(crate) fn set_image(&mut self, image: Option<&UIImage>, fade: f64) {
+    /// Shows `image` with its natural size in points (fading in over `fade`
+    /// seconds); an animated image plays its frames, forever.
+    pub(crate) fn set_image(&mut self, image: Option<(&UIImage, (f32, f32))>, fade: f64) {
+        self.natural = image.map_or((0.0, 0.0), |(_, natural)| natural);
         // SAFETY: plain getters on a valid image.
-        self.contents = image.and_then(|i| unsafe { i.CGImage().map(|cg| (cg, i.scale())) });
+        self.contents = image.and_then(|(i, _)| unsafe { i.CGImage().map(|cg| (cg, i.scale())) });
         let Some(layer) = self.picture.clone() else {
             return;
         };
@@ -200,7 +226,7 @@ impl Decor {
         }
         quiet(|| self.fit_contents());
         // SAFETY: plain getters on a valid image.
-        let frames = image.and_then(|i| unsafe { i.images().map(|f| (f, i.duration())) });
+        let frames = image.and_then(|(i, _)| unsafe { i.images().map(|f| (f, i.duration())) });
         if let Some((frames, duration)) = frames.filter(|(f, _)| f.count() > 1)
             && self.tint.is_none()
         {
@@ -256,6 +282,12 @@ impl Decor {
         self.mode
     }
 
+    /// The frame the picture layer sits at, for tests.
+    #[cfg(test)]
+    pub(crate) fn picture_frame(&self) -> CGRect {
+        self.picture.as_ref().map_or(CGRect::ZERO, |p| p.frame())
+    }
+
     /// How an image view fits its image (`objectFit`), where it places
     /// it (`objectPosition`) and how it scales its pixels (`imageRendering`).
     pub(crate) fn set_fit(
@@ -280,14 +312,7 @@ impl Decor {
             return;
         };
         let bounds = layer.bounds().size;
-        let natural = self.contents.as_ref().map_or((0.0, 0.0), |(cg, scale)| {
-            let scale = scale.max(0.01);
-            (
-                (CGImage::width(Some(cg)) as CGFloat / scale) as f32,
-                (CGImage::height(Some(cg)) as CGFloat / scale) as f32,
-            )
-        });
-        let natural = size(px(natural.0), px(natural.1));
+        let natural = size(px(self.natural.0), px(self.natural.1));
         let bounds = size(px(bounds.width as f32), px(bounds.height as f32));
         let fitted = self.mode.fit(natural, bounds, self.position);
         let frame = CGRect::new(
@@ -372,7 +397,11 @@ impl Decor {
                 s.setStrokeColor(cg.as_deref());
             }
             for r in &self.ring {
-                r.setFillColor(cg.as_deref());
+                if self.stroked {
+                    r.setStrokeColor(cg.as_deref());
+                } else {
+                    r.setFillColor(cg.as_deref());
+                }
             }
             let layer = self
                 .content
@@ -500,9 +529,20 @@ impl Decor {
             self.apply(view, kind, style, background, mtm);
             return;
         };
+        let is_edge = |l: &CALayer| l.downcast_ref().is_some_and(gradient_layer::is_edge);
         let before = self.sized_values(view, &layer);
+        let edges: Vec<bool> = before.iter().map(|(l, ..)| is_edge(l)).collect();
         self.apply(view, kind, style, background, mtm);
-        for (l, key, from) in before {
+        for ((l, key, from), was_edge) in before.into_iter().zip(edges) {
+            // The ends of a gradient drawn as an edge at only one of the two
+            // sizes are around that edge there, and those of its whole line at
+            // the other. They change at once, as its colors do, also where an
+            // earlier resize still moves them.
+            let is_end = key == ns_string!("startPoint") || key == ns_string!("endPoint");
+            if is_end && was_edge != is_edge(&l) {
+                l.removeAnimationForKey(key);
+                continue;
+            }
             let Some(to) = crate::interaction::value(&l, key) else {
                 continue;
             };
@@ -511,6 +551,7 @@ impl Decor {
             if same {
                 continue;
             }
+            let (from, to) = crate::interaction::between(from, to);
             // SAFETY: CAAnimation conforms to NSCopying; the copy is ours.
             let a: Retained<CABasicAnimation> = unsafe { msg_send![&*timing, copy] };
             a.setKeyPath(Some(key));
@@ -524,8 +565,24 @@ impl Decor {
             // UIKit's frame animations add an offset to the model value;
             // these run from one value to the other.
             a.setAdditive(false);
+            // The view keeps its speed as UIKit's spring interrupts another,
+            // which still adds to it; these replace theirs, so they take the
+            // speed over. Not one with a begin time: they stood still through
+            // its delay, or it joins the keyboard's motion under way
+            // (`KeyboardMotion::aligned`), where a speed would count from
+            // back when that began.
+            if let Some(spring) = a.downcast_ref::<CASpringAnimation>()
+                && spring.beginTime() == 0.0
+            {
+                spring.setInitialVelocity(crate::spring::carried(&l, key, &from, &to));
+            }
             a.setRemovedOnCompletion(true);
             l.addAnimation_forKey(&a, Some(key));
+            if key == ns_string!("bounds")
+                && let Some(g) = l.downcast_ref::<CAGradientLayer>()
+            {
+                move_picture(g, &a);
+            }
         }
     }
 
@@ -555,8 +612,11 @@ impl Decor {
         }
         while let Some(l) = pending.pop() {
             let mask = l.mask();
+            // The picture in a gradient layer moves along with it
+            // ([`move_picture`]).
+            let gradient = l.downcast_ref::<CAGradientLayer>().is_some();
             // SAFETY: a plain getter; the array is a copy.
-            let subs = unsafe { l.sublayers() };
+            let subs = unsafe { l.sublayers() }.filter(|_| !gradient);
             for s in mask.into_iter().chain(subs.iter().flat_map(|s| s.iter())) {
                 // A child view's layer has its own frame (and its own
                 // decoration); views of the decoration move with it.
@@ -683,12 +743,14 @@ impl Decor {
             || style.glass_effect != nsh_core::GlassEffect::None
             || style.outline.is_visible();
 
-        // Corners of the layer itself. Core Animation draws nothing for a
-        // radius over half the short side (`rounded-full` is 9999): clamp
-        // it, and do so again when the size changes.
+        // Corners of the layer itself. Core Animation draws an eye or nothing
+        // for a radius over half the short side (`rounded-full` is 9999):
+        // clamp it, and do so again when the size changes. A view without a
+        // size yet keeps it: UIKit places a header's items on its own.
         let half = w.min(h) / 2.0;
+        self.radius = shared.unwrap_or(0.0);
         let r = match shared {
-            Some(r) if w > 0.0 && h > 0.0 => r.min(half),
+            Some(r) if w > 0.0 || h > 0.0 => r.min(half),
             Some(r) => r,
             None => 0.0,
         } as CGFloat;
@@ -697,12 +759,48 @@ impl Decor {
         }
         set_corners(&layer, r, corners, raw.continuous);
 
+        // A scroll view's sublayers scroll with its content: viewport-fixed
+        // decorations go into back / front overlays that `NshScrollView` keeps
+        // at its viewport. Inset shadows stay below content, as on a view.
+        let effects = style.effects.as_deref();
+        let has_inset =
+            effects.is_some_and(|e| e.box_shadows.iter().any(|s| s.inset && s.is_visible()));
+        let has_grad =
+            effects.is_some_and(|e| !e.background_clip_text && !e.background_images.is_empty());
+        let back_needed = kind == Kind::Scroll && (fill || has_inset || has_grad);
+        let front_needed = kind == Kind::Scroll
+            && (stroke
+                || ring
+                || crate::visual::filter_brightness(style) < 1.0
+                || style.outline.is_visible());
+        let sync_overlay = |slot: &mut Option<Retained<CALayer>>, needed: bool, z: CGFloat| match (
+            needed,
+            slot.is_some(),
+        ) {
+            (true, false) => {
+                let o = CALayer::new();
+                o.setAnchorPoint(CGPoint::ZERO);
+                o.setZPosition(z);
+                layer.addSublayer(&o);
+                *slot = Some(o);
+            }
+            (false, true) => {
+                if let Some(o) = slot.take() {
+                    o.removeFromSuperlayer();
+                }
+            }
+            _ => {}
+        };
+        sync_overlay(&mut self.back_overlay, back_needed, BEHIND);
+        sync_overlay(&mut self.front_overlay, front_needed, IN_FRONT);
+
         // Background.
+        let fill_paint = self.back_overlay.clone().unwrap_or_else(|| paint.clone());
         match (fill, &self.fill) {
             (true, None) => {
                 let f = CAShapeLayer::new();
                 f.setZPosition(BEHIND);
-                paint.insertSublayer_atIndex(&f, 0);
+                fill_paint.insertSublayer_atIndex(&f, 0);
                 self.fill = Some(f);
                 layer.setBackgroundColor(None);
             }
@@ -713,6 +811,7 @@ impl Decor {
             _ => {}
         }
         if let Some(f) = &self.fill {
+            crate::visual::ensure_parent(&fill_paint, f);
             f.setFrame(local);
             f.setPath(Some(&rounded(local, radii)));
         }
@@ -721,11 +820,13 @@ impl Decor {
         // Border: a stroke behind the children or for odd corners, else the
         // layer's own (on the content view when there is one, so the
         // children do not cover it).
+        let border_paint = self.front_overlay.clone().unwrap_or_else(|| paint.clone());
+
         match (stroke, &self.stroke) {
             (true, None) => {
                 let s = CAShapeLayer::new();
                 s.setFillColor(None);
-                paint.addSublayer(&s);
+                border_paint.addSublayer(&s);
                 self.stroke = Some(s);
             }
             (false, Some(s)) => {
@@ -736,6 +837,7 @@ impl Decor {
         }
         let (bw, bc) = uniform.unwrap_or((0.0, Color::TRANSPARENT));
         if let Some(s) = &self.stroke {
+            crate::visual::ensure_parent(&border_paint, s);
             s.setZPosition(if border_behind {
                 BORDER_BEHIND
             } else {
@@ -749,31 +851,10 @@ impl Decor {
             )));
             s.setLineWidth(bw as CGFloat);
             s.setStrokeColor(cg_color(bc).as_deref());
-            let w = bw as f64;
-            let pattern: Option<Retained<NSArray<NSNumber>>> = match borders.style {
-                BorderStyle::Solid => None,
-                BorderStyle::Dashed => Some(NSArray::from_retained_slice(&[
-                    NSNumber::new_f64(w * 3.0),
-                    NSNumber::new_f64(w * 3.0),
-                ])),
-                // Zero-length dashes with round caps draw dots.
-                BorderStyle::Dotted => Some(NSArray::from_retained_slice(&[
-                    NSNumber::new_f64(0.0),
-                    NSNumber::new_f64(w * 2.0),
-                ])),
-            };
-            s.setLineDashPattern(pattern.as_deref());
-            // SAFETY: immutable Core Animation constants.
-            s.setLineCap(unsafe {
-                if borders.style == BorderStyle::Dotted {
-                    kCALineCapRound
-                } else {
-                    objc2_quartz_core::kCALineCapButt
-                }
-            });
+            border_parts::set_dashes(s, borders.style, bw as CGFloat);
         }
         self.set_ring(
-            paint.as_ref(),
+            border_paint.as_ref(),
             ring.then_some(borders),
             local,
             radii,
@@ -847,10 +928,10 @@ impl Decor {
             if shared.is_some() {
                 // SAFETY: clearing the mask.
                 unsafe { image.setMask(None) };
+                self.image_mask = None;
             } else {
-                let m = CAShapeLayer::new();
-                m.setPath(Some(&rounded(local, radii)));
-                // SAFETY: a fresh mask layer, owned by the image layer.
+                let m = shape_mask(&mut self.image_mask, local, radii);
+                // SAFETY: a mask layer owned by this decoration.
                 unsafe { image.setMask(Some(&m)) };
             }
             if image.superlayer().is_none() {
@@ -869,13 +950,32 @@ impl Decor {
             layer.setShadowOpacity(0.0);
             layer.setShadowPath(None);
         }
-        self.visual
-            .apply(view, self.glass.as_deref(), style, local, radii, kind, mtm);
+        self.visual.apply(
+            view,
+            self.glass.as_deref(),
+            style,
+            local,
+            radii,
+            self.back_overlay.as_deref(),
+            self.front_overlay.as_deref(),
+            kind,
+            mtm,
+        );
+        if kind == Kind::Scroll {
+            let backdrop = self.visual.backdrop_view().map(|v| v.layer());
+            crate::native_view::set_viewport_layers(
+                view,
+                self.front_overlay.as_deref(),
+                self.back_overlay.as_deref(),
+                backdrop.as_deref(),
+            );
+        }
     }
 
-    /// Draws borders with differing sides: the ring between the outer and
-    /// the inner edge, one layer per color, masked to its sides' parts of
-    /// the box (`nsh_platform_apple::border_parts`).
+    /// Draws borders with differing sides: solid ones as the ring between
+    /// the outer and the inner edge, one layer per color, masked to its
+    /// sides' parts of the box, dashed and dotted ones as a stroke per side
+    /// (`nsh_platform_apple::border_parts`).
     fn set_ring(
         &mut self,
         layer: &CALayer,
@@ -890,50 +990,59 @@ impl Decor {
             }
             return;
         };
-        let [top, right, bottom, left] = b.widths.to_array().map(|w| w.0 as CGFloat);
-        let ring = ring_path(local, radii, [top, right, bottom, left]);
-        let same_color = b.colors.iter().all(|&c| c == b.colors[0]);
-        let count = if same_color { 1 } else { 4 };
-        while self.ring.len() > count {
-            if let Some(r) = self.ring.pop() {
+        let (w, h) = (local.size.width, local.size.height);
+        let widths = b.widths.to_array().map(|w| w.0 as CGFloat);
+        let solid = b.style == BorderStyle::Solid;
+        if self.stroked == solid {
+            // Fills and strokes share no layers.
+            for r in self.ring.drain(..) {
                 r.removeFromSuperlayer();
             }
+            self.stroked = !solid;
         }
-        while self.ring.len() < count {
-            let r = CAShapeLayer::new();
-            // SAFETY: an immutable Core Animation constant.
-            r.setFillRule(unsafe { kCAFillRuleEvenOdd });
-            layer.addSublayer(&r);
-            self.ring.push(r);
-        }
-        let (w, h) = (local.size.width, local.size.height);
-        let widths = [top, right, bottom, left];
-        for (i, r) in self.ring.iter().enumerate() {
+        let ring = solid.then(|| outline::ring(local, radii, widths));
+        let mut used = 0;
+        for (i, &color) in b.colors.iter().enumerate() {
+            // The solid sides of one color share the layer of the first: no
+            // seam where they meet.
+            let drawn = if solid {
+                !b.colors[..i].contains(&color)
+            } else {
+                widths[i] > 0.0
+            };
+            if !drawn {
+                continue;
+            }
+            if self.ring.len() == used {
+                let r = CAShapeLayer::new();
+                if !solid {
+                    r.setFillColor(None);
+                }
+                layer.addSublayer(&r);
+                self.ring.push(r);
+            }
+            let r = &self.ring[used];
+            used += 1;
             r.setZPosition(if behind { BORDER_BEHIND } else { IN_FRONT });
             r.setFrame(local);
-            r.setPath(Some(&ring));
-            r.setFillColor(cg_color(b.colors[i]).as_deref());
-            if count == 1 {
-                r.setHidden(false);
-                // SAFETY: clearing the mask.
-                unsafe { r.setMask(None) };
-                continue;
+            let paint = cg_color(color);
+            if let Some(ring) = &ring {
+                r.setPath(Some(ring));
+                r.setFillColor(paint.as_deref());
+                if b.colors.iter().all(|&c| c == color) {
+                    // SAFETY: clearing the mask.
+                    unsafe { r.setMask(None) };
+                } else {
+                    let sides = (i..4).filter(|&j| b.colors[j] == color);
+                    border_parts::set_mask(r, local, &parts_path(w, h, widths, sides));
+                }
+            } else {
+                border_parts::stroke_side(r, local, radii, b, i);
+                r.setStrokeColor(paint.as_deref());
             }
-            // The sides of one color share the layer of the first: no seam
-            // where they meet.
-            let color = b.colors[i];
-            let first = (0..i).all(|k| b.colors[k] != color);
-            r.setHidden(!first);
-            if !first {
-                continue;
-            }
-            let sides = (i..4).filter(|&j| b.colors[j] == color);
-            let path = parts_path(w, h, widths, sides);
-            let mask = CAShapeLayer::new();
-            mask.setFrame(local);
-            mask.setPath(Some(&path));
-            // SAFETY: a fresh mask layer owned by the ring layer.
-            unsafe { r.setMask(Some(&mask)) };
+        }
+        for r in self.ring.drain(used..) {
+            r.removeFromSuperlayer();
         }
     }
 
@@ -1034,6 +1143,41 @@ pub(crate) fn quiet_frame(layer: &CALayer, frame: CGRect) {
     quiet(|| layer.setFrame(frame));
 }
 
+/// Moves the picture in `g`, if it has one ([`gradient_layer`]), along with
+/// `resize`, which takes the bounds of `g` from one value to another. It may be
+/// newer than those, so it starts where it would be in the first one.
+pub(crate) fn move_picture(g: &CAGradientLayer, resize: &CABasicAnimation) {
+    let picture = |bounds: Option<Retained<AnyObject>>| {
+        // SAFETY: a rectangle, as `bounds` is.
+        let bounds = unsafe { bounds?.downcast_ref::<NSValue>()?.CGRectValue() };
+        gradient_layer::picture(g, bounds.size)
+    };
+    let (from, to) = (picture(resize.fromValue()), picture(resize.toValue()));
+    let (Some((layer, from, start)), Some((_, to, end))) = (from, to) else {
+        return;
+    };
+    let animate = |key: &NSString, [from, to]: [Retained<NSValue>; 2]| {
+        // SAFETY: CAAnimation conforms to NSCopying; the copy is ours.
+        let a: Retained<CABasicAnimation> = unsafe { msg_send![resize, copy] };
+        a.setKeyPath(Some(key));
+        // SAFETY: values of the property this animation drives.
+        unsafe {
+            a.setFromValue(Some(&from));
+            a.setToValue(Some(&to));
+        }
+        layer.addAnimation_forKey(&a, Some(key));
+    };
+    // SAFETY: values of plain structs.
+    let (bounds, position) = unsafe {
+        (
+            [from, to].map(|r| NSValue::valueWithCGRect(r)),
+            [start, end].map(|p| NSValue::valueWithCGPoint(p)),
+        )
+    };
+    animate(ns_string!("bounds"), bounds);
+    animate(ns_string!("position"), position);
+}
+
 /// What a resize changes in the layers drawn at a view's size: their
 /// frames, the shapes they draw, a radius clamped to the size and a
 /// gradient's ends (an angle's ends depend on the aspect ratio).
@@ -1061,18 +1205,54 @@ fn shown(layer: &CALayer, key: &NSString) -> Option<Retained<AnyObject>> {
     crate::interaction::value(presented.as_deref().unwrap_or(layer), key)
 }
 
-/// The animation UIKit just gave `layer`'s frame (the last one added): its
-/// timing is what the layers drawn at the view's size move with.
+/// The animation UIKit just gave `layer`'s frame: its timing is what the
+/// layers drawn at the view's size move with. An interrupted one runs on
+/// beside it, and UIKit lists the newer one first, so they are told apart by
+/// when they were added ([`dated_back`]) or else begin: one just added has no
+/// begin time until it is committed.
 fn frame_animation(layer: &CALayer) -> Option<Retained<CABasicAnimation>> {
+    let since = |a: &CABasicAnimation| {
+        // SAFETY: an animation answers `nil` for a key it does not know.
+        let added: Option<Retained<AnyObject>> = unsafe { msg_send![a, valueForKey: added_key()] };
+        let added = added.and_then(|v| v.downcast::<NSNumber>().ok());
+        match (added, a.beginTime()) {
+            (Some(added), _) => added.as_f64(),
+            (None, 0.0) => f64::INFINITY,
+            (None, begin) => begin,
+        }
+    };
     let keys = layer.animationKeys()?.to_vec();
-    keys.iter().rev().find_map(|key| {
+    let frames = keys.iter().filter_map(|key| {
         if !(key.hasPrefix(ns_string!("bounds")) || key.hasPrefix(ns_string!("position"))) {
             return None;
         }
         // SAFETY: a plain getter.
         let a = unsafe { layer.animationForKey(key) }?;
         a.downcast::<CABasicAnimation>().ok()
+    });
+    frames.reduce(|newest, a| {
+        if since(&a) > since(&newest) {
+            a
+        } else {
+            newest
+        }
     })
+}
+
+/// Lets `animation`, added to a layer at `now`, begin at `begin` before that
+/// (both in the layer's time), and still count as the newest of its frame's.
+pub(crate) fn dated_back(animation: &CAAnimation, begin: f64, now: f64) {
+    animation.setBeginTime(begin);
+    let now = NSNumber::new_f64(now);
+    // SAFETY: Core Animation keeps a value of any key with an animation.
+    unsafe {
+        let _: () = msg_send![animation, setValue: &*now, forKey: added_key()];
+    }
+}
+
+/// The key [`dated_back`] notes the time under.
+fn added_key() -> &'static NSString {
+    ns_string!("nshAdded")
 }
 
 /// `p ↦ k·p + at`, a scale of the children of a shared element's move
@@ -1184,45 +1364,6 @@ pub(crate) fn corner_mask(radii: &CornerRadii) -> CACornerMask {
     } else {
         rounded
     }
-}
-
-pub(crate) fn inset(rect: CGRect, d: CGFloat) -> CGRect {
-    CGRect::new(
-        CGPoint::new(rect.origin.x + d, rect.origin.y + d),
-        CGSize::new(
-            (rect.size.width - 2.0 * d).max(0.0),
-            (rect.size.height - 2.0 * d).max(0.0),
-        ),
-    )
-}
-
-/// The area between the outer edge (corners `radii`) and the inner edge of
-/// borders `[top, right, bottom, left]` wide, for an even-odd fill. Inner
-/// corners are elliptical where the adjacent sides differ.
-fn ring_path(rect: CGRect, radii: CornerRadii, widths: [CGFloat; 4]) -> CFRetained<CGMutablePath> {
-    let path = rounded(rect, radii);
-    let [top, right, bottom, left] = widths;
-    let inner = CGRect::new(
-        CGPoint::new(rect.origin.x + left, rect.origin.y + top),
-        CGSize::new(
-            rect.size.width - left - right,
-            rect.size.height - top - bottom,
-        ),
-    );
-    if inner.size.width <= 0.0 || inner.size.height <= 0.0 {
-        return path;
-    }
-    let [tl, tr, br, bl] = radii.to_array().map(|r| r.0 as CGFloat);
-    // (horizontal, vertical) radii of each inner corner.
-    let corner = |r: CGFloat, h: CGFloat, v: CGFloat| ((r - h).max(0.0), (r - v).max(0.0));
-    let corners = [
-        corner(tl, left, top),
-        corner(tr, right, top),
-        corner(br, right, bottom),
-        corner(bl, left, bottom),
-    ];
-    add_outline(&path, inner, corners, radii.continuous, false);
-    path
 }
 
 /// Corner radii of `layer` as Core Animation draws them (uniform radius,
@@ -1341,70 +1482,6 @@ pub(crate) fn outline(view: &UIView) -> Retained<UIBezierPath> {
     UIBezierPath::bezierPathWithCGPath(&rounded(view.bounds(), layer_radii(&layer)))
 }
 
-/// A rectangle with the corners `radii` (circular or continuous).
-pub(crate) fn rounded(rect: CGRect, radii: CornerRadii) -> CFRetained<CGMutablePath> {
-    let path = CGMutablePath::new();
-    add_rounded(&path, rect, radii, false);
-    path
-}
-
-/// Adds a rectangle with the corners `radii` to `path`, counterclockwise
-/// with `reverse` (a hole under the non-zero rule).
-pub(crate) fn add_rounded(path: &CGMutablePath, rect: CGRect, radii: CornerRadii, reverse: bool) {
-    let corners = radii.to_array().map(|r| (r.0 as CGFloat, r.0 as CGFloat));
-    add_outline(path, rect, corners, radii.continuous, reverse);
-}
-
-/// Adds `nsh_core::shape::rounded_rect` to `path`.
-fn add_outline(
-    path: &CGMutablePath,
-    rect: CGRect,
-    corners: [(CGFloat, CGFloat); 4],
-    continuous: bool,
-    reverse: bool,
-) {
-    use nsh_core::{
-        Corners, Point, Points,
-        geometry::{bounds, point, size},
-        shape::Segment,
-    };
-    let pt = |v: CGFloat| Points(v as f32);
-    let rect = bounds(
-        point(pt(rect.origin.x), pt(rect.origin.y)),
-        size(pt(rect.size.width), pt(rect.size.height)),
-    );
-    let [tl, tr, br, bl] = corners.map(|(h, v)| size(pt(h), pt(v)));
-    let corners = Corners {
-        top_left: tl,
-        top_right: tr,
-        bottom_right: br,
-        bottom_left: bl,
-    };
-    let cg = |p: Point<Points>| (p.x.0 as CGFloat, p.y.0 as CGFloat);
-    let p = Some(path);
-    let m = std::ptr::null();
-    nsh_core::shape::rounded_rect(rect, corners, continuous, reverse, &mut |s| {
-        // SAFETY: a valid mutable path and a null transform.
-        unsafe {
-            match s {
-                Segment::Move(to) => {
-                    let (x, y) = cg(to);
-                    CGMutablePath::move_to_point(p, m, x, y)
-                }
-                Segment::Line(to) => {
-                    let (x, y) = cg(to);
-                    CGMutablePath::add_line_to_point(p, m, x, y)
-                }
-                Segment::Cubic([c1, c2, to]) => {
-                    let ((a, b), (c, d), (x, y)) = (cg(c1), cg(c2), cg(to));
-                    CGMutablePath::add_curve_to_point(p, m, a, b, c, d, x, y)
-                }
-                Segment::Close => CGMutablePath::close_subpath(p),
-            }
-        }
-    });
-}
-
 /// Sets the corners of a layer that draws them itself: `r` on `corners`,
 /// circular or continuous.
 pub(crate) fn set_corners(layer: &CALayer, r: CGFloat, corners: CACornerMask, continuous: bool) {
@@ -1440,9 +1517,10 @@ mod tests {
     use nsh_core::{BoxShadow, Effects, Style, StyleValue};
     use nsh_platform_apple::canvas_image::bitmap_context;
     use objc2_core_graphics::{CGBitmapContextGetData, CGPath};
-    use objc2_quartz_core::CASpringAnimation;
+    use objc2_quartz_core::CACurrentMediaTime;
 
     use super::*;
+    use crate::test_tree::TestTree;
 
     #[test]
     fn scroll_masks_stay_in_the_viewport() {
@@ -1532,8 +1610,10 @@ mod tests {
     fn scroll_masks_resize_without_animating_the_scroll_offset() {
         // SAFETY: these views live on this test thread alone, in no window.
         let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let tree = TestTree::new();
         for style in mask_styles() {
             let scroll = crate::native_view::scroll_view(mtm);
+            tree.hold(&scroll.layer());
             scroll.setBounds(CGRect::new(CGPoint::ZERO, CGSize::new(100.0, 100.0)));
             scroll.setContentSize(CGSize::new(100.0, 500.0));
             let mut decor = Decor::default();
@@ -1542,7 +1622,7 @@ mod tests {
             scroll.setBounds(CGRect::new(CGPoint::ZERO, CGSize::new(100.0, 160.0)));
             let key = ns_string!("bounds.size");
             let resize = CABasicAnimation::animationWithKeyPath(Some(key));
-            resize.setDuration(1.0);
+            resize.setDuration(100.0);
             scroll.layer().addAnimation_forKey(&resize, Some(key));
             decor.apply_along(&scroll, Kind::Scroll, &style, Color::TRANSPARENT, mtm);
             scroll.setContentOffset(CGPoint::new(0.0, 200.0));
@@ -1647,6 +1727,8 @@ mod tests {
         // SAFETY: the view and layers live on this test thread alone, in no window.
         let mtm = unsafe { MainThreadMarker::new_unchecked() };
         let scroll = crate::native_view::scroll_view(mtm);
+        let tree = TestTree::new();
+        tree.hold(&scroll.layer());
         scroll.setFrame(CGRect::new(CGPoint::ZERO, CGSize::new(100.0, 200.0)));
         scroll.setContentSize(CGSize::new(100.0, 600.0));
         let mut decor = Decor::default();
@@ -1658,7 +1740,7 @@ mod tests {
         // keyboard avoidance inside `UIView::animateWithDuration`).
         let key = ns_string!("bounds.origin");
         let anim = CABasicAnimation::animationWithKeyPath(Some(key));
-        anim.setDuration(0.5);
+        anim.setDuration(100.0);
         anim.setAdditive(true);
         scroll.layer().addAnimation_forKey(&anim, Some(key));
         scroll.setContentOffset(CGPoint::new(0.0, 80.0));
@@ -1669,17 +1751,18 @@ mod tests {
         };
         let pos = mirrored(&mask).expect("mask mirrors the running bounds.origin animation");
         assert!(pos.isAdditive());
-        assert_eq!(pos.duration(), 0.5);
+        assert_eq!(pos.duration(), 100.0);
         assert_eq!(mask.position(), CGPoint::new(0.0, 80.0));
 
         // Retiming `bounds.origin` (as `KeyboardMotion::aligned` does) updates the mirror.
         let retimed = CABasicAnimation::animationWithKeyPath(Some(key));
-        retimed.setDuration(0.5);
+        retimed.setDuration(100.0);
         retimed.setAdditive(true);
-        retimed.setBeginTime(123.5);
+        let begin = CACurrentMediaTime() + 50.0;
+        retimed.setBeginTime(begin);
         scroll.layer().addAnimation_forKey(&retimed, Some(key));
         crate::native_view::sync_scroll_mask(&scroll);
-        assert_eq!(mirrored(&mask).unwrap().beginTime(), 123.5);
+        assert_eq!(mirrored(&mask).unwrap().beginTime(), begin);
 
         // Swapping the outer mask mid-animation (adding `clipPath`) carries the mirror
         // over to the new outer clip and clears the old mirror from the now-nested gradient.
@@ -1688,7 +1771,7 @@ mod tests {
         assert_ne!(Retained::as_ptr(&swapped), Retained::as_ptr(&mask));
         let swapped_pos = mirrored(&swapped).expect("swapped outer mask inherits mirror");
         assert!(swapped_pos.isAdditive());
-        assert_eq!(swapped_pos.beginTime(), 123.5);
+        assert_eq!(swapped_pos.beginTime(), begin);
         assert_eq!(swapped.position(), CGPoint::new(0.0, 80.0));
         assert!(mirrored(&swapped.mask().unwrap()).is_none());
 
@@ -1700,14 +1783,14 @@ mod tests {
         ));
         let resize_key = ns_string!("bounds.size");
         let resize = CABasicAnimation::animationWithKeyPath(Some(resize_key));
-        resize.setDuration(1.0);
+        resize.setDuration(100.0);
         scroll
             .layer()
             .addAnimation_forKey(&resize, Some(resize_key));
         decor.apply_along(&scroll, Kind::Scroll, &both, Color::TRANSPARENT, mtm);
         let after_resize = mirrored(&swapped).expect("mirror survives resize");
         assert!(after_resize.isAdditive());
-        assert_eq!(after_resize.beginTime(), 123.5);
+        assert_eq!(after_resize.beginTime(), begin);
 
         // Cancelling all animations on the scroll layer (as removal cancellation does)
         // clears the mirrored animation when synchronized.
@@ -1734,6 +1817,83 @@ mod tests {
         }
     }
 
+    /// The newest animation of a frame, whatever the order and the begin
+    /// times: one that joins the keyboard's motion begins before the one it
+    /// interrupts.
+    #[test]
+    fn the_newest_frame_animation_is_the_one_added_last() {
+        let layer = CALayer::new();
+        let tree = TestTree::new();
+        tree.hold(&layer);
+        let add = |key: &NSString, damping: f64, date: &dyn Fn(&CASpringAnimation)| {
+            let a = CASpringAnimation::animationWithKeyPath(Some(ns_string!("bounds.size")));
+            a.setDamping(damping);
+            a.setDuration(100.0);
+            date(&a);
+            layer.addAnimation_forKey(&a, Some(key));
+        };
+        let newest = || {
+            let a = frame_animation(&layer).expect("an animation");
+            a.downcast::<CASpringAnimation>()
+                .expect("a spring")
+                .damping()
+        };
+        let now = CACurrentMediaTime();
+        CATransaction::begin();
+        add(ns_string!("bounds.size-2"), 2.0, &|a| {
+            a.setBeginTime(now - 0.1)
+        });
+        add(ns_string!("bounds.size"), 1.0, &|a| {
+            a.setBeginTime(now - 0.4)
+        });
+        assert_eq!(newest(), 2.0);
+        add(ns_string!("bounds.size-3"), 3.0, &|a| {
+            dated_back(a, now - 0.6, now)
+        });
+        add(ns_string!("position"), 1.0, &|a| a.setBeginTime(now - 0.4));
+        assert_eq!(newest(), 3.0);
+        add(ns_string!("bounds.size-4"), 4.0, &|_| {});
+        assert_eq!(newest(), 4.0);
+        CATransaction::commit();
+    }
+
+    /// A box can get smaller than its corners, and larger again. Its layer
+    /// kept the radius, and Core Animation drew an eye instead of a pill.
+    #[test]
+    fn the_corners_of_a_box_shrink_with_it() {
+        // SAFETY: the view and its layer live on this test thread alone, in
+        // no window.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let view = UIView::new(mtm);
+        let mut style = Style::default();
+        style.set("borderRadius", StyleValue::Number(14.0)).unwrap();
+        let mut decor = Decor::default();
+        decor.apply(&view, Kind::View, &style.view, Color::TRANSPARENT, mtm);
+        for (height, radius) in [
+            (100.0, 14.0),
+            (16.0, 8.0),
+            (0.0, 0.0),
+            (28.0, 14.0),
+            (20.0, 10.0),
+            (60.0, 14.0),
+        ] {
+            view.setBounds(CGRect::new(CGPoint::ZERO, CGSize::new(200.0, height)));
+            // As `MountItem::Layout` does.
+            if decor.sized(size(px(200.0), px(height as f32))) {
+                decor.apply(&view, Kind::View, &style.view, Color::TRANSPARENT, mtm);
+            }
+            assert_eq!(
+                view.layer().cornerRadius(),
+                radius,
+                "at a height of {height}"
+            );
+        }
+        assert!(
+            !decor.sized(size(px(200.0), px(80.0))),
+            "a box with room for its corners is not shaped again"
+        );
+    }
+
     /// Once a layout animation resized a view (UIKit's spring on its own
     /// layer's frame), what is drawn at its size moves with it: the box
     /// shadow and its mask start from the old size on that spring. They
@@ -1746,6 +1906,8 @@ mod tests {
         // in no window.
         let mtm = unsafe { MainThreadMarker::new_unchecked() };
         let view = UIView::new(mtm);
+        let tree = TestTree::new();
+        tree.hold(&view.layer());
         let (old, new) = (CGSize::new(80.0, 64.0), CGSize::new(368.0, 160.0));
         view.setBounds(CGRect::new(CGPoint::ZERO, old));
         let style = ViewStyle {
@@ -1768,7 +1930,7 @@ mod tests {
         let spring = CASpringAnimation::animationWithKeyPath(Some(ns_string!("bounds.size")));
         spring.setStiffness(380.0);
         spring.setDamping(39.0);
-        spring.setDuration(spring.settlingDuration());
+        spring.setDuration(100.0);
         spring.setAdditive(true);
         view.layer()
             .addAnimation_forKey(&spring, Some(ns_string!("bounds.size")));
@@ -1809,6 +1971,818 @@ mod tests {
             };
             assert_eq!(size_of(&from, key), old, "{key} starts at the old size");
             assert_eq!(size_of(&to, key), new, "{key} ends at the new size");
+            assert_eq!(a.initialVelocity(), 0.0, "{key} starts from rest");
+            // As if it had been under way for a while, on a spring so soft
+            // that a busy machine still finds it moving.
+            // SAFETY: CAAnimation conforms to NSCopying; the copy is ours.
+            let a: Retained<CASpringAnimation> = unsafe { msg_send![&*a, copy] };
+            a.setStiffness(0.05);
+            a.setDamping(0.44);
+            a.setDuration(100.0);
+            a.setBeginTime(CACurrentMediaTime() - 4.0);
+            layer.addAnimation_forKey(&a, Some(key));
         }
+
+        // Sent back midway, the view goes on at its speed (UIKit's springs
+        // add up), and what is drawn at its size with it.
+        view.setBounds(CGRect::new(CGPoint::ZERO, old));
+        view.layer()
+            .addAnimation_forKey(&spring, Some(ns_string!("bounds.size-2")));
+        // The interrupted one runs on, listed after the new one as UIKit's.
+        // SAFETY: CAAnimation conforms to NSCopying; the copy is ours.
+        let under_way: Retained<CASpringAnimation> = unsafe { msg_send![&*spring, copy] };
+        under_way.setBeginTime(CACurrentMediaTime() - 0.4);
+        under_way.setDuration(100.0);
+        view.layer()
+            .removeAnimationForKey(ns_string!("bounds.size"));
+        view.layer()
+            .addAnimation_forKey(&under_way, Some(ns_string!("bounds.size")));
+        decor.apply_along(&view, Kind::View, &style, Color::TRANSPARENT, mtm);
+        for (layer, key) in [
+            (&*shadow, ns_string!("shadowPath")),
+            (&*shadow, ns_string!("bounds")),
+            (&*mask, ns_string!("path")),
+        ] {
+            // SAFETY: a plain getter.
+            let a = unsafe { layer.animationForKey(key) }
+                .and_then(|a| a.downcast::<CASpringAnimation>().ok())
+                .unwrap_or_else(|| panic!("{key} moves back on the view's spring"));
+            let v = a.initialVelocity();
+            assert!(
+                (-10.0..-0.005).contains(&v),
+                "{key} goes on where it went: {v}"
+            );
+        }
+    }
+
+    /// The layer of `gradient` in a view of the first of `sizes` that a UIKit
+    /// animation resizes to the next, which one to the size after that
+    /// interrupts.
+    fn gradient_resized_along(
+        gradient: &str,
+        sizes: &[(CGFloat, CGFloat)],
+        restyled: Option<&str>,
+        tree: &TestTree,
+        mtm: MainThreadMarker,
+    ) -> Retained<CALayer> {
+        let view = UIView::new(mtm);
+        tree.hold(&view.layer());
+        let resize = |(w, h)| view.setBounds(CGRect::new(CGPoint::ZERO, CGSize::new(w, h)));
+        let mut style = Style::default();
+        style
+            .set("backgroundImage", StyleValue::Str(gradient))
+            .unwrap();
+        let mut decor = Decor::default();
+        resize(sizes[0]);
+        decor.apply(&view, Kind::View, &style.view, Color::TRANSPARENT, mtm);
+
+        let key = ns_string!("bounds.size");
+        let animation = CABasicAnimation::animationWithKeyPath(Some(key));
+        animation.setDuration(100.0);
+        for &size in &sizes[1..] {
+            resize(size);
+            view.layer().addAnimation_forKey(&animation, Some(key));
+            decor.apply_along(&view, Kind::View, &style.view, Color::TRANSPARENT, mtm);
+        }
+        if let Some(gradient) = restyled {
+            style
+                .set("backgroundImage", StyleValue::Str(gradient))
+                .unwrap();
+            decor.apply(&view, Kind::View, &style.view, Color::TRANSPARENT, mtm);
+        }
+        // SAFETY: a plain getter.
+        let layers = unsafe { view.layer().sublayers() };
+        layers.and_then(|l| l.firstObject()).expect("its layer")
+    }
+
+    #[test]
+    fn a_gradient_s_picture_moves_with_a_resize_uikit_animates() {
+        // SAFETY: the views and their layers live on this test thread alone,
+        // in no window.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let tree = TestTree::new();
+        // Upward, where no sine rounds the sizes.
+        let stripes = "repeating-linear-gradient(0deg, red 0 20%, blue 20% 40%)";
+        for (gradient, restyled) in [
+            (stripes, None),
+            // Over 100 points this has colors enough, and no picture yet.
+            ("linear-gradient(0deg, red 0px, blue 1px, white 100%)", None),
+            // The picture comes in the middle of the resize.
+            ("linear-gradient(90deg, red, blue)", Some(stripes)),
+        ] {
+            let sizes = [(600.0, 100.0), (40.0, 400.0)];
+            let gradient = gradient_resized_along(gradient, &sizes, restyled, &tree, mtm);
+            // SAFETY: a plain getter.
+            let picture = unsafe { gradient.sublayers() }.and_then(|l| l.firstObject());
+            let picture = picture.expect("its picture");
+            let ends = |key: &NSString| {
+                // SAFETY: a plain getter.
+                let animation = unsafe { picture.animationForKey(key) }?;
+                let animation = animation.downcast::<CABasicAnimation>().ok()?;
+                let value = |v: Retained<AnyObject>| v.downcast::<NSValue>().ok();
+                Some([
+                    animation.fromValue().and_then(value)?,
+                    animation.toValue().and_then(value)?,
+                ])
+            };
+            let sizes = ends(ns_string!("bounds")).expect("a new size");
+            // SAFETY: rectangles.
+            let sizes = sizes.map(|v| unsafe { v.CGRectValue() }.size);
+            assert_eq!(sizes, [CGSize::new(100.0, 600.0), CGSize::new(400.0, 40.0)]);
+            let places = ends(ns_string!("position")).expect("a new place");
+            // SAFETY: points.
+            let places = places.map(|v| unsafe { v.CGPointValue() });
+            assert_eq!(
+                places,
+                [CGPoint::new(300.0, 50.0), CGPoint::new(20.0, 200.0)]
+            );
+        }
+    }
+
+    #[test]
+    fn a_gradient_s_ends_move_with_a_resize_unless_its_edge_changes() {
+        // SAFETY: the views and their layers live on this test thread alone,
+        // in no window.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let tree = TestTree::new();
+        // One point is an edge over the last of these alone.
+        let sizes = [(8.0, 8.0), (100.0, 50.0), (400.0, 40.0)];
+        let back = [sizes[2], sizes[1]];
+        let (soft, edge) = ("red, blue", "red 50%, blue 50%");
+        let point = "red 0px, blue 1px";
+        for (stops, sizes, restyled, moves) in [
+            (soft, &sizes[..], None, true),
+            (edge, &sizes, None, true),
+            (point, &sizes[..2], None, true),
+            (point, &sizes[1..], None, false),
+            // In the middle of a resize that moves them.
+            (point, &sizes, None, false),
+            (point, &back, None, false),
+            (soft, &sizes, Some("red, green"), true),
+            (soft, &sizes, Some(edge), false),
+            (edge, &sizes, Some(soft), false),
+            (edge, &sizes, Some("red 20%, blue 20%"), false),
+        ] {
+            let gradient = |stops: &str| format!("linear-gradient(45deg, {stops})");
+            let (first, second) = (gradient(stops), restyled.map(gradient));
+            let layer = gradient_resized_along(&first, sizes, second.as_deref(), &tree, mtm);
+            for key in [ns_string!("startPoint"), ns_string!("endPoint")] {
+                // SAFETY: a plain getter.
+                let animation = unsafe { layer.animationForKey(key) };
+                assert_eq!(
+                    animation.is_some(),
+                    moves,
+                    "{stops}, {restyled:?} {sizes:?}: {key}"
+                );
+            }
+        }
+    }
+
+    /// An image whose corners differ is cut to its shape by a mask, which
+    /// moves with a resize UIKit animates as the image does. It took the new
+    /// size at once and cut off a part of an image that was still shrinking.
+    #[test]
+    fn the_corners_of_an_image_move_with_a_resize_uikit_animates() {
+        // SAFETY: the view and its layers live on this test thread alone,
+        // in no window.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let view = UIView::new(mtm);
+        let tree = TestTree::new();
+        tree.hold(&view.layer());
+        let (old, new) = (CGSize::new(200.0, 160.0), CGSize::new(200.0, 80.0));
+        view.setBounds(CGRect::new(CGPoint::ZERO, old));
+        let mut style = Style::default();
+        style.set("borderRadius", StyleValue::Number(24.0)).unwrap();
+        style
+            .set("borderBottomRightRadius", StyleValue::Number(4.0))
+            .unwrap();
+        let mut decor = Decor::for_image();
+        decor.apply(&view, Kind::Image, &style.view, Color::TRANSPARENT, mtm);
+
+        view.setBounds(CGRect::new(CGPoint::ZERO, new));
+        let key = ns_string!("bounds.size");
+        let resize = CABasicAnimation::animationWithKeyPath(Some(key));
+        resize.setDuration(100.0);
+        view.layer().addAnimation_forKey(&resize, Some(key));
+        decor.apply_along(&view, Kind::Image, &style.view, Color::TRANSPARENT, mtm);
+
+        let image = decor.image.as_ref().expect("the image");
+        let mask = image.mask().expect("the image's mask");
+        for (layer, key) in [
+            (&**image, ns_string!("bounds")),
+            (&*mask, ns_string!("path")),
+        ] {
+            // SAFETY: a plain getter.
+            let a = unsafe { layer.animationForKey(key) }
+                .and_then(|a| a.downcast::<CABasicAnimation>().ok())
+                .unwrap_or_else(|| panic!("{key} moves with the view"));
+            let (from, to) = (a.fromValue(), a.toValue());
+            let (from, to) = (from.expect("from"), to.expect("to"));
+            assert_eq!(size_of(&from, key), old, "{key} starts at the old size");
+            assert_eq!(size_of(&to, key), new, "{key} ends at the new size");
+        }
+    }
+
+    /// The outlines of a collapsed box leave out the curves of its corners
+    /// and the inner edge of its border, which have no length there. Core
+    /// Animation cannot move an outline to one with other segments: a row
+    /// with a line below was filled with the line's color as it collapsed.
+    #[test]
+    fn a_box_that_collapses_keeps_its_shape() {
+        // SAFETY: the view and its layers live on this test thread alone,
+        // in no window.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        // To its line below, or to nothing.
+        for line in [4.0, 0.0] {
+            let view = UIView::new(mtm);
+            let tree = TestTree::new();
+            tree.hold(&view.layer());
+            let mut style = Style::default();
+            style.set("borderRadius", StyleValue::Number(12.0)).unwrap();
+            style
+                .set("borderBottomWidth", StyleValue::Number(line))
+                .unwrap();
+            style.view.effects = Some(Arc::new(Effects {
+                box_shadows: vec![BoxShadow {
+                    blur: px(12.0),
+                    color: Color::rgba(0, 0, 0, 80),
+                    ..BoxShadow::default()
+                }],
+                ..Effects::default()
+            }));
+            let size = |height| CGRect::new(CGPoint::ZERO, CGSize::new(200.0, height));
+            view.setBounds(size(160.0));
+            let mut decor = Decor::default();
+            decor.apply(&view, Kind::View, &style.view, Color::TRANSPARENT, mtm);
+
+            // Shut, then open again from about halfway: the box goes on
+            // shutting for as long as a busy machine takes to get there.
+            let mut shutting = None;
+            for (key, height) in [
+                (ns_string!("bounds.size"), f64::from(line)),
+                (ns_string!("bounds.size-2"), 160.0),
+            ] {
+                let old = |now: f64| match shutting {
+                    None => 160.0,
+                    Some(begin) => 160.0 + (f64::from(line) - 160.0) * (now - begin) / 100.0,
+                };
+                let earliest = CACurrentMediaTime();
+                view.setBounds(size(height));
+                let resize =
+                    CABasicAnimation::animationWithKeyPath(Some(ns_string!("bounds.size")));
+                resize.setDuration(100.0);
+                let begin = CACurrentMediaTime() - 50.0;
+                resize.setBeginTime(begin);
+                view.layer().addAnimation_forKey(&resize, Some(key));
+                decor.apply_along(&view, Kind::View, &style.view, Color::TRANSPARENT, mtm);
+                // It only shrinks until then.
+                let old = old(CACurrentMediaTime()) - 1.0..=old(earliest) + 1.0;
+                shutting = Some(begin);
+
+                // SAFETY: a plain getter.
+                let layers = unsafe { view.layer().sublayers() }
+                    .expect("layers")
+                    .to_vec();
+                let shadow = layers.iter().find(|l| l.shadowOpacity() > 0.0).unwrap();
+                let mask = shadow.mask().expect("the shadow's mask");
+                let mut outlines = vec![
+                    (&*mask, ns_string!("path")),
+                    (&**shadow, ns_string!("shadowPath")),
+                ];
+                outlines.extend(decor.ring.iter().map(|r| (&***r, ns_string!("path"))));
+                assert_eq!(outlines.len(), if line > 0.0 { 3 } else { 2 });
+                for (i, (layer, key)) in outlines.into_iter().enumerate() {
+                    // SAFETY: a plain getter.
+                    let a = unsafe { layer.animationForKey(key) }
+                        .and_then(|a| a.downcast::<CABasicAnimation>().ok())
+                        .unwrap_or_else(|| panic!("{key} moves with the view"));
+                    let (from, to) = (a.fromValue().expect("from"), a.toValue().expect("to"));
+                    // The mask's path is the area around the box.
+                    if i > 0 {
+                        let start = size_of(&from, key).height;
+                        assert!(old.contains(&start), "{key} starts at {start}, not {old:?}");
+                        assert_eq!(size_of(&to, key).height, height, "{key}");
+                    }
+                    // Outlines with every segment are the same once more.
+                    let again = crate::interaction::between(from.clone(), to.clone());
+                    let path = crate::spring::foundation;
+                    assert!(
+                        path(&again.0) == path(&from) && path(&again.1) == path(&to),
+                        "{key} goes between outlines with other segments"
+                    );
+                }
+                CATransaction::flush();
+            }
+        }
+    }
+
+    fn make_border_scroll(
+        mtm: MainThreadMarker,
+    ) -> (Retained<UIView>, Retained<objc2_ui_kit::UIScrollView>) {
+        let host = UIView::initWithFrame(
+            UIView::alloc(mtm),
+            CGRect::new(CGPoint::ZERO, CGSize::new(260.0, 260.0)),
+        );
+        host.addSubview(&crate::native_view::scroll_view(mtm));
+        let scroll = crate::mount::first_scroll_view(&host).unwrap();
+        scroll.setFrame(CGRect::new(
+            CGPoint::new(20.0, 20.0),
+            CGSize::new(220.0, 220.0),
+        ));
+        scroll.setContentSize(CGSize::new(900.0, 2000.0));
+        (host, scroll)
+    }
+
+    fn apply_border_kv(
+        decor: &mut Decor,
+        scroll: &UIView,
+        kv: &[(&str, StyleValue)],
+        mtm: MainThreadMarker,
+    ) {
+        let mut style = Style::default();
+        for &(k, ref v) in kv {
+            style.set(k, v.clone()).unwrap();
+        }
+        decor.apply(scroll, Kind::Scroll, &style.view, Color::TRANSPARENT, mtm);
+    }
+
+    /// Renders `host` offscreen into fresh BGRA bytes (rows still bottom-up in
+    /// the raw buffer; `red_at` maps top-down coordinates).
+    fn render_bgra(host: &UIView) -> Vec<u8> {
+        let cx = bitmap_context(260, 260).unwrap();
+        host.layer().renderInContext(&cx);
+        // SAFETY: live 260x260 bitmap of 4-byte BGRA pixels.
+        unsafe {
+            std::slice::from_raw_parts(
+                CGBitmapContextGetData(Some(&cx)).cast::<u8>(),
+                260 * 260 * 4,
+            )
+            .to_vec()
+        }
+    }
+
+    fn red_at(px: &[u8], x: usize, y: usize) -> bool {
+        let i = 4 * ((259 - y) * 260 + x);
+        px[i + 2] > 150 && px[i + 1] < 90 && px[i] < 100
+    }
+
+    fn red_frac(px: &[u8], horiz: bool, fixed: usize, a: usize, b: usize) -> f64 {
+        (a..b)
+            .filter(|&t| {
+                if horiz {
+                    red_at(px, t, fixed)
+                } else {
+                    red_at(px, fixed, t)
+                }
+            })
+            .count() as f64
+            / (b - a) as f64
+    }
+
+    fn red_bits(px: &[u8], horiz: bool, fixed: usize, a: usize, b: usize) -> Vec<bool> {
+        (a..b)
+            .map(|t| {
+                if horiz {
+                    red_at(px, t, fixed)
+                } else {
+                    red_at(px, fixed, t)
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn scroll_ring_stroke_and_layer_borders_stay_fixed_in_viewport_pixels() {
+        // SAFETY: these views live on this test thread alone, in no window.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+
+        let run_case = |label: &str, kv: &[(&str, StyleValue)], widths: [usize; 4], solid: bool| {
+            let (host, scroll) = make_border_scroll(mtm);
+            let content = UIView::new(mtm);
+            content.setFrame(CGRect::new(CGPoint::ZERO, CGSize::new(900.0, 2000.0)));
+            content.setBackgroundColor(Some(&UIColor::whiteColor()));
+            scroll.addSubview(&content);
+            let mut decor = Decor::default();
+            apply_border_kv(&mut decor, &scroll, kv, mtm);
+
+            let [tw, rw, bw, lw] = widths;
+            let top_y = 20 + tw / 2;
+            let right_x = 20 + 220 - (rw + 1) / 2;
+            let bottom_y = 20 + 220 - (bw + 1) / 2;
+            let left_x = 20 + lw / 2;
+
+            let sample = || {
+                let px = render_bgra(&host);
+                (
+                    [
+                        red_frac(&px, true, top_y, 60, 180),
+                        red_frac(&px, false, right_x, 60, 200),
+                        red_frac(&px, true, bottom_y, 60, 180),
+                        red_frac(&px, false, left_x, 60, 200),
+                    ],
+                    red_bits(&px, true, bottom_y, 60, 180),
+                    red_bits(&px, false, left_x, 60, 200),
+                )
+            };
+
+            let (base_f, base_b, base_l) = sample();
+            for (i, f) in base_f.iter().enumerate() {
+                if solid {
+                    assert!(
+                        *f > 0.9,
+                        "{label}: initial solid border line {i} red fraction {f} (expected >0.9)"
+                    );
+                } else {
+                    assert!(
+                        *f > 0.25 && *f < 0.8,
+                        "{label}: initial dashed line {i} fraction {f}"
+                    );
+                }
+            }
+
+            for (ox, oy) in [(0.0, 430.0), (25.0, 710.0)] {
+                let offset = CGPoint::new(ox, oy);
+                scroll.setContentOffset(offset);
+                assert_eq!(scroll.bounds().origin, offset);
+                let (f, bot, left) = sample();
+                for (i, v) in f.iter().enumerate() {
+                    let ok = if solid {
+                        *v > 0.9 && *v <= 1.0
+                    } else {
+                        *v > 0.25 && *v < 0.8
+                    };
+                    assert!(
+                        ok,
+                        "{label} after scroll ({ox},{oy}): border line {i} red fraction {v} moved with content"
+                    );
+                }
+                assert_eq!(
+                    bot, base_b,
+                    "{label} after scroll ({ox},{oy}): bottom border pixel pattern shifted"
+                );
+                assert_eq!(
+                    left, base_l,
+                    "{label} after scroll ({ox},{oy}): left border pixel pattern shifted"
+                );
+            }
+        };
+
+        run_case(
+            "ring unequal widths",
+            &[
+                ("borderTopWidth", StyleValue::Number(14.0)),
+                ("borderRightWidth", StyleValue::Number(18.0)),
+                ("borderBottomWidth", StyleValue::Number(10.0)),
+                ("borderLeftWidth", StyleValue::Number(8.0)),
+                ("borderColor", StyleValue::Str("#e01020".into())),
+            ],
+            [14, 18, 10, 8],
+            true,
+        );
+        run_case(
+            "uniform dashed stroke",
+            &[
+                ("borderWidth", StyleValue::Number(8.0)),
+                ("borderColor", StyleValue::Str("#e01020".into())),
+                ("borderStyle", StyleValue::Str("dashed".into())),
+            ],
+            [8, 8, 8, 8],
+            false,
+        );
+        run_case(
+            "uniform solid layer border control",
+            &[
+                ("borderWidth", StyleValue::Number(8.0)),
+                ("borderColor", StyleValue::Str("#e01020".into())),
+            ],
+            [8, 8, 8, 8],
+            true,
+        );
+    }
+
+    #[test]
+    fn scroll_border_overlay_releases_when_border_removed_or_becomes_layer_border() {
+        // SAFETY: these views live on this test thread alone, in no window.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let (host, scroll) = make_border_scroll(mtm);
+        let mut decor = Decor::default();
+
+        let sample = || {
+            let px = render_bgra(&host);
+            (
+                red_frac(&px, true, 235, 60, 180),
+                red_frac(&px, true, 236, 60, 180),
+                red_frac(&px, false, 24, 60, 200),
+            )
+        };
+
+        // 1. Non-uniform ring: stays at viewport bottom after scroll.
+        apply_border_kv(
+            &mut decor,
+            &scroll,
+            &[
+                ("borderTopWidth", StyleValue::Number(14.0)),
+                ("borderRightWidth", StyleValue::Number(18.0)),
+                ("borderBottomWidth", StyleValue::Number(10.0)),
+                ("borderLeftWidth", StyleValue::Number(8.0)),
+                ("borderColor", StyleValue::Str("#e01020".into())),
+            ],
+            mtm,
+        );
+        scroll.setContentOffset(CGPoint::new(0.0, 350.0));
+        assert!(sample().0 > 0.9);
+
+        // 2. Remove border: no red left anywhere on border lines (no stray leftover layers).
+        apply_border_kv(&mut decor, &scroll, &[], mtm);
+        assert_eq!(scroll.layer().borderWidth(), 0.0);
+        scroll.setContentOffset(CGPoint::new(0.0, 120.0));
+        let after_remove = sample();
+        assert!(
+            after_remove.0 < 0.05 && after_remove.1 < 0.05 && after_remove.2 < 0.05,
+            "leftover red after removal: {after_remove:?}"
+        );
+
+        // 3. Uniform solid -> layer's own border, fixed after scroll.
+        apply_border_kv(
+            &mut decor,
+            &scroll,
+            &[
+                ("borderWidth", StyleValue::Number(8.0)),
+                ("borderColor", StyleValue::Str("#e01020".into())),
+            ],
+            mtm,
+        );
+        scroll.setContentOffset(CGPoint::new(0.0, 610.0));
+        assert!(sample().0 > 0.95);
+
+        // 4. Switch same uniform border to dashed: fixed at bottom (y = 236) after scroll.
+        apply_border_kv(
+            &mut decor,
+            &scroll,
+            &[
+                ("borderWidth", StyleValue::Number(8.0)),
+                ("borderColor", StyleValue::Str("#e01020".into())),
+                ("borderStyle", StyleValue::Str("dashed".into())),
+            ],
+            mtm,
+        );
+        scroll.setContentOffset(CGPoint::new(0.0, 900.0));
+        let dash_at_900 = sample().1;
+        assert!(
+            dash_at_900 > 0.2 && dash_at_900 < 0.85,
+            "dashed bottom fraction {dash_at_900}"
+        );
+        scroll.setContentOffset(CGPoint::new(0.0, 1300.0));
+        assert!((sample().1 - dash_at_900).abs() < 0.03);
+
+        // 5. Back to uniform solid: dashed stroke layer removed, solid layer border remains.
+        apply_border_kv(
+            &mut decor,
+            &scroll,
+            &[
+                ("borderWidth", StyleValue::Number(8.0)),
+                ("borderColor", StyleValue::Str("#e01020".into())),
+            ],
+            mtm,
+        );
+        scroll.setContentOffset(CGPoint::new(0.0, 1500.0));
+        assert!(sample().0 > 0.95);
+    }
+
+    /// The style of a view with a red border in `style`, `widths` (top,
+    /// right, bottom, left) wide, and corners of `radius`.
+    fn red_border(style: &'static str, widths: [f32; 4], radius: f32) -> ViewStyle {
+        let mut s = Style::default();
+        let sides = [
+            "borderTopWidth",
+            "borderRightWidth",
+            "borderBottomWidth",
+            "borderLeftWidth",
+        ];
+        for (key, width) in sides.into_iter().zip(widths) {
+            s.set(key, StyleValue::Number(width)).unwrap();
+        }
+        s.set("borderRadius", StyleValue::Number(radius)).unwrap();
+        s.set("borderStyle", StyleValue::Str(style.into())).unwrap();
+        s.set("borderColor", StyleValue::Str("#e01020".into()))
+            .unwrap();
+        s.view
+    }
+
+    /// A dashed or dotted border whose sides differ has its gaps on every
+    /// side, and draws nothing where a side has no width. It was solid.
+    #[test]
+    fn dashes_and_dots_of_sides_that_differ_have_gaps() {
+        // SAFETY: these views live on this test thread alone, in no window.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let rect = |x, w| CGRect::new(CGPoint::new(x, x), CGSize::new(w, w));
+        let host = UIView::initWithFrame(UIView::alloc(mtm), rect(0.0, 260.0));
+        let view = UIView::initWithFrame(UIView::alloc(mtm), rect(20.0, 220.0));
+        host.addSubview(&view);
+        let mut decor = Decor::default();
+        for (widths, radius) in [
+            ([0.0, 0.0, 6.0, 0.0], 0.0),
+            ([4.0, 2.0, 6.0, 3.0], 0.0),
+            ([0.0, 0.0, 6.0, 0.0], 24.0),
+            ([4.0, 2.0, 6.0, 3.0], 24.0),
+        ] {
+            // The part of each side that is red, halfway into it.
+            let red = || {
+                let px = render_bgra(&host);
+                [0, 1, 2, 3].map(|side| {
+                    let half = (widths[side] / 2.0) as usize;
+                    let at = if side % 3 == 0 { 20 + half } else { 239 - half };
+                    red_frac(&px, side % 2 == 0, at, 60, 200)
+                })
+            };
+            for style in ["dashed", "dotted", "solid"] {
+                let label = format!("{style}, {widths:?}, corners {radius}");
+                let s = red_border(style, widths, radius);
+                decor.apply(&view, Kind::View, &s, Color::TRANSPARENT, mtm);
+                let drawn = red();
+                for (width, red) in widths.into_iter().zip(drawn) {
+                    let expected = match style {
+                        _ if width == 0.0 => 0.0..=0.0,
+                        "solid" => 1.0..=1.0,
+                        _ => 0.3..=0.8,
+                    };
+                    assert!(expected.contains(&red), "{label}: {drawn:?}");
+                }
+                // An animated color takes the place of the style's.
+                decor.set_border_color(&view, Color::rgba(0, 0, 255, 255));
+                assert_eq!(red(), [0.0; 4], "{label}");
+                decor.set_border_color(&view, s.borders.colors[0]);
+                assert_eq!(red(), drawn, "{label}");
+            }
+        }
+    }
+
+    /// The masks that keep a border's sides to their parts of the box move
+    /// with a resize UIKit animates, as the sides do. A mask of the new size
+    /// cut off the bottom of a box while it was still shrinking.
+    #[test]
+    fn the_sides_of_a_border_move_with_a_resize_uikit_animates() {
+        // SAFETY: the view and its layers live on this test thread alone,
+        // in no window.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let tree = TestTree::new();
+        let mut two_colors = red_border("solid", [2.0; 4], 0.0);
+        two_colors.borders.colors[2] = Color::rgba(0, 0, 255, 255);
+        // A dashed side alone draws in no other's part, so it has no mask.
+        let dashed = red_border("dashed", [0.0, 0.0, 2.0, 0.0], 12.0);
+        for (style, masked) in [(dashed, false), (two_colors, true)] {
+            let view = UIView::new(mtm);
+            tree.hold(&view.layer());
+            let (old, new) = (CGSize::new(200.0, 160.0), CGSize::new(200.0, 80.0));
+            view.setBounds(CGRect::new(CGPoint::ZERO, old));
+            let mut decor = Decor::default();
+            decor.apply(&view, Kind::View, &style, Color::TRANSPARENT, mtm);
+
+            view.setBounds(CGRect::new(CGPoint::ZERO, new));
+            let key = ns_string!("bounds.size");
+            let resize = CABasicAnimation::animationWithKeyPath(Some(key));
+            resize.setDuration(100.0);
+            view.layer().addAnimation_forKey(&resize, Some(key));
+            decor.apply_along(&view, Kind::View, &style, Color::TRANSPARENT, mtm);
+
+            assert!(!decor.ring.is_empty());
+            for side in &decor.ring {
+                let mask = side.mask();
+                assert_eq!(mask.is_some(), masked);
+                for layer in [Some(&***side), mask.as_deref()].into_iter().flatten() {
+                    for key in [ns_string!("bounds"), ns_string!("path")] {
+                        // SAFETY: a plain getter.
+                        let a = unsafe { layer.animationForKey(key) }
+                            .and_then(|a| a.downcast::<CABasicAnimation>().ok())
+                            .unwrap_or_else(|| panic!("{key} moves with the view"));
+                        let from = size_of(&a.fromValue().expect("from"), key);
+                        let to = size_of(&a.toValue().expect("to"), key);
+                        assert!(from.height > to.height, "{key}: {from:?} to {to:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn px_bgr(px: &[u8], x: usize, y: usize) -> (u8, u8, u8) {
+        let i = 4 * ((259 - y) * 260 + x);
+        (px[i], px[i + 1], px[i + 2])
+    }
+
+    #[test]
+    fn scroll_gradient_and_inset_stay_fixed_below_content() {
+        // SAFETY: these views live on this test thread alone, in no window.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let (host, scroll) = make_border_scroll(mtm);
+        let mut decor = Decor::default();
+        apply_border_kv(
+            &mut decor,
+            &scroll,
+            &[
+                ("backgroundColor", StyleValue::Str("#ffffff".into())),
+                (
+                    "backgroundImage",
+                    StyleValue::Str("linear-gradient(#e01020, #1448e0)".into()),
+                ),
+            ],
+            mtm,
+        );
+        let g0 = px_bgr(&render_bgra(&host), 100, 30);
+        scroll.setContentOffset(CGPoint::new(0.0, 110.0));
+        let g1 = px_bgr(&render_bgra(&host), 100, 30);
+        assert_eq!(g0, g1, "gradient pixel at viewport top moved with content");
+
+        apply_border_kv(
+            &mut decor,
+            &scroll,
+            &[(
+                "boxShadow",
+                StyleValue::Str("inset 0 0 0 12px #00aa00".into()),
+            )],
+            mtm,
+        );
+        scroll.setContentOffset(CGPoint::new(0.0, 0.0));
+        let in_ring0 = px_bgr(&render_bgra(&host), 25, 100);
+        scroll.setContentOffset(CGPoint::new(0.0, 110.0));
+        let in_ring1 = px_bgr(&render_bgra(&host), 25, 100);
+        assert_eq!(
+            in_ring0, in_ring1,
+            "inset shadow ring pixel moved with content"
+        );
+
+        // Inset shadows stay below content, as at offset 0.
+        let child = UIView::initWithFrame(
+            UIView::alloc(mtm),
+            CGRect::new(CGPoint::ZERO, CGSize::new(220.0, 600.0)),
+        );
+        child.setBackgroundColor(Some(&UIColor::redColor()));
+        scroll.addSubview(&child);
+        let covered = px_bgr(&render_bgra(&host), 25, 100);
+        assert!(
+            covered.2 > 180 && covered.1 < 90,
+            "inset shadow lifted over content: {covered:?}"
+        );
+    }
+
+    #[test]
+    fn scroll_veil_and_outline_stay_at_viewport() {
+        // SAFETY: these views live on this test thread alone, in no window.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let (host, scroll) = make_border_scroll(mtm);
+        let mut decor = Decor::default();
+        apply_border_kv(
+            &mut decor,
+            &scroll,
+            &[
+                ("backgroundColor", StyleValue::Str("#ffffff".into())),
+                ("filter", StyleValue::Str("brightness(0.5)".into())),
+            ],
+            mtm,
+        );
+        let v0 = px_bgr(&render_bgra(&host), 100, 100);
+        scroll.setContentOffset(CGPoint::new(0.0, 110.0));
+        let v1 = px_bgr(&render_bgra(&host), 100, 100);
+        assert_eq!(v0, v1, "brightness veil pixel moved with content");
+
+        apply_border_kv(
+            &mut decor,
+            &scroll,
+            &[
+                ("filter", StyleValue::Str("brightness(1)".into())),
+                ("outlineWidth", StyleValue::Number(5.0)),
+                ("outlineColor", StyleValue::Str("#9333ea".into())),
+                ("outlineOffset", StyleValue::Number(3.0)),
+            ],
+            mtm,
+        );
+        scroll.setContentOffset(CGPoint::new(0.0, 0.0));
+        let before = render_bgra(&host);
+        scroll.setContentOffset(CGPoint::new(0.0, 110.0));
+        let after = render_bgra(&host);
+        assert_eq!(
+            before, after,
+            "outline drew pixels into the scrolled viewport"
+        );
+    }
+
+    #[test]
+    fn scroll_backdrop_layer_stays_at_viewport() {
+        // SAFETY: these views live on this test thread alone, in no window.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let (_host, scroll) = make_border_scroll(mtm);
+        let mut decor = Decor::default();
+        apply_border_kv(
+            &mut decor,
+            &scroll,
+            &[("backdropFilter", StyleValue::Str("blur(12px)".into()))],
+            mtm,
+        );
+        scroll.setContentOffset(CGPoint::new(0.0, 110.0));
+        let origin = decor.visual.backdrop_view().unwrap().frame().origin;
+        assert_eq!(
+            origin.y,
+            scroll.bounds().origin.y,
+            "backdrop view left viewport origin"
+        );
     }
 }

@@ -19,9 +19,13 @@ use dispatch2::{DispatchQueue, DispatchQueueGlobalPriority, GlobalQueueIdentifie
 use nsh_core::{
     ImageData, ImageSource, NodeId, ResizeMode,
     geometry::{Points, Size},
-    image::{CacheHeaders, DiskCache, Fetched, Lookup},
+    image::{CacheHeaders, DiskCache, Fetched, Lookup, loader},
 };
-use nsh_platform_apple::image_source::{self, source_size};
+use nsh_platform_apple::{
+    http_store,
+    image_source::{self, source_size},
+    notifications::{ICON_PIXELS, IconLoaded},
+};
 use objc2::{
     AnyThread, DefinedClass, Message, define_class, msg_send, rc::Retained, runtime::ProtocolObject,
 };
@@ -31,9 +35,9 @@ use objc2_core_foundation::{
 };
 use objc2_core_graphics::CGImage;
 use objc2_foundation::{
-    NSCache, NSData, NSDataReadingOptions, NSError, NSHTTPURLResponse, NSMutableURLRequest,
-    NSObject, NSObjectProtocol, NSString, NSURL, NSURLRequest, NSURLResponse, NSURLSession,
-    NSURLSessionDataDelegate, NSURLSessionDataTask, NSURLSessionDelegate,
+    NSCache, NSCachedURLResponse, NSData, NSDataReadingOptions, NSError, NSHTTPURLResponse,
+    NSMutableURLRequest, NSObject, NSObjectProtocol, NSString, NSURL, NSURLRequest, NSURLResponse,
+    NSURLSession, NSURLSessionDataDelegate, NSURLSessionDataTask, NSURLSessionDelegate,
     NSURLSessionResponseDisposition, NSURLSessionTask, NSURLSessionTaskDelegate,
 };
 use objc2_image_io::{
@@ -59,9 +63,28 @@ pub(crate) struct DecodedImage {
     pub(crate) image: Retained<UIImage>,
     pub(crate) width: u32,
     pub(crate) height: u32,
+    /// Its own size (an SVG's in points: what it lays out at), whatever size
+    /// it was decoded at; `object-fit: none` and `scale-down` fit this.
+    natural: nsh_core::image::Natural,
     cost: usize,
     /// Whether re-decoding at a larger pixel limit can produce sharper pixels.
     pub(crate) can_sharpen: bool,
+}
+
+impl DecodedImage {
+    /// Its natural size in points for `objectFit`: `source`'s declared size,
+    /// else an SVG's points or a bitmap's source pixels over its file name's
+    /// density (never over the screen scale). Matches macOS.
+    pub(crate) fn natural_points(&self, source: Option<&ImageSource>) -> (f32, f32) {
+        if let Some(size) = source.and_then(|s| s.size).filter(|s| {
+            s.width.0.is_finite() && s.height.0.is_finite() && s.width.0 > 0.0 && s.height.0 > 0.0
+        }) {
+            return (size.width.0, size.height.0);
+        }
+        let density = source.map_or(1.0, |s| loader::density(&s.uri));
+        let points = self.natural.points(density);
+        (points.width.0, points.height.0)
+    }
 }
 
 define_class!(
@@ -233,6 +256,22 @@ impl ImageCaches {
 }
 
 #[cfg(test)]
+impl DecodedImage {
+    pub(crate) fn from_test_image(image: Retained<UIImage>, width: u32, height: u32) -> Self {
+        Self {
+            image,
+            width,
+            height,
+            natural: nsh_core::image::Natural::Pixels(width, height),
+            cost: (width as usize)
+                .saturating_mul(height as usize)
+                .saturating_mul(4),
+            can_sharpen: false,
+        }
+    }
+}
+
+#[cfg(test)]
 impl ImageCaches {
     /// Keeps a decoded image and fetched bytes under `key`.
     pub(crate) fn fill(&self, key: &str) {
@@ -240,6 +279,7 @@ impl ImageCaches {
             image: UIImage::new(),
             width: 1,
             height: 1,
+            natural: nsh_core::image::Natural::Pixels(1, 1),
             cost: 4,
             can_sharpen: false,
         };
@@ -274,6 +314,9 @@ pub(crate) enum Request {
     Pending,
 }
 
+/// The session remote images download in: the process's, or an embedded app's.
+pub(crate) type ImageSession = Box<dyn Fn() -> Retained<NSURLSession>>;
+
 pub(crate) struct ImageLoader {
     cache: Retained<NSCache<NSString, CachedImage>>,
     /// Encoded images fetched by `Image.prefetch` / `Image.getSize`, until
@@ -289,9 +332,15 @@ pub(crate) struct ImageLoader {
     files: std::sync::Arc<nsh_core::access::MediaFiles>,
     /// The disk cache remote images go through.
     disk: Option<DiskCache>,
+    session: ImageSession,
 }
 
 impl ImageLoader {
+    /// Downloads in `session` from now on, with its cookies.
+    pub(crate) fn download_with(&mut self, session: ImageSession) {
+        self.session = session;
+    }
+
     /// Where `asset:/` URIs resolve.
     pub(crate) fn asset_base(&self) -> Option<&AssetBase> {
         self.asset_base.as_ref()
@@ -324,6 +373,7 @@ impl ImageLoader {
             access,
             files,
             disk,
+            session: Box::new(nsh_platform_apple::http_store::shared_session),
         }
     }
 
@@ -499,6 +549,7 @@ impl ImageLoader {
                 None
             }
             Some(Source::Url(url)) => Some(crate::image::download(
+                &(self.session)(),
                 id,
                 &url,
                 uri.to_owned(),
@@ -521,7 +572,7 @@ impl ImageLoader {
                     DispatchQueueGlobalPriority::Default,
                 ))
                 .exec_async(move || {
-                    let result = nsh_core::image::loader::read_file(&path, &files)
+                    let result = loader::read_file(&path, &files)
                         .map(|bytes| ns_data(&bytes))
                         .map_err(|e| format!("{}: {e}", path.display()));
                     on_main(&notify, LoadEvent::Bytes { id, uri, result });
@@ -579,6 +630,7 @@ impl ImageLoader {
             return;
         };
         let task = crate::image::download(
+            &(self.session)(),
             id,
             &url,
             uri.to_owned(),
@@ -775,31 +827,68 @@ impl ImageLoader {
     }
 }
 
+/// The icons of the notifications waiting for them
+/// ([`nsh_core::notifications::Notification::icon`]): the root waits for
+/// them in the loader, as for an offscreen canvas's images.
+#[derive(Default)]
+pub(crate) struct NotificationIcons {
+    /// Each waits for the image of a cache key.
+    waiting: Vec<(String, IconLoaded)>,
+}
+
+impl NotificationIcons {
+    /// Loads `source` for a notification; `done` runs on the main thread,
+    /// before this returns when it is in memory.
+    pub(crate) fn load(
+        &mut self,
+        loader: &mut ImageLoader,
+        source: &ImageSource,
+        scale: f64,
+        done: IconLoaded,
+    ) {
+        let look = Look::default();
+        let request = loader.request(
+            nsh_core::ROOT_ID,
+            &source.uri,
+            source.data.as_ref(),
+            ICON_PIXELS,
+            None,
+            scale,
+            look,
+        );
+        match request {
+            Request::Ready(decoded) => done(first_frame(&decoded)),
+            Request::Pending => {
+                let key = ImageLoader::key(&source.uri, ICON_PIXELS, None, look);
+                self.waiting.push((key, done));
+            }
+        }
+    }
+
+    /// The image of cache key `key` finished loading, or failed.
+    pub(crate) fn image_loaded(&mut self, key: &str, result: &Result<DecodedImage, String>) {
+        for (_, done) in self.waiting.extract_if(.., |(waits, _)| waits == key) {
+            done(result.as_ref().map_err(Clone::clone).and_then(first_frame));
+        }
+    }
+}
+
+/// The bitmap of `decoded`; an animation's first frame.
+fn first_frame(decoded: &DecodedImage) -> Result<CFRetained<CGImage>, String> {
+    // SAFETY: plain getters of an immutable image.
+    let image = unsafe {
+        let first = decoded.image.images().and_then(|i| i.firstObject());
+        first.as_ref().unwrap_or(&decoded.image).CGImage()
+    };
+    image
+        .map(Into::into)
+        .ok_or_else(|| "the image has no bitmap".to_owned())
+}
+
 /// `data`'s bytes as an `NSData`, not copied: the `NSData` keeps `data`
 /// alive until it is deallocated.
 fn ns_data(data: &ImageData) -> Retained<NSData> {
-    use std::ffi::c_void;
-
-    use block2::{DynBlock, RcBlock};
-    let keep = data.clone();
-    let bytes = keep.bytes();
-    let (ptr, len) = (bytes.as_ptr() as *mut c_void, bytes.len());
-    // Dropping the block (when the NSData goes) drops `keep`.
-    let dealloc = RcBlock::new(move |_: *mut c_void, _: usize| {
-        let _ = &keep;
-    });
-    let dealloc: &DynBlock<dyn Fn(*mut c_void, usize) + 'static> = &dealloc;
-    // SAFETY: an immutable NSData only reads the bytes, which the
-    // deallocator block keeps alive (`ImageData` is shared and immutable)
-    // for as long as the NSData lives.
-    unsafe {
-        msg_send![
-            NSData::alloc(),
-            initWithBytesNoCopy: ptr,
-            length: len,
-            deallocator: dealloc,
-        ]
-    }
+    nsh_platform_apple::shared_data::shared_data(data.clone())
 }
 
 /// An object moved to another thread.
@@ -871,6 +960,39 @@ struct DownloadState {
     /// copy and checks them again before it serves it.
     redirects: Vec<String>,
     reported: Option<std::time::Instant>,
+    /// It is larger than [`loader::MAX_BYTES`]: cancelled, what it had let
+    /// go.
+    too_large: bool,
+}
+
+impl DownloadState {
+    /// Whether `more` bytes still fit; else it is over, and holds nothing.
+    fn takes(&mut self, more: u64) -> bool {
+        if self.too_large || more > loader::MAX_BYTES - self.bytes.len() as u64 {
+            self.too_large = true;
+            self.bytes = Vec::new();
+        }
+        !self.too_large
+    }
+
+    /// The next hop of `uri`'s download, granted by `access`, as the shared
+    /// loader follows them: a few, and never from `https` to `http`.
+    fn follow(&mut self, access: &nsh_engine::Access, uri: &str, next: &str) -> bool {
+        if self.redirects.len() >= loader::MAX_REDIRECTS {
+            return false;
+        }
+        let from = self.redirects.last().map_or(uri, String::as_str);
+        match loader::redirect(access, from, next) {
+            Ok(next) => {
+                self.redirects.push(next);
+                true
+            }
+            Err(refusal) => {
+                log::debug!("image: {uri}: {refusal}");
+                false
+            }
+        }
+    }
 }
 
 define_class!(
@@ -905,15 +1027,8 @@ define_class!(
             let granted = if ivars.uri.starts_with("asset:/") {
                 true
             } else {
-                let followed =
-                    next.and_then(|next| ivars.access.media_redirect(&ivars.uri, &next).ok());
-                match followed {
-                    Some(next) => {
-                        ivars.data.lock().expect("download").redirects.push(next);
-                        true
-                    }
-                    None => false,
-                }
+                let mut state = ivars.data.lock().expect("download");
+                next.is_some_and(|next| state.follow(&ivars.access, &ivars.uri, &next))
             };
             let next = if granted {
                 request as *const NSURLRequest as *mut NSURLRequest
@@ -932,12 +1047,16 @@ define_class!(
         ) {
             let ivars = self.ivars();
             let state = std::mem::take(&mut *ivars.data.lock().expect("download"));
+            let error = match error {
+                _ if state.too_large => Some(format!("larger than {} bytes", loader::MAX_BYTES)),
+                error => error.map(|e| e.localizedDescription().to_string()),
+            };
             let result = match (&ivars.cache, error) {
                 // Delegates run on the session's queue, off the main
                 // thread: the cache's file IO is done here.
                 (Some(cache), error) => {
                     let response = match error {
-                        Some(e) => Err(e.localizedDescription().to_string()),
+                        Some(e) => Err(e),
                         None => Ok(
                             Fetched::new(state.status as u16, state.headers, state.bytes)
                                 .redirected(state.redirects),
@@ -947,7 +1066,7 @@ define_class!(
                         .complete(&ivars.uri, &ivars.access, response)
                         .map(|b| ns_data(&b))
                 }
-                (None, Some(e)) => Err(e.localizedDescription().to_string()),
+                (None, Some(e)) => Err(e),
                 (None, None) if state.status >= 400 => Err(format!("HTTP {}", state.status)),
                 (None, None) if (300..400).contains(&state.status) => {
                     Err(format!("redirect refused (HTTP {})", state.status))
@@ -966,6 +1085,17 @@ define_class!(
     }
 
     unsafe impl NSURLSessionDataDelegate for ImageDownload {
+        #[unsafe(method(URLSession:dataTask:willCacheResponse:completionHandler:))]
+        fn will_cache_response(
+            &self,
+            session: &NSURLSession,
+            task: &NSURLSessionDataTask,
+            proposed: &NSCachedURLResponse,
+            completion: &block2::DynBlock<dyn Fn(*mut NSCachedURLResponse)>,
+        ) {
+            http_store::store_image(session, task, proposed, completion);
+        }
+
         #[unsafe(method(URLSession:dataTask:didReceiveResponse:completionHandler:))]
         fn did_receive_response(
             &self,
@@ -982,20 +1112,34 @@ define_class!(
                     state.headers = cache_headers(http);
                 }
             }
+            let total = state.total;
+            let fits = state.takes(total);
             drop(state);
-            completion.call((NSURLSessionResponseDisposition::Allow,));
+            completion.call((if fits {
+                NSURLSessionResponseDisposition::Allow
+            } else {
+                NSURLSessionResponseDisposition::Cancel
+            },));
         }
 
         #[unsafe(method(URLSession:dataTask:didReceiveData:))]
         fn did_receive_data(
             &self,
             _session: &NSURLSession,
-            _task: &NSURLSessionDataTask,
+            task: &NSURLSessionDataTask,
             data: &NSData,
         ) {
             let ivars = self.ivars();
             let mut state = ivars.data.lock().expect("download");
-            state.bytes.extend_from_slice(&data.to_vec());
+            if !state.takes(data.length() as u64) {
+                drop(state);
+                task.cancel();
+                return;
+            }
+            // SAFETY: the data is immutable, and only read in this call.
+            state
+                .bytes
+                .extend_from_slice(unsafe { data.as_bytes_unchecked() });
             let now = std::time::Instant::now();
             let due = state.reported.is_none_or(|t| now - t >= PROGRESS_INTERVAL);
             let done = state.total > 0 && state.bytes.len() as u64 >= state.total;
@@ -1032,10 +1176,12 @@ fn cache_headers(response: &NSHTTPURLResponse) -> CacheHeaders {
     CacheHeaders::from_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
 }
 
-/// Downloads `url` with `headers` (a revalidation's conditions), through
+/// Downloads `url` in `session` with `headers` (a revalidation's conditions), through
 /// `cache` when there is one, reporting progress and then
 /// [`LoadEvent::Bytes`].
+#[allow(clippy::too_many_arguments)]
 fn download(
+    session: &NSURLSession,
     id: u64,
     url: &NSURL,
     uri: String,
@@ -1069,7 +1215,7 @@ fn download(
             &NSString::from_str(name),
         );
     }
-    let task = NSURLSession::sharedSession().dataTaskWithRequest(&request);
+    let task = session.dataTaskWithRequest(&request);
     // The task keeps its delegate until it completes.
     task.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     task.resume();
@@ -1125,6 +1271,7 @@ fn decode_svg(bytes: &[u8], d: Decoding) -> Option<DecodedImage> {
     let scale = (raster.width as f64 / raster.size.width.0 as f64).max(d.scale);
     let (width, height) = svg_size(raster.size);
     let (max_w, max_h) = svg_max_raster(raster.size);
+    let natural = nsh_core::image::Natural::Vector(raster.size);
     Some(DecodedImage {
         cost: frame_cost(&image),
         can_sharpen: d.max_pixels > 0 && (raster.width < max_w || raster.height < max_h),
@@ -1135,6 +1282,7 @@ fn decode_svg(bytes: &[u8], d: Decoding) -> Option<DecodedImage> {
         ),
         width,
         height,
+        natural,
     })
 }
 
@@ -1161,6 +1309,7 @@ fn decode_pixels(data: &ImageData, d: Decoding) -> Option<DecodedImage> {
         ),
         width,
         height,
+        natural: nsh_core::image::Natural::Pixels(width, height),
     })
 }
 
@@ -1387,6 +1536,10 @@ fn decode(data: &CFData, d: Decoding) -> Option<DecodedImage> {
     unsafe {
         let source = CGImageSource::with_data(data, None)?;
         let (width, height) = source_size(&source);
+        if image_source::too_large_for_thumbnail(bytes, (width, height)) {
+            log::warn!("the image is too large: {width} × {height}");
+            return None;
+        }
         let shown = image_source::shown(&source, max_pixels, MAX_FRAMES);
         let yes: &CFType = kCFBooleanTrue?;
         let keys = [
@@ -1434,6 +1587,7 @@ fn decode(data: &CFData, d: Decoding) -> Option<DecodedImage> {
             image,
             width,
             height,
+            natural: nsh_core::image::Natural::Pixels(width, height),
             cost,
             can_sharpen,
         };
@@ -1624,6 +1778,42 @@ mod tests {
             assert!(writer.finalize());
         }
         out.to_vec()
+    }
+
+    #[test]
+    fn a_download_past_the_limit_is_let_go() {
+        let mut state = DownloadState::default();
+        assert!(state.takes(loader::MAX_BYTES));
+        assert!(!state.takes(loader::MAX_BYTES + 1));
+        let mut state = DownloadState {
+            bytes: vec![0; 10],
+            ..DownloadState::default()
+        };
+        assert!(state.takes(loader::MAX_BYTES - 10));
+        assert!(!state.takes(loader::MAX_BYTES - 9));
+        assert_eq!(state.bytes.capacity(), 0);
+        // What still comes before the task is cancelled is not kept.
+        assert!(!state.takes(1));
+    }
+
+    #[test]
+    fn a_download_follows_the_redirects_the_shared_loader_does() {
+        let access = nsh_engine::Access::all();
+        let first = "https://a.example/image.png";
+        let mut state = DownloadState::default();
+        assert!(!state.follow(&access, first, "http://a.example/image.png"));
+        assert!(state.follow(&access, first, "https://b.example/image.png"));
+        assert!(!state.follow(&access, first, "http://b.example/image.png"));
+        assert_eq!(state.redirects, ["https://b.example/image.png"]);
+        // From `http`, up to `https`, then no way back.
+        let mut state = DownloadState::default();
+        assert!(state.follow(&access, "http://a.example/", "https://a.example/"));
+        assert!(!state.follow(&access, "http://a.example/", "http://a.example/"));
+        let mut state = DownloadState::default();
+        for _ in 0..loader::MAX_REDIRECTS {
+            assert!(state.follow(&access, first, first));
+        }
+        assert!(!state.follow(&access, first, first));
     }
 
     #[test]
@@ -2274,5 +2464,157 @@ mod tests {
         // Active B2 completion still settles normally.
         assert_eq!(loader.finish(id2, &key, &Ok(decoded)), Some(vec![1]));
         assert!(!loader.inflight.contains_key(&key));
+    }
+
+    fn source_at(uri: &str, size: Option<(f32, f32)>) -> ImageSource {
+        ImageSource {
+            uri: uri.into(),
+            size: size.map(|(w, h)| Size::new(Points(w), Points(h))),
+            scales: Default::default(),
+            data: None,
+        }
+    }
+
+    fn assert_rect(frame: objc2_core_foundation::CGRect, x: f32, y: f32, w: f32, h: f32) {
+        let (fx, fy, fw, fh) = (
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height,
+        );
+        assert!(
+            (fx - x as CGFloat).abs() < 0.05
+                && (fy - y as CGFloat).abs() < 0.05
+                && (fw - w as CGFloat).abs() < 0.05
+                && (fh - h as CGFloat).abs() < 0.05,
+            "expected rect ({x}, {y}, {w}, {h}), got ({fx}, {fy}, {fw}, {fh})"
+        );
+    }
+
+    #[test]
+    fn object_fit_none_and_scale_down_use_source_points_on_a_3x_screen() {
+        use nsh_core::{
+            Color, ImageRendering, ObjectPosition, ViewStyle, canvas::render::ImageFormat,
+        };
+        use nsh_platform_apple::canvas_image::encode;
+        use objc2::{MainThreadMarker, MainThreadOnly};
+        use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+        use objc2_ui_kit::UIView;
+
+        use crate::decor::{Decor, Kind};
+
+        // SAFETY: views and layers in this test belong to this thread alone.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let icon_src = source_at("asset:/icon.png", None);
+
+        // 60x40 source pixels on a 3x screen: natural size is 60x40 points,
+        // not 20x13.33.
+        let small_png = encode(&solid_frame(60, 40, 1.0), ImageFormat::Png).unwrap();
+        let small = decode(&CFData::from_bytes(&small_png), decoding(0, 3.0)).unwrap();
+        let natural = small.natural_points(Some(&icon_src));
+        assert_eq!(natural, (60.0, 40.0));
+
+        let view = UIView::initWithFrame(
+            UIView::alloc(mtm),
+            CGRect::new(CGPoint::ZERO, CGSize::new(200.0, 150.0)),
+        );
+        let mut decor = Decor::for_image();
+        decor.apply(
+            &view,
+            Kind::Image,
+            &ViewStyle::default(),
+            Color::TRANSPARENT,
+            mtm,
+        );
+        for mode in [ResizeMode::Center, ResizeMode::ScaleDown] {
+            decor.set_fit(mode, ObjectPosition::CENTER, ImageRendering::Auto);
+            decor.set_image(Some((&small.image, natural)), 0.0);
+            assert_rect(decor.picture_frame(), 70.0, 55.0, 60.0, 40.0);
+        }
+        let top_left = ObjectPosition::parse("left top").unwrap();
+        decor.set_fit(ResizeMode::Center, top_left, ImageRendering::Auto);
+        assert_rect(decor.picture_frame(), 0.0, 0.0, 60.0, 40.0);
+
+        // A 600x400 source downsampled to 300 px for a 200x150 point box still
+        // fits its 600x400 point natural size: scale-down contains it to
+        // 200 x 133.33, not the decoded raster's 100 x 66.67 points.
+        let big_png = encode(&solid_frame(600, 400, 0.5), ImageFormat::Png).unwrap();
+        let big = decode(&CFData::from_bytes(&big_png), decoding(300, 3.0)).unwrap();
+        assert_eq!((big.width, big.height), (600, 400));
+        assert_eq!(CGImage::width(Some(&cg(&big))), 300);
+        let big_src = source_at("https://example.com/big.png", None);
+        decor.set_fit(
+            ResizeMode::ScaleDown,
+            ObjectPosition::CENTER,
+            ImageRendering::Auto,
+        );
+        decor.set_image(Some((&big.image, big.natural_points(Some(&big_src)))), 0.0);
+        assert_rect(
+            decor.picture_frame(),
+            0.0,
+            (150.0 - 400.0 / 3.0) as f32 / 2.0,
+            200.0,
+            400.0 / 3.0,
+        );
+    }
+
+    #[test]
+    fn natural_points_honor_declared_size_density_suffix_and_rgba() {
+        use nsh_core::canvas::render::ImageFormat;
+        use nsh_platform_apple::canvas_image::encode;
+
+        // @3x / @2x siblings without declared dimensions divide by file density.
+        let at3x_png = encode(&solid_frame(180, 120, 1.0), ImageFormat::Png).unwrap();
+        let at3x = decode(&CFData::from_bytes(&at3x_png), decoding(0, 3.0)).unwrap();
+        assert_eq!(
+            at3x.natural_points(Some(&source_at("asset:/icon@3x.png", None))),
+            (60.0, 40.0)
+        );
+        assert_eq!(
+            at3x.natural_points(Some(&source_at("asset:/icon@3x.png", Some((60.0, 40.0))))),
+            (60.0, 40.0)
+        );
+        // A declared point size wins over file-name density too.
+        assert_eq!(
+            at3x.natural_points(Some(&source_at("asset:/icon@3x.png", Some((30.0, 20.0))))),
+            (30.0, 20.0)
+        );
+        // Invalid declared size falls back to the variant's own points.
+        assert_eq!(
+            at3x.natural_points(Some(&source_at("asset:/icon@3x.png", Some((0.0, 40.0))))),
+            (60.0, 40.0)
+        );
+
+        let at2x_png = encode(&solid_frame(120, 80, 1.0), ImageFormat::Png).unwrap();
+        let at2x = decode(&CFData::from_bytes(&at2x_png), decoding(0, 3.0)).unwrap();
+        assert_eq!(
+            at2x.natural_points(Some(&source_at("asset:/icon@2x.png", None))),
+            (60.0, 40.0)
+        );
+
+        // In-memory RGBA PNG bytes lay out one point per pixel unless `size` is set.
+        let rgba = nsh_core::image::rgba_png(30, 20, &vec![255u8; 30 * 20 * 4]);
+        let pixels = decode(&CFData::from_bytes(&rgba), decoding(0, 3.0)).unwrap();
+        assert_eq!(
+            pixels.natural_points(Some(&source_at("data:image/png;nsh-key=abc", None))),
+            (30.0, 20.0)
+        );
+        assert_eq!(
+            pixels.natural_points(Some(&source_at(
+                "data:image/png;nsh-key=abc",
+                Some((15.0, 10.0))
+            ))),
+            (15.0, 10.0)
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "svg")]
+    fn natural_points_of_svg_uses_its_intrinsic_points() {
+        let logo = decode(&CFData::from_bytes(LOGO), decoding(144, 3.0)).unwrap();
+        assert_eq!(
+            logo.natural_points(Some(&source_at("asset:/logo.svg", None))),
+            (48.0, 24.0)
+        );
     }
 }

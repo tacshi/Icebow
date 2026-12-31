@@ -64,6 +64,11 @@ pub(crate) struct TargetIvars {
     /// Scrolls the core asked for that each scroll view applied, reported
     /// with its offsets (`EngineControl::scroll`).
     scrolls_applied: std::cell::RefCell<rustc_hash::FxHashMap<NodeId, u32>>,
+    /// While [`EventTarget::set_offset`] scrolls.
+    scrolling_to: std::cell::Cell<bool>,
+    /// While a non-animated programmatic scroll applies an offset that emits
+    /// no `ScrollEnd`.
+    discrete_scroll: std::cell::Cell<bool>,
     /// The app's keyboard shortcuts, matched as keys are pressed.
     keymap: crate::keymap::KeymapState,
     /// Hardware keys a focused custom view holds and its modifiers.
@@ -138,7 +143,7 @@ define_class!(
             let Some(view) = recognizer.view() else { return };
             let id = view.tag() as NodeId;
             let state = recognizer.state();
-            let in_window = recognizer.locationInView(None);
+            let in_window = crate::touch::recognizer_in_window(recognizer);
             // SAFETY: UIGestureRecognizer's `modifierFlags` (iOS 13.4), a
             // UIKeyModifierFlags (NSInteger).
             let modifiers: isize = unsafe { msg_send![recognizer, modifierFlags] };
@@ -232,7 +237,7 @@ define_class!(
             }
             let Some(view) = recognizer.view() else { return };
             let id = view.tag() as NodeId;
-            let in_window = recognizer.locationInView(None);
+            let in_window = crate::touch::recognizer_in_window(recognizer);
             // SAFETY: UIGestureRecognizer's `modifierFlags` (iOS 13.4), a
             // UIKeyModifierFlags (NSInteger).
             let modifiers: isize = unsafe { msg_send![recognizer, modifierFlags] };
@@ -275,7 +280,7 @@ define_class!(
             // Outside the mounter: each move reports through
             // `scrollViewDidScroll:`.
             for (scroll, to, animated) in &step.offsets {
-                scroll.setContentOffset_animated(*to, *animated);
+                self.set_offset(scroll, *to, *animated);
             }
             for (scroll, kind) in &step.events {
                 self.scroll_event(scroll, *kind);
@@ -499,7 +504,7 @@ define_class!(
             {
                 return self
                     .still_tap(
-                        recognizer.locationInView(None),
+                        crate::touch::recognizer_in_window(recognizer),
                         objc2_quartz_core::CACurrentMediaTime(),
                     )
                     .into();
@@ -556,7 +561,7 @@ define_class!(
                 m.pan_touch(
                     view.tag() as NodeId,
                     &touched,
-                    first.then(|| touch.locationInView(None)),
+                    first.then(|| crate::touch::in_window(touch)),
                 );
             }
             if !recognizer.isKindOfClass(UITapGestureRecognizer::class()) {
@@ -584,7 +589,7 @@ define_class!(
                 .filter(|_| dismisses && (never || !typing))
                 .map(|input| KeyboardTap {
                     touch: touch.retain(),
-                    start: touch.locationInView(None),
+                    start: crate::touch::in_window(touch),
                     since: touch.timestamp(),
                     input,
                     only_dismisses: typing,
@@ -612,7 +617,10 @@ define_class!(
             self.ivars()
                 .control
                 .scroll(id, point(px(offset.x as f32), px(offset.y as f32)), applied);
-            self.with_mounter(move |m| m.scrolled(id, offset));
+            let discrete = self.ivars().discrete_scroll.get()
+                && !scroll.isDragging()
+                && !scroll.isDecelerating();
+            self.with_mounter(move |m| m.scrolled(id, offset, discrete));
             // The host's handle hears it in this frame, without the mounter
             // (its listener may scroll, which calls back in).
             self.ivars().scrolls.scrolled(id);
@@ -660,14 +668,25 @@ define_class!(
             self.scroll_event(scroll, EventKind::ScrollEnd);
         }
 
-        /// A handed-on drag's glide ended ([`crate::scroll_handoff`]); other
-        /// animated scrolls report no end.
+        /// An animated scroll arrived: the app's, or a handed-on drag's glide
+        /// ([`crate::scroll_handoff`]).
         #[unsafe(method(scrollViewDidEndScrollingAnimation:))]
         fn scroll_view_did_end_scrolling_animation(&self, scroll: &UIScrollView) {
+            // UIKit ends a running animation inside the call that replaces
+            // it: the view does not rest there.
+            if self.ivars().scrolling_to.get() {
+                if self.ivars().discrete_scroll.get() && !scroll.isDragging() {
+                    self.with_mounter(|m| m.flush_preview_gesture_nodes());
+                }
+                return;
+            }
             if self.takes_handoff_glide(scroll) {
                 self.scroll_event(scroll, EventKind::MomentumEnd);
-                self.scroll_event(scroll, EventKind::ScrollEnd);
+            } else if scroll.isDragging() {
+                // The end of the drag reports the rest.
+                return;
             }
+            self.scroll_event(scroll, EventKind::ScrollEnd);
         }
 
         #[unsafe(method(scrollViewWillBeginDragging:))]
@@ -823,6 +842,8 @@ impl EventTarget {
             draining: Default::default(),
             drain_scheduled: Default::default(),
             scrolls_applied: Default::default(),
+            scrolling_to: Default::default(),
+            discrete_scroll: Default::default(),
             keymap: Default::default(),
             keyboard: Default::default(),
             scrolls,
@@ -844,6 +865,23 @@ impl EventTarget {
             .borrow_mut()
             .entry(id)
             .or_default() += 1;
+    }
+
+    /// Scrolls `scroll` to `offset`. The end of an animation this replaces
+    /// is not reported.
+    pub(crate) fn set_offset(&self, scroll: &UIScrollView, offset: CGPoint, animated: bool) {
+        let prev_scrolling_to = self.ivars().scrolling_to.replace(true);
+        let prev_discrete = self.ivars().discrete_scroll.replace(!animated);
+        scroll.setContentOffset_animated(offset, animated);
+        self.ivars().discrete_scroll.set(prev_discrete);
+        self.ivars().scrolling_to.set(prev_scrolling_to);
+    }
+
+    /// Runs a non-animated programmatic offset change that emits no `ScrollEnd`.
+    pub(crate) fn with_discrete_scroll(&self, f: impl FnOnce()) {
+        let prev = self.ivars().discrete_scroll.replace(true);
+        f();
+        self.ivars().discrete_scroll.set(prev);
     }
 
     /// Reports that input `view` took or lost the focus without the
@@ -1048,7 +1086,7 @@ impl EventTarget {
             .borrow()
             .as_ref()
             .is_some_and(|t| t.only_dismisses && std::ptr::eq::<UITouch>(&*t.touch, touch));
-        same && self.still_tap(touch.locationInView(None), touch.timestamp())
+        same && self.still_tap(crate::touch::in_window(touch), touch.timestamp())
     }
 
     /// Whether the touch `tap_start` holds, at `at` (in the window) at
@@ -1170,7 +1208,7 @@ impl EventTarget {
 
     /// `onCaretMove` of the input `view` belongs to if its caret moved:
     /// with the selection, or as a text area scrolled or the input was laid
-    /// out again, while it edits.
+    /// out again, while it edits. The scroll view around the input follows.
     pub(crate) fn caret_moved(&self, view: &UIView) {
         if !view.isFirstResponder() {
             return;
@@ -1178,12 +1216,14 @@ impl EventTarget {
         let Some(caret) = input::caret(view) else {
             return;
         };
-        if !input::caret_changed(view, caret) {
-            return;
-        }
+        let moved = input::caret_changed(view, caret);
         let id = view.tag() as NodeId;
         self.with_mounter(move |m| {
-            m.input_event(id, EventKind::CaretMove, EventPayload::caret(caret))
+            // Also where it did not move: a selection collapsed to its end.
+            m.follow_caret(id, false);
+            if moved {
+                m.input_event(id, EventKind::CaretMove, EventPayload::caret(caret));
+            }
         });
     }
 
@@ -1319,7 +1359,7 @@ impl EventTarget {
     /// while the mounter applies a batch (e.g. setting `contentOffset` or
     /// editing text); queued callbacks are drained in arrival order once the
     /// mounter borrow ends so subsequent UIKit events never overtake them.
-    fn with_mounter(&self, f: impl FnOnce(&mut crate::mount::Mounter) + 'static) {
+    pub(crate) fn with_mounter(&self, f: impl FnOnce(&mut crate::mount::Mounter) + 'static) {
         self.ivars()
             .pending
             .borrow_mut()

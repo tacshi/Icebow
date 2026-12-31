@@ -668,7 +668,7 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
     });
     spawn(async move {
         loop {
-            let pressed = next_notification_press().await;
+            let pressed = next_notification_press().await.id;
             if let Some(heard) = answer_naming(&pressed) {
                 drop(tell.send(heard));
             } else if let Some((home, session)) = naming(&pressed) {
