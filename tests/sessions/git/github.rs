@@ -438,14 +438,17 @@ fn all_pull_requests_linked_to_a_session_display_under_the_line_and_open_individ
         assert!(linked, "the host never linked #{number}");
     }
 
-    app.wait_for("label:Pull request, PR #12")?;
-    app.wait_for("label:Pull request, PR #13")?;
+    app.wait_for("id:open-pull-requests >> text:/^2 open PRs$/")?;
 
-    app.press("label:Pull request, PR #12")?;
+    app.press("id:open-pull-requests")?;
+    app.wait_for("id:pull-requests-picker >> text:Fix the Tuesday times")?;
+    app.press("id:pull-requests-picker >> text:Fix the Tuesday times")?;
     app.wait_for("id:stage >> id:gh-detail")?;
     app.wait_for("id:stage >> text:/^storefront #12 /")?;
 
-    app.press("label:Pull request, PR #13")?;
+    app.press("id:open-pull-requests")?;
+    app.wait_for("id:pull-requests-picker >> text:/Revert/")?;
+    app.press("id:pull-requests-picker >> text:/Revert/")?;
     app.wait_for("id:stage >> text:/^storefront #13 /")?;
     Ok(())
 }

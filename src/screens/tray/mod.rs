@@ -2,9 +2,12 @@
 //! popover on a computer, a sheet on a touch screen), each opening the view that shows it; what
 //! runs now also shows beside where the session runs, under the Line, until it ends.
 
+mod running;
+pub(super) use running::{running, running_under_line};
+
 use crate::i18n::said;
 use crate::i18n::{tr, tr_args_string, tr_string};
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 use icebow_proto::{
     ArtifactFile, Canvas, CanvasScope, Ci, CiState, GitHubKind, GitHubLink, PrWatchState, SessionId, SessionState,
@@ -14,24 +17,19 @@ use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
 use super::{
-    github::{
-        self, cached_pr_ci_state, disambiguated_repo_name, distinct_repo_slugs, pr_can_show_running_checks,
-        pr_dedup_key, pr_label_prefix, pr_matches_link, primary_pull_request, pull_request_chip_state,
-        pull_request_chip_state_with_ci, pull_requests, running_checks,
-    },
+    github::{self, disambiguated_repo_name, distinct_repo_slugs, pr_matches_link},
     panels::background,
     preview,
 };
 use crate::{
     desk::{BoundSidecar, Desk},
     host::Host,
-    keybindings::{ActionId, NavMode, NavZone, focus_scope},
+    keybindings::{NavZone, focus_scope},
     stage::{Stage, SurfaceId},
     timeline,
     ui::{
-        BarButton, Icon, Ink, NavFocusable, PullRequestChipStatus, Running, STRONG, SidecarChipTone, Size, Type,
-        Variant, action_badge, bindable, button as ui_button, dialog_frame, file_size, fingers, glyph_tile, icon,
-        icon_of, ink, label, pull_request_chip, running_chip, sidecar_chip, tile_row,
+        BarButton, Icon, Ink, NavFocusable, STRONG, SidecarChipTone, Size, Type, Variant, button as ui_button,
+        dialog_frame, file_size, glyph_tile, icon, icon_of, ink, label, tile_row,
     },
 };
 
@@ -627,31 +625,6 @@ fn tasks_say(tasks: &[Task]) -> Option<String> {
     }
 }
 
-/// What the chip under the Line says while tasks run: the one by its name, several by how many.
-fn running_says(tasks: &[Task]) -> Option<String> {
-    let live: Vec<&Task> = tasks.iter().filter(|task| timeline::live(task)).collect();
-    Some(match live.as_slice() {
-        [] => return None,
-        [one] if one.name.is_empty() => tr_string("common.running"),
-        [one] => one.name.clone(),
-        many => format!("{} running", many.len()),
-    })
-}
-
-/// How long the chip under the Line says they have run: since the first of them began.
-fn running_for(tasks: &[Task], now_ms: u64) -> Option<String> {
-    let live = tasks.iter().filter(|task| timeline::live(task));
-    let since = live.map(|task| task.since_ms).filter(|since| *since > 0).min()?;
-    Some(timeline::lasted(now_ms.saturating_sub(since)))
-}
-
-fn checks_running(ci: &Ci) -> String {
-    match &ci.pr {
-        Some(pr) => format!("PR #{} \u{b7} Running", pr.number),
-        None => tr_string("app.screens_tray.checks_running"),
-    }
-}
-
 fn address(ci: &Ci) -> String {
     ci.pr.as_ref().map_or_else(|| ci.url.clone(), |pr| pr.url.clone())
 }
@@ -1048,374 +1021,13 @@ pub(super) fn sheet(host: Host, gh: github::Open) -> impl IntoElement {
     )
 }
 
-/// Presence and chip counts across every source rendered by [`running`]. Exhaustive
-/// destructuring keeps phone under-Line visibility and glide triggers in lockstep with what
-/// [`running`] renders.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct RunningShape {
-    sidecar: bool,
-    servers: usize,
-    background: bool,
-    branch_ci: bool,
-    prs: usize,
-    team_prs: usize,
-}
-
-impl RunningShape {
-    fn any(self) -> bool {
-        let Self { sidecar, servers, background, branch_ci, prs, team_prs } = self;
-        sidecar || servers > 0 || background || branch_ci || prs > 0 || team_prs > 0
-    }
-}
-
-/// Every reactive chip source rendered by [`running`] and [`running_under_line`], derived once so
-/// a new chip kind cannot be added to one without updating the other.
-#[derive(Clone, Copy)]
-struct RunningParts {
-    sidecar: Memo<Option<SidecarChipSummary>>,
-    servers: Memo<Vec<Shell>>,
-    tasks: Memo<Vec<Task>>,
-    ci: Memo<Option<Ci>>,
-    branch_ci: Memo<Option<Ci>>,
-    prs: Memo<Vec<GitHubLink>>,
-    team_prs: Option<Memo<Vec<github::TeamPull>>>,
-}
-
-impl RunningParts {
-    fn new(desk: Option<Desk>, host: Host, stage: Option<Stage>, id: Stored<SessionId>) -> Self {
-        let of = move || host.session(&id.get());
-        let sidecar = computed(move || {
-            let desk = desk?;
-            let sid = id.get();
-            let entries: Vec<SidecarEntry> = desk
-                .sidecars_for(host, &sid)
-                .into_iter()
-                .map(|bound| sidecar_entry_from_bound(desk, host, &sid, stage, bound))
-                .collect();
-            sidecar_chip_summary(&entries)
-        });
-        let servers = computed(move || {
-            host.shells()
-                .dev_servers_for(&id.get())
-                .into_iter()
-                .filter(|shell| shell.ended.is_none())
-                .collect::<Vec<_>>()
-        });
-        let tasks = computed(move || of().map(|session| session.tasks).unwrap_or_default());
-        let ci = computed(move || host.github_enabled().then(|| of().as_ref().and_then(running_checks)).flatten());
-        let branch_ci = computed(move || ci.get().filter(|ci| ci.pr.is_none()));
-        let prs = computed(move || {
-            if host.github_enabled() { of().as_ref().map(pull_requests).unwrap_or_default() } else { Vec::new() }
-        });
-        let team_prs = desk.map(|desk| computed(move || github::team_pulls_led_by(desk, host, &id.get())));
-        Self { sidecar, servers, tasks, ci, branch_ci, prs, team_prs }
-    }
-
-    fn shape(self) -> RunningShape {
-        let Self { sidecar, servers, tasks, ci: _, branch_ci, prs, team_prs } = self;
-        RunningShape {
-            sidecar: sidecar.with(Option::is_some),
-            servers: servers.with(Vec::len),
-            background: tasks.with(|tasks| tasks.iter().any(timeline::live)),
-            branch_ci: branch_ci.with(Option::is_some),
-            prs: prs.with(Vec::len),
-            team_prs: team_prs.map_or(0, |pulls| pulls.with(Vec::len)),
-        }
-    }
-
-    fn render(
-        self,
-        desk: Option<Desk>,
-        host: Host,
-        stage: Option<Stage>,
-        gh: github::Open,
-        id: Stored<SessionId>,
-    ) -> View {
-        let Self { sidecar: sidecar_chip_state, servers, tasks, ci, branch_ci, prs, team_prs } = self;
-        let foot_aside = crate::ui::foot_aside_signal();
-        let pane_focusable =
-            move || desk.is_none_or(|d| !d.glancing() && !d.stage().is_full()) && foot_aside.is_none_or(|s| !s.get());
-        let of = move || host.session(&id.get());
-        let sidecar_shortcut = when(
-            move || sidecar_chip_state.with(Option::is_some),
-            move || {
-                let agent = move || {
-                    SharedString::from(
-                        sidecar_chip_state.with(|s| s.as_ref().map(|c| c.agent.clone()).unwrap_or_default()),
-                    )
-                };
-                let says = move || {
-                    SharedString::from(
-                        sidecar_chip_state.with(|s| s.as_ref().map(|c| c.says.clone()).unwrap_or_default()),
-                    )
-                };
-                let detail = move || {
-                    SharedString::from(
-                        sidecar_chip_state.with(|s| s.as_ref().map(|c| c.detail.clone()).unwrap_or_default()),
-                    )
-                };
-                let tone = move || sidecar_chip_state.with(|s| s.as_ref().map_or(SidecarChipTone::Quiet, |c| c.tone));
-                let viewing = move || sidecar_chip_state.with(|s| s.as_ref().is_some_and(|c| c.viewing));
-                let toggle_sidecar = move || {
-                    let Some(summary) = sidecar_chip_state.get_untracked() else { return };
-                    if summary.viewing {
-                        if let Some(desk) = desk {
-                            desk.close_active_sidecar();
-                        } else if let Some(stage) = stage {
-                            stage.close_beside();
-                        }
-                        return;
-                    }
-                    open_sidecar(desk, host, &summary.host_key, &summary.session);
-                };
-                sidecar_chip(agent, says, detail, tone, viewing)
-                    .test_id("sidecar-shortcut-chip")
-                    .on_press(toggle_sidecar)
-                    .nav_focus_scoped_when(NavZone::Session, 2, 90, false, pane_focusable, move || {
-                        let was_viewing = sidecar_chip_state.with_untracked(|s| s.as_ref().is_some_and(|c| c.viewing));
-                        toggle_sidecar();
-                        if !was_viewing && let Some(kb) = crate::keybindings::current_keybindings() {
-                            kb.nav().focus_zone(NavZone::Stage);
-                        }
-                        true
-                    })
-            },
-        );
-        let dev_servers = each(
-            move || servers.get(),
-            |shell: &Shell| shell.id.clone(),
-            move |entry, idx| {
-                let says = move || SharedString::from(entry.with(dev_server_chip_says));
-                let open_server = move || {
-                    entry.with_untracked(|shell| {
-                        let url = shell.dev_server.as_ref().and_then(|s| s.preview_url());
-                        open_dev_server(desk, host, Some(id.get()), &shell.id, url.as_deref(), shell.ended.is_none());
-                    });
-                };
-                let order = 100_u16.saturating_add(idx.get_untracked().min(99) as u16);
-                running_chip(Running::Server, "app.screens_tray.dev_server", says, || None)
-                    .test_id("dev-server-chip")
-                    .on_press(open_server)
-                    .nav_focus_scoped_when(NavZone::Session, 2, order, false, pane_focusable, move || {
-                        open_server();
-                        if let Some(kb) = crate::keybindings::current_keybindings() {
-                            kb.nav().focus_zone(NavZone::Stage);
-                        }
-                        true
-                    })
-            },
-        );
-        let background = when(
-            move || tasks.with(|tasks| tasks.iter().any(timeline::live)),
-            move || {
-                let pane_active = crate::keybindings::PaneActive::current();
-                let now = host.clock().every(TICKS, move || pane_active.is_none_or(|gate| gate.get()));
-                let says = move || SharedString::from(tasks.with(|tasks| running_says(tasks)).unwrap_or_default());
-                let lasted = move || tasks.with(|tasks| running_for(tasks, now.get() as u64)).map(SharedString::from);
-                running_chip(Running::Task, "app.screens_tray.in_the_background", says, lasted)
-                    .test_id("in-background")
-                    .on_press(move || host.open_background(&id.get()))
-                    .nav_focus_scoped_when(NavZone::Session, 2, 200, false, pane_focusable, move || {
-                        host.open_background(&id.get());
-                        if let Some(kb) = crate::keybindings::current_keybindings() {
-                            kb.nav().set_mode(NavMode::Session);
-                        }
-                        true
-                    })
-            },
-        );
-        let primary_pr = computed(move || {
-            if host.github_enabled() {
-                of().as_ref().and_then(primary_pull_request).map(|pr| pr_dedup_key(&pr))
-            } else {
-                None
-            }
-        });
-        let checks = when(
-            move || branch_ci.with(Option::is_some),
-            move || {
-                let says = move || {
-                    SharedString::from(branch_ci.with(|ci| ci.as_ref().map(checks_running)).unwrap_or_default())
-                };
-                let open_this = move || {
-                    branch_ci.with_untracked(|ci| open_checks(ci.as_ref()));
-                };
-                running_chip(Running::Checks, "app.screens_tray.checks", says, || None)
-                    .on_press(open_this)
-                    .nav_focus_scoped_when(NavZone::Session, 2, 300, false, pane_focusable, move || {
-                        open_this();
-                        if let Some(kb) = crate::keybindings::current_keybindings() {
-                            kb.nav().set_mode(NavMode::Session);
-                        }
-                        true
-                    })
-            },
-        );
-        let pr_chips = each(
-            move || prs.get(),
-            pr_dedup_key,
-            move |entry, idx| {
-                let pr_key = stored(entry.with_untracked(pr_dedup_key));
-                let is_primary = move || {
-                    is_desktop() && pane_focusable() && primary_pr.with(|p| pr_key.with(|k| p.as_ref() == Some(k)))
-                };
-                let detail_ci = computed(move || cached_pr_ci_state(host, &entry.get()));
-                let is_running = computed(move || {
-                    let link = entry.get();
-                    let from_session_ci = ci.with(|ci| {
-                        ci.as_ref()
-                            .and_then(|c| c.pr.as_ref())
-                            .is_some_and(|p| pr_matches_link(&link, p.number, &p.url))
-                    });
-                    if from_session_ci {
-                        return true;
-                    }
-                    detail_ci.get() == Some(CiState::Running)
-                        && of().is_some_and(|session| pr_can_show_running_checks(&session, &link))
-                });
-                let is_viewing = move || {
-                    stage.is_some_and(|st| {
-                        st.is_surface_visible(&SurfaceId::github())
-                            && st.opened_github_item().is_some_and(|item| {
-                                item.host == host
-                                    && item.kind == GitHubKind::PullRequest
-                                    && item.number == entry.with(|l| l.number)
-                            })
-                    })
-                };
-                let open_this = move || {
-                    if let Some(session) = untracked(of) {
-                        let link = entry.get_untracked();
-                        github::open_link(host, gh, &link, &session);
-                    }
-                };
-                let order = 400_u16.saturating_add(idx.get_untracked().min(99) as u16);
-                dynamic(move || {
-                    let on_activate = move || {
-                        open_this();
-                        if let Some(kb) = crate::keybindings::current_keybindings() {
-                            kb.nav().focus_zone(NavZone::Stage);
-                        }
-                        true
-                    };
-                    if is_running.get() {
-                        let says = move || {
-                            let link = entry.get();
-                            if let Some(session) = of().filter(|session| github::waits_to_merge(session, &link)) {
-                                return pull_request_chip_state(&session, &link).1.into();
-                            }
-                            let prefix = prs.with(|all| pr_label_prefix(all, &link));
-                            SharedString::from(format!("{prefix} \u{b7} Running"))
-                        };
-                        bindable(
-                            ActionId::SessionPr,
-                            running_chip(Running::Checks, "app.screens_tray.checks", says, || None)
-                                .selected(is_viewing)
-                                .style_when(is_viewing, |s| {
-                                    s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND)
-                                })
-                                .test_id("open-pull-request")
-                                .on_press(open_this)
-                                .child(action_badge(ActionId::SessionPr, false, is_primary))
-                                .nav_focus_scoped_when(NavZone::Session, 2, order, true, pane_focusable, on_activate),
-                        )
-                    } else {
-                        let chip = computed(move || {
-                            let link = entry.get();
-                            let live_ci = detail_ci.get();
-                            of().map(|session| pull_request_chip_state_with_ci(&session, &link, live_ci))
-                                .unwrap_or_else(|| (PullRequestChipStatus::Open, format!("PR #{}", link.number)))
-                        });
-                        let status = move || chip.with(|(status, _)| *status);
-                        let says = move || SharedString::from(chip.with(|(_, says)| says.clone()));
-                        let quiet_viewing = move || {
-                            is_viewing()
-                                && !matches!(
-                                    status(),
-                                    PullRequestChipStatus::Failed
-                                        | PullRequestChipStatus::Conflicts
-                                        | PullRequestChipStatus::AwaitingApproval
-                                )
-                        };
-                        bindable(
-                            ActionId::SessionPr,
-                            pull_request_chip(status, says)
-                                .selected(is_viewing)
-                                .style_when(quiet_viewing, |s| {
-                                    s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND)
-                                })
-                                .test_id("open-pull-request")
-                                .on_press(open_this)
-                                .child(action_badge(ActionId::SessionPr, false, is_primary))
-                                .nav_focus_scoped_when(NavZone::Session, 2, order, true, pane_focusable, on_activate),
-                        )
-                    }
-                })
-            },
-        );
-        let team_prs = desk.zip(team_prs).map(|(desk, pulls)| {
-            github::team_pulls_under_line_chips(desk, host, gh, move || id.get(), pulls, pane_focusable)
-        });
-        view()
-            .flex_row()
-            .flex_wrap()
-            .gap_y_1()
-            .style_when(|| !fingers(), |row| row.justify_end())
-            .flex_shrink(1.0)
-            .min_w(px(0.0))
-            .items_center()
-            .gap_x_1p5()
-            .child(sidecar_shortcut)
-            .child(dev_servers)
-            .child(background)
-            .child(checks)
-            .child(pr_chips)
-            .children(team_prs.into_iter().flatten())
-    }
-}
-
-/// What runs now, beside where the session runs: the tasks its agent left running in the
-/// background, which open in Background Tasks, and the checks of a push, which open where they run.
-pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoElement {
-    let desk = use_context::<Desk>();
-    let stage = use_context::<Stage>();
-    let id = stored(id);
-    RunningParts::new(desk, host, stage, id).render(desk, host, stage, gh, id)
-}
-
-/// Phone under-Line strip backed by the same [`RunningParts`] as [`running`]: mounts only when at
-/// least one chip is active (leaving zero gap when empty) and invokes `on_change` whenever the
-/// active chip shape changes after initial mount so the caller can glide the Line.
-pub(super) fn running_under_line(
-    desk: Desk,
-    host: Host,
-    gh: github::Open,
-    id: SessionId,
-    on_change: impl Fn() + Copy + 'static,
-) -> impl IntoElement {
-    let stage = use_context::<Stage>();
-    let id = stored(id);
-    let parts = RunningParts::new(Some(desk), host, stage, id);
-    let shape = computed(move || parts.shape());
-    let last = Cell::new(untracked(|| shape.get()));
-    effect(move || {
-        let now = shape.get();
-        if last.replace(now) != now {
-            on_change();
-        }
-    });
-    when(
-        move || shape.with(|s| s.any()),
-        move || parts.render(Some(desk), host, stage, gh, id).test_id("phone-running").px_1().flex_shrink_0(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use icebow_proto::{Changes, Handed, TaskState};
 
     use super::{
         github::pulls_tests::{ci, session},
+        running::{checks_running, is_viewing_pr, running_for, running_says, running_spoken_tasks, running_tooltip},
         *,
     };
 
@@ -1474,15 +1086,26 @@ mod tests {
     }
 
     #[test]
-    fn the_chip_under_the_line_names_what_runs_and_for_how_long() {
+    fn the_chip_under_the_line_uses_a_short_background_label_with_elapsed_time_and_tooltip_details() {
         let one =
             [task("b1", "npm run dev", TaskState::Running, 1_000), task("b2", "Build", TaskState::Completed, 500)];
         let said = |tasks: &[Task], now_ms| (running_says(tasks), running_for(tasks, now_ms));
         let both = |what: &str, lasted: Option<&str>| (Some(what.to_owned()), lasted.map(str::to_owned));
-        assert_eq!(said(&one, 1_000 + 125_000), both("npm run dev", Some("2m 5s")));
+        assert_eq!(said(&one, 1_000 + 125_000), both("Background", Some("2m 5s")));
+        assert_eq!(
+            running_tooltip(&one, 1_000 + 125_000),
+            ("npm run dev".to_owned(), "Running \u{b7} 2m 5s".to_owned())
+        );
         let two = [task("b1", "a", TaskState::Running, 4_000), task("b2", "b", TaskState::Paused, 1_000)];
-        assert_eq!(said(&two, 61_000), both("2 running", Some("1m 0s")));
-        assert_eq!(said(&[task("b1", "", TaskState::Running, 0)], 9), both("Running", None));
+        assert_eq!(said(&two, 61_000), both("Background (2)", Some("1m 0s")));
+        assert_eq!(running_tooltip(&two, 61_000), ("2 running".to_owned(), "a (57s) \u{b7} b (1m 0s)".to_owned()));
+        assert_eq!(running_spoken_tasks(&one, 1_000 + 125_000), "npm run dev");
+        assert_eq!(running_spoken_tasks(&two, 61_000), "a (57s) \u{b7} b (1m 0s)");
+        assert_eq!(said(&[task("b1", "", TaskState::Running, 0)], 9), both("Background", None));
+        assert_eq!(
+            running_tooltip(&[task("b1", "", TaskState::Running, 0)], 9),
+            ("Running".to_owned(), "Running".to_owned())
+        );
         assert_eq!(said(&[task("b1", "a", TaskState::Failed, 1)], 9), (None, None));
     }
 
@@ -1745,5 +1368,330 @@ mod tests {
         app.wait_for("Checks").expect("English result row name");
         app.press("label:switch-zh >> nth=0").expect("switch to zh-Hans");
         app.wait_for("检查").expect("zh-Hans result row name");
+    }
+
+    #[test]
+    fn running_strip_folds_multiple_merged_and_open_prs_with_picker_on_desktop_and_phone() {
+        use icebow_client::Update;
+        use nsh_core::platform::{Idiom, Os};
+        use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+        use nsh_testing::Headless;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::screens::settings::Opener;
+
+        fn pr(number: u64, state: &str, title: &str) -> GitHubLink {
+            GitHubLink {
+                kind: GitHubKind::PullRequest,
+                number,
+                title: title.into(),
+                url: format!("https://github.com/tacshi/Icebow/pull/{number}"),
+                state: state.into(),
+                repo: "tacshi/Icebow".into(),
+                ..GitHubLink::default()
+            }
+        }
+
+        #[component]
+        fn RunningStripBench() -> impl IntoElement {
+            static RUNS: AtomicUsize = AtomicUsize::new(0);
+            let run = RUNS.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!("icebow-running-fold-{}-{run}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::create_dir_all(&root);
+            let desk = Desk::test_with_homes(std::slice::from_ref(&root));
+            let host = untracked(|| desk.hosts())[0];
+            let gh = github::Open::new(desk, Opener::new(signal(None)));
+            let sid = SessionId("w-fold".into());
+            let mut s = session();
+            s.id = sid.clone();
+            s.tasks = vec![task("t1", "Main's scheduled Mac and Windows checks", TaskState::Running, 1_000)];
+            s.links = vec![
+                pr(871, "merged", "First merged"),
+                pr(872, "merged", "Second merged"),
+                pr(873, "merged", "Third merged"),
+                pr(875, "merged", "Fourth merged"),
+                pr(876, "open", "Current open"),
+            ];
+            host.hear_for_test(Update::Sessions(vec![s.clone()]));
+            provide_context(desk);
+            provide_context(desk.stage());
+            let s_more = SessionSummary {
+                links: vec![
+                    pr(871, "merged", "First merged"),
+                    pr(872, "merged", "Second merged"),
+                    pr(876, "open", "Current open"),
+                    pr(877, "open", "Failing follow-up"),
+                ],
+                ci: Some(ci(CiState::Failed, Some(877))),
+                ..s
+            };
+            cleanup(move || {
+                host.end();
+                let _ = std::fs::remove_dir_all(&root);
+            });
+            let body = move || {
+                let s_more = s_more.clone();
+                view()
+                    .flex_1()
+                    .p_4()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        nsh_base::button()
+                            .test_id("add-open")
+                            .on_press(move || host.hear_for_test(Update::Sessions(vec![s_more.clone()])))
+                            .child(text("add-open")),
+                    )
+                    .child(running(host, gh, sid.clone()))
+            };
+            if is_desktop() {
+                nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+            } else {
+                body().into_element()
+            }
+        }
+
+        // Desktop: 1 open stays direct, 4 merged fold into "4 merged", background shows "Background" + tooltip.
+        let mut cfg = EngineConfig::new(Root::of::<RunningStripBench>().translations(crate::i18n::translations()));
+        cfg.environment.os = Os::MacOs;
+        cfg.environment.reduce_motion = true;
+        cfg.viewport = ViewportSize::new(Points(760.0), Points(480.0));
+        let mut app = Headless::start(cfg).expect("start desktop fold bench");
+
+        app.wait_for("id:in-background >> text:/^Background$/").expect("short background label");
+        assert_eq!(
+            app.screen().count("id:in-background >> text:/Main's scheduled/").unwrap(),
+            0,
+            "long task title must not render inside the chip"
+        );
+        app.hover("id:in-background").expect("hover background chip");
+        app.wait_for("id:background-chip-tooltip >> text:/Main's scheduled Mac and Windows checks/")
+            .expect("hover tooltip shows full task name");
+
+        app.wait_for("id:open-pull-request >> text:/^PR #876$/").expect("single open PR stays direct");
+        app.wait_for("id:merged-pull-requests >> text:/^4 merged$/").expect("4 merged PRs fold into one chip");
+        assert_eq!(app.screen().count("id:open-pull-request").unwrap(), 1, "only the lone open PR is unfolded");
+
+        // Opening the merged PR picker shows newest first and opens the picked PR.
+        app.press("id:merged-pull-requests").expect("open merged popover");
+        app.wait_for("id:pull-requests-picker >> text:/^Merged pull requests$/").expect("merged heading");
+        app.wait_for("id:pull-requests-picker >> text:Fourth merged").expect("newest merged PR listed");
+        let y_newest =
+            app.screen().layout("id:pull-requests-picker >> text:Fourth merged").unwrap().unwrap().bounds.origin.y.0;
+        let y_oldest =
+            app.screen().layout("id:pull-requests-picker >> text:First merged").unwrap().unwrap().bounds.origin.y.0;
+        assert!(y_newest < y_oldest, "merged PRs list newest first ({y_newest} < {y_oldest})");
+        app.press("id:pull-requests-picker >> text:Second merged").expect("pick #872");
+        app.wait_for_gone("id:pull-requests-picker", Duration::from_secs(2)).expect("popover closes on pick");
+
+        // Adding a 2nd open PR (failing CI) folds Open PRs into one chip surfacing the failure.
+        app.press("id:add-open").expect("switch to 2 open PRs");
+        app.wait_for("id:open-pull-requests >> text:/^2 open PRs · 1 failed$/").expect("folded open PRs rollup");
+        app.wait_for("id:merged-pull-requests >> text:/^2 merged$/").expect("2 merged PRs stay folded");
+        app.press("id:open-pull-requests").expect("open folded open PRs popover");
+        app.wait_for("id:pull-requests-picker >> text:/^Open pull requests$/").expect("open heading");
+        app.wait_for("id:pull-requests-picker >> text:Failing follow-up").expect("failing open PR listed");
+        app.press_key("escape").expect("dismiss popover with Escape");
+        app.wait_for_gone("id:pull-requests-picker", Duration::from_secs(2)).expect("popover dismissed");
+
+        // Phone: tapping folded merged chip opens a native FormSheet.
+        let mut phone_cfg =
+            EngineConfig::new(Root::of::<RunningStripBench>().translations(crate::i18n::translations()));
+        phone_cfg.environment.os = Os::Ios;
+        phone_cfg.environment.idiom = Idiom::Phone;
+        phone_cfg.environment.reduce_motion = true;
+        phone_cfg.viewport = ViewportSize::new(Points(390.0), Points(700.0));
+        let mut phone = Headless::start(phone_cfg).expect("start phone fold bench");
+        phone.wait_for("id:merged-pull-requests >> text:/^4 merged$/").expect("phone merged chip");
+        phone.press("id:merged-pull-requests").expect("tap merged chip on phone");
+        phone.wait_for("id:pull-requests-picker >> text:Fourth merged").expect("phone sheet lists merged PRs");
+        assert_eq!(
+            phone.screen().sheet_detent("id:pull-requests-picker").unwrap(),
+            Some(nsh_core::SheetDetent::Medium)
+        );
+        phone.press("id:pull-requests-picker >> text:Fourth merged").expect("tap PR row in sheet");
+        phone.wait_for_gone("id:pull-requests-picker", Duration::from_secs(2)).expect("sheet closes on pick");
+    }
+
+    #[test]
+    fn empty_pr_slots_leave_no_trailing_gap_at_the_right_edge_and_multi_repo_viewing_matches_repo() {
+        use icebow_client::Update;
+        use icebow_proto::{Project, ProjectId};
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+        use nsh_testing::Headless;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::screens::settings::Opener;
+
+        #[component]
+        fn AlignmentBench() -> impl IntoElement {
+            static RUNS: AtomicUsize = AtomicUsize::new(0);
+            let run = RUNS.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!("icebow-running-align-{}-{run}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::create_dir_all(&root);
+            let desk = Desk::test_with_homes(std::slice::from_ref(&root));
+            let host = untracked(|| desk.hosts())[0];
+            let gh = github::Open::new(desk, Opener::new(signal(None)));
+            let sid = SessionId("w-align".into());
+            let mut s0 = session();
+            s0.id = sid.clone();
+            s0.tasks = vec![task("t1", "cargo test", TaskState::Running, 1_000)];
+            let mut s1 = s0.clone();
+            s1.links = vec![GitHubLink {
+                kind: GitHubKind::PullRequest,
+                number: 10,
+                title: "Open PR".into(),
+                url: "https://github.com/tacshi/Icebow/pull/10".into(),
+                state: "open".into(),
+                repo: "tacshi/Icebow".into(),
+                ..GitHubLink::default()
+            }];
+            host.hear_for_test(Update::Sessions(vec![s0]));
+            provide_context(desk);
+            provide_context(desk.stage());
+            cleanup(move || {
+                host.end();
+                let _ = std::fs::remove_dir_all(&root);
+            });
+            let body = move || {
+                let s1 = s1.clone();
+                view()
+                    .flex_1()
+                    .p_4()
+                    .gap_2()
+                    .child(
+                        nsh_base::button()
+                            .test_id("one-open")
+                            .on_press(move || host.hear_for_test(Update::Sessions(vec![s1.clone()])))
+                            .child(text("one-open")),
+                    )
+                    .child(view().test_id("strip-host").w_full().flex_row().justify_end().child(running(
+                        host,
+                        gh,
+                        sid.clone(),
+                    )))
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(body)
+        }
+
+        let mut cfg = EngineConfig::new(Root::of::<AlignmentBench>().translations(crate::i18n::translations()));
+        cfg.environment.os = Os::MacOs;
+        cfg.environment.reduce_motion = true;
+        cfg.viewport = ViewportSize::new(Points(640.0), Points(320.0));
+        let mut app = Headless::start(cfg).expect("start alignment bench");
+
+        // 0 PRs: both PR slots are empty and must not push the background chip left of the right edge.
+        app.wait_for("id:in-background").expect("background chip");
+        let strip_right = app.screen().layout("id:strip-host").unwrap().unwrap().bounds.right().0;
+        let bg_right = app.screen().layout("id:in-background").unwrap().unwrap().bounds.right().0;
+        assert!(
+            (strip_right - bg_right).abs() < 0.5,
+            "empty PR slots must not add trailing gap (strip right {strip_right}, bg right {bg_right})"
+        );
+
+        // 1 open PR, 0 merged PRs: the single open PR must sit flush with the right edge.
+        app.press("id:one-open").expect("add one open PR");
+        app.wait_for("id:open-pull-request").expect("single open PR chip");
+        let pr_right = app.screen().layout("id:open-pull-request").unwrap().unwrap().bounds.right().0;
+        assert!(
+            (strip_right - pr_right).abs() < 0.5,
+            "empty merged PR slot must not add trailing gap (strip right {strip_right}, pr right {pr_right})"
+        );
+
+        // Multi-repo same PR number: only the repo matching the opened Stage project reports Viewing.
+        #[component]
+        fn MultiRepoViewingBench() -> impl IntoElement {
+            let root = std::env::temp_dir().join(format!("icebow-multirepo-view-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::create_dir_all(&root);
+            let desk = Desk::test_with_homes(std::slice::from_ref(&root));
+            let host = untracked(|| desk.hosts())[0];
+            let gh = github::Open::new(desk, Opener::new(signal(None)));
+            let p_lab = Project {
+                id: ProjectId("p-lab".into()),
+                name: "115Lab".into(),
+                path: "/repo/115Lab".into(),
+                repository: true,
+                branch: Some("main".into()),
+                github: true,
+                github_repo: Some("tacshi/115Lab".into()),
+                forge: None,
+                forge_host: None,
+                forge_repo: None,
+                added_ms: 0,
+                logo: None,
+                managed: false,
+            };
+            let p_portkey = Project {
+                id: ProjectId("p-portkey".into()),
+                name: "Portkey".into(),
+                path: "/repo/Portkey".into(),
+                repository: true,
+                branch: Some("main".into()),
+                github: true,
+                github_repo: Some("tacshi/Portkey".into()),
+                forge: None,
+                forge_host: None,
+                forge_repo: None,
+                added_ms: 0,
+                logo: None,
+                managed: false,
+            };
+            let sid = SessionId("w-multi".into());
+            let lab_pr = GitHubLink {
+                kind: GitHubKind::PullRequest,
+                number: 3,
+                title: "Lab PR".into(),
+                repo: "tacshi/115Lab".into(),
+                url: "https://github.com/tacshi/115Lab/pull/3".into(),
+                state: "open".into(),
+                ..GitHubLink::default()
+            };
+            let portkey_pr = GitHubLink {
+                kind: GitHubKind::PullRequest,
+                number: 3,
+                title: "Portkey PR".into(),
+                repo: "tacshi/Portkey".into(),
+                url: "https://github.com/tacshi/Portkey/pull/3".into(),
+                state: "open".into(),
+                ..GitHubLink::default()
+            };
+            let mut s = session();
+            s.id = sid.clone();
+            s.links = vec![lab_pr.clone(), portkey_pr.clone()];
+            host.hear_for_test(Update::Projects(vec![p_lab, p_portkey]));
+            host.hear_for_test(Update::Sessions(vec![s]));
+            let stage = desk.stage();
+            stage.open_github_item_in_stage(host, ProjectId("p-portkey".into()), GitHubKind::PullRequest, 3, None);
+            assert!(is_viewing_pr(host, Some(stage), &portkey_pr), "matching repo PR #3 is viewing");
+            assert!(!is_viewing_pr(host, Some(stage), &lab_pr), "other repo PR #3 must not report viewing");
+            provide_context(desk);
+            provide_context(stage);
+            cleanup(move || {
+                host.end();
+                let _ = std::fs::remove_dir_all(&root);
+            });
+            let body = move || view().flex_1().p_4().justify_end().child(running(host, gh, sid.clone()));
+            nsh_core::element::desktop::window().id("main").open(true).content(body)
+        }
+
+        let mut multi_cfg =
+            EngineConfig::new(Root::of::<MultiRepoViewingBench>().translations(crate::i18n::translations()));
+        multi_cfg.environment.os = Os::MacOs;
+        multi_cfg.environment.reduce_motion = true;
+        multi_cfg.viewport = ViewportSize::new(Points(640.0), Points(420.0));
+        let mut multi = Headless::start(multi_cfg).expect("start multi-repo viewing bench");
+        multi.wait_for("id:open-pull-requests >> text:/^2 open PRs$/").expect("folded multi-repo chip");
+        multi.press("id:open-pull-requests").expect("open multi-repo picker");
+        multi.wait_for("id:pull-requests-picker >> text:Portkey PR").expect("Portkey row");
+        multi.wait_for("id:pull-requests-picker >> text:Lab PR").expect("115Lab row");
+        assert_eq!(
+            multi.screen().count("id:pull-requests-picker >> text:/Viewing/").unwrap(),
+            1,
+            "only the repo matching the opened Stage PR should show Viewing"
+        );
     }
 }

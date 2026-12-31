@@ -411,6 +411,25 @@
       "review_merge": "검토 후 병합"
     },
     "github_pulls": {
+      "closed_pull_requests": "닫힌 PR",
+      "count_closed": "닫힘 %{count}개",
+      "count_draft_prs": "초안 PR %{count}개",
+      "count_finished": "종료됨 %{count}개",
+      "count_merged": "병합됨 %{count}개",
+      "count_open_prs": "열린 PR %{count}개",
+      "count_open_prs_awaiting_approval": "열린 PR %{count}개 · 승인 대기",
+      "count_open_prs_conflicts": "열린 PR %{count}개 · 충돌 %{conflicts}개",
+      "count_open_prs_failed": "열린 PR %{count}개 · 실패 %{failed}개",
+      "count_open_prs_n_ready": "열린 PR %{count}개 · 준비 완료 %{ready}개",
+      "count_open_prs_one_conflict": "열린 PR %{count}개 · 충돌 1개",
+      "count_open_prs_one_failed": "열린 PR %{count}개 · 실패 1개",
+      "count_open_prs_one_ready": "열린 PR %{count}개 · 준비 완료 1개",
+      "count_open_prs_passed": "열린 PR %{count}개 · 통과",
+      "count_open_prs_ready": "열린 PR %{count}개 · 준비 완료",
+      "count_open_prs_running": "열린 PR %{count}개 · 실행 중",
+      "finished_pull_requests": "종료된 PR",
+      "merged_pull_requests": "병합된 PR",
+      "open_pull_requests": "열린 PR",
       "prefix_auto_merge": "%{prefix} · 자동 병합",
       "prefix_awaiting_approval": "%{prefix} · 승인 대기",
       "prefix_closed": "%{prefix} · 닫힘",
@@ -419,7 +438,14 @@
       "prefix_merged": "%{prefix} · 병합됨",
       "prefix_passed": "%{prefix} · 통과",
       "prefix_ready": "%{prefix} · 준비 완료",
-      "prefix_running": "%{prefix} · 실행 중"
+      "prefix_running": "%{prefix} · 실행 중",
+      "status_auto_merge": "자동 병합",
+      "status_awaiting_approval": "승인 대기",
+      "status_closed": "닫힘",
+      "status_conflicts": "충돌",
+      "status_draft": "초안",
+      "status_open": "열림",
+      "status_ready": "준비 완료"
     },
     "github_state": {
       "waiting_for_connection_to_the_host": "호스트 연결을 기다리는 중…"
@@ -1549,6 +1575,7 @@
     "screens_tray": {
       "artifact": "아티팩트",
       "artifact_name": "아티팩트 · %{name}",
+      "background_count": "백그라운드 (%{count})",
       "checks": "검사",
       "checks_failed": "검사 실패",
       "checks_running": "검사 실행 중",
@@ -1560,6 +1587,7 @@
       "in_the_background": "백그라운드",
       "logs": "로그",
       "merged": "병합됨",
+      "n_running": "%{count}개 실행 중",
       "name_count_items": "%{name}: %{count}개",
       "name_is_offline": "%{name}이(가) 오프라인입니다.",
       "name_starting": "%{name} · 시작 중…",

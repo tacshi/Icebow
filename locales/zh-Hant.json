@@ -411,6 +411,25 @@
       "review_merge": "審查並合併"
     },
     "github_pulls": {
+      "closed_pull_requests": "已關閉的 PR",
+      "count_closed": "%{count} 個已關閉",
+      "count_draft_prs": "%{count} 個草稿 PR",
+      "count_finished": "%{count} 個已結束",
+      "count_merged": "%{count} 個已合併",
+      "count_open_prs": "%{count} 個開啟的 PR",
+      "count_open_prs_awaiting_approval": "%{count} 個開啟的 PR · 等待核准",
+      "count_open_prs_conflicts": "%{count} 個開啟的 PR · %{conflicts} 個衝突",
+      "count_open_prs_failed": "%{count} 個開啟的 PR · %{failed} 個失敗",
+      "count_open_prs_n_ready": "%{count} 個開啟的 PR · %{ready} 個可合併",
+      "count_open_prs_one_conflict": "%{count} 個開啟的 PR · 1 個衝突",
+      "count_open_prs_one_failed": "%{count} 個開啟的 PR · 1 個失敗",
+      "count_open_prs_one_ready": "%{count} 個開啟的 PR · 1 個可合併",
+      "count_open_prs_passed": "%{count} 個開啟的 PR · 通過",
+      "count_open_prs_ready": "%{count} 個開啟的 PR · 可合併",
+      "count_open_prs_running": "%{count} 個開啟的 PR · 執行中",
+      "finished_pull_requests": "已結束的 PR",
+      "merged_pull_requests": "已合併的 PR",
+      "open_pull_requests": "開啟的 PR",
       "prefix_auto_merge": "%{prefix} · 自動合併",
       "prefix_awaiting_approval": "%{prefix} · 等待核准",
       "prefix_closed": "%{prefix} · 已關閉",
@@ -419,7 +438,14 @@
       "prefix_merged": "%{prefix} · 已合併",
       "prefix_passed": "%{prefix} · 通過",
       "prefix_ready": "%{prefix} · 可合併",
-      "prefix_running": "%{prefix} · 執行中"
+      "prefix_running": "%{prefix} · 執行中",
+      "status_auto_merge": "自動合併",
+      "status_awaiting_approval": "等待核准",
+      "status_closed": "已關閉",
+      "status_conflicts": "衝突",
+      "status_draft": "草稿",
+      "status_open": "開啟",
+      "status_ready": "可合併"
     },
     "github_state": {
       "waiting_for_connection_to_the_host": "正在等待連接主機…"
@@ -1549,6 +1575,7 @@
     "screens_tray": {
       "artifact": "成果物",
       "artifact_name": "成果物 · %{name}",
+      "background_count": "背景任務 (%{count})",
       "checks": "檢查",
       "checks_failed": "檢查失敗",
       "checks_running": "檢查執行中",
@@ -1560,6 +1587,7 @@
       "in_the_background": "背景執行",
       "logs": "記錄",
       "merged": "已合併",
+      "n_running": "%{count} 個執行中",
       "name_count_items": "%{name}：%{count} 項",
       "name_is_offline": "%{name} 離線。",
       "name_starting": "%{name} · 啟動中…",

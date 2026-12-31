@@ -411,6 +411,25 @@
       "review_merge": "Relire et fusionner"
     },
     "github_pulls": {
+      "closed_pull_requests": "PR fermées",
+      "count_closed": "%{count} fermées",
+      "count_draft_prs": "%{count} PR brouillons",
+      "count_finished": "%{count} terminées",
+      "count_merged": "%{count} fusionnées",
+      "count_open_prs": "%{count} PR ouvertes",
+      "count_open_prs_awaiting_approval": "%{count} PR ouvertes · En attente d’approbation",
+      "count_open_prs_conflicts": "%{count} PR ouvertes · %{conflicts} conflits",
+      "count_open_prs_failed": "%{count} PR ouvertes · %{failed} en échec",
+      "count_open_prs_n_ready": "%{count} PR ouvertes · %{ready} prêtes",
+      "count_open_prs_one_conflict": "%{count} PR ouvertes · 1 conflit",
+      "count_open_prs_one_failed": "%{count} PR ouvertes · 1 en échec",
+      "count_open_prs_one_ready": "%{count} PR ouvertes · 1 prête",
+      "count_open_prs_passed": "%{count} PR ouvertes · Réussi",
+      "count_open_prs_ready": "%{count} PR ouvertes · Prêtes",
+      "count_open_prs_running": "%{count} PR ouvertes · En cours",
+      "finished_pull_requests": "PR terminées",
+      "merged_pull_requests": "PR fusionnées",
+      "open_pull_requests": "PR ouvertes",
       "prefix_auto_merge": "%{prefix} · Fusion auto",
       "prefix_awaiting_approval": "%{prefix} · En attente d’approbation",
       "prefix_closed": "%{prefix} · Fermée",
@@ -419,7 +438,14 @@
       "prefix_merged": "%{prefix} · Fusionnée",
       "prefix_passed": "%{prefix} · Réussi",
       "prefix_ready": "%{prefix} · Prête",
-      "prefix_running": "%{prefix} · En cours"
+      "prefix_running": "%{prefix} · En cours",
+      "status_auto_merge": "Fusion auto",
+      "status_awaiting_approval": "En attente d’approbation",
+      "status_closed": "Fermée",
+      "status_conflicts": "Conflits",
+      "status_draft": "Brouillon",
+      "status_open": "Ouverte",
+      "status_ready": "Prête"
     },
     "github_state": {
       "waiting_for_connection_to_the_host": "En attente de connexion à l’hôte…"
@@ -1549,6 +1575,7 @@
     "screens_tray": {
       "artifact": "Artefact",
       "artifact_name": "Artefact · %{name}",
+      "background_count": "Arrière-plan (%{count})",
       "checks": "Vérifications",
       "checks_failed": "vérifications en échec",
       "checks_running": "Vérifications en cours",
@@ -1560,6 +1587,7 @@
       "in_the_background": "En arrière-plan",
       "logs": "Journaux",
       "merged": "Fusionnée",
+      "n_running": "%{count} en cours",
       "name_count_items": "%{name} : %{count} éléments",
       "name_is_offline": "%{name} est hors ligne.",
       "name_starting": "%{name} · démarrage…",
