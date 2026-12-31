@@ -676,7 +676,7 @@ fn build_sidecar_access_picker(picker: SidecarAccessPickerInner) -> AnyElement {
     let trigger = move |open: Signal<bool>| {
         let tid = trigger_id.clone();
         let desktop = is_desktop();
-        let chip_h = if desktop { 22.0 } else { 30.0 };
+        let chip_h = if desktop { 22.0 } else { ButtonSize::Xs.height() };
         let v_slop = if desktop { 0.0 } else { ((room::touch_target() - chip_h) * 0.5).max(0.0) };
         let mut chip = pressable()
             .flex_row()

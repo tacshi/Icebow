@@ -682,6 +682,7 @@ pub(super) fn automated_card_with(
         move || {
             view()
                 .flex_row()
+                .flex_shrink_0()
                 .items_center()
                 .gap_1()
                 .px_2()
@@ -697,21 +698,49 @@ pub(super) fn automated_card_with(
                 .child(
                     label(move || badge().unwrap_or_default(), Type::Micro)
                         .font_weight(STRONG)
+                        .number_of_lines(1)
                         .text_color(move || badge_fg(tone())),
                 )
         },
     );
 
+    let has_header_controls = open_it.is_some() || header_control.is_some();
+    let header_w = signal(0.0_f32);
+    let subject_min_w: f32 = if header_control.is_some() {
+        420.0
+    } else if open_it.is_some() {
+        360.0
+    } else {
+        300.0
+    };
+    let show_subject = move || {
+        if subject().is_none() {
+            return false;
+        }
+        let scale = font_scale().max(1.0);
+        let w = header_w.get();
+        if w > 0.0 { w / scale >= subject_min_w } else { !room::compact() && scale <= 1.15 }
+    };
+    let header_min_h = move || {
+        let base = Size::Xs.height();
+        let text_h = (Type::Meta.size() * 1.45 * font_scale().max(1.0)).ceil() + 4.0;
+        base.max(text_h)
+    };
     let header = view()
         .flex_row()
-        .flex_wrap()
         .items_center()
         .justify_between()
         .gap_2()
+        .when(has_header_controls, move |v| v.style_with(move |s| s.min_h(px(header_min_h()))))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let w = bounds.size.width.0;
+            if (header_w.get_untracked() - w).abs() > 0.5 {
+                header_w.set(w);
+            }
+        })
         .child(
             view()
                 .flex_row()
-                .flex_wrap()
                 .items_center()
                 .gap_1p5()
                 .min_w_0()
@@ -730,30 +759,28 @@ pub(super) fn automated_card_with(
                         .min_w(px(0.0))
                         .text_color(crate::ui::paint::FOREGROUND),
                 )
-                .child(when(
-                    move || subject().is_some(),
-                    move || {
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .flex_shrink(1.0)
-                            .min_w(px(0.0))
-                            .max_w(relative(1.0))
-                            .child(
-                                label(|| SharedString::from("\u{00b7}"), Type::Meta)
-                                    .text_color(crate::ui::paint::MUTED_FG),
-                            )
-                            .child(
-                                label(move || subject().unwrap_or_default(), Type::Meta)
-                                    .number_of_lines(1)
-                                    .flex_shrink(1.0)
-                                    .min_w(px(0.0))
-                                    .tabular_nums()
-                                    .text_color(crate::ui::paint::MUTED_FG),
-                            )
-                    },
-                ))
+                .child(when(show_subject, move || {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .flex_shrink(room::GIVES_WAY)
+                        .min_w(px(0.0))
+                        .max_w(relative(1.0))
+                        .child(
+                            label(|| SharedString::from("\u{00b7}"), Type::Meta)
+                                .flex_shrink_0()
+                                .text_color(crate::ui::paint::MUTED_FG),
+                        )
+                        .child(
+                            label(move || subject().unwrap_or_default(), Type::Meta)
+                                .number_of_lines(1)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
+                                .tabular_nums()
+                                .text_color(crate::ui::paint::MUTED_FG),
+                        )
+                }))
                 .child(badge_view),
         )
         .child(
@@ -907,6 +934,8 @@ pub(super) fn automated_card_with(
                 .child(header)
                 .child(
                     label(summary, Type::Step)
+                        .line_height(px(19.0))
+                        .style_with(|s| s.min_h(px((19.0 * font_scale().max(1.0)).ceil())))
                         .number_of_lines(1_u32)
                         .text_color(move || if sending() { theme().muted_foreground } else { theme().foreground }),
                 )
@@ -1266,6 +1295,186 @@ mod tests {
         app.wait_for("Starting").unwrap();
         app.wait_for("id:open-claude").unwrap();
         assert_eq!(app.screen().count("text:/^Sending$/").unwrap(), 0);
+    }
+
+    #[test]
+    fn sending_role_card_keeps_consistent_height_across_sending_working_viewing_and_done() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Phase {
+            Sending,
+            WorkingOpen,
+            WorkingViewing,
+            Done,
+        }
+
+        #[component]
+        fn RoleHeightBench() -> impl IntoElement {
+            let body = || {
+                let phase = signal(Phase::Sending);
+                let make_card = move |read_only: bool| {
+                    let notice_card = move || {
+                        let p = phase.get();
+                        let sending = p == Phase::Sending;
+                        let card = RoleCard {
+                            handle: "claude".into(),
+                            label: "Claude Code".into(),
+                            agent: "Claude Code".into(),
+                            child: SessionId(if sending { String::new() } else { "w42".into() }),
+                            asked: "Subagent \u{00b7} /code-review".into(),
+                            host: None,
+                            computer: None,
+                            sending,
+                            read_only,
+                            sending_since_ms: sending.then_some(1_000),
+                        };
+                        let live = match p {
+                            Phase::Sending => None,
+                            Phase::WorkingOpen => Some(RoleCardStatus {
+                                state: SessionState::Running,
+                                says: SharedString::from("Subagent \u{00b7} /code-review"),
+                                viewing: false,
+                                read_only,
+                                blocked: false,
+                            }),
+                            Phase::WorkingViewing => Some(RoleCardStatus {
+                                state: SessionState::Running,
+                                says: SharedString::from("Subagent \u{00b7} /code-review"),
+                                viewing: true,
+                                read_only,
+                                blocked: false,
+                            }),
+                            Phase::Done => Some(RoleCardStatus {
+                                state: SessionState::Done,
+                                says: SharedString::from("Finished review."),
+                                viewing: false,
+                                read_only,
+                                blocked: false,
+                            }),
+                        };
+                        let mut built = role_notice(&card, live.as_ref(), true, false);
+                        if !sending {
+                            built.tag = SharedString::default();
+                        }
+                        built
+                    };
+                    let access_control = Some(
+                        when(
+                            move || read_only && phase.get() != Phase::Sending,
+                            move || {
+                                crate::ui::SidecarAccessPicker {
+                                    handle: || SharedString::from("claude"),
+                                    access: || icebow_proto::SidecarAccess::ReadOnly,
+                                    computer: || None,
+                                    can_retry: || false,
+                                    align: Align::End,
+                                    zone: crate::keybindings::NavZone::Session,
+                                    test_id: SharedString::from("bench-access"),
+                                    on_pick: |_, _| {},
+                                }
+                                .build()
+                            },
+                        )
+                        .into_element(),
+                    );
+                    let open_it: Rc<dyn Fn()> = Rc::new(|| {});
+                    automated_card_with(notice_card, |_| {}, view(), signal(false), Some(open_it), access_control)
+                };
+
+                view()
+                    .w_full()
+                    .px_4()
+                    .gap_2()
+                    .child(view().test_id("workspace-role-card").child(make_card(false)))
+                    .child(view().test_id("readonly-role-card").child(make_card(true)))
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap_2()
+                            .child(
+                                nsh_base::button()
+                                    .test_id("to-working")
+                                    .on_press(move || phase.set(Phase::WorkingOpen))
+                                    .child(text("Working")),
+                            )
+                            .child(
+                                nsh_base::button()
+                                    .test_id("to-viewing")
+                                    .on_press(move || phase.set(Phase::WorkingViewing))
+                                    .child(text("Viewing")),
+                            )
+                            .child(
+                                nsh_base::button()
+                                    .test_id("to-done")
+                                    .on_press(move || phase.set(Phase::Done))
+                                    .child(text("Done")),
+                            ),
+                    )
+            };
+            if is_desktop() {
+                nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+            } else {
+                body().into_element()
+            }
+        }
+
+        for (os, width, text_scale, expect_subject) in [
+            (Os::MacOs, 552.0, 1.0, true),
+            (Os::MacOs, 552.0, 1.3, false),
+            (Os::MacOs, 492.0, 1.0, true),
+            (Os::Ios, 1024.0, 1.0, true),
+            (Os::Ios, 440.0, 1.0, false),
+            (Os::Ios, 393.0, 1.0, false),
+            (Os::Ios, 393.0, 1.3, false),
+            (Os::Android, 360.0, 1.0, false),
+            (Os::Android, 360.0, 1.3, false),
+        ] {
+            let mut config = EngineConfig::new(Root::of::<RoleHeightBench>());
+            config.environment.os = os;
+            config.environment.font_scale = text_scale;
+            config.viewport = nsh_core::Size::new(Points(width), Points(600.0));
+            let mut app = Headless::start(config).unwrap();
+
+            app.wait_for("id:workspace-role-card >> text:Sending").unwrap();
+            let ws_box = app.screen().layout("id:workspace-role-card").unwrap().unwrap().bounds;
+            let ro_box = app.screen().layout("id:readonly-role-card").unwrap().unwrap().bounds;
+            assert!(
+                (ws_box.size.width.0 - (width - 32.0)).abs() < 1.0,
+                "{os:?} ({width}px) card should follow viewport width, got {}",
+                ws_box.size.width.0
+            );
+            let sending_ws = ws_box.size.height.0;
+            let sending_ro = ro_box.size.height.0;
+
+            let expected_subjects = if expect_subject { 1 } else { 0 };
+            assert_eq!(
+                app.screen().count("id:readonly-role-card >> text:Claude Code").unwrap(),
+                expected_subjects,
+                "{os:?} ({width}px @ {text_scale}x) subject visibility mismatch"
+            );
+
+            for (btn, wait_sel, phase_name) in [
+                ("id:to-working", "id:workspace-role-card >> text:Open", "Working+Open"),
+                ("id:to-viewing", "id:workspace-role-card >> text:Viewing", "Working+Viewing"),
+                ("id:to-done", "id:workspace-role-card >> text:Finished review.", "Done"),
+            ] {
+                app.press(btn).unwrap();
+                app.wait_for(wait_sel).unwrap();
+                let ws_h = app.screen().layout("id:workspace-role-card").unwrap().unwrap().bounds.size.height.0;
+                let ro_h = app.screen().layout("id:readonly-role-card").unwrap().unwrap().bounds.size.height.0;
+                assert!(
+                    (sending_ws - ws_h).abs() < 0.5,
+                    "{os:?} ({width}px @ {text_scale}x) workspace card height changed from {sending_ws} (Sending) to {ws_h} ({phase_name})"
+                );
+                assert!(
+                    (sending_ro - ro_h).abs() < 0.5,
+                    "{os:?} ({width}px @ {text_scale}x) read-only card height changed from {sending_ro} (Sending) to {ro_h} ({phase_name})"
+                );
+            }
+        }
     }
 
     #[test]

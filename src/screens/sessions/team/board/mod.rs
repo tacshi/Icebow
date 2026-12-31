@@ -193,6 +193,15 @@ impl<'a> PostAuthor<'a> {
 
 /// Shared 22×22 rounded emblem for Board post authors.
 fn author_emblem(glyph: Icon, size: f32, bg: fn() -> AdaptiveColor, fg: fn() -> AdaptiveColor) -> View {
+    author_emblem_of(move || glyph, size, bg, fg)
+}
+
+fn author_emblem_of(
+    glyph: impl Fn() -> Icon + Copy + 'static,
+    size: f32,
+    bg: fn() -> AdaptiveColor,
+    fg: fn() -> AdaptiveColor,
+) -> View {
     view()
         .size(px(22.0))
         .rounded(px(6.0))
@@ -202,7 +211,7 @@ fn author_emblem(glyph: Icon, size: f32, bg: fn() -> AdaptiveColor, fg: fn() -> 
         .bg(bg)
         .text_color(fg)
         .accessibility_elements_hidden(true)
-        .child(icon(glyph, size))
+        .child(icon_of(glyph, size))
 }
 
 /// Resolves a normalized `@mention` token relative to the post author's parent, team root, and
@@ -250,6 +259,7 @@ fn insert_mention_into(draft: Signal<String>, target: &str) {
 #[derive(Clone, Copy)]
 struct CardContext {
     root_sig: Memo<SessionId>,
+    lead_icon_sig: Memo<Icon>,
     members_sig: Memo<Vec<BoardMember>>,
     handles_sig: Memo<Rc<Vec<String>>>,
     clock: Signal<f64>,
@@ -295,7 +305,12 @@ impl Board {
             },
         );
 
+        let root_host = self.panel.root_host;
         let root_sig = computed(move || snap().root);
+        let lead_icon_sig = computed(move || {
+            let root = root_sig.get();
+            root_host.session(&root).map_or(Icon::Agent, |s| Icon::of_agent(&s.agent))
+        });
         let members_sig = computed(move || snap().members.iter().map(BoardMember::of).collect::<Vec<_>>());
         let handles_sig = computed(move || Rc::new(known_board_handles(&snap())));
         let posts_sig = computed(move || snap().posts);
@@ -368,7 +383,8 @@ impl Board {
 
         let toolbar = when(move || show_toolbar.get(), move || self.toolbar(posts_sig, visible_posts));
 
-        let card_ctx = CardContext { root_sig, members_sig, handles_sig, clock, post_refs, laid_out_target };
+        let card_ctx =
+            CardContext { root_sig, lead_icon_sig, members_sig, handles_sig, clock, post_refs, laid_out_target };
         let cards = each(
             move || visible_posts.get(),
             |post: &BoardPost| post.seq,
@@ -381,7 +397,6 @@ impl Board {
         );
 
         let to_read = computed(move || snap().newest_post > 0);
-        let root_host = self.panel.root_host;
         let unread = unread_team(root_host, root_sig.get_untracked());
         let empty_board = when(
             move || !has_any_posts.get() && !root_sig.with(|root| root_host.gave_up_on_team(root)),
@@ -601,7 +616,8 @@ impl Board {
                 author_emblem(Icon::People, 12.0, crate::ui::paint::PRIMARY, crate::ui::paint::PRIMARY_FG)
             }
             PostAuthor::Lead => {
-                author_emblem(Icon::Sparkles, 12.0, crate::ui::paint::LIVE_WASH, crate::ui::paint::LIVE)
+                let lead_icon = ctx.lead_icon_sig;
+                author_emblem_of(move || lead_icon.get(), 12.5, crate::ui::paint::MUTED, crate::ui::paint::FOREGROUND)
             }
             PostAuthor::Member(member) => author_emblem(
                 Icon::of_agent(&member.agent_name),
