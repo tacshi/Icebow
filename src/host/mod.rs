@@ -38,11 +38,12 @@ pub(crate) use files::pictures::{MAX_AUTO_IMAGE_PREVIEW, is_image_name, is_image
 pub(crate) use types::{
     Background, CanvasKey, Files, ForgeReposCacheState, IncomingPreviewCommand, OpenedFile, Pictures, Place,
     PluginAnswerEntry, Pointed, Reviewed, RexCache, Saved, Shown, Tunnel, artifact_match_rank, canonical_remote_key,
-    device_name, downloads, is_safe_os_open, pick_artifact, provide_downloads_override, remote_short_name, this_device,
+    device_name, downloads, is_safe_os_open, pick_artifact, provide_downloads_override, remote_short_name,
+    this_computer, this_device,
 };
 use types::{
     PendingCanvas, folder_name, from_home, queue_pending_canvas, remove_pending_canvas_key, take_ready_canvases,
-    this_computer, updated, where_they_are,
+    updated, where_they_are,
 };
 
 const OFFER_LASTS: Duration = Duration::from_secs(5 * 60);
