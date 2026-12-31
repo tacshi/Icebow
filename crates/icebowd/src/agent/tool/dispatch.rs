@@ -16,7 +16,7 @@ use super::{
     MANAGE_SCHEDULE, MESSAGE, MESSAGE_REX, PAST_SESSIONS, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN,
     PROPOSE_PLUGIN, READ_MAIN, READ_MAIN_DIFF, READ_MAIN_FILE, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR,
     READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, SCHEDULE_STATUS, SETTINGS, START, START_DEV_SERVER, START_REX,
-    STOP_DEV_SERVER, Telling, WAIT, WATCH_BACKGROUND, WATCH_PR, call_id, forge,
+    STOP_DEV_SERVER, Telling, UNLOCK, WAIT, WATCH_BACKGROUND, WATCH_PR, call_id, forge,
     format::{
         listed_terminals, listed_with_options, now_ms, told_dev_server_started, told_dev_server_stopped,
         told_job_with_steer, told_with_steer, words,
@@ -206,6 +206,10 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 why: maybe("why").unwrap_or_default(),
                 wait,
             };
+            Ok((words(icebow_client::ask_once_with_timeout(home, need, client_timeout_for_wait(wait))?), None))
+        }
+        UNLOCK => {
+            let need = Call::NeedUnlocked { session: session.clone(), why: text("why")?, wait };
             Ok((words(icebow_client::ask_once_with_timeout(home, need, client_timeout_for_wait(wait))?), None))
         }
         DRAW => {

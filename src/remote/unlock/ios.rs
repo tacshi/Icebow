@@ -46,6 +46,8 @@ unsafe extern "C" {
     static kSecMatchLimit: Ref;
     static kSecMatchLimitOne: Ref;
     static kSecUseOperationPrompt: Ref;
+    static kSecUseAuthenticationUI: Ref;
+    static kSecUseAuthenticationUIFail: Ref;
     fn SecAccessControlCreateWithFlags(allocator: Ref, protection: Ref, flags: usize, error: *mut Ref) -> Ref;
     fn SecItemAdd(attributes: Ref, result: *mut Ref) -> i32;
     fn SecItemCopyMatching(query: Ref, result: *mut Ref) -> i32;
@@ -76,6 +78,8 @@ const UTF8: u32 = 0x0800_0100;
 const BIOMETRY_CURRENT_SET: usize = 1 << 3;
 const FOUND: i32 = 0;
 const NOT_FOUND: i32 = -25300;
+/// It is there, and takes the person's face to read.
+const ASKS_THEM: i32 = -25308;
 const NOT_THEM: [i32; 2] = [-128, -25293];
 
 const SERVICE: &str = "dev.icebow.app.unlock";
@@ -125,14 +129,21 @@ fn names(host: &str) -> Option<(Owned, Owned)> {
     Some((string(host)?, string(SERVICE)?))
 }
 
+/// Whether a password is kept, found out without asking for the person's face.
 pub(super) fn kept(host: &str) -> bool {
     let Some((account, service)) = names(host) else { return false };
-    let more = unsafe { [(kSecReturnAttributes, kCFBooleanTrue), (kSecMatchLimit, kSecMatchLimitOne)] };
+    let more = unsafe {
+        [
+            (kSecReturnAttributes, kCFBooleanTrue),
+            (kSecMatchLimit, kSecMatchLimitOne),
+            (kSecUseAuthenticationUI, kSecUseAuthenticationUIFail),
+        ]
+    };
     let Some(asked) = query(&account, &service, &more) else { return false };
     let mut found: Ref = std::ptr::null();
     let status = unsafe { SecItemCopyMatching(asked.0, &mut found) };
     drop(Owned::new(found));
-    status == FOUND
+    matches!(status, FOUND | ASKS_THEM)
 }
 
 pub(super) fn keep(host: &str, password: &str) -> Result<(), String> {

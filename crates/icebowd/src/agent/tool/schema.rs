@@ -7,8 +7,8 @@ use super::{
     DISABLED_TOOLS_ENV, DRAW, GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS,
     MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_MAIN, READ_MAIN_DIFF,
     READ_MAIN_FILE, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, START,
-    START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_BACKGROUND, WATCH_PR, forge, past, plugin_mcp, schedules,
-    settings,
+    START_DEV_SERVER, START_REX, STOP_DEV_SERVER, UNLOCK, WAIT, WATCH_BACKGROUND, WATCH_PR, forge, past, plugin_mcp,
+    schedules, settings,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -174,6 +174,19 @@ pub(super) fn tools() -> Value {
                     "seconds": seconds
                 },
                 "required": ["permission"]
+            }
+        },
+        {
+            "name": UNLOCK,
+            "description": "Asks the person to unlock this computer, when it is locked and your work needs its \
+                            screen: notifies their phone, where they can unlock it, and waits.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "why": { "type": "string", "description": "One-sentence reason." },
+                    "seconds": seconds
+                },
+                "required": ["why"]
             }
         },
         {

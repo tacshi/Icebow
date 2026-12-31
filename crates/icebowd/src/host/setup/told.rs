@@ -117,7 +117,8 @@ const PIECES: [Piece; 10] = [
          when the request needs it. Don't poll, sleep in the foreground, or end idle: `watch_background` wakes you \
          when a command or CI run ends, `watch_pull_request` when your PR fails CI or conflicts. `claim` the screen, a \
          shared push, or the one simulator you're using (`simulator <UDID>`, not all simulators) only during use, then \
-         `release_claim`. If it's taken, use another device if RAM allows.",
+         `release_claim`. If it's taken, use another device if RAM allows. If you need the screen and it is locked, \
+         call `ask_to_unlock`, not just say so: it reaches the person's phone.",
         Goes::Tools,
     ),
     theirs(

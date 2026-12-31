@@ -173,7 +173,7 @@ pub(super) fn shown() -> bool {
     read != 0 && flags.dwFlags & WSF_VISIBLE as u32 != 0
 }
 
-fn locked() -> bool {
+pub(super) fn locked() -> bool {
     let mut info: *mut WTSINFOEXW = null_mut();
     let mut bytes = 0;
     let read = unsafe {

@@ -6,7 +6,7 @@ use std::{
 };
 
 use icebow_proto::{
-    HostId, SessionId, SessionState, SessionSummary,
+    HostId, Request, SessionId, SessionState, SessionSummary,
     notice::{self, News, Notice, Seen},
 };
 use nsh_core::{
@@ -286,11 +286,14 @@ fn act(desk: Desk, heard: Heard, reveal: impl Fn()) {
     }
 }
 
-/// `notice` as the system shows it, with the logo of its session's project if that has one.
+/// `notice` as the system shows it, with the logo of its session's project if that has one. Pressed,
+/// it opens the session, or the screen of a computer elsewhere that is to be unlocked.
 fn shown(notice: Notice, host: &Host, home: &std::path::Path, session: &SessionSummary) -> Notification {
     let projects = projects::of_session(session, &untracked(|| host.projects_added()));
     let logo = projects.into_iter().next().and_then(|project| project.logo);
-    Notification::new(named(home, &session.id), notice.title, notice.body).icon(logo.unwrap_or_default())
+    let unlocks = session.request.as_ref().is_some_and(Request::asks_to_unlock) && host.elsewhere();
+    let id = if unlocks { asking_named(home) } else { named(home, &session.id) };
+    Notification::new(id, notice.title, notice.body).icon(logo.unwrap_or_default())
 }
 
 fn named(home: &std::path::Path, session: &SessionId) -> String {

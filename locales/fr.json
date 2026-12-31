@@ -2615,6 +2615,7 @@
     "control_uac_prompts_apps_run_as_administ": "Contrôler les invites UAC, les apps lancées en administrateur et l’écran de verrouillage.",
     "could_not_ask_for_github_approval": "Impossible de demander l’approbation GitHub",
     "could_not_ask_for_permission": "Impossible de demander l’autorisation",
+    "could_not_ask_you_to_unlock_the_computer": "Impossible de vous demander de déverrouiller l’ordinateur",
     "could_not_browse_main_session_files": "Impossible de parcourir les fichiers de la session principale",
     "could_not_change_settings": "Impossible de modifier les réglages",
     "could_not_check_available_models": "Impossible de vérifier les modèles disponibles",
@@ -2745,6 +2746,7 @@
     "not_in_the_list_click_and_choose_called_2": "Absent de la liste ? Cliquez sur **+** et choisissez %{called}.",
     "not_in_the_list_click_and_choose_called_3": "Absent de la liste ? Cliquez sur **+** et choisissez %{called}. Utilisez la liste du haut, pas **System Audio Recording Only**.",
     "not_in_the_list_drag_it_in_from_the_find": "Absent de la liste ? Glissez-le depuis la fenêtre du Finder qui s’est ouverte.",
+    "not_now": "Pas maintenant",
     "not_the_blue_choose_apps_button_which_li": "Pas le bouton bleu **Choose Apps**, qui limite %{called} aux apps choisies.",
     "not_there_click_choose_app_and_pick_call": "Absent ? Cliquez sur **Choose App…** et choisissez %{called}.",
     "off": "Désactivé",
@@ -2878,6 +2880,7 @@
     "turn_on_the_switch_next_to_called": "Activez l’interrupteur à côté de **%{called}**",
     "undid_a_change_of_settings": "Modification des réglages annulée",
     "undo": "Annuler",
+    "unlock_name_to_go_on": "Déverrouillez %{name} pour continuer",
     "update_todos": "Mettre à jour les tâches",
     "updated_canvas": "Canevas mis à jour",
     "updated_pr_watch": "Suivi de PR mis à jour",
@@ -2893,6 +2896,7 @@
     "waiting_for_another_session": "En attente d’une autre session…",
     "waiting_for_the_previous_agent_to_stop": "En attente de l’arrêt de l’agent précédent…",
     "waiting_for_what_held_by_title": "En attente de %{what}, détenu par « %{title} »",
+    "waiting_for_you_to_unlock_this_computer": "En attente du déverrouillage de cet ordinateur…",
     "went_on_with_name_told_what_came_before": "Relais passé à %{name}, informé de ce qui précède",
     "work_in_documents_desktop_and_downloads": "Travailler dans Documents, Bureau et Téléchargements sans que macOS interrompe pour demander.",
     "workflow_name": "Workflow · %{name}",
@@ -2916,7 +2920,8 @@
     "you_answered_answers": "Vous avez répondu %{answers}",
     "you_answered_nothing": "Vous n’avez rien répondu",
     "you_chose_choice": "Vous avez choisi « %{choice} »",
-    "you_chose_choice_title": "Vous avez choisi « %{choice} » — %{title}"
+    "you_chose_choice_title": "Vous avez choisi « %{choice} » — %{title}",
+    "you_unlocked_name": "Vous avez déverrouillé %{name}"
   },
   "i18n_fixes": {
     "index_of_total": "%{index} sur %{total}",

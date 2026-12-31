@@ -222,11 +222,26 @@ impl Sessions {
     }
 
     pub(in crate::host) fn expire_approval(self: &Arc<Self>, session: &SessionId, request: &str) -> Result<bool> {
-        let Some(expired) = self.asking.expire(session, request)? else { return Ok(false) };
-        if expired.rests {
+        Ok(self.taken_back(session, self.asking.expire(session, request)?))
+    }
+
+    /// Takes back a request whose matter came about by itself, which `said` tells in the session.
+    /// False if it was answered already.
+    pub(in crate::host) fn came_about(
+        self: &Arc<Self>,
+        session: &SessionId,
+        request: &str,
+        said: &str,
+    ) -> Result<bool> {
+        Ok(self.taken_back(session, self.asking.came_about(session, request, said)?))
+    }
+
+    fn taken_back(self: &Arc<Self>, session: &SessionId, taken: Option<Answered>) -> bool {
+        let Some(taken) = taken else { return false };
+        if taken.rests {
             let _ = self.release(session);
         }
-        Ok(true)
+        true
     }
 
     fn answer(self: &Arc<Self>, session: &SessionId, request: &str, given: Given<'_>) -> Result<()> {
@@ -260,7 +275,7 @@ impl Sessions {
                     override_chosen: override_chosen.to_vec(),
                 },
             ),
-            Given::Expired => unreachable!(),
+            Given::Expired | Given::CameAbout(_) => unreachable!(),
             Given::Answers(_) => (String::new(), CallerAnswer::default()),
         };
         for caller in answered.also {
@@ -271,7 +286,7 @@ impl Sessions {
             Answer::Caller { sink, .. } => sink.send(caller_answer),
             Answer::Agent => {
                 let ask = |request: &str| match given {
-                    Given::Expired => unreachable!(),
+                    Given::Expired | Given::CameAbout(_) => unreachable!(),
                     Given::Choice { choice, .. } => {
                         Ask::Answer { request: request.to_owned(), choice: choice.to_owned() }
                     }

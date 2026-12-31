@@ -38,6 +38,7 @@ const REMOTE_JOB: &str = "remote_job";
 const CLAIM: &str = "claim";
 const RELEASE: &str = "release_claim";
 const ALLOW: &str = "ask_to_allow";
+const UNLOCK: &str = "ask_to_unlock";
 const DRAW: &str = "draw";
 const CANVAS_OPEN: &str = "canvas_open";
 const CANVAS_UPDATE: &str = "canvas_update";
@@ -167,7 +168,7 @@ fn read_bounded_tool_line<R: BufRead>(
     }
 }
 
-const BUSY: [(&str, &str); 47] = [
+const BUSY: [(&str, &str); 48] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
@@ -178,6 +179,7 @@ const BUSY: [(&str, &str); 47] = [
     (CLAIM, "Claiming it\u{2026}"),
     (RELEASE, "Letting it go\u{2026}"),
     (ALLOW, "Asking you to allow it\u{2026}"),
+    (UNLOCK, "Waiting for you to unlock this computer\u{2026}"),
     (DRAW, "Drawing\u{2026}"),
     (CANVAS_OPEN, "Opening canvas\u{2026}"),
     (CANVAS_UPDATE, "Updating canvas\u{2026}"),

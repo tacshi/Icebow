@@ -55,7 +55,13 @@ pub(super) enum Answer {
 #[derive(Clone, Copy)]
 pub(super) enum Given<'a> {
     Expired,
-    Choice { choice: &'a str, override_agent: Option<&'a str>, override_chosen: &'a [Chosen] },
+    /// What was asked for came about by itself, as these words say.
+    CameAbout(&'a str),
+    Choice {
+        choice: &'a str,
+        override_agent: Option<&'a str>,
+        override_chosen: &'a [Chosen],
+    },
     Answers(&'a [QuestionAnswer]),
 }
 
@@ -387,6 +393,11 @@ impl Asking {
         self.finish(session, request, Given::Expired, true)
     }
 
+    /// Takes back a question whose matter came about by itself, which `said` tells.
+    pub(super) fn came_about(&self, session: &SessionId, request: &str, said: &str) -> Result<Option<Answered>> {
+        self.finish(session, request, Given::CameAbout(said), true)
+    }
+
     /// Answers the oldest question of the agent that offers to allow all it asks while it plans with
     /// just that, and gives its id. For when the person chose so while the question was on its way.
     pub(super) fn allow_while_planning(&self, session: &SessionId) -> Result<Option<(String, Answered)>> {
@@ -422,6 +433,7 @@ impl Asking {
                 let (said, detail) = record_expired(&shown.request);
                 (said, detail, None)
             }
+            Given::CameAbout(said) => (said.to_owned(), None, None),
             Given::Choice { choice, .. } => {
                 let chosen = shown.request.choices.iter().find(|offered| offered.id == choice).cloned();
                 let chosen = chosen.context("That is not one of the choices.")?;

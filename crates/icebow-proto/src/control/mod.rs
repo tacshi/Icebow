@@ -795,6 +795,16 @@ pub enum Call {
         #[serde(default)]
         wait: u64,
     },
+    /// Asks the person to unlock the host's computer for the agent of `session`, and waits up to
+    /// `wait` seconds until they have.
+    #[serde(rename = "screen.need_unlocked")]
+    NeedUnlocked {
+        session: SessionId,
+        #[serde(default)]
+        why: String,
+        #[serde(default)]
+        wait: u64,
+    },
     #[serde(rename = "tasks.output")]
     TaskOutput { session: SessionId, task: String },
     #[serde(rename = "tasks.stop")]

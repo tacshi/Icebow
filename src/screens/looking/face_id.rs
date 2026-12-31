@@ -6,7 +6,7 @@ use std::{rc::Rc, time::Duration};
 
 use icebow_ground::off_thread;
 use icebow_proto::{Call, Key, PasswordAsk};
-use nsh_core::prelude::*;
+use nsh_core::{platform::Lifecycle, prelude::*};
 
 use crate::{
     host::Host,
@@ -19,6 +19,28 @@ use crate::{
 const WORDS_FIT: f32 = 270.0;
 /// The host waits up to twelve seconds for the computer to take the password.
 const ANSWERED_WITHIN: Duration = Duration::from_secs(20);
+
+/// Whether the computer was locked when its screen was opened, which is when a person who keeps its
+/// password here means to unlock it. One that locks later may have been locked on purpose, and one
+/// that did not take the password takes a press of the button.
+#[derive(Default)]
+struct FirstSight {
+    settled: bool,
+}
+
+impl FirstSight {
+    /// Whether to unlock the computer now, asked anew with each picture of its screen: whether that
+    /// shows it `locked`, or nothing before the first one, and whether the password is `at_hand`.
+    fn unlocks(&mut self, locked: Option<bool>, at_hand: bool) -> bool {
+        let unlocks = !self.settled && locked == Some(true) && at_hand;
+        self.settled = match locked {
+            None => false,
+            Some(true) => self.settled || at_hand,
+            Some(false) => true,
+        };
+        unlocks
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::screens) struct FaceId {
@@ -118,6 +140,18 @@ impl FaceId {
                 None
             }
         }
+    }
+
+    /// Unlocks the computer by itself, if it is found locked when its screen is opened.
+    pub(super) fn unlock_at_first_sight(self) {
+        let first = stored(FirstSight::default());
+        effect(move || {
+            let locked = self.host.looking().and_then(|looking| looking.size().map(|_| looking.locked()));
+            let at_hand = self.kept.get() && lifecycle() == Lifecycle::Active;
+            if first.with(|first| first.unlocks(locked, at_hand)) {
+                self.unlock();
+            }
+        });
     }
 
     /// Unlocks the computer's screen, seen in the Screen viewer.
@@ -314,4 +348,29 @@ pub(in crate::screens) fn password_answer(answer: PasswordAnswer, size: Size) ->
             )
     };
     dynamic(move || if typing.get() { line().into_element() } else { press().into_element() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_computer_found_locked_is_unlocked_once_the_password_is_at_hand() {
+        let mut first = FirstSight::default();
+        assert!(!first.unlocks(None, true), "nothing is seen yet");
+        assert!(!first.unlocks(Some(true), false), "the password is still looked for");
+        assert!(first.unlocks(Some(true), true));
+        assert!(!first.unlocks(Some(true), true), "a password it did not take is not sent again");
+        assert!(!first.unlocks(Some(false), true));
+        assert!(!first.unlocks(Some(true), true), "it was locked while it was looked at");
+        assert!(!first.unlocks(None, true));
+        assert!(first.unlocks(Some(true), true), "its screen was opened again");
+    }
+
+    #[test]
+    fn a_computer_found_unlocked_stays_locked_once_it_is_locked() {
+        let mut first = FirstSight::default();
+        assert!(!first.unlocks(Some(false), true));
+        assert!(!first.unlocks(Some(true), true));
+    }
 }

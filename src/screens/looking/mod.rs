@@ -448,6 +448,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
             remote_controls.dismiss_overlays();
         }
     });
+    face.unlock_at_first_sight();
     effect(move || {
         let current = looking();
         untracked(|| remote_controls.follow_dialog(host, &current));

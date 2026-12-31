@@ -106,7 +106,7 @@ pub use session::{
     ContextUsage, Device, ErrandOffer, Event, FileChangeKind, GitWork, Handed, Held, MAX_DRAFT_BYTES,
     ManagedProjectStatus, Numeric, Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, Paused, PrepareFailure,
     PrepareFailureKind, Project, PullRequest, Question, QuestionAnswer, Recovery, Request, RequestDetail, SessionDraft,
-    SessionSidecar, SessionState, SessionSummary, StallWarning, Task, TaskState,
+    SessionSidecar, SessionState, SessionSummary, StallWarning, Task, TaskState, UNLOCK_REQUEST,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentModelChoice, AgentOffer, AgentOption, AgentQuota, AgentSource,
