@@ -307,6 +307,8 @@ fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Resu
     });
     assert!(linked, "the host never linked #12");
 
+    // What GitHub says of it, once asked, is of the pull request linked, not of a second one.
+    app.wait_for("text:PR #12 is ready to merge")?;
     app.wait_for("id:open-pull-request")?;
     app.press("id:open-pull-request")?;
     app.wait_for("id:stage >> id:gh-detail")?;
