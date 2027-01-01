@@ -21,7 +21,7 @@ use crate::{
         motion,
         session::row::PluginOrigin,
         status::muted_ring,
-        text::{STRONG, Type, label, quoted},
+        text::{STRONG, Type, label, quoted, unmarked},
         tokens::{self, Ink},
     },
 };
@@ -493,9 +493,11 @@ fn in_own_words(words: impl Fn() -> SharedString + Copy + 'static, on_ask: impl 
 
 const QUICK_QUOTE_MAX_CHARS: usize = 280;
 
-/// Normalizes a message into a concise quote snippet for touch swipe-to-quote.
+/// Normalizes a message into a concise quote snippet for touch swipe-to-quote: its words as they
+/// read, as quoting selected words gives them. A message that is one picture stays a picture.
 fn quote_snippet(raw: &str) -> String {
-    let joined = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = if Quote::from(raw).quoted_picture().is_some() { raw.to_owned() } else { unmarked(raw) };
+    let joined = words.split_whitespace().collect::<Vec<_>>().join(" ");
     if joined.chars().count() <= QUICK_QUOTE_MAX_CHARS {
         return joined;
     }
@@ -643,7 +645,7 @@ fn sent_quote(
     let role = quote.with_untracked(|(_, quote)| {
         quote
             .quoted_sidecar()
-            .map(|(handle, body)| (SharedString::from(format!("@{handle}")), SharedString::from(body.to_owned())))
+            .map(|(handle, body)| (SharedString::from(format!("@{handle}")), SharedString::from(unmarked(body))))
     });
     let shown = match (picture, role) {
         (Some((name, address)), _) => quoted_picture(name, address, on_look),
@@ -915,6 +917,40 @@ mod tests {
         let clipped = quote_snippet(&long);
         assert!(clipped.ends_with('\u{2026}'));
         assert!(clipped.chars().count() <= QUICK_QUOTE_MAX_CHARS);
+    }
+
+    #[test]
+    fn quote_snippet_reads_without_markup_and_keeps_a_lone_picture() {
+        assert_eq!(
+            quote_snippet("**Fixed** in [PR #884](https://github.com/tacshi/Icebow/pull/884):\n\n- `said.rs`"),
+            "Fixed in PR #884: said.rs"
+        );
+        let picture = "![The chip](<icebow:shown/the%20chip.png>)";
+        assert_eq!(quote_snippet(picture), picture);
+    }
+
+    #[test]
+    fn a_sidecars_quoted_reply_reads_without_markup() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn SidecarQuoteHarness() -> impl IntoElement {
+            let body = || {
+                let review = "**Request changes on [PR #884](https://github.com/tacshi/Icebow/pull/884).** The `id`s";
+                let msg = move || Said { about: vec![Quote::sidecar("codex", review)], ..Said::default() };
+                view().w(px(480.0)).child(said(msg, || false, false, |_| {}, |_, _| {}, view(), signal(false)))
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(body)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<SidecarQuoteHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(600.0), Points(320.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("text:@codex").unwrap();
+        app.wait_for("text:Request changes on PR #884. The ids").unwrap();
     }
 
     #[test]
