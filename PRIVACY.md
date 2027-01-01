@@ -76,7 +76,8 @@ setting of the system.
 
 With a plugin's recognizer chosen in **Settings → General → Speech recognizer**, the sound goes to that plugin on your
 computer instead, and Icebow keeps none of it. Settings says whether the plugin can use the internet. With the Speech
-Server plugin, what you dictate goes to the address you set for it.
+Server plugin, what you dictate goes to the address you set for it. With the Soniox plugin it goes to Soniox, in the
+region you choose.
 
 ## Updates
 

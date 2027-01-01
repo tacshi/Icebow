@@ -99,6 +99,11 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
         ],
     },
     BundledPlugin {
+        id: "soniox",
+        seeded: false,
+        files: &[bundled_file!("soniox", "icebow-plugin.json"), bundled_file!("soniox", "server.mjs"), SDK],
+    },
+    BundledPlugin {
         id: "speech-server",
         seeded: false,
         files: &[

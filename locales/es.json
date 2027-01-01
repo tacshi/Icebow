@@ -3362,6 +3362,43 @@
       "description": "Lista canales de Slack, lee y busca mensajes, publica avisos y responde al instante a menciones @ y mensajes directos mediante Socket Mode.",
       "name": "Canales y mensajes de Slack"
     },
+    "soniox": {
+      "config": {
+        "languages": {
+          "description": "Códigos como en, zh o ja, separados por comas. Déjalo vacío para que Soniox los reconozca por lo que dices.",
+          "label": "Idiomas que hablas"
+        },
+        "model": {
+          "description": "Uno de los modelos de Soniox para tiempo real.",
+          "label": "Modelo"
+        },
+        "region": {
+          "description": "La región del proyecto de Soniox al que pertenece tu clave de API. Todo lo que dictas se envía allí.",
+          "label": "Región",
+          "options": {
+            "eu": {
+              "name": "Unión Europea"
+            },
+            "in": {
+              "name": "India"
+            },
+            "jp": {
+              "name": "Japón"
+            },
+            "us": {
+              "name": "Estados Unidos"
+            }
+          }
+        }
+      },
+      "description": "Convierte en texto lo que dictas con Soniox y lo muestra mientras hablas.",
+      "name": "Soniox",
+      "recognizers": {
+        "live": {
+          "name": "Soniox"
+        }
+      }
+    },
     "speech-server": {
       "config": {
         "address": {

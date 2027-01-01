@@ -683,7 +683,7 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
     let listed = icebow_client::ask_once(&home, Call::ListPlugins {}).unwrap();
     let installed: Vec<PluginSummary> = serde_json::from_value(listed["plugins"].clone()).unwrap();
     let built_ins: Vec<BuiltInPlugin> = serde_json::from_value(listed["built_in_plugins"].clone()).unwrap();
-    assert_eq!(built_ins.len(), 11);
+    assert_eq!(built_ins.len(), 12);
     assert!(
         !built_ins
             .iter()

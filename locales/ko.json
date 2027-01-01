@@ -3362,6 +3362,43 @@
       "description": "Slack 채널 목록 조회, 메시지 읽기·검색·전송과 함께 Socket Mode를 통해 @멘션과 DM에 즉시 응답합니다.",
       "name": "Slack 채널 및 메시지"
     },
+    "soniox": {
+      "config": {
+        "languages": {
+          "description": "en, zh, ja 같은 코드를 쉼표로 구분해 입력하세요. 비워 두면 Soniox가 말한 내용으로 판단합니다.",
+          "label": "사용하는 언어"
+        },
+        "model": {
+          "description": "Soniox의 실시간용 모델 중 하나입니다.",
+          "label": "모델"
+        },
+        "region": {
+          "description": "API 키를 발급한 Soniox 프로젝트의 지역입니다. 받아쓰기한 모든 내용이 그곳으로 전송됩니다.",
+          "label": "지역",
+          "options": {
+            "eu": {
+              "name": "유럽 연합"
+            },
+            "in": {
+              "name": "인도"
+            },
+            "jp": {
+              "name": "일본"
+            },
+            "us": {
+              "name": "미국"
+            }
+          }
+        }
+      },
+      "description": "받아쓰기한 내용을 Soniox로 텍스트로 바꾸고, 말하는 동안 바로 보여 줍니다.",
+      "name": "Soniox",
+      "recognizers": {
+        "live": {
+          "name": "Soniox"
+        }
+      }
+    },
     "speech-server": {
       "config": {
         "address": {

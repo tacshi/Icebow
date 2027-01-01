@@ -51,8 +51,7 @@ test:
 	node --test services/auth/test.mjs
 	node --test services/hooks/test.mjs
 	@if [ -d services/hooks/node_modules ]; then node --test services/hooks/workerd.test.mjs; fi
-	node --test plugins/mobile-ota.test.mjs
-	node --test plugins/speech-server.test.mjs
+	node --test plugins/tests/*.test.mjs
 
 pr: check test
 

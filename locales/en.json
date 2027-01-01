@@ -3362,6 +3362,43 @@
       "description": "List Slack channels, read and search messages, post updates, and reply instantly to @mentions and DMs via Socket Mode.",
       "name": "Slack Channels & Messages"
     },
+    "soniox": {
+      "config": {
+        "languages": {
+          "description": "Codes such as en, zh or ja, with commas between them. Leave empty to let Soniox tell from what you say.",
+          "label": "Languages you speak"
+        },
+        "model": {
+          "description": "One of Soniox's models for real-time use.",
+          "label": "Model"
+        },
+        "region": {
+          "description": "The region of the Soniox project your API key is from. All that you dictate is sent there.",
+          "label": "Region",
+          "options": {
+            "eu": {
+              "name": "European Union"
+            },
+            "in": {
+              "name": "India"
+            },
+            "jp": {
+              "name": "Japan"
+            },
+            "us": {
+              "name": "United States"
+            }
+          }
+        }
+      },
+      "description": "Turns what you dictate into text with Soniox, and shows it as you speak.",
+      "name": "Soniox",
+      "recognizers": {
+        "live": {
+          "name": "Soniox"
+        }
+      }
+    },
     "speech-server": {
       "config": {
         "address": {

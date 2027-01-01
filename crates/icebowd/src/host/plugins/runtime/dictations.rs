@@ -170,6 +170,14 @@ impl Dictations {
         true
     }
 
+    /// Ends the dictation `id`, which `plugin` can't go on with, also while the person still speaks.
+    fn failed(&self, plugin: &str, id: &str, why: &str) {
+        let its_own = held(&self.going).iter().any(|one| one.plugin == plugin && one.id == id);
+        if its_own {
+            self.end(id, Err(why.to_owned()));
+        }
+    }
+
     /// Tells the app `connection` why its `dictation` can't begin.
     pub(super) fn refuse(&self, connection: u64, dictation: String, why: &str) {
         self.tell(connection, dictation, SpeechNews::Failed { why: said(why) });
@@ -254,6 +262,12 @@ impl PluginSpeech {
                 let text = params["text"].as_str().context("`speech.partial` requires `text`")?;
                 Ok(json!({ "wanted": self.all.partial(&self.plugin, id, text) }))
             }
+            "speech.failed" => {
+                let id = params["dictation"].as_str().context("`speech.failed` requires `dictation`")?;
+                let why = params["why"].as_str().context("`speech.failed` requires `why`")?;
+                self.all.failed(&self.plugin, id, why);
+                Ok(json!({}))
+            }
             "speech.status" => {
                 let recognizer = params["recognizer"].as_str().context("`speech.status` requires `recognizer`")?;
                 let recognizer = &self.named(recognizer)?.id;
@@ -313,6 +327,8 @@ mod tests {
         assert!(done.next_sound().await.is_none());
         assert!(all.give(1, "b", SpeechGiven::Finish), "it still goes on, as its text is to come");
         assert!(!all.partial("mouth", &done.id, "not its own"));
+        all.failed("mouth", &done.id, "not its own");
+        assert!(changes.try_recv().is_err());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

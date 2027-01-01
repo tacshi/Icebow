@@ -3362,6 +3362,43 @@
       "description": "列出 Slack 頻道、讀取與搜尋訊息、發送更新，並透過 Socket Mode 即時回覆 @提及與私訊。",
       "name": "Slack 頻道與訊息"
     },
+    "soniox": {
+      "config": {
+        "languages": {
+          "description": "語言代碼，例如 en、zh 或 ja，以逗號分隔。留空則由 Soniox 根據你說的內容判斷。",
+          "label": "你說的語言"
+        },
+        "model": {
+          "description": "Soniox 的一個即時模型。",
+          "label": "模型"
+        },
+        "region": {
+          "description": "你的 API 金鑰所屬 Soniox 專案的區域。你聽寫的所有內容都會傳送到那裡。",
+          "label": "區域",
+          "options": {
+            "eu": {
+              "name": "歐盟"
+            },
+            "in": {
+              "name": "印度"
+            },
+            "jp": {
+              "name": "日本"
+            },
+            "us": {
+              "name": "美國"
+            }
+          }
+        }
+      },
+      "description": "用 Soniox 把你聽寫的內容轉成文字，邊說邊顯示。",
+      "name": "Soniox",
+      "recognizers": {
+        "live": {
+          "name": "Soniox"
+        }
+      }
+    },
     "speech-server": {
       "config": {
         "address": {

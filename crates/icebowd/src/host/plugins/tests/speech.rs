@@ -27,6 +27,7 @@ serve({
   },
   async 'speech.sound'({ dictation, data }) {
     if (recognizer === 'fragile') process.exit(3);
+    if (recognizer === 'cut') return hostCall('speech.failed', { dictation, why: 'The connection was lost.' });
     sound += Buffer.from(data, 'base64').toString();
     await hostCall('speech.partial', { dictation, text: sound });
   },
@@ -61,7 +62,7 @@ impl Listening {
         let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/sdk.mjs");
         std::fs::copy(sdk, source.join("sdk.mjs")).unwrap();
         std::fs::write(source.join("plugin.mjs"), PLUGIN).unwrap();
-        let recognizers: Vec<Value> = ["good", "broken", "fragile", "mute", "loading", "stuck"]
+        let recognizers: Vec<Value> = ["good", "broken", "fragile", "cut", "mute", "loading", "stuck"]
             .map(|id| json!({ "id": id, "name": format!("The {id} one"), "languages": ["en"] }))
             .into();
         let manifest = json!({
@@ -188,11 +189,12 @@ async fn why_a_dictation_failed_is_told() {
         ("broken", "No key was given."),
         ("mute", "Ears answered with no text."),
         ("fragile", "Ears stopped working."),
+        ("cut", "The connection was lost."),
     ] {
         host.start(APP, recognizer, recognizer);
         host.say(APP, recognizer, "words");
-        // The fragile one is gone by itself, before the person is done.
-        if recognizer != "fragile" {
+        // These end by themselves, before the person is done.
+        if !matches!(recognizer, "fragile" | "cut") {
             host.finish(APP, recognizer);
         }
         assert_eq!(host.failure().await, why);
