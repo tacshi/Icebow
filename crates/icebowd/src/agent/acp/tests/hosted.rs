@@ -234,10 +234,13 @@ async fn paths_are_read_from_the_folder_the_command_runs_in() {
     std::fs::create_dir_all(&sub).unwrap();
     let (mut runner, _) = runner(true);
     runner.start.folders = vec![tmp.clone()];
+    // Named with its drive, as it is on Windows: without one, it is on the drive of the folder it is read from.
+    runner.start.inbox = std::env::temp_dir().join(format!("icebow-hosted-received-{}", std::process::id()));
+    let sent = runner.start.inbox.join("notes.txt").to_string_lossy().replace('\\', "/");
     let inside = |line: &str| HostCommand { line: line.into(), folder: sub.clone(), serves: false };
     assert_eq!(runner.review_command(&inside("cat ../notes.txt")).await, Reviewed::Runs);
     assert_eq!(runner.review_command(&inside("cat ../../../notes.txt")).await, Reviewed::Asks(None));
-    let received = runner.review_command(&inside("cat /tmp/icebow-hosted-received/notes.txt")).await;
+    let received = runner.review_command(&inside(&format!("cat \"{sent}\""))).await;
     assert_eq!(received, Reviewed::Runs, "what was sent to the session is its own to read");
     let _ = std::fs::remove_dir_all(tmp);
 }

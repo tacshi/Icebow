@@ -185,11 +185,20 @@ fn tides(computer: &Computer) -> PathBuf {
     folder.canonicalize().unwrap()
 }
 
+/// Clones the repository in `folder` to `copy` on `computer`, with `more` options.
+#[track_caller]
+fn clone(folder: &Path, computer: &Computer, copy: &Path, more: &[&str]) {
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    let from = folder.to_str().unwrap();
+    // A canonical path on Windows starts with `\\?\`, and git takes that for the name of a computer.
+    let from = from.strip_prefix(r"\\?\").unwrap_or(from);
+    git(&computer.home, &[&["clone", "--quiet", "--no-local"], more, &[from, copy.to_str().unwrap()]].concat());
+}
+
 /// A copy on `computer` of the repository in `folder`, with no remote.
 fn copied(folder: &Path, computer: &Computer) -> PathBuf {
     let copy = computer.home.join("work/tides");
-    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
-    git(&computer.home, &["clone", "--quiet", "--no-local", folder.to_str().unwrap(), copy.to_str().unwrap()]);
+    clone(folder, computer, &copy, &[]);
     git(&copy, &["remote", "remove", "origin"]);
     copy.canonicalize().unwrap()
 }

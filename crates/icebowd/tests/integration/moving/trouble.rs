@@ -65,9 +65,7 @@ impl Silent {
         let key = Sha256::digest("github.com/ada/tides");
         let key: String = key[..4].iter().map(|byte| format!("{byte:02x}")).collect();
         let kept = computer.home.join("repos/github.com").join(format!("tides-{key}"));
-        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
-        let (from, to) = (folder.to_str().unwrap(), kept.to_str().unwrap());
-        git(&computer.home, &["clone", "--quiet", "--no-local", "--no-checkout", from, to]);
+        clone(folder, computer, &kept, &["--no-checkout"]);
         git(&kept, &["remote", "set-url", "origin", &self.1]);
     }
 
