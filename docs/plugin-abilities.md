@@ -203,6 +203,7 @@ Mobile OTA and Preview Tunnel start tunnel programs and stay at `["*"]`. The oth
 | Atlassian | `api.atlassian.com`, `config:site_url` |
 | Azure DevOps | `dev.azure.com`, `app.vssps.visualstudio.com` |
 | Speech server | the server in its address setting |
+| Soniox | `stt-rt.soniox.com`, and the same with `.eu`, `.jp` and `.in` |
 
 Azure DevOps sends a request with a bad token on to a sign-in page elsewhere. Its plugin no longer
 follows that, and says what is wrong instead.

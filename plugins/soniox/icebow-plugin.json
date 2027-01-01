@@ -1,0 +1,56 @@
+{
+  "id": "soniox",
+  "name": "Soniox",
+  "version": "0.1.0",
+  "description": "Turns what you dictate into text with Soniox, and shows it as you speak.",
+  "icon": "chat",
+  "icebow": ">=0.1.0",
+  "tier": "subprocess",
+  "runtime": {
+    "command": ["node", "server.mjs"],
+    "persistent": false
+  },
+  "inject": ["speech", "secrets"],
+  "permissions": {
+    "network": ["stt-rt.soniox.com", "stt-rt.eu.soniox.com", "stt-rt.jp.soniox.com", "stt-rt.in.soniox.com"],
+    "filesystem": "none",
+    "secrets": ["SONIOX_API_KEY"]
+  },
+  "recognizers": [{ "id": "live", "name": "Soniox" }],
+  "config": [
+    {
+      "key": "region",
+      "label": "Region",
+      "description": "The region of the Soniox project your API key is from. All that you dictate is sent there.",
+      "kind": "select",
+      "default_value": "us",
+      "options": [
+        { "value": "us", "name": "United States" },
+        { "value": "eu", "name": "European Union" },
+        { "value": "jp", "name": "Japan" },
+        { "value": "in", "name": "India" }
+      ]
+    },
+    {
+      "key": "languages",
+      "label": "Languages you speak",
+      "description": "Codes such as en, zh or ja, with commas between them. Leave empty to let Soniox tell from what you say.",
+      "kind": "string",
+      "default_value": ""
+    },
+    {
+      "key": "model",
+      "label": "Model",
+      "description": "One of Soniox's models for real-time use.",
+      "kind": "string",
+      "default_value": "stt-rt-v6"
+    }
+  ],
+  "secrets": [
+    {
+      "key": "SONIOX_API_KEY",
+      "label": "API key",
+      "description": "From console.soniox.com. Soniox charges your account for what you dictate."
+    }
+  ]
+}

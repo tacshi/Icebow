@@ -3362,6 +3362,43 @@
       "description": "Slack のチャンネル一覧取得、メッセージの閲覧・検索・投稿に加え、Socket Mode 経由で @メンションや DM に即座に返信します。",
       "name": "Slack チャンネル & メッセージ"
     },
+    "soniox": {
+      "config": {
+        "languages": {
+          "description": "en、zh、ja などのコードをカンマで区切って入力します。空欄にすると、話した内容から Soniox が判断します。",
+          "label": "話す言語"
+        },
+        "model": {
+          "description": "Soniox のリアルタイム用モデルの名前です。",
+          "label": "モデル"
+        },
+        "region": {
+          "description": "API キーを発行した Soniox プロジェクトのリージョンです。音声入力した内容はすべてそこへ送信されます。",
+          "label": "リージョン",
+          "options": {
+            "eu": {
+              "name": "欧州連合"
+            },
+            "in": {
+              "name": "インド"
+            },
+            "jp": {
+              "name": "日本"
+            },
+            "us": {
+              "name": "アメリカ合衆国"
+            }
+          }
+        }
+      },
+      "description": "音声入力した内容を Soniox で文字にし、話しながら表示します。",
+      "name": "Soniox",
+      "recognizers": {
+        "live": {
+          "name": "Soniox"
+        }
+      }
+    },
     "speech-server": {
       "config": {
         "address": {

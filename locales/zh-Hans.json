@@ -3362,6 +3362,43 @@
       "description": "列出 Slack 频道、读取与搜索消息、发送更新，并通过 Socket Mode 即时回复 @提及与私信。",
       "name": "Slack 频道与消息"
     },
+    "soniox": {
+      "config": {
+        "languages": {
+          "description": "语言代码，例如 en、zh 或 ja，用逗号分隔。留空则由 Soniox 根据你说的内容判断。",
+          "label": "你说的语言"
+        },
+        "model": {
+          "description": "Soniox 的一个实时模型。",
+          "label": "模型"
+        },
+        "region": {
+          "description": "你的 API 密钥所属 Soniox 项目的区域。你听写的所有内容都会发送到那里。",
+          "label": "区域",
+          "options": {
+            "eu": {
+              "name": "欧盟"
+            },
+            "in": {
+              "name": "印度"
+            },
+            "jp": {
+              "name": "日本"
+            },
+            "us": {
+              "name": "美国"
+            }
+          }
+        }
+      },
+      "description": "用 Soniox 把你听写的内容转成文字，边说边显示。",
+      "name": "Soniox",
+      "recognizers": {
+        "live": {
+          "name": "Soniox"
+        }
+      }
+    },
     "speech-server": {
       "config": {
         "address": {

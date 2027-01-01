@@ -12,7 +12,7 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnectors::open(&tmp).unwrap()).unwrap();
 
     let catalog = mgr.built_in_catalog();
-    assert_eq!(catalog.len(), 11);
+    assert_eq!(catalog.len(), 12);
     assert!(
         !catalog
             .iter()
@@ -600,6 +600,7 @@ async fn built_in_plugins_declare_expected_named_server_policies() {
         "discord",
         "atlassian",
         "azure-devops",
+        "soniox",
         "speech-server",
         "mobile-ota",
         "tv-remote",
@@ -650,6 +651,13 @@ async fn built_in_plugins_declare_expected_named_server_policies() {
                 label: "Atlassian Site URL".into(),
                 server: String::new(),
             }],
+        })
+    );
+    assert_eq!(
+        net_of("soniox"),
+        Some(PluginNetworkAccess::Servers {
+            servers: ["", ".eu", ".jp", ".in"].map(|region| format!("stt-rt{region}.soniox.com")).into(),
+            config_servers: vec![],
         })
     );
     assert_eq!(

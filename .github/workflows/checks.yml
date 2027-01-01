@@ -96,10 +96,8 @@ jobs:
         run: |
           npm --prefix services/hooks ci --ignore-scripts
           node --test services/hooks/workerd.test.mjs
-      - name: Test the Mobile OTA plugin
-        run: node --test plugins/mobile-ota.test.mjs
-      - name: Test the Speech Server plugin
-        run: node --test plugins/speech-server.test.mjs
+      - name: Test the plugins
+        run: node --test plugins/tests/*.test.mjs
       - name: Test the Tailscale helper
         working-directory: tailscale-bridge
         run: go test -race ./...

@@ -3362,6 +3362,43 @@
       "description": "Liste les canaux Slack, lit et recherche les messages, publie des mises à jour et répond instantanément aux @mentions et messages privés via Socket Mode.",
       "name": "Canaux et messages Slack"
     },
+    "soniox": {
+      "config": {
+        "languages": {
+          "description": "Des codes comme en, zh ou ja, séparés par des virgules. Laissez vide pour que Soniox les reconnaisse à ce que vous dites.",
+          "label": "Langues que vous parlez"
+        },
+        "model": {
+          "description": "L'un des modèles de Soniox pour le temps réel.",
+          "label": "Modèle"
+        },
+        "region": {
+          "description": "La région du projet Soniox dont vient votre clé API. Tout ce que vous dictez y est envoyé.",
+          "label": "Région",
+          "options": {
+            "eu": {
+              "name": "Union européenne"
+            },
+            "in": {
+              "name": "Inde"
+            },
+            "jp": {
+              "name": "Japon"
+            },
+            "us": {
+              "name": "États-Unis"
+            }
+          }
+        }
+      },
+      "description": "Transforme ce que vous dictez en texte avec Soniox, et l'affiche pendant que vous parlez.",
+      "name": "Soniox",
+      "recognizers": {
+        "live": {
+          "name": "Soniox"
+        }
+      }
+    },
     "speech-server": {
       "config": {
         "address": {

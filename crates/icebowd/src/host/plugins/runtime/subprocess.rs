@@ -1018,7 +1018,7 @@ fn required_capability(method: &str) -> Option<&'static str> {
         "haptics.play" | "haptics.set_trigger" | "haptics.stop" | "haptics.status" => Some("haptics"),
         "audio.play" | "audio.stop" | "audio.status" => Some("audio"),
         "notices.post" | "notices.clear" => Some(NOTICES),
-        "speech.partial" | "speech.status" => Some(SPEECH),
+        "speech.partial" | "speech.failed" | "speech.status" => Some(SPEECH),
         "auth.list_accounts" | "auth.get_token" => Some("auth"),
         "sessions.request_approval" => Some("approvals"),
         "tools.register" => Some("tools"),
@@ -1508,7 +1508,9 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             |sid| Ok(ctx.bridge.session_get(sid)?.is_some()),
             |plugin, id, notice, session| ctx.bridge.push_plugin_notice(plugin, id, notice, session),
         ),
-        "speech.partial" | "speech.status" => ctx.speech.answer(method, params, || ctx.bridge.on_settings_changed()),
+        "speech.partial" | "speech.failed" | "speech.status" => {
+            ctx.speech.answer(method, params, || ctx.bridge.on_settings_changed())
+        }
         "tools.register" => {
             let name = params["name"].as_str().context("`tools.register` requires `name`")?.trim();
             let description = params["description"].as_str().unwrap_or_default().to_owned();

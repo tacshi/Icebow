@@ -92,6 +92,7 @@ All sound is mono, 16-bit little-endian, 16 kHz, written as base64, about a tent
 | `speech.partial { dictation, text }`: all of it so far, not only what is new. The answer, `{ wanted }`, is `false` once the dictation is over | `Frame::Speech`, `partial` |
 | the answer to `plugin.speech.finish` | `Frame::Speech`, `final` |
 | an error, a missed deadline, or the process ending | `Frame::Speech`, `failed`, with why |
+| `speech.failed { dictation, why }`: it can't go on, though nothing was asked of it | the same |
 | `speech.status { recognizer, state, percent?, why? }` | `PluginSummary.recognizers` |
 
 - **The final text is an answer, not an event.** It has a deadline and an error, and there can be only one.
@@ -184,7 +185,9 @@ longer by each recognizer.
 A plugin's recognizer needs only the microphone permission. On Apple devices the speech recognition permission is asked
 only for the device's own.
 
-## 8. The first plugin: Speech server
+## 8. The built-in plugins
+
+### Speech server
 
 One built-in plugin that posts the recording to an OpenAI-style `/v1/audio/transcriptions` address:
 
@@ -192,7 +195,16 @@ One built-in plugin that posts the recording to an OpenAI-style `/v1/audio/trans
 - One plugin covers a Whisper server on the person's own computer and the cloud services that copy that API.
 - It sends no partial text, so it is also the simplest example for the authoring guide.
 
-A plugin for a streaming service can follow. It needs nothing more from Icebow.
+### Soniox
+
+A second built-in plugin, for a service that gives text as it is spoken:
+
+- It opens a WebSocket for each dictation, and sends the sound on as it comes. Settled text and Soniox's guess at the
+  rest go out together as `speech.partial`.
+- **What is wrong is told first.** Soniox reports a wrong key or an empty balance only after it has connected, so
+  `plugin.speech.start` is answered once Soniox takes the sound. The host keeps what is said meanwhile.
+- **A lost connection ends the dictation at once,** by `speech.failed`, rather than when the person is done.
+- `config`: the region of the key, the languages, the model. `secrets`: the key.
 
 ## 9. Words to change
 

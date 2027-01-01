@@ -114,30 +114,47 @@ fn speech_server() -> String {
     address
 }
 
+/// Waits until the one recognizer of this host is as `wanted`.
+fn recognizer_becomes(home: &Path, wanted: fn(&RecognizerState) -> bool) {
+    let until = std::time::Instant::now() + SOON;
+    loop {
+        let listed = icebow_client::ask_once(home, Call::ListPlugins {}).unwrap();
+        let plugins: Vec<PluginSummary> = serde_json::from_value(listed["plugins"].clone()).unwrap();
+        let state = plugins.into_iter().flat_map(|plugin| plugin.recognizers).next().unwrap().state;
+        if wanted(&state) {
+            return;
+        }
+        assert!(std::time::Instant::now() < until, "still {state:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn icebows_soniox_plugin_can_be_used_once_it_has_a_key() {
+    let home = home("plugin-soniox");
+    configure_plugin_host(&home);
+    let running = host_with_tool(&home, 1);
+    icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "soniox".into() }).unwrap();
+    recognizer_becomes(&home, |state| matches!(state, RecognizerState::Unavailable { why } if why.contains("API key")));
+    let key =
+        Call::SetPluginSecret { plugin: "soniox".into(), key: "SONIOX_API_KEY".into(), value: Some("made-up".into()) };
+    icebow_client::ask_once(&home, key).unwrap();
+    recognizer_becomes(&home, |state| *state == RecognizerState::Ready);
+    drop(running);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn icebows_speech_server_plugin_dictates_on_the_server_the_person_set() {
     let home = home("plugin-speech-server");
     configure_plugin_host(&home);
     let running = host_with_tool(&home, 1);
     icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "speech-server".into() }).unwrap();
-    let becomes = |wanted: fn(&RecognizerState) -> bool| {
-        let until = std::time::Instant::now() + SOON;
-        loop {
-            let listed = icebow_client::ask_once(&home, Call::ListPlugins {}).unwrap();
-            let plugins: Vec<PluginSummary> = serde_json::from_value(listed["plugins"].clone()).unwrap();
-            let state = plugins.into_iter().flat_map(|plugin| plugin.recognizers).next().unwrap().state;
-            if wanted(&state) {
-                return;
-            }
-            assert!(std::time::Instant::now() < until, "still {state:?}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    becomes(|state| matches!(state, RecognizerState::Unavailable { why } if why.contains("address")));
+    recognizer_becomes(&home, |state| matches!(state, RecognizerState::Unavailable { why } if why.contains("address")));
     let set =
         Call::SetPluginConfig { plugin: "speech-server".into(), key: "address".into(), value: speech_server().into() };
     icebow_client::ask_once(&home, set).unwrap();
-    becomes(|state| *state == RecognizerState::Ready);
+    recognizer_becomes(&home, |state| *state == RecognizerState::Ready);
 
     let (app, heard) = device(&home);
     connected(&heard);

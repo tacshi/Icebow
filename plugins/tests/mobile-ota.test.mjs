@@ -17,8 +17,8 @@ const runs = path.join(tmp, 'runs.jsonl');
 const letConnect = path.join(tmp, 'let-connect');
 
 // As `icebowd` installs it: the SDK beside `server.mjs`.
-fs.cpSync(path.join(here, 'mobile-ota'), plugin, { recursive: true });
-fs.copyFileSync(path.join(here, 'sdk.mjs'), path.join(plugin, 'sdk.mjs'));
+fs.cpSync(path.join(here, '../mobile-ota'), plugin, { recursive: true });
+fs.copyFileSync(path.join(here, '../sdk.mjs'), path.join(plugin, 'sdk.mjs'));
 for (const folder of [bin, data, work]) fs.mkdirSync(folder);
 
 const program = (name, body) =>
