@@ -13,7 +13,7 @@ use icebow_proto::{
 };
 use icebowd::{Config, KnownAgent, Running};
 
-use crate::common::{Person, connected, device, eventually, home, scripted_agent, until};
+use crate::common::{Person, connected, device, eventually, git, home, scripted_agent, until};
 
 /// A computer with Icebow, whose only agent is the scripted one under a name of its own.
 struct Computer {
@@ -180,19 +180,6 @@ fn two(agents: (&str, &str)) -> (Computer, Computer, PathBuf, PathBuf) {
     git(&pc.home, &["clone", "--quiet", "--no-local", there.to_str().unwrap(), here.to_str().unwrap()]);
     git(&here, &["remote", "remove", "origin"]);
     (mac, pc, there.canonicalize().unwrap(), here.canonicalize().unwrap())
-}
-
-fn git(folder: &Path, args: &[&str]) -> String {
-    let done = std::process::Command::new("git")
-        .arg("-C")
-        .arg(folder)
-        .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-    String::from_utf8_lossy(&done.stdout).trim().to_owned()
 }
 
 #[test]

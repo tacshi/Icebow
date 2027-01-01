@@ -15,6 +15,22 @@ use icebowd::{Config, Running};
 /// the same; a test that passes waits no longer than it must.
 pub const SOON: Duration = Duration::from_secs(90);
 
+/// Runs Git in `folder` as Ada, whatever this computer's Git is set to, and gives what it prints.
+/// What Git remarks on the way, as on line endings on Windows, is shown only when it fails.
+#[track_caller]
+pub fn git(folder: &Path, args: &[&str]) -> String {
+    let done = std::process::Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    String::from_utf8_lossy(&done.stdout).trim().to_owned()
+}
+
 #[track_caller]
 pub fn eventually<T>(found: impl Fn() -> Option<T>) -> T {
     let until = std::time::Instant::now() + SOON;

@@ -14,17 +14,6 @@ use icebow_proto::{
     Project, Saying, SessionId, SessionState, SessionSummary,
 };
 
-fn git(folder: &Path, args: &[&str]) {
-    let done = Command::new("git")
-        .arg("-C")
-        .arg(folder)
-        .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-}
-
 fn fake_gh() -> String {
     built_example("fake_gh").to_string_lossy().into_owned()
 }

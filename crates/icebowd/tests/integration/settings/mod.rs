@@ -4,7 +4,7 @@ mod sidecars;
 
 use std::time::Duration;
 
-use common::{Person, connected, device, home, scripted_agent, sessions_when, until};
+use common::{Person, connected, device, git, home, scripted_agent, sessions_when, until};
 use icebow_client::Update;
 use icebow_proto::{AGENT_AUTO, AGENT_CUSTOM, Call, Chosen, HostSettings, SessionState, SessionSummary};
 use icebowd::{Config, KnownAgent, Listing, Program};
@@ -394,27 +394,8 @@ fn a_session_in_a_repository_subfolder_is_told_the_git_piece() {
     let notes = home.join("code/notes");
     std::fs::create_dir_all(&app).unwrap();
     std::fs::create_dir_all(&notes).unwrap();
-    let git = |args: &[&str]| {
-        let done = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args([
-                "-c",
-                "user.name=Ada",
-                "-c",
-                "user.email=ada@example.com",
-                "-c",
-                "init.defaultBranch=main",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-    };
-    git(&["init", "--quiet"]);
-    git(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
 
     assert!(own.add_project(app.to_str().unwrap()));
     assert!(own.add_project(notes.to_str().unwrap()));

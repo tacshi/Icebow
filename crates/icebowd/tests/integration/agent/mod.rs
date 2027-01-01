@@ -10,7 +10,9 @@ use std::{
     sync::mpsc::Receiver,
 };
 
-use common::{Person, connected, device, home, host, host_with, host_with_agent, scripted_agent, sessions_when, until};
+use common::{
+    Person, connected, device, git, home, host, host_with, host_with_agent, scripted_agent, sessions_when, until,
+};
 use icebow_client::{By, Client, Step, Update};
 use icebow_proto::{
     Call, ChoiceKind, Project, Quote, Request, SessionId, SessionState, SessionSummary, StepStatus, TaskState,
@@ -284,14 +286,8 @@ fn a_second_device_cannot_replace_a_pending_rewind() {
 fn going_back_to_a_message_puts_the_files_back_too_when_asked() {
     let home = home("files-back");
     let repo = folder(&home, "storefront", false);
-    let git = |args: &[&str]| {
-        let who = ["-c", "user.name=Ada", "-c", "user.email=ada@example.com"];
-        assert!(
-            std::process::Command::new("git").arg("-C").arg(&repo).args(who).args(args).status().unwrap().success()
-        );
-    };
-    git(&["init", "--quiet"]);
-    git(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
     let _host = host_with_agent(&home);
     let (device, updates) = device(&home);
     connected(&updates);
@@ -990,21 +986,10 @@ fn a_retried_turn_keeps_files_changed_and_delivered_before_it_crashed() {
     let repo = home.join("code").join("tides");
     std::fs::create_dir_all(&repo).unwrap();
     let repo = real(&repo);
-    for args in [&["init", "--quiet"][..], &["symbolic-ref", "HEAD", "refs/heads/main"][..]] {
-        let out = std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
-        assert!(out.status.success());
-    }
+    git(&repo, &["init", "--quiet"]);
     std::fs::write(repo.join("tides.csv"), "day,high\nmon,04:12\n").unwrap();
-    assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(["add", "--all"]).status().unwrap().success());
-    assert!(
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "--quiet", "-m", "first"])
-            .status()
-            .unwrap()
-            .success()
-    );
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "-m", "first"]);
     assert!(device.add_project(repo.to_str().unwrap()));
     let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
 
