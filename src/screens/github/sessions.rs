@@ -36,9 +36,13 @@ fn linked<'a>(all: &'a [SessionSummary], ids: &'a [SessionId]) -> impl Iterator<
     ids.iter().filter_map(|id| all.iter().find(|s| s.id == *id))
 }
 
-/// Those a person would carry on in: not put away, nor another session's helper.
+/// Whether a person would carry on in `session`: it is not put away, nor another session's helper.
+pub(super) fn is_worker(session: &SessionSummary) -> bool {
+    !session.archived && session.role.is_none()
+}
+
 fn workers<'a>(all: &'a [SessionSummary], ids: &'a [SessionId]) -> impl Iterator<Item = &'a SessionSummary> {
-    linked(all, ids).filter(|s| !s.archived && s.role.is_none())
+    linked(all, ids).filter(|s| is_worker(s))
 }
 
 /// The session of `all` that works on `pr`: of those linked to it, the one that has its branch

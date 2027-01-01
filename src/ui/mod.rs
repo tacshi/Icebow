@@ -133,11 +133,12 @@ pub(crate) use tokens::{
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split, introduced, product_name};
 pub(crate) use widgets::dictation::{Dictating, Heard, held_mic, merge_dictation};
 pub(crate) use widgets::github::{
-    GH_READING, GhCheckLogState, GhDetailTab, GhFact, GhRow, GitHubTone, LiveText, MoreItem, ReviewThreadEntry,
-    gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer, gh_detail_foot, gh_detail_head,
-    gh_detail_tabs, gh_detail_tabs_in_stage, gh_facts, gh_file_diff_card, gh_folding, gh_group_head, gh_group_toggle,
-    gh_item_row, gh_line_field, gh_meta_pill, gh_more_menu, gh_review_thread_card, gh_search_input, gh_section_toggle,
-    gh_session_row, gh_status, gh_status_when, gh_under_way, gh_warning, gh_words_field, is_safe_http_url,
+    GH_READING, GH_SESSION_GAP, GhCheckLogState, GhDetailTab, GhFact, GhRow, GitHubTone, LiveText, MoreItem,
+    ReviewThreadEntry, gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer, gh_detail_foot,
+    gh_detail_head, gh_detail_tabs, gh_detail_tabs_in_stage, gh_facts, gh_file_diff_card, gh_folding, gh_group_head,
+    gh_group_toggle, gh_item_row, gh_line_field, gh_meta_pill, gh_more_menu, gh_review_thread_card, gh_search_input,
+    gh_section_toggle, gh_session_row, gh_sessions_tray, gh_status, gh_status_when, gh_under_way, gh_warning,
+    gh_words_field, is_safe_http_url,
 };
 pub(crate) use widgets::glow::{HostGlowInput, activity_row, resolve_glow};
 pub(crate) use widgets::key_bar::{

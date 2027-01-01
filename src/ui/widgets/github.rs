@@ -5,7 +5,7 @@ use crate::ui::room;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use nsh_base::{DiffDecoration, DiffLayout, DiffViewEvent, MenuButtonItem, diff_view, input, tab, tabs, theme};
-use nsh_core::{color::rgb, element::IntoChild, geometry::Axis, prelude::*};
+use nsh_core::{FadingEdge, color::rgb, element::IntoChild, geometry::Axis, prelude::*};
 
 use crate::ui::{
     button::{
@@ -147,6 +147,41 @@ pub fn gh_meta_pill(text: impl Into<SharedString>) -> View {
         .child(label(move || text.clone(), Type::Meta))
 }
 
+/// The least height of a [`gh_session_row`].
+fn session_row_height() -> f32 {
+    if room::fingers() { room::touch_target() } else { 34.0 }
+}
+
+/// What parts one [`gh_session_row`] from the next.
+pub const GH_SESSION_GAP: f32 = 6.0;
+/// What parts the rows of [`gh_sessions_tray`] from its edges.
+const SESSIONS_TRAY_PAD: f32 = 8.0;
+
+/// How tall [`gh_sessions_tray`] may be: it ends in the middle of a row, which tells there are more.
+fn sessions_tray_most() -> f32 {
+    let whole = if room::fingers() { 1.0 } else { 2.0 };
+    SESSIONS_TRAY_PAD + whole * (session_row_height() + GH_SESSION_GAP) + 0.5 * session_row_height()
+}
+
+/// The `rows` of [`gh_session_row`] that stay in sight over [`gh_detail_foot`], in line with what it
+/// holds. Those there is no room for are scrolled to.
+pub fn gh_sessions_tray<M>(rows: impl IntoChild<M>) -> View {
+    // The room around the rows scrolls with them, so that it cuts no focus ring.
+    let content = view().w_full().max_w(px(GH_READING)).self_center().px_5().py(px(SESSIONS_TRAY_PAD)).child(rows);
+    view()
+        .flex_shrink_0()
+        .border_t_1()
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::BACKGROUND)
+        .test_id("gh-sessions-tray")
+        .child(
+            scroll()
+                .max_h(move || px(sessions_tray_most()))
+                .fading_edge_length(|| FadingEdge::both(px(12.0)))
+                .child(content),
+        )
+}
+
 /// A session at work on a pull request or an issue: what it is called and how it stands, opened when
 /// pressed.
 pub fn gh_session_row(
@@ -173,7 +208,7 @@ pub fn gh_session_row(
     });
     nsh_base::button()
         .w_full()
-        .min_h(px(if room::fingers() { room::touch_target() } else { 34.0 }))
+        .min_h(|| px(session_row_height()))
         .flex_row()
         .items_center()
         .gap_2()

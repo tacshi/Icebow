@@ -31,6 +31,7 @@ use nsh_core::{
 use self::{
     conversation::{
         Threads, branch_line, comment_box, comments_section, description, review_thread_card, session_rows,
+        sessions_over_foot,
     },
     facts::Checks,
     foot::{issue_foot, pull_foot},
@@ -219,6 +220,9 @@ fn issue_detail_view(host: Host, mode: DetailMode, shown: Shown, issue: Memo<Opt
     let headed = computed(move || issue.with(|issue| issue.as_ref().map(|issue| Headed::issue(&issue.summary))));
     let head = (!mode.is_stage()).then(|| dynamic(move || headed.get().map(|headed| headed.head(host, shown, |_| {}))));
     let unfolded = signal(false);
+    let linked = computed(move || {
+        issue.with(|issue| issue.as_ref().map(|issue| issue.summary.linked_sessions.clone()).unwrap_or_default())
+    });
     let content = dynamic(move || {
         let Some(detail) = issue.get() else {
             return view().into_element();
@@ -228,7 +232,7 @@ fn issue_detail_view(host: Host, mode: DetailMode, shown: Shown, issue: Memo<Opt
             .gap_4()
             .child(mode.is_stage().then(|| headed.get().map(|headed| headed.in_stage(shown, |_| {}))).flatten())
             .child(description(host, &detail.body, &pictures, unfolded))
-            .child(session_rows(host, shown, detail.summary.linked_sessions))
+            .child(session_rows(host, shown, linked))
             .child(comments_section(host, &detail.comments, &pictures))
             .into_element()
     });
@@ -392,6 +396,10 @@ fn pull_detail_view(host: Host, mode: DetailMode, shown: Shown, pull: Memo<Optio
         computed(move || pull.with(|pull| pull.as_ref().map(|pull| Headed::pull(&pull.summary, facts::of_pull(pull)))));
     let head =
         (!mode.is_stage()).then(|| dynamic(move || headed.get().map(|headed| headed.head(host, shown, on_choose_tab))));
+    let linked = computed(move || {
+        pull.with(|pull| pull.as_ref().map(|pull| pull.summary.linked_sessions.clone()).unwrap_or_default())
+    });
+    let sessions = sessions_over_foot(host, shown, linked);
     let foot = pull_foot(host, shown, pull);
 
     let zone = if mode.is_stage() { NavZone::Stage } else { NavZone::Session };
@@ -427,7 +435,6 @@ fn pull_detail_view(host: Host, mode: DetailMode, shown: Shown, pull: Memo<Optio
                     .child(stage_head)
                     .child(branch_line(&pull))
                     .child(description(host, &pull.body, &pictures, unfolded))
-                    .child(session_rows(host, shown, pull.summary.linked_sessions.clone()))
                     .child(threads.unresolved)
                     .child(comments_section(host, &pull.comments, &pictures))
                     .child(threads.resolved)
@@ -759,7 +766,7 @@ fn pull_detail_view(host: Host, mode: DetailMode, shown: Shown, pull: Memo<Optio
                 .style_when(move || active_tab.get() != "files", |s| s.hidden())
                 .child(files_body),
         );
-    view().flex_1().min_h(px(0.0)).child(head).child(tab_bar).child(page).child(foot)
+    view().flex_1().min_h(px(0.0)).child(head).child(tab_bar).child(page).child(sessions).child(foot)
 }
 
 /// Steps from `current` PR detail tab by `dir` (`+1` forward on swipe left, `-1` backward on swipe right).

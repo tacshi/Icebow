@@ -89,16 +89,15 @@ pub(super) fn issue_foot(host: Host, shown: Shown, issue: Memo<Option<IssueDetai
 
 pub(super) fn pull_foot(host: Host, shown: Shown, pull: Memo<Option<PullDetail>>) -> AnyElement {
     let summary = computed(move || pull.with(|pull| pull.as_ref().map(|pull| pull.summary.clone())));
-    let worker = computed(move || {
-        let linked = summary.with(|of| of.as_ref().map(|of| of.linked_sessions.clone())).unwrap_or_default();
-        at_it_now(host, &linked)
-    });
     let auto = computed(move || {
         summary.with(|of| of.as_ref().map(|of| host.with_sessions(|all| auto_merging(all, of)))).unwrap_or_default()
     });
+    let at_it = computed(move || {
+        summary.with(|of| of.as_ref().is_some_and(|of| at_it_now(host, &of.linked_sessions).is_some()))
+    });
     let steps = computed(move || {
         let around = auto.with(|auto| Around {
-            at_it: worker.with(Option::is_some),
+            at_it: at_it.get(),
             waits: auto.agreed.is_some(),
             can_wait: auto.session.is_some() && host.supports_auto_merge(),
         });
@@ -139,7 +138,7 @@ pub(super) fn pull_foot(host: Host, shown: Shown, pull: Memo<Option<PullDetail>>
         let carry_on = |prompt: String| Work::on_pull(&pull, prompt).carry_on(shown, &pull.summary);
         let (project, number) = (shown.project(), shown.number());
         match step {
-            Step::OpenSession => return open_worker(shown, worker),
+            Step::OpenSession => return false,
             Step::ResolveConflicts => carry_on(pr_conflict_prompt(&pull)),
             Step::FixChecks | Step::CarryOn | Step::Work | Step::Brainstorm => carry_on(pr_carry_on_prompt(&pull)),
             Step::Approve => return answer(shown, &pull, ReviewVerdict::Approve, String::new(), None),
@@ -302,7 +301,7 @@ fn steps_view(row: Vec<Step>, more: Vec<Step>, go: impl Fn(Step) -> bool + Copy 
         .enumerate()
         .filter_map(|(at, step)| Some((at, ActionId::card_choice(at)?, *step)))
         .map(|(at, key, step)| {
-            let leads = at == 0 && !matches!(step, Step::DeleteBranch | Step::Revert);
+            let leads = at == 0 && !step.is_aside();
             let variant = if leads { Variant::Primary } else { Variant::Default };
             let button = action_button(variant, Size::Sm, step.says(), key, answers).on_press(move || {
                 let _ = go(step);
@@ -331,6 +330,11 @@ fn steps_view(row: Vec<Step>, more: Vec<Step>, go: impl Fn(Step) -> bool + Copy 
 }
 
 impl Step {
+    /// Whether nothing waits for it, so that it does not stand out even where it comes first.
+    fn is_aside(self) -> bool {
+        matches!(self, Self::DeleteBranch | Self::Revert | Self::RequestChanges | Self::Review)
+    }
+
     /// What it is called.
     fn says(self) -> SharedString {
         tr(match self {
