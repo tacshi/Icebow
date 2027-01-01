@@ -73,6 +73,23 @@ fn started(updates: &Receiver<Update>) -> SessionId {
     })
 }
 
+/// The session started since `earlier` ones, to which more was said: that is answered with
+/// `Update::Started` too, which may come only after its turn ends.
+fn started_after(updates: &Receiver<Update>, earlier: &[&SessionId]) -> SessionId {
+    until(updates, |update| match update {
+        Update::Started(session) if !earlier.contains(&session) => Some(session.clone()),
+        _ => None,
+    })
+}
+
+/// Forks `session` and has `device` watch the fork, which the answer to that call alone names.
+fn forked(home: &Path, device: &Client, session: &SessionId, before: Option<u64>) -> SessionId {
+    let made = icebow_client::ask_once(home, Call::Fork { session: session.clone(), before }).unwrap();
+    let fork = SessionId(made["session"].as_str().unwrap().to_owned());
+    assert!(device.watch(&fork));
+    fork
+}
+
 fn message(updates: &Receiver<Update>) -> String {
     until(updates, |update| match update {
         Update::Message { text, .. } => Some(text.clone()),
@@ -123,7 +140,7 @@ fn answer_of(updates: &Receiver<Update>, session: &SessionId, says: &str) -> Str
 
 #[test]
 fn a_session_forks_from_before_a_message_or_goes_back_to_it_and_the_agent_forgets_what_was_taken_out() {
-    let (_home, _host, device, updates, storefront) = bench("back");
+    let (home, _host, device, updates, storefront) = bench("back");
     device.send("First", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
     assert!(ended(&updates, &session, SessionState::Done).forks);
@@ -137,20 +154,9 @@ fn a_session_forks_from_before_a_message_or_goes_back_to_it_and_the_agent_forget
     let said = second.seq;
     ended(&updates, &session, SessionState::Done);
 
-    assert!(device.ask(Call::Fork { session: session.clone(), before: Some(said) }));
-    let mut fork_id: Option<SessionId> = None;
-    let mut latest: Vec<SessionSummary> = Vec::new();
-    let (fork, forked) = until(&updates, |update| {
-        match update {
-            Update::Started(fork) => fork_id = Some(fork.clone()),
-            Update::Refused(why) => panic!("the fork was refused: {why}"),
-            Update::Sessions(sessions) => latest = sessions.clone(),
-            _ => {}
-        }
-        let id = fork_id.as_ref()?;
-        latest.iter().find(|known| known.id == *id).cloned().map(|summary| (id.clone(), summary))
-    });
-    assert_eq!((forked.title.as_str(), forked.state, forked.forks), ("First", SessionState::Done, true));
+    let fork = forked(&home, &device, &session, Some(said));
+    let summary = ended(&updates, &fork, SessionState::Done);
+    assert_eq!((summary.title.as_str(), summary.forks), ("First", true));
     let copied = steps_of(&updates, &fork, |steps| steps.iter().any(|step| step.by == By::Answer));
     assert!(copied.iter().all(|step| step.by != By::Person), "only what came before Second: {copied:?}");
     assert!(device.send("What do you remember?", &[], Some(&fork), None));
@@ -197,8 +203,7 @@ fn an_acp_v2_session_goes_back_to_before_a_message_or_forks_there_but_not_at_its
     assert!(said[0].point.is_some());
 
     let remembers = |before: Option<u64>| {
-        assert!(device.ask(Call::Fork { session: session.clone(), before }));
-        let fork = started(&updates);
+        let fork = forked(&home, &device, &session, before);
         assert!(device.send("Still there?", &[], Some(&fork), None));
         answer_of(&updates, &fork, "Handled: Still there?")
     };
@@ -337,8 +342,7 @@ fn a_picture_codex_views_by_its_path_is_kept_and_shown_in_the_session() {
     let expected = std::fs::read(std::path::Path::new(&storefront.path).join("viewed.png")).unwrap();
     let mut source = session;
     for _ in 0..2 {
-        assert!(device.ask(Call::Fork { session: source, before: None }));
-        source = started(&updates);
+        source = forked(&home, &device, &source, None);
         let steps = steps_of(&updates, &source, pictured);
         let file = &steps.iter().find(|s| s.by == By::Picture).unwrap().files[0];
         let reply = icebow_client::ask_once(&home, Call::Attached { session: source.clone() }).unwrap();
@@ -399,8 +403,7 @@ fn a_picture_the_answer_shows_from_a_file_is_kept_so_that_any_device_loads_it_an
     let mut source = session;
     for fork in [false, true] {
         if fork {
-            assert!(device.ask(Call::Fork { session: source, before: None }));
-            source = started(&updates);
+            source = forked(&home, &device, &source, None);
         }
         let (reader, heard) = common::device(&home);
         connected(&heard);
@@ -677,14 +680,14 @@ fn antigravity_recycles_process_and_retries_on_unknown_model_key() {
     // Mid-turn `agent executor error: generating and executing: unknown model key ...` after steps:
     // recycles the process on a freshly created session, resumes it, and continues where it stopped.
     device.send("unknown model key mid turn once", std::slice::from_ref(&storefront.id), None, None);
-    let mid_turn = started(&updates);
+    let mid_turn = started_after(&updates, &[&session]);
     let reply = answer_of(&updates, &mid_turn, "Continued mid-turn on fresh process");
     assert_eq!(reply, "Continued mid-turn on fresh process (model=default, mode=ask, sets=1).");
     ended(&updates, &mid_turn, SessionState::Done);
 
     // Persistent `unknown model key` stops cleanly after one recycle instead of looping.
     device.send("unknown model key always", std::slice::from_ref(&storefront.id), None, None);
-    let failed = started(&updates);
+    let failed = started_after(&updates, &[&session]);
     let stopped = ended(&updates, &failed, SessionState::Stopped);
     assert!(stopped.says.contains("MODEL_PLACEHOLDER_M427"), "got: {}", stopped.says);
     assert!(stopped.says.contains("no longer recognizes the selected model"), "got: {}", stopped.says);
