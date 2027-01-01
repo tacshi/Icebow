@@ -8,18 +8,7 @@ use icebow_proto::{Call, Saying, SessionId, SessionState, StartMode};
 use serde_json::json;
 
 use super::{asked, find, first_is, last_message, on_its_own, steps};
-use crate::common::{Person, connected, device, sessions_when, until};
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .current_dir(dir)
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
+use crate::common::{Person, connected, device, git, sessions_when, until};
 
 fn watch_spawned(home: &Path, session: &SessionId) -> Vec<SessionId> {
     let (reader, updates) = device(home);

@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use common::{Person, connected, device, home, scripted_agent, sessions_when, until};
+use common::{Person, connected, device, git, home, scripted_agent, sessions_when, until};
 use icebow_client::{By, Client, Update};
 use icebow_proto::{Asker, Call, Request, Saying, SessionId, SessionState, SessionSummary, StartMode, TeamTaskStatus};
 use icebowd::{Config, KnownAgent, Program, Running};
@@ -970,18 +970,8 @@ fn orchestration_routes_separate_requests_and_links_approved_local_workers() {
     let (home, _host, own, updates) = on_its_own("orchestration");
     let folder = home.join("workspace");
     std::fs::create_dir_all(&folder).unwrap();
-    for args in [vec!["init", "-b", "main"], vec!["commit", "--allow-empty", "-m", "initial"]] {
-        assert!(
-            std::process::Command::new("git")
-                .current_dir(&folder)
-                .args(["-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false"])
-                .args(args)
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-    }
+    git(&folder, &["init", "--quiet"]);
+    git(&folder, &["commit", "--quiet", "--allow-empty", "-m", "initial"]);
     assert!(own.add_project(folder.to_str().unwrap()));
     let project = icebow_proto::ProjectId("p1".into());
     assert!(own.does(Call::Send(Saying {

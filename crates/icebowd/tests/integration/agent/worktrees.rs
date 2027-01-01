@@ -2,18 +2,6 @@
 
 use super::*;
 
-fn git(folder: &std::path::Path, args: &[&str]) -> String {
-    let done = std::process::Command::new("git")
-        .arg("-C")
-        .arg(folder)
-        .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-    String::from_utf8_lossy(&done.stdout).trim().to_owned()
-}
-
 /// Waits until the worktree `tree` of `repo` is removed. Git deletes its folder first, and marks
 /// `branch` as checked out in it until it has forgotten the worktree too.
 fn removed(repo: &std::path::Path, tree: &std::path::Path, branch: &str) {
