@@ -38,6 +38,7 @@ const OFTEN: Duration = Duration::from_millis(400);
 /// Whether this computer's system is asking to allow something, and whether it keeps the prompt
 /// for a person at the computer (as Windows does for UAC and elevated prompts).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub(crate) enum Asking {
     #[default]
     No,
