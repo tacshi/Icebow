@@ -1361,11 +1361,14 @@ impl HostConnectors {
                 .map(|a| a.updated_ms)
                 .unwrap_or(0)
                 .max(guard.account_tombstones.get(id).copied().unwrap_or(0));
+            // A deletion beats a live account at the same timestamp so a removal and an automatic
+            // refresh that land on the same `updated_ms` converge to deleted rather than splitting.
+            let delete_wins_tie = entry.updated_ms == local_ts && entry.deleted && guard.accounts.contains_key(id);
             // Renewed here and there by themselves, both may say the same: the later sign-in is the one.
             let is_apart = entry.updated_ms == local_ts
                 && !entry.deleted
                 && guard.accounts.get(id).is_some_and(|ours| ours.secret_version != entry.secret_version);
-            if entry.updated_ms < local_ts || entry.updated_ms == local_ts && !is_apart {
+            if entry.updated_ms < local_ts || (entry.updated_ms == local_ts && !is_apart && !delete_wins_tie) {
                 continue;
             }
             if entry.deleted {

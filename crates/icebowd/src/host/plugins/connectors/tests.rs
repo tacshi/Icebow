@@ -595,6 +595,30 @@ async fn an_account_removed_stays_so_whatever_a_computer_that_was_away_did_with_
 }
 
 #[tokio::test]
+async fn a_removal_and_refresh_at_the_same_timestamp_converge_to_deleted() {
+    let first = serde_json::json!({ "access_token": "first", "refresh_token": "refresh_1", "expires_in": 1 });
+    let renewed = serde_json::json!({ "access_token": "second", "refresh_token": "refresh_2", "expires_in": 3600 });
+    let (url, _) = token_endpoint(vec![(200, first), (200, renewed)]).await;
+    let (mac_home, mac) = connections_for("tie-delete-mac", &url);
+    let (pc_home, pc) = connections_for("tie-delete-pc", &url);
+    let account = connect(&mac, Some("ada")).await;
+    assert!(relay_accounts(&mac, &pc));
+
+    pc.get_access_token("acme", None, &[]).await.unwrap();
+    let refreshed_ms = pc.synced_accounts()[&account.id].updated_ms;
+    let tombstone = BTreeMap::from([(
+        account.id.clone(),
+        SyncedConnector { updated_ms: refreshed_ms, deleted: true, ..Default::default() },
+    )]);
+    assert!(pc.apply_synced_accounts(&tombstone).unwrap(), "same-ms tombstone removes live refreshed account");
+    assert!(pc.list_accounts().is_empty());
+    assert!(!pc.apply_synced_accounts(&tombstone).unwrap(), "repeated tombstone is a no-op");
+    for home in [mac_home, pc_home] {
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+#[tokio::test]
 async fn of_two_sign_ins_renewed_apart_each_computer_ends_with_the_later() {
     let token = |name: &str, lasts: u64| {
         (
