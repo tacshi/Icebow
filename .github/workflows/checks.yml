@@ -44,7 +44,7 @@ jobs:
             echo "rust=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          RUST_RE='^(src|crates|tests|patches|locales|assets|plugins|release-notes|\.cargo)/|^packaging/macos/host-Info\.plist$|^(Cargo\.toml|Cargo\.lock|rustfmt\.toml|theme\.json|nsh\.json)$|^\.github/workflows/checks\.yml$'
+          RUST_RE='^(src|crates|tests|patches|locales|assets|plugins|release-notes|\.cargo)/|^packaging/macos/host-Info\.plist$|^scripts/(common|lint-phones)\.sh$|^(Cargo\.toml|Cargo\.lock|rustfmt\.toml|theme\.json|nsh\.json)$|^\.github/workflows/checks\.yml$'
           if grep -Eq "$RUST_RE" <<< "$FILES"; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else

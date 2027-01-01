@@ -6,12 +6,11 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    CanvasFocus, ForgeCapabilities, MAX_CANVAS_HTML, MAX_PLUGIN_ACTIONS, MAX_PLUGIN_DOCK_ITEMS, MAX_PLUGIN_WEBHOOKS,
-    PluginActionSpec, PluginActionTarget, PluginAuthSpec, PluginCommandGives, PluginCommandSpec, PluginConfigField,
-    PluginConfigKind, PluginDockBadge, PluginDockItem, PluginForgeSummary, PluginIcon, PluginOpenerSpec,
-    PluginSourceInfo, PluginSourceKind, PluginSourceSpec, PluginTier, PluginToolApproval, PluginToolSpec,
-    PluginUpdateStatus, PluginWebhookVerifyKind, Schedule, encode_plugin_tool_name, valid_canvas_slug, valid_plugin_id,
-    valid_plugin_tool_name,
+    CanvasFocus, ForgeCapabilities, MAX_CANVAS_HTML, MAX_PLUGIN_ACTIONS, MAX_PLUGIN_DOCK_ITEMS, PluginActionSpec,
+    PluginActionTarget, PluginAuthSpec, PluginCommandGives, PluginCommandSpec, PluginConfigField, PluginConfigKind,
+    PluginDockBadge, PluginDockItem, PluginForgeSummary, PluginIcon, PluginOpenerSpec, PluginSourceInfo,
+    PluginSourceKind, PluginSourceSpec, PluginTier, PluginToolApproval, PluginToolSpec, PluginUpdateStatus, Schedule,
+    encode_plugin_tool_name, valid_canvas_slug, valid_plugin_id, valid_plugin_tool_name,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,7 +22,7 @@ use super::{
     intercept::is_valid_manifest_env_key,
     skills::{ResolvedSkill, load_plugin_skills},
     sources::{valid_plugin_command_name, valid_source_prefix},
-    triggers::{ScheduleSpec, min_interval_secs},
+    triggers::{DeclaredWebhook, ScheduleSpec, check_webhooks, min_interval_secs},
 };
 use crate::{
     files::forge::{
@@ -55,6 +54,7 @@ const KNOWN_INTERCEPTORS: &[&str] = &[
 ];
 
 const MAX_RECOGNIZERS: usize = 8;
+const MAX_PLUGIN_NAME: usize = 80;
 const KNOWN_FS_MODES: &[&str] = &["none", "worktree_read", "worktree_write", "host"];
 const KNOWN_CAPABILITIES: &[&str] = &[
     "canvas",
@@ -522,93 +522,6 @@ pub(super) struct DeclaredSource {
 /// Prefix reserved for Icebow's own per-plugin secrets (such as webhook inbox keys).
 pub(super) const INTERNAL_SECRET_PREFIX: &str = "__icebow_";
 
-/// Encoding of the HMAC-SHA256 digest sent in a webhook signature header.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum WebhookEncoding {
-    #[default]
-    Hex,
-    Base64,
-}
-
-/// How `icebowd` verifies incoming webhook requests before starting the plugin.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum WebhookVerify {
-    HmacSha256 {
-        header: String,
-        secret: String,
-        encoding: WebhookEncoding,
-        prefix: String,
-    },
-    /// The plugin verifies signatures itself (for custom or timestamped schemes).
-    Plugin,
-}
-
-impl WebhookVerify {
-    pub(super) fn kind(&self) -> PluginWebhookVerifyKind {
-        match self {
-            Self::HmacSha256 { .. } => PluginWebhookVerifyKind::HmacSha256,
-            Self::Plugin => PluginWebhookVerifyKind::Plugin,
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for WebhookVerify {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct HmacSpec {
-            kind: String,
-            header: String,
-            secret: String,
-            #[serde(default)]
-            encoding: WebhookEncoding,
-            #[serde(default)]
-            prefix: String,
-        }
-
-        let value = Value::deserialize(deserializer)?;
-        match value {
-            Value::String(s) if s == "plugin" => Ok(Self::Plugin),
-            Value::String(other) => {
-                Err(serde::de::Error::custom(format!("unknown webhook verify mode `{other}` (expected \"plugin\")")))
-            }
-            Value::Object(_) => {
-                let spec: HmacSpec = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
-                if spec.kind != "hmac-sha256" {
-                    return Err(serde::de::Error::custom(format!(
-                        "unsupported webhook verify kind `{}` (expected \"hmac-sha256\")",
-                        spec.kind
-                    )));
-                }
-                Ok(Self::HmacSha256 {
-                    header: spec.header,
-                    secret: spec.secret,
-                    encoding: spec.encoding,
-                    prefix: spec.prefix,
-                })
-            }
-            _ => Err(serde::de::Error::custom("webhook `verify` must be \"plugin\" or an hmac-sha256 object")),
-        }
-    }
-}
-
-/// One incoming webhook endpoint declared in `icebow-plugin.json` (`"webhooks"`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub(super) struct DeclaredWebhook {
-    pub(super) id: String,
-    #[serde(default)]
-    pub(super) label: String,
-    pub(super) verify: WebhookVerify,
-}
-
-impl DeclaredWebhook {
-    pub(super) fn display_label(&self) -> &str {
-        let trimmed = self.label.trim();
-        if trimmed.is_empty() { &self.id } else { trimmed }
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct DeclaredSecret {
     pub(super) key: String,
@@ -891,6 +804,12 @@ impl PluginManifest {
         if self.name.trim().is_empty() {
             bail!("Plugin `{}` must have a non-empty `name`.", self.id);
         }
+        if self.name.chars().count() > MAX_PLUGIN_NAME
+            || self.name.chars().any(char::is_control)
+            || icebow_proto::notice::straight_text(&self.name) != self.name.trim()
+        {
+            bail!("Plugin `{}` needs a `name` of up to {MAX_PLUGIN_NAME} characters in one line.", self.id);
+        }
         for cap in &self.inject {
             if cap == REMOVED_MESH {
                 if !allow_removed_mesh {
@@ -1132,7 +1051,10 @@ impl PluginManifest {
                 );
             }
         }
-        self.validate_webhooks(&seen_secrets)?;
+        if !self.webhooks.is_empty() && self.tier != PluginTier::Subprocess {
+            bail!("Plugin `{}` declares `webhooks`, which requires `tier: \"subprocess\"`.", self.id);
+        }
+        check_webhooks(&self.id, &self.webhooks, &seen_secrets)?;
         let min_sched = min_interval_secs();
         let mut seen_schedules = BTreeSet::new();
         if !self.schedules.is_empty()
@@ -1420,59 +1342,6 @@ impl PluginManifest {
         Ok(())
     }
 
-    fn validate_webhooks(&self, seen_secrets: &BTreeSet<&str>) -> Result<()> {
-        if self.webhooks.is_empty() {
-            return Ok(());
-        }
-        if self.tier != PluginTier::Subprocess {
-            bail!("Plugin `{}` declares `webhooks`, which requires `tier: \"subprocess\"`.", self.id);
-        }
-        if self.webhooks.len() > MAX_PLUGIN_WEBHOOKS {
-            bail!(
-                "Plugin `{}` declares {} `webhooks` (maximum {MAX_PLUGIN_WEBHOOKS} per plugin).",
-                self.id,
-                self.webhooks.len()
-            );
-        }
-        let mut seen = BTreeSet::new();
-        for wh in &self.webhooks {
-            if !valid_plugin_tool_name(&wh.id) {
-                bail!("Plugin `{}` declares invalid webhook id `{}`.", self.id, wh.id);
-            }
-            if !seen.insert(wh.id.as_str()) {
-                bail!("Plugin `{}` declares duplicate webhook `{}`.", self.id, wh.id);
-            }
-            let label = wh.label.trim();
-            if label.chars().count() > 60 || label.chars().any(char::is_control) {
-                bail!("Plugin `{}` webhook `{}` has an invalid `label`.", self.id, wh.id);
-            }
-            if let WebhookVerify::HmacSha256 { header, secret, prefix, .. } = &wh.verify {
-                let h = header.trim();
-                if !is_valid_webhook_header(h) {
-                    bail!("Plugin `{}` webhook `{}` specifies invalid signature header `{header}`.", self.id, wh.id);
-                }
-                let lower = h.to_ascii_lowercase();
-                if lower.starts_with("cf-")
-                    || lower.starts_with("x-forwarded-")
-                    || matches!(lower.as_str(), "x-real-ip" | "true-client-ip" | "forwarded" | "cdn-loop")
-                {
-                    bail!("Plugin `{}` webhook `{}` cannot verify using stripped header `{header}`.", self.id, wh.id);
-                }
-                if !seen_secrets.contains(secret.as_str()) {
-                    bail!(
-                        "Plugin `{}` webhook `{}` references undeclared secret `{secret}` (declare it in `secrets`).",
-                        self.id,
-                        wh.id
-                    );
-                }
-                if prefix.len() > 32 || !prefix.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
-                    bail!("Plugin `{}` webhook `{}` has an invalid signature `prefix`.", self.id, wh.id);
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Plain-language description of what an action is given for the targets in `on`.
     pub(super) fn describe_action_targets(on: &[PluginActionTarget]) -> String {
         let mut parts: Vec<&'static str> = Vec::with_capacity(on.len());
@@ -1724,31 +1593,6 @@ impl PluginManifest {
     }
 }
 
-fn is_valid_webhook_header(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 128
-        && name.bytes().all(|b| {
-            b.is_ascii_alphanumeric()
-                || matches!(
-                    b,
-                    b'!' | b'#'
-                        | b'$'
-                        | b'%'
-                        | b'&'
-                        | b'\''
-                        | b'*'
-                        | b'+'
-                        | b'-'
-                        | b'.'
-                        | b'^'
-                        | b'_'
-                        | b'`'
-                        | b'|'
-                        | b'~'
-                )
-        })
-}
-
 fn resolve_canvas_html(plugin_dir: &Path, plugin_id: &str, canvas: &DeclaredCanvas) -> Result<String> {
     let html = match (&canvas.file, &canvas.html) {
         (Some(rel), None) => read_plugin_asset(plugin_dir, rel)
@@ -1861,6 +1705,13 @@ mod tests {
         )
         .unwrap();
         assert!(PluginManifest::load(&dir).is_err(), "per-host network array must be rejected");
+
+        let long = "n".repeat(MAX_PLUGIN_NAME + 1);
+        for (name, fits) in [(&long[1..], true), (&long, false), ("Two\\nlines", false), ("\u{202e}wobecI", false)] {
+            let manifest = format!(r#"{{ "id": "named", "name": "{name}" }}"#);
+            std::fs::write(dir.join(MANIFEST_FILE), manifest).unwrap();
+            assert_eq!(PluginManifest::load(&dir).is_ok(), fits, "{name}");
+        }
 
         std::fs::write(
             dir.join(MANIFEST_FILE),

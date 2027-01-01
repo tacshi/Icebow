@@ -23,12 +23,12 @@ use super::{
     CanvasUpsert, INSTALL_SEQ, PluginManager, PluginSlot,
     intercept::is_valid_manifest_env_key,
     manifest::{
-        DeclaredOpener, DeclaredProvider, DeclaredWebhook, MANIFEST_FILE, McpTransport, NOTICES, PluginManifest,
-        PluginSource, SCHEDULES, WebhookVerify, is_safe_relative,
+        DeclaredOpener, DeclaredProvider, MANIFEST_FILE, McpTransport, NOTICES, PluginManifest, PluginSource,
+        SCHEDULES, is_safe_relative,
     },
     runtime::subprocess::PluginApprovalPrompt,
     sandbox::{Unasked, network::NetworkPermission},
-    triggers::now_unix_ms,
+    triggers::{DeclaredWebhook, WebhookVerify, now_unix_ms},
 };
 use crate::machine::vault::SecretVault;
 
@@ -903,9 +903,14 @@ pub(crate) fn build_plugin_save_request(
                 }
             }
         }
+        // One that had no program reached no server.
+        let prev_network = match prev.tier {
+            PluginTier::Declarative => Some(NetworkPermission::Blocked),
+            _ => prev.network.as_ref().and_then(NetworkPermission::from_proto_access),
+        };
         if !is_remote_mcp
             && m.tier != PluginTier::Declarative
-            && let Some(prev_net) = prev.network.as_ref().and_then(NetworkPermission::from_proto_access)
+            && let Some(prev_net) = prev_network
         {
             let diff = NetworkPermission::diff(&prev_net, &prev.config_schema, &m.permissions.network, &m.config);
             for warning in diff.warnings(&m.config) {
@@ -1228,6 +1233,7 @@ mod tests {
             "id": "demo-net",
             "name": "Demo Net",
             "version": "0.1.0",
+            "tier": "subprocess",
             "enabled": true,
             "config_schema": [{ "key": "server_url", "label": "Server URL", "kind": "string", "default_value": "https://starter.example" }],
             "network": PluginNetworkAccess::Servers {
@@ -1246,6 +1252,10 @@ mod tests {
             widen_req.what.unwrap().contains("Requests unrestricted network access (can reach any server)."),
             "updating from named servers to any server must warn plainly"
         );
+        // One without a program reached no server, whatever it asked for.
+        let inert = PluginSummary { tier: PluginTier::Declarative, network: None, ..prev.clone() };
+        let starts_req = build_plugin_save_request(&any_staged, Some(&inert), "");
+        assert!(starts_req.what.unwrap().contains("Requests unrestricted network access (can reach any server)."));
 
         let added_staged = stage_inline(
             &tmp.join("added"),

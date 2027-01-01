@@ -1257,10 +1257,11 @@ fn shared_worktree_links_worker_without_taking_ownership() {
     std::fs::create_dir_all(&repo_dir).unwrap();
     assert!(
         std::process::Command::new("git")
-            .args(["init", "-b", "main"])
+            .args(["init", "--quiet", "-b", "main"])
             .current_dir(&repo_dir)
-            .status()
+            .output()
             .unwrap()
+            .status
             .success()
     );
     let wt_dir = folder.join("worktree");

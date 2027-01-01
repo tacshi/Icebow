@@ -3,12 +3,39 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::{super::network::NetworkPermission, *};
 
 #[test]
-fn parses_node_permission_flag_across_node_versions() {
-    assert_eq!(parse_node_permission_flag("v24.22.3\r\n"), Some("--permission"));
-    assert_eq!(parse_node_permission_flag("v22.13.0\n"), Some("--permission"));
-    assert_eq!(parse_node_permission_flag("v22.12.0\n"), Some("--experimental-permission"));
-    assert_eq!(parse_node_permission_flag("v20.11.1\n"), Some("--experimental-permission"));
-    assert_eq!(parse_node_permission_flag("v18.19.0\n"), None);
+fn node_has_the_permission_model_since_20() {
+    assert_eq!(node_permission_flag((24, 22, 3)), Some("--permission"));
+    assert_eq!(node_permission_flag((22, 13, 0)), Some("--permission"));
+    assert_eq!(node_permission_flag((22, 12, 0)), Some("--experimental-permission"));
+    assert_eq!(node_permission_flag((20, 11, 1)), Some("--experimental-permission"));
+    assert_eq!(node_permission_flag((18, 19, 0)), None);
+}
+
+#[test]
+fn only_harmless_options_of_node_go_before_a_plugins_script() {
+    let first = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+        loosening_node_option(&args).map(str::to_owned)
+    };
+    for fine in [
+        &["server.mjs", "--allow-fs-read=*"][..],
+        &["--no-warnings", "--max-old-space-size=512", "server.mjs"],
+        &["--import", "./tsx.mjs", "-r", "./setup.cjs", "--experimental_strip_types", "server.ts"],
+        &["--import=./tsx.mjs", "--", "--allow-addons"],
+        &[],
+    ] {
+        assert_eq!(first(fine), None, "{fine:?}");
+    }
+    for (args, option) in [
+        (&["--allow-fs-read=*", "server.mjs"][..], "--allow-fs-read=*"),
+        (&["--no-warnings", "--allow_child_process", "server.mjs"], "--allow_child_process"),
+        (&["--import", "./tsx.mjs", "--no-permission", "server.mjs"], "--no-permission"),
+        (&["--require", "--allow-addons", "server.mjs"], "--require"),
+        (&["--env-file=.env", "server.mjs"], "--env-file=.env"),
+        (&["--expose-internals", "server.mjs"], "--expose-internals"),
+    ] {
+        assert_eq!(first(args).as_deref(), Some(option), "{args:?}");
+    }
 }
 
 #[test]
@@ -451,7 +478,9 @@ fn node_that_cannot_limit_file_reads_is_refused_until_it_is_updated() {
     std::fs::copy(r"C:\Windows\System32\where.exe", &node).unwrap();
 
     let perms = SandboxPolicy { network: &NetworkPermission::Unrestricted, filesystem: "none" };
-    let paths = SandboxPaths { icebow_home: &tmp, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
+    let icebow_home = tmp.join("icebow-home");
+    let paths =
+        SandboxPaths { icebow_home: &icebow_home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
     let env = BTreeMap::new();
     let cfg = SpawnConfig {
         plugin_id: "old-node-sim",
@@ -472,6 +501,16 @@ fn node_that_cannot_limit_file_reads_is_refused_until_it_is_updated() {
     std::fs::copy(&installed, &node).unwrap();
     let flag = required_node_permission_flag(&node, &cfg, FsMode::None).unwrap();
     assert!(flag.is_some(), "an updated Node.js must be accepted without restarting icebowd");
+
+    // One that a plugin may have put there is not even asked for its version.
+    let worktree = icebow_home.join("worktrees").join("w-1");
+    std::fs::create_dir_all(&worktree).unwrap();
+    for dir in [&plugin_dir, &data_dir, &worktree] {
+        let own = dir.join("node.exe");
+        std::fs::copy(&installed, &own).unwrap();
+        let why = required_node_permission_flag(&own, &cfg, FsMode::None).unwrap_err().to_string();
+        assert!(why.contains("brings its own Node.js"), "{why}");
+    }
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -890,6 +929,10 @@ const attempt = (fn) => new Promise((resolve) => {
 out.directAllowedErr = await attempt(() => net.connect({ host: '127.0.0.1', port: allowedPort }));
 out.directBlockedErr = await attempt(() => net.connect({ host: '127.0.0.1', port: blockedPort }));
 out.udpErr = await attempt(() => dgram.createSocket('udp4'));
+out.udpSocketErr = await attempt(() => new dgram.Socket('udp4'));
+// What newer versions have for a raw socket, or an older one's lack of it.
+out.handleErr = await attempt(() => net._createServerHandle('127.0.0.1', 0, 4) && 'OPEN');
+out.boundErr = net.BoundSocket ? await attempt(() => new net.BoundSocket({ port: 0 })) : 'EACCES';
 out.dnsLookupErr = await attempt((done) => dns.lookup('example.com', (e) => done(e ? (e.code || e.message) : 'OK')));
 out.dnsResolveErr = await attempt((done) => dns.resolve4('example.com', (e) => done(e ? (e.code || e.message) : 'OK')));
 out.dnsResolverErr = await attempt(() => new dns.Resolver());
@@ -940,6 +983,10 @@ process.stdout.write(JSON.stringify(out) + '\n');
         paths: &paths,
         proxy: Some(proxy.endpoint()),
     };
+    let loosened = SpawnConfig { args: &["--allow-child-process".into(), "probe.mjs".into()], ..cfg };
+    let why = spawn_sandboxed(&loosened).err().expect("a plugin must not widen its own limits").to_string();
+    assert!(why.contains("`--allow-child-process`"), "{why}");
+
     let mut child = spawn_sandboxed(&cfg).expect("spawn Windows named-server node probe");
     let mut stdout_text = String::new();
     let mut stderr_text = String::new();
@@ -963,7 +1010,9 @@ process.stdout.write(JSON.stringify(out) + '\n');
     assert_ne!(parsed["fetchBlockedErr"], "STATUS:200", "{parsed}");
     assert_eq!(parsed["directAllowedErr"], "EACCES", "{parsed}");
     assert_eq!(parsed["directBlockedErr"], "EACCES", "{parsed}");
-    assert_eq!(parsed["udpErr"], "EACCES", "{parsed}");
+    for raw in ["udpErr", "udpSocketErr", "handleErr", "boundErr"] {
+        assert_eq!(parsed[raw], "EACCES", "{raw}: {parsed}");
+    }
     assert_eq!(parsed["dnsLookupErr"], "EACCES", "{parsed}");
     assert_eq!(parsed["dnsResolveErr"], "EACCES", "{parsed}");
     assert_eq!(parsed["dnsResolverErr"], "EACCES", "{parsed}");

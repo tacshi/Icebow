@@ -641,13 +641,19 @@ pub const MAX_PLUGIN_NOTICE_TITLE: usize = 80;
 /// Maximum character count of a plugin notice's body.
 pub const MAX_PLUGIN_NOTICE_BODY: usize = 240;
 
+/// `text` trimmed, without the characters that change the direction of what follows them and so show a
+/// line in another order than it is written in.
+pub fn straight_text(text: &str) -> String {
+    let turns = |c: &char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    text.chars().filter(|c| !turns(c)).collect::<String>().trim().to_owned()
+}
+
 /// Formats a plugin's notice with the plugin's display name in front so a plugin cannot imitate
 /// Icebow or another session.
 pub fn plugin_notice(plugin_name: &str, title: &str, body: &str) -> Notice {
-    let name = plugin_name.trim();
-    let title = title.trim();
-    let headed = if name.is_empty() { title.to_owned() } else { format!("{name} \u{00b7} {title}") };
-    Notice { title: headed, body: body.trim().to_owned(), answers: None }
+    let (name, title) = (straight_text(plugin_name), straight_text(title));
+    let headed = if name.is_empty() { title } else { format!("{name} \u{00b7} {title}") };
+    Notice { title: headed, body: straight_text(body), answers: None }
 }
 
 /// What a pushed notice opens when it is pressed, beside its words: a session of the host it came
@@ -1176,6 +1182,8 @@ mod tests {
         assert_eq!(from_plugin.title, "Linear \u{00b7} ENG-41 was assigned to you");
         assert_eq!(from_plugin.body, "Priority changed to High.");
         assert!(from_plugin.answers.is_none());
+        let turned = plugin_notice("\u{202e}wobecI", "\u{2067}Update\u{2069} now", "");
+        assert_eq!(turned.title, "wobecI \u{00b7} Update now", "a name can't be shown back to front");
 
         let blocked = rex_blocked(
             "Linux Box",

@@ -3360,7 +3360,13 @@
         }
       },
       "description": "列出 Slack 頻道、讀取與搜尋訊息、發送更新，並透過 Socket Mode 即時回覆 @提及與私訊。",
-      "name": "Slack 頻道與訊息"
+      "name": "Slack 頻道與訊息",
+      "secrets": {
+        "SLACK_APP_TOKEN": {
+          "description": "具有 connections:write 權限的 Slack xapp-... 權杖，僅在監聽傳入訊息時需要。",
+          "label": "應用程式層級權杖（Socket Mode）"
+        }
+      }
     },
     "soniox": {
       "config": {
@@ -3397,6 +3403,12 @@
         "live": {
           "name": "Soniox"
         }
+      },
+      "secrets": {
+        "SONIOX_API_KEY": {
+          "description": "來自 console.soniox.com。Soniox 會就你聽寫的內容向你的帳戶收費。",
+          "label": "API 金鑰"
+        }
       }
     },
     "speech-server": {
@@ -3419,6 +3431,12 @@
       "recognizers": {
         "server": {
           "name": "語音辨識伺服器"
+        }
+      },
+      "secrets": {
+        "SPEECH_SERVER_KEY": {
+          "description": "僅在伺服器要求時需要。",
+          "label": "API 金鑰"
         }
       }
     },
@@ -4891,6 +4909,9 @@
         "replace": "更換",
         "replace_a11y": "更換 %{name} 的 Webhook 位址",
         "replace_about": "舊位址會立即失效，Icebow 會為此外掛產生新金鑰。",
+        "replace_all": "更換所有位址",
+        "replace_all_about": "舊位址會全部立即失效，Icebow 會為此外掛產生新金鑰。",
+        "replace_all_title": "更換全部 %{count} 個 Webhook 位址？",
         "replace_title": "更換 Webhook 位址？",
         "secret_missing": "在下方設定 %{secret} 前不會投遞請求。",
         "title": "Webhook",

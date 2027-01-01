@@ -87,7 +87,8 @@ pub(crate) fn parse_leading_spell(text: &str) -> Option<(&str, &str)> {
 }
 
 /// Runs one plugin action on `host` and handles its answer (`{}`, `say`, `draft`, `open_canvas`,
-/// or error), notifying `on_done` once with the [`PluginActionOutcome`].
+/// or error), notifying `on_done` once with the [`PluginActionOutcome`]. A draft goes to the message box
+/// of the chat it was asked from, which for a side chat is its main chat's, or of a new one on `host`.
 pub(crate) fn run_plugin_action(
     desk: Desk,
     host: Host,
@@ -95,11 +96,15 @@ pub(crate) fn run_plugin_action(
     item: PluginActionItem,
     on_done: Option<PluginActionDoneFn>,
 ) {
+    let of_a_chat = item.session().is_some();
     let target_line = match item.session() {
-        Some(session) => (host.place().home().clone(), Some(session.clone())),
-        None => untracked(|| host.line_of()),
+        Some(session) => desk.main_chat_of(host, session).map(|(main, chat)| (main.place().home().clone(), Some(chat))),
+        None => Ok(untracked(|| host.line_of())),
     };
-    let expected_before = untracked(|| desk.drafts().draft_text_for(&target_line));
+    let shown_line = move || untracked(|| desk.current().line_of());
+    let asked_at = shown_line();
+    let expected_before =
+        target_line.as_ref().map(|line| untracked(|| desk.drafts().draft_text_for(line))).unwrap_or_default();
     let label = plugin_action_label(&spec.plugin, &spec.id, &spec.label);
     let plugin_id = spec.plugin.clone();
     let action_id = spec.id.clone();
@@ -121,17 +126,28 @@ pub(crate) fn run_plugin_action(
                         host.say(say);
                         PluginActionOutcome::Done
                     } else if let Some(draft) = ans.draft {
-                        let placed = desk.drafts().receive_plugin_draft(
-                            &target_line,
-                            draft,
-                            DraftPlace::Append,
-                            label,
-                            &expected_before,
-                        );
-                        if placed && untracked(|| desk.current().line_of()) == target_line {
-                            desk.stage().reveal_main_composer();
+                        match target_line {
+                            Err(why) => {
+                                host.say(why);
+                                PluginActionOutcome::Failed
+                            }
+                            Ok(line) => {
+                                let placed = desk.drafts().receive_plugin_draft(
+                                    &line,
+                                    draft,
+                                    DraftPlace::Append,
+                                    label,
+                                    &expected_before,
+                                );
+                                if !of_a_chat && shown_line() == asked_at {
+                                    desk.show(&host);
+                                }
+                                if placed && shown_line() == line {
+                                    desk.stage().reveal_main_composer();
+                                }
+                                PluginActionOutcome::Drafted
+                            }
                         }
-                        PluginActionOutcome::Drafted
                     } else if let Some(slug) = ans.open_canvas.filter(|s| !s.trim().is_empty()) {
                         let scope = ans.open_canvas_scope.unwrap_or(CanvasScope::Host);
                         host.open_plugin_canvas(scope.clone(), plugin_id.clone(), slug.clone());
@@ -216,5 +232,100 @@ pub(crate) mod test_host_calls {
 
     pub(super) fn try_answer(call: Call) -> Option<AnswerFuture> {
         RESPONDER.with(|slot| slot.borrow_mut().as_mut().map(|f| f(call)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// What a plugin's action drafts goes where it's seen: from a side chat to its main chat, and from a
+    /// pull request of another computer to a new chat there, which comes up.
+    #[test]
+    fn a_plugins_draft_goes_to_a_message_box_that_is_seen() -> Result<(), String> {
+        use std::sync::{Mutex, OnceLock};
+
+        use icebow_client::Update;
+        use icebow_proto::{
+            PluginActionItem, PluginActionSpec, PluginActionTarget, PluginIcon, ProjectId, SessionId, SessionState,
+        };
+        use nsh_core::prelude::*;
+        use nsh_engine::{EngineConfig, Points, Root};
+        use nsh_testing::Headless;
+
+        use super::{run_plugin_action, test_host_calls};
+        use crate::desk::{
+            Desk,
+            tests::{make_session, make_sidecar},
+        };
+
+        static SEEN: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+        SEEN.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap().clear();
+
+        #[component]
+        fn DraftPlacesBench() -> impl IntoElement {
+            nsh_core::element::desktop::window().id("main").open(true).content(|| {
+                let root = std::env::temp_dir().join(format!("icebow-draft-places-{}", std::process::id()));
+                let homes = [root.join("mac"), root.join("pc")];
+                for home in &homes {
+                    let _ = std::fs::create_dir_all(home);
+                }
+                let desk = Desk::test_with_homes(&homes);
+                let hosts = untracked(|| desk.hosts());
+                let (mac, pc) = (hosts[0], hosts[1]);
+                let main = SessionId("w1".into());
+                mac.hear_for_test(Update::Sessions(vec![
+                    make_session("w1", "Main", SessionState::Done, 1, 1),
+                    make_sidecar("w2", "w1", "codex", "Codex", SessionState::Done, 1),
+                ]));
+                desk.open_on(&mac, &main);
+                desk.sync_draft_target();
+                let guard =
+                    test_host_calls::install(|_| Box::pin(async { Ok(serde_json::json!({ "draft": "Drafted" })) }));
+                cleanup(move || {
+                    drop(guard);
+                    mac.end();
+                    pc.end();
+                    let _ = std::fs::remove_dir_all(&root);
+                });
+
+                let spec = |on| PluginActionSpec {
+                    plugin: "notes".into(),
+                    id: "draft".into(),
+                    label: "Draft".into(),
+                    icon: PluginIcon::default(),
+                    on: vec![on],
+                };
+                let ended = signal(0);
+                let run = move |host, on, item| {
+                    let done = std::rc::Rc::new(move |_| ended.update(|ended| *ended += 1));
+                    run_plugin_action(desk, host, spec(on), item, Some(done));
+                };
+                let side_chat = PluginActionItem::Reply { session: SessionId("w2".into()), turn: Some(1) };
+                run(mac, PluginActionTarget::Reply, side_chat);
+                effect(move || {
+                    let ended = ended.get();
+                    untracked(|| {
+                        desk.sync_draft_target();
+                        let shown = desk.current().line_of();
+                        let place = (shown.0 == *mac.place().home(), shown.1.map(|chat| chat.0));
+                        let seen = format!("{place:?}: {}", desk.drafts().draft().get());
+                        SEEN.get().unwrap().lock().unwrap().push(seen);
+                        if ended == 1 {
+                            let pull = PluginActionItem::Pull { project: ProjectId("p".into()), number: 7 };
+                            run(pc, PluginActionTarget::Pull, pull);
+                        }
+                    });
+                });
+                view().w(px(40.0)).h(px(20.0)).child(text(move || format!("ended:{}", ended.get())))
+            })
+        }
+
+        let mut cfg = EngineConfig::new(Root::of::<DraftPlacesBench>());
+        cfg.viewport = nsh_core::Size::new(Points(400.0), Points(200.0));
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("text:ended:2")?;
+        drop(app);
+        let seen = SEEN.get().unwrap().lock().unwrap().clone();
+        assert_eq!(seen, [r#"(true, Some("w1")): "#, r#"(true, Some("w1")): Drafted"#, "(false, None): Drafted"]);
+        Ok(())
     }
 }

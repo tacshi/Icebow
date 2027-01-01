@@ -1715,6 +1715,48 @@ async fn unreadable_local_keys_can_be_recovered_by_importing_the_same_synced_ver
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A computer that was away when an address was replaced may have opened the old one again.
+#[tokio::test]
+async fn an_address_replaced_elsewhere_is_given_up_here_too() {
+    let tmp = std::env::temp_dir().join(format!("icebow-wh-given-up-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let fixture = tmp.join("fixture");
+    write_webhook_fixture(&fixture, "wh-moved", json!([{ "id": "ev", "label": "Events", "verify": "plugin" }]), "");
+    let relay = StandInRelay::start().await;
+    let (mac, _) = open_manager(&tmp.join("mac"), Arc::new(FakeBridge::default()));
+    let (pc, _) = open_manager(&tmp.join("pc"), Arc::new(FakeBridge::default()));
+    mac.set_test_host_id("host-mac");
+    pc.set_test_host_id("host-pc");
+    mac.webhooks.set_test_service(Some(relay.url.clone()), None);
+    pc.webhooks.set_test_service(Some(relay.url.clone()), None);
+
+    mac.add_from_dir(&fixture).await.unwrap();
+    mac.share_plugin("wh-moved").unwrap();
+    let snap = mac.synced_snapshot();
+    pc.apply_synced(&snap).unwrap();
+    pc.import_bundle(mac.export_bundle("wh-moved", &snap["wh-moved"].installed_hash).unwrap()).await.unwrap();
+    assert!(pc.import_webhook_inboxes(&mac.export_webhook_inboxes(&["wh-moved".to_owned()])).unwrap());
+    let old = pc.webhooks.load_keys("wh-moved").unwrap().inbox_id().unwrap();
+    let given_up = || relay.state.lock().unwrap().deleted_inboxes.iter().filter(|inbox| **inbox == old).count();
+
+    mac.replace_webhook("wh-moved").await.unwrap();
+    assert_eq!(given_up(), 1);
+    pc.apply_synced(&mac.synced_snapshot()).unwrap();
+    assert!(pc.import_webhook_inboxes(&mac.export_webhook_inboxes(&["wh-moved".to_owned()])).unwrap());
+    assert_ne!(pc.webhooks.load_keys("wh-moved").unwrap().inbox_id().unwrap(), old);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while given_up() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the old inbox is deleted from here too");
+
+    mac.shutdown().await;
+    pc.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[tokio::test]
 async fn keys_that_cannot_be_read_are_not_read_over_and_over() {
     let tmp = std::env::temp_dir().join(format!("icebow-wh-reread-{}", std::process::id()));

@@ -3360,7 +3360,13 @@
         }
       },
       "description": "Slack のチャンネル一覧取得、メッセージの閲覧・検索・投稿に加え、Socket Mode 経由で @メンションや DM に即座に返信します。",
-      "name": "Slack チャンネル & メッセージ"
+      "name": "Slack チャンネル & メッセージ",
+      "secrets": {
+        "SLACK_APP_TOKEN": {
+          "description": "connections:write スコープを持つ Slack の xapp-... トークンです。受信メッセージの待機にのみ必要です。",
+          "label": "アプリレベルトークン（Socket Mode）"
+        }
+      }
     },
     "soniox": {
       "config": {
@@ -3397,6 +3403,12 @@
         "live": {
           "name": "Soniox"
         }
+      },
+      "secrets": {
+        "SONIOX_API_KEY": {
+          "description": "console.soniox.com で取得します。音声入力した分の料金は Soniox からあなたのアカウントに請求されます。",
+          "label": "API キー"
+        }
       }
     },
     "speech-server": {
@@ -3419,6 +3431,12 @@
       "recognizers": {
         "server": {
           "name": "音声認識サーバー"
+        }
+      },
+      "secrets": {
+        "SPEECH_SERVER_KEY": {
+          "description": "キーを求めるサーバーの場合のみ必要です。",
+          "label": "API キー"
         }
       }
     },
@@ -4891,6 +4909,9 @@
         "replace": "置き換える",
         "replace_a11y": "%{name} の Webhook アドレスを置き換える",
         "replace_about": "古いアドレスはすぐに使えなくなり、このプラグイン用に新しい鍵が作成されます。",
+        "replace_all": "すべてのアドレスを置き換える",
+        "replace_all_about": "古いアドレスはすべてすぐに使えなくなり、このプラグイン用に新しい鍵が作成されます。",
+        "replace_all_title": "%{count} 件の Webhook アドレスをすべて置き換えますか？",
         "replace_title": "Webhook アドレスを置き換えますか？",
         "secret_missing": "下で %{secret} を設定するまで配信されません。",
         "title": "Webhook",

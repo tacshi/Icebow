@@ -27,34 +27,39 @@ const denyCb = (...args) => {
 };
 const denyPromise = () => Promise.reject(err());
 const allowedSockets = new WeakSet();
+// Denies all that `mod` has but `kept`, as Node.js comes to have more ways to a raw socket, such as
+// `net.BoundSocket`.
+const keepOnly = (mod, kept) => {
+  for (const name of Object.getOwnPropertyNames(mod)) {
+    if (!kept.includes(name)) {
+      Object.defineProperty(mod, name, {
+        value: function () { throw err(); }, enumerable: true, writable: true, configurable: true,
+      });
+    }
+  }
+};
 
 const extractProxyConnect = (args) => {
   if (!hasProxy) return null;
   const norm = Array.isArray(args[0]) ? args[0] : args;
   const first = norm[0];
   let port;
-  let host;
   let cb;
   let optsObj = null;
   if (typeof first === 'object' && first !== null) {
     if (first.path != null || first.fd != null) return null;
     port = Number(first.port);
-    host = first.host;
     optsObj = first;
     cb = typeof norm[1] === 'function' ? norm[1] : undefined;
   } else if (typeof first === 'number' || (typeof first === 'string' && /^\d+$/.test(first))) {
     port = Number(first);
-    if (typeof norm[1] === 'string') {
-      host = norm[1];
-      cb = typeof norm[2] === 'function' ? norm[2] : undefined;
-    } else {
-      cb = typeof norm[1] === 'function' ? norm[1] : undefined;
-    }
+    cb = norm.find((a) => typeof a === 'function');
   } else {
     return null;
   }
-  if (port !== proxyPort || host !== '127.0.0.1') return null;
-  // Build a fresh plain options object so getter/Proxy TOCTOU cannot redirect the connect call.
+  // Node.js 26 gives the proxy's port with the name of the server it is asked for. Whatever host it is,
+  // the fresh options below lead to the proxy, and no getter or `Proxy` in the given ones can change that.
+  if (port !== proxyPort) return null;
   const clean = { host: '127.0.0.1', port: proxyPort, family: 4, autoSelectFamily: false };
   if (optsObj) {
     if (typeof optsObj.noDelay === 'boolean') clean.noDelay = optsObj.noDelay;
@@ -85,6 +90,12 @@ for (const m of ['node:net', 'net']) {
     queueMicrotask(() => this.emit('error', err()));
     return this;
   };
+  keepOnly(net, [
+    '_normalizeArgs', 'BlockList', 'SocketAddress', 'Server', 'Socket', 'Stream',
+    'connect', 'createConnection', 'createServer', 'isIP', 'isIPv4', 'isIPv6',
+    'getDefaultAutoSelectFamily', 'setDefaultAutoSelectFamily',
+    'getDefaultAutoSelectFamilyAttemptTimeout', 'setDefaultAutoSelectFamilyAttemptTimeout',
+  ]);
 }
 for (const m of ['node:tls', 'tls']) {
   const tls = require(m);
@@ -106,10 +117,10 @@ for (const m of ['node:tls', 'tls']) {
 }
 for (const m of ['node:dgram', 'dgram']) {
   const dgram = require(m);
-  dgram.createSocket = denySync;
   dgram.Socket.prototype.bind = denySync;
   dgram.Socket.prototype.send = denyCb;
   dgram.Socket.prototype.connect = denyCb;
+  keepOnly(dgram, []);
 }
 if (!hasProxy) {
   for (const m of ['node:http', 'http', 'node:https', 'https']) {

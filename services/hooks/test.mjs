@@ -116,6 +116,7 @@ class FakeWebSocket {
     this.received = [];
     this.onMessage = null;
     this.onClose = null;
+    this.onOwnClose = null;
   }
 
   serializeAttachment(value) {
@@ -144,7 +145,7 @@ class FakeWebSocket {
       this.peer.closeReason = reason;
       if (this.peer.onClose) this.peer.onClose(code, reason);
     }
-    if (this.onClose) this.onClose(code, reason);
+    if (this.onOwnClose) this.onOwnClose(code, reason);
   }
 }
 
@@ -192,8 +193,10 @@ function createHarness(envOverrides = {}) {
           db.close();
           db = new DatabaseSync(":memory:");
         },
+        // Like Cloudflare's, this still gives a socket the service closed: it goes away when the
+        // other side answers, which one that vanished never does.
         getWebSockets() {
-          return [...sockets].filter((s) => !s.closed);
+          return [...sockets];
         },
         acceptWebSocket(ws) {
           sockets.add(ws);
@@ -694,6 +697,12 @@ test("replaced connection, ordered held deliveries after reconnect, in-flight wi
     await third.entry.sendFromClient(third.ws, { type: "ack", seq: m.seq, delivery: m.delivery });
   }
   assert.deepEqual(rest, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]);
+
+  // What comes now goes to the connection that is open, not to the one it replaced.
+  assert.equal((await h.postHook(keys.inboxId, tok1, '{"n":23}')).status, 202);
+  const live = third.ws.received.shift();
+  assert.equal(live?.type, "delivery");
+  await third.entry.sendFromClient(third.ws, { type: "ack", seq: live.seq, delivery: live.delivery });
 
   // Rotate token over live connection.
   const tok2Hash = await computeTokenHash(keys.inboxId, tok2);

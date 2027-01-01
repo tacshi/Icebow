@@ -30,7 +30,7 @@ use super::super::{
     triggers::{Schedules, now_unix_ms},
 };
 use super::{
-    actions::cut_utf8_bytes,
+    actions::{COMMAND_TIMEOUT, cut_utf8_bytes},
     calls::CallGuard,
     mcp_bridge::{self, McpBridgeProcess, McpToolUi, StreamableHttpMcpClient},
     subprocess::{CALL_TIMEOUT, CanvasUpsert, HOOK_TIMEOUT, RpcCallError, sanitize_plugin_link},
@@ -938,9 +938,9 @@ impl PluginManager {
         Ok(Self::parse_source_items(&slot.manifest.id, &prefix, &val))
     }
 
-    /// Expands a leading `/spell` command, resolves up to 5 `@<prefix>:<id>` context chips, and
-    /// runs `session.turn.before` interceptors under a hard overall deadline so a hung plugin can
-    /// never stall `Sessions::attend`.
+    /// Expands a leading `/spell` command within its own time, then resolves up to 5
+    /// `@<prefix>:<id>` context chips and runs `session.turn.before` interceptors under a hard overall
+    /// deadline, so a hung plugin holds up a turn only for so long and never undoes the spell.
     pub(crate) async fn prepare_turn_prompt(
         &self,
         session: &SessionId,
@@ -949,15 +949,17 @@ impl PluginManager {
         folders: &[PathBuf],
         origin_plugin: Option<&str>,
     ) -> String {
-        let fallback = text.clone();
-        let fut = async {
-            let expanded = self.expand_leading_spell(session, text).await;
+        let expanded = self.expand_leading_spell(session, text).await;
+        let context = async {
             let mut patch = self.resolve_source_mentions(session, &expanded).await;
             let intercept_patch = self.intercept_turn_before(session, turn, &expanded, folders, origin_plugin).await;
             patch.blocks.extend(intercept_patch.blocks);
-            patch.apply_to_prompt(expanded)
+            patch
         };
-        tokio::time::timeout(PREPARE_TURN_DEADLINE, fut).await.unwrap_or(fallback)
+        match tokio::time::timeout(PREPARE_TURN_DEADLINE, context).await {
+            Ok(patch) => patch.apply_to_prompt(expanded),
+            Err(_) => expanded,
+        }
     }
 
     pub(in crate::host) async fn expand_leading_spell(&self, session: &SessionId, text: String) -> String {
@@ -983,6 +985,7 @@ impl PluginManager {
         if slot.scope.lock().unwrap_or_else(|p| p.into_inner()).is_breaker_open_now() {
             return text;
         }
+        let gives_draft = slot.manifest.commands.iter().any(|c| c.name == cmd_name && c.gives.is_draft());
         match slot
             .call_subprocess_bounded(
                 &self.icebow_home,
@@ -990,7 +993,7 @@ impl PluginManager {
                 &self.triggers,
                 "plugin.command",
                 json!({ "command": cmd_name, "args": args, "session": session.0 }),
-                TURN_INTERCEPT_TIMEOUT,
+                if gives_draft { COMMAND_TIMEOUT } else { TURN_INTERCEPT_TIMEOUT },
             )
             .await
         {

@@ -280,6 +280,7 @@ fn plugin_draft_bar(desk: Desk, field: LineField) -> impl IntoElement {
                         .rounded(crate::ui::paint::CORNER_SM)
                         .hover(|s| s.bg(crate::ui::paint::MUTED))
                         .active(|s| s.bg(|| theme().muted.opacity(0.75)))
+                        .focus_visible(crate::ui::focus_ring)
                         .accessibility_label(move || Some(text()))
                         .on_press(accept)
                         .nav_focus_scoped(NavZone::Session, 1, 72, false, move || {
@@ -1179,6 +1180,10 @@ pub(super) fn bar(
                     remote_hands_free.set(false);
                     voice_level.set(0.0);
                     remote_source.set(None);
+                    if from_remote {
+                        // It may have ended by itself, with the remote still listening.
+                        kb.stop_external_mic_pcm();
+                    }
                     if from_remote
                         && !got_final
                         && !draft.get_untracked().trim().is_empty()

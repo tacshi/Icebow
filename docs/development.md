@@ -7,7 +7,7 @@ How to run Icebow from source, what each part is, and how each platform is built
 ## Run it
 
 It needs Rust (stable) and the [NSH](https://nsh.dev) command line at the version in `Cargo.toml`. Go
-is needed for the built-in Tailscale helper, and Node for the tests of the two services and of the
+is needed for the built-in Tailscale helper, and Node for the tests of the services and of the
 plugins.
 
 Plugins run on a Node.js that `icebowd` downloads when one that needs it is enabled. Which release is
@@ -80,7 +80,7 @@ scripts\build-windows.ps1 release  # build\Icebow-<version>-windows-<arch>-setup
 | `crates/icebow-relay` | A relay of one's own, for a server |
 | `tailscale-bridge/` | The built-in Tailscale helper, in Go |
 | `plugins/` | The plugins that come with Icebow, and `sdk.mjs`, which `icebowd` copies into each as it installs it |
-| `services/push`, `services/auth` | The two Cloudflare Workers: notices to phones, and browser sign-in for connectors |
+| `services/push`, `services/auth`, `services/hooks` | The Cloudflare Workers: notices to phones, browser sign-in for connectors, and webhooks to plugins |
 | `patches/` | Changed copies of crates Icebow builds on |
 | `packaging/`, `scripts/` | What each platform's build needs, and the builds |
 | `locales/` | The app's words in its seven languages |

@@ -459,6 +459,11 @@ async fn live_steps_tracks_real_store_steps_and_turn_origin() {
     assert_eq!(ended[1]["turn"]["total"], 1);
     assert_eq!(ended[1]["turn"]["steps"][0]["text"], "Run cargo test");
 
+    // Its end may be told of once the next began, which is someone else's.
+    mgr.set_session_turn_origin(&sid, Some(2), None, None);
+    assert_eq!(mgr.turn_origin(&sid, 1).expect("the turn that ended keeps its origin").0, "discord");
+    assert_eq!(mgr.turn_origin(&sid, 2), None);
+
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }

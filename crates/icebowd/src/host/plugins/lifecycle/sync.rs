@@ -7,7 +7,7 @@
 //! remain host-local.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{Arc, atomic::Ordering},
     time::Duration,
@@ -22,7 +22,7 @@ use icebow_proto::{
 use serde_json::Value;
 
 use super::super::{
-    INSTALL_SEQ, PluginManager, PluginSlot, SlotBackend, builtin,
+    INSTALL_SEQ, PluginManager, PluginSlot, builtin,
     manifest::{
         FetchPolicy, MANIFEST_FILE, NOTICES, PluginManifest, PluginRecord, PluginSource, PluginsState, StoredSecretSync,
     },
@@ -805,11 +805,13 @@ impl PluginManager {
                 st.save(&self.plugins_root)?;
             }
         }
+        let mut without_secrets = BTreeSet::new();
         for (plugin_id, key) in secrets_to_clear {
             let _ = self.secrets.set(&plugin_id, &key, None);
-            if let Ok(slot) = self.get_slot(&plugin_id) {
-                slot.secret_gen.fetch_add(1, Ordering::SeqCst);
-            }
+            without_secrets.insert(plugin_id);
+        }
+        for slot in without_secrets.iter().filter_map(|plugin_id| self.get_slot(plugin_id).ok()) {
+            self.start_with_new_secrets(&slot);
         }
         for plugin_id in ownership_changed {
             self.refresh_host_ownership(&plugin_id);
@@ -1427,7 +1429,7 @@ impl PluginManager {
     /// Imports plugin secrets relayed from a paired host into this host's Keychain vault, requiring
     /// matching synced metadata and secret version before accepting.
     pub(crate) fn import_secrets(&self, entries: &[PluginSecretEntry]) -> Result<bool> {
-        let mut imported = false;
+        let mut imported = BTreeMap::new();
         for entry in entries {
             let plugin = entry.plugin.trim();
             let key = entry.key.trim();
@@ -1463,18 +1465,10 @@ impl PluginManager {
                 sec.local_secret_version = entry.secret_version;
                 let _ = st.save(&self.plugins_root);
             }
-            slot.secret_gen.fetch_add(1, Ordering::SeqCst);
-            if let Ok(mut guard) = slot.backend.try_lock() {
-                match std::mem::take(&mut *guard) {
-                    SlotBackend::None => {}
-                    SlotBackend::Subprocess { proc, .. } => proc.terminate(),
-                    SlotBackend::Mcp { proc: mcp, .. } => mcp.terminate(),
-                    SlotBackend::McpHttp { client } => client.terminate(),
-                }
-            }
-            imported = true;
+            imported.insert(plugin.to_owned(), slot);
         }
-        Ok(imported)
+        imported.values().for_each(|slot| self.start_with_new_secrets(slot));
+        Ok(!imported.is_empty())
     }
 }
 

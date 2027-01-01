@@ -1,7 +1,10 @@
 //! The recognizers that the plugins of the person's computers have, and the one of them that makes
 //! out what is dictated on this device, where one was chosen.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 use icebow_proto::{Bytes, Call, RecognizerState, SPEECH_RATE, SpeechNews};
 use nsh_core::prelude::*;
@@ -18,6 +21,8 @@ use crate::{
 /// How many samples go to the host at a time: a tenth of a second of them.
 const PIECE: usize = SPEECH_RATE as usize / 10;
 const _: () = assert!(SPEECH_RATE == voice::SAMPLE_RATE);
+
+const CALLS_OFF_AGAIN: Duration = Duration::from_millis(250);
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -203,8 +208,19 @@ impl Asked {
 
 impl Drop for Asked {
     fn drop(&mut self) {
-        if !self.over && self.host.is_kept() {
-            self.host.ask(Call::CancelSpeech { dictation: self.dictation.clone() });
+        if self.over || !self.host.is_kept() {
+            return;
+        }
+        let (host, dictation) = (self.host, self.dictation.clone());
+        let call_off = move || host.ask(Call::CancelSpeech { dictation: dictation.clone() });
+        // What is on its way may leave no room for this too, as on a slow connection, and the host would
+        // go on for minutes. One that loses the connection calls it off by itself.
+        if !call_off() {
+            host.spawn_task(async move {
+                while untracked(|| host.connected()) && !call_off() {
+                    timer(CALLS_OFF_AGAIN).await;
+                }
+            });
         }
     }
 }
@@ -235,8 +251,6 @@ async fn make_out(host: Host, by: &RecognizerKey, mut sound: Sound, so_far: impl
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use icebow_client::{Link, Update};
     use icebow_proto::HostSettings;
     use nsh_engine::{EngineConfig, Root};
@@ -244,7 +258,7 @@ mod tests {
     use tokio::sync::mpsc::unbounded_channel;
 
     use super::*;
-    use crate::host::{take_all_asked, take_asked};
+    use crate::host::{take_all_asked, take_asked, take_no_asked};
 
     /// Runs `check` with the desk of a computer that is paired with another.
     fn with_desk(name: &'static str, check: fn(Desk) -> std::pin::Pin<Box<dyn Future<Output = ()>>>) {
@@ -400,6 +414,23 @@ mod tests {
                 let failed = Event::ChosenFailed { by: "Sharp ears".into(), why: "Out of memory.".into() };
                 assert_eq!(last.get_untracked(), Some(failed));
                 assert!(take_asked().is_empty(), "there is nothing left to call off");
+
+                // There is no room for anything more on the way to the host for a while.
+                let (_say, _told, _last, going) = start();
+                soon().await;
+                take_asked();
+                take_no_asked();
+                going.cancel();
+                soon().await;
+                take_all_asked();
+                timer(CALLS_OFF_AGAIN * 2).await;
+                let asked = take_asked();
+                assert!(
+                    asked.len() >= 2 && asked.iter().all(|call| matches!(call, Call::CancelSpeech { .. })),
+                    "{asked:?}"
+                );
+                timer(CALLS_OFF_AGAIN * 2).await;
+                assert!(take_asked().is_empty(), "it was called off");
 
                 // The host is lost, and with it what it made out.
                 let (_say, _told, last, _going) = start();

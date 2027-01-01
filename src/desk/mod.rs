@@ -1075,6 +1075,18 @@ impl Desk {
         }
     }
 
+    /// The chat with the message box for `session`: itself, or the one whose side chat it is. Fails
+    /// with what to say when that one's computer can't be reached.
+    pub(crate) fn main_chat_of(&self, host: Host, session: &SessionId) -> Result<(Host, SessionId), SharedString> {
+        untracked(|| match host.session(session).and_then(|found| found.role) {
+            None => Ok((host, session.clone())),
+            Some(role) => match self.resolve_sidecar_parent_host(host, &role) {
+                Some(main) => Ok((main, role.parent)),
+                None => Err(tr("app.sessions_beside.main_runs_on_another_computer_this_devic")),
+            },
+        })
+    }
+
     /// All non-archived bound sidecars belonging to `(parent_host, parent_id)` across all hosts,
     /// sorted deterministically by `@handle` then session id.
     pub(crate) fn sidecars_for(&self, parent_host: Host, parent_id: &SessionId) -> Vec<BoundSidecar> {

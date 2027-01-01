@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::crypto::{InboxKeys, OpenedDelivery};
 use crate::{
-    host::plugins::manifest::{DeclaredWebhook, WebhookEncoding, WebhookVerify},
+    host::plugins::triggers::{DeclaredWebhook, WebhookEncoding, WebhookVerify},
     machine::vault::{SecretRead, SecretVault},
 };
 

@@ -20,7 +20,8 @@ use crate::{
     desk::Desk,
     i18n::{
         Tr, l, plugin_canvas_slug, plugin_config_description, plugin_config_label, plugin_config_option_about,
-        plugin_config_option_name, plugin_dock_label, tr, tr_args, tr_args_string, tr_string,
+        plugin_config_option_name, plugin_dock_label, plugin_secret_description, plugin_secret_label, tr, tr_args,
+        tr_args_string, tr_string,
     },
     stage::SurfaceId,
     ui::{
@@ -795,10 +796,11 @@ pub(super) fn plugin_details(
             move || {
                 let one_sec = move |sec: ReadSignal<PluginSecretStatus>, _| {
                     let key = sec.with_untracked(|s| s.key.clone());
-                    let lbl_reactive = move || sec.with(|s| SharedString::from(s.label.clone()));
-                    let desc_reactive = move || sec.with(|s| SharedString::from(s.description.clone()));
-                    let has_sec_desc = move || sec.with(|s| !s.description.is_empty());
                     let p_id = stored(pid_sec.get());
+                    let lbl_reactive = move || p_id.with(|id| sec.with(|s| plugin_secret_label(id, &s.key, &s.label)));
+                    let desc_reactive =
+                        move || p_id.with(|id| sec.with(|s| plugin_secret_description(id, &s.key, &s.description)));
+                    let has_sec_desc = move || sec.with(|s| !s.description.is_empty());
                     let key_stored = stored(key);
                     let control = dynamic(move || {
                         let m = item.get();
@@ -1272,7 +1274,9 @@ mod tests {
                 let enabled = signal(true);
                 let has_cap = signal(true);
                 let log = stored(TOGGLED.lock().unwrap().clone().unwrap());
-                view().child(plugin_notices_row(
+                let undeclare =
+                    crate::ui::pressable().test_id("undeclare").size(px(10.0)).on_press(move || has_cap.set(false));
+                view().child(undeclare).child(plugin_notices_row(
                     move || has_cap.get(),
                     || "Linear".to_owned(),
                     move || enabled.get(),
@@ -1292,6 +1296,8 @@ mod tests {
         assert_eq!(*log.lock().unwrap(), vec![false]);
         app.press(&format!("label:{label}"))?;
         assert_eq!(*log.lock().unwrap(), vec![false, true]);
+        app.press("id:undeclare")?;
+        app.wait_for_gone(&format!("label:{label}"), std::time::Duration::from_secs(5))?;
         Ok(())
     }
 

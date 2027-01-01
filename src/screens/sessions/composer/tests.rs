@@ -613,6 +613,7 @@ fn what_is_dictated_goes_into_the_message_and_stays_there_when_it_fails() -> Res
         let kb = desk.keybindings();
         let says = Rc::new(RefCell::new(None));
         let let_go = Rc::clone(&says);
+        let listens = signal(false);
         kb.set_external_mic_provider(
             "remote",
             Some(ExternalMicProvider {
@@ -621,9 +622,13 @@ fn what_is_dictated_goes_into_the_message_and_stays_there_when_it_fails() -> Res
                     let (say, heard) = tokio::sync::mpsc::unbounded_channel();
                     let _ = say.send(vec![0.5; 800]);
                     says.replace(Some(say));
+                    listens.set(true);
                     Some(heard)
                 }),
-                stop_pcm: Rc::new(move || drop(let_go.replace(None))),
+                stop_pcm: Rc::new(move || {
+                    drop(let_go.replace(None));
+                    listens.set(false);
+                }),
                 auto_send_on_release: Rc::new(|| false),
             }),
         );
@@ -644,6 +649,7 @@ fn what_is_dictated_goes_into_the_message_and_stays_there_when_it_fails() -> Res
                 .child(mic("let-go", false))
                 .child(pressable().test_id("write").size(px(10.0)).on_press(move || draft.set("Fix".into())))
                 .child(text(move || format!("draft:{}", draft.get())))
+                .child(text(move || format!("remote listens:{}", listens.get())))
         })
     }
 
@@ -657,6 +663,7 @@ fn what_is_dictated_goes_into_the_message_and_stays_there_when_it_fails() -> Res
     app.press("id:write")?;
     app.press("id:hold")?;
     app.wait_for("text:draft:Fix the build")?;
+    app.wait_for("text:remote listens:true")?;
     app.press("id:let-go")?;
     app.wait_for("text:draft:Fix the build and run it")?;
 
@@ -667,6 +674,8 @@ fn what_is_dictated_goes_into_the_message_and_stays_there_when_it_fails() -> Res
     assert_eq!(asked.title.as_deref(), Some("Couldn't dictate with Sharp ears"));
     assert_eq!(asked.message.as_deref(), Some("Out of memory."));
     app.wait_for("text:draft:Fix the build")?;
+    // Its button is still held.
+    app.wait_for("text:remote listens:false")?;
     Ok(())
 }
 

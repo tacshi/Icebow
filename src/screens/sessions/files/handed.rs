@@ -321,15 +321,9 @@ impl Surface for HandedSurface {
 fn quote_picture(desk: Desk, host: Host, session: SessionId, shot: Shot, field: LineField) {
     let kept = host.attached_from(&session).and_then(|from| timeline::kept_at(&from, &shot.src));
     let quote = Quote::picture(&shot.name, &kept.unwrap_or_else(|| shot.src.to_string()));
-    let (target_host, target_session) = match untracked(|| host.session(&session).and_then(|s| s.role)) {
-        Some(role) => {
-            let Some(parent_host) = untracked(|| desk.resolve_sidecar_parent_host(host, &role)) else {
-                host.say(tr("app.sessions_beside.main_runs_on_another_computer_this_devic"));
-                return;
-            };
-            (parent_host, role.parent)
-        }
-        None => (host, session),
+    let (target_host, target_session) = match desk.main_chat_of(host, &session) {
+        Ok(main) => main,
+        Err(why) => return host.say(why),
     };
     desk.ask_about(&target_host, &target_session, quote);
     host.close_pictures();

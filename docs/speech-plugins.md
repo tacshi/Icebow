@@ -126,8 +126,8 @@ An older host lists no recognizers, so nothing of it is offered in Settings.
  ( ) Nova                   Deepgram · On Studio Mac · Can send sound over the internet
 ```
 
-`permissions.network` is all or nothing, so Settings can say whether a plugin can use the internet, but not where it
-sends the sound.
+A plugin whose `permissions.network` names only a server on the computer it runs on, such as a speech server at
+`http://127.0.0.1:8000`, counts as having no internet access for as long as that is the address in its settings.
 
 - **Installing never chooses.** The device's own stays the default until the person picks another.
 - **Where it runs.** This computer if it has the plugin, else the session's computer, else another connected one. When
@@ -161,7 +161,7 @@ from doing so:
 | | Kept from the microphone | Not kept from it |
 | --- | --- | --- |
 | macOS | every plugin: the sandbox profile denies `device-microphone` and `device-camera` | |
-| Linux | every plugin: `/run` and `/dev` are replaced, and with `"filesystem": "host"` the sound servers' sockets are hidden | |
+| Linux | every plugin: `/dev` is replaced, and so is the folder in `/run` with the sound servers' sockets, also with `"filesystem": "host"` | |
 | Windows | a Node.js plugin, unless it asks for `"filesystem": "host"`: it neither loads native code nor starts programs | any other program |
 
 Windows was tried with a small program that opens the microphone. It recorded both under the restricted token and in an

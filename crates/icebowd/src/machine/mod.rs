@@ -1,5 +1,3 @@
-#[cfg(windows)]
-pub(crate) mod acl;
 pub(crate) mod disk;
 pub(crate) mod editors;
 pub(crate) mod hardware;

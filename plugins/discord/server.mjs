@@ -299,7 +299,6 @@ function clearRest(watch) {
     watch.restTimer = null;
   }
   watch.rested = 0;
-  watch.stopped = false;
 }
 
 function clearPending(watch) {
@@ -343,10 +342,7 @@ function finishWatch(sessionId, watch) {
   stopWatch(sessionId);
   const left = stepsMessage(sessionId);
   if (left) {
-    void foldSteps(sessionId, left.channelId, {
-      finished: !watch.stopped,
-      total: watch.finalTotals.get(left.turn),
-    });
+    void foldSteps(sessionId, left.channelId, watch.ends.get(left.turn));
   }
 }
 
@@ -380,14 +376,14 @@ function watchSteps(sessionId) {
     pending: null,
     following: false,
     rested: 0,
-    stopped: false,
     turn: stepsMessage(sessionId)?.turn || 0,
     ended: 0,
     answered: 0,
     hidden: 0,
     late: 0,
     drawn: '',
-    finalTotals: new Map(),
+    /** How each turn ended, by its number. */
+    ends: new Map(),
   };
   watches.set(sessionId, watch);
   if (canFollow) void beginFollow(sessionId, watch);
@@ -449,8 +445,9 @@ async function applySteps(sessionId, watch, turn, { live, forced = false } = {})
   }
   if (turn?.state !== 'running' && turn?.state !== 'waiting') {
     clearPending(watch);
-    if (turn?.number) watch.finalTotals.set(turn.number, Number(turn.total) || 0);
-    watch.stopped = turn?.state === 'stopped';
+    if (turn?.number) {
+      watch.ends.set(turn.number, { finished: turn.state !== 'stopped', total: Number(turn.total) || 0 });
+    }
     if (live) {
       if (!watch.restTimer) {
         watch.restTimer = setTimeout(() => finishWatch(sessionId, watch), STEPS_SETTLE_MS);
@@ -492,8 +489,8 @@ async function applySteps(sessionId, watch, turn, { live, forced = false } = {})
   }
   if (posted && posted.turn !== turn.number) {
     await foldSteps(sessionId, posted.channelId, {
+      ...watch.ends.get(posted.turn),
       turn: posted.turn,
-      total: watch.finalTotals.get(posted.turn),
     });
   }
   if (!stepsMessage(sessionId) || text !== watch.drawn) await drawSteps(sessionId, watch, turn, target, text);
@@ -1141,7 +1138,7 @@ async function handleHook({ seq, event, session, payload }) {
     void foldSteps(session, targetChannelId, {
       turn,
       finished: payload?.finished !== false,
-      total: watch?.finalTotals.get(turn),
+      total: watch?.ends.get(turn)?.total,
     });
     if (watch) {
       watch.answered = Math.max(watch.answered, turn);

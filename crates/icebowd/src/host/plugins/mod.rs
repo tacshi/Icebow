@@ -341,6 +341,10 @@ impl PluginSlot {
             self.manifest.declared_auth_specs().into_iter().map(|spec| (spec.id.clone(), spec)).collect();
         let declared_providers = self.manifest.providers.iter().map(|p| p.id.clone()).collect::<HashSet<_>>();
         let declared_dock_ids = self.manifest.dock.iter().map(|d| d.id.clone()).collect::<HashSet<_>>();
+        let (speech, spoke_before) = self.speech.by_new_process();
+        if spoke_before {
+            bridge.on_settings_changed();
+        }
         Arc::new(HostContext {
             plugin_id: self.manifest.id.clone(),
             owns_host: self.owns_host.clone(),
@@ -360,7 +364,7 @@ impl PluginSlot {
             triggers: triggers.clone(),
             kept: KeptSchedules::new(&self.manifest.id, &self.manifest.name, self.book.clone()),
             sounds: self.sounds.clone(),
-            speech: self.speech.clone(),
+            speech: Arc::new(speech),
             steps: self.steps.clone(),
             notices: self.notices.clone(),
             pgids: self.pgids.clone(),
@@ -375,9 +379,14 @@ impl PluginSlot {
         }
     }
 
-    /// Whether its program can use the internet: it may, or nothing keeps it from that.
+    /// Whether its program can use the internet: it may, or nothing keeps it from that. One that may
+    /// only reach a server on this computer can't.
     fn is_online(&self) -> bool {
-        self.manifest.permissions.network.can_use_network() || sandbox::sandbox_disabled_by_env()
+        let may = match &self.network_policy {
+            Some(policy) => policy.reaches_further(),
+            None => self.manifest.permissions.network.can_use_network(),
+        };
+        may || sandbox::sandbox_disabled_by_env()
     }
 
     async fn ensure_process(
@@ -414,7 +423,7 @@ impl PluginSlot {
         }
         let command = self
             .node
-            .command_for(&self.manifest.runtime.command, self.manifest.permissions.network.is_named(), Some(&self.dir))
+            .command_for(&self.manifest.runtime.command, self.manifest.permissions.network.is_named())
             .map_err(RpcCallError::App)?;
         let ctx = self.build_host_context(bridge, triggers);
         let child_env = self.manifest.runtime.resolve_child_env(&self.manifest.id, &self.secrets);
@@ -454,7 +463,7 @@ impl PluginSlot {
         }
         let command = self
             .node
-            .command_for(&self.manifest.runtime.command, self.manifest.permissions.network.is_named(), Some(&self.dir))
+            .command_for(&self.manifest.runtime.command, self.manifest.permissions.network.is_named())
             .map_err(RpcCallError::App)?;
         let ctx = self.build_host_context(bridge, triggers);
         let child_env = self.manifest.runtime.resolve_child_env(&self.manifest.id, &self.secrets);
@@ -599,11 +608,7 @@ impl PluginSlot {
     ) -> Result<()> {
         if self.enabled {
             self.node
-                .command_for(
-                    &self.manifest.runtime.command,
-                    self.manifest.permissions.network.is_named(),
-                    Some(&self.dir),
-                )
+                .command_for(&self.manifest.runtime.command, self.manifest.permissions.network.is_named())
                 .map_err(|why| anyhow!(why))?;
         }
         if !self.should_prewarm() {
@@ -702,6 +707,8 @@ struct LatestOrigin {
     /// That turn, when it began since the host started.
     turn: Option<u64>,
     by: Option<SessionOrigin>,
+    /// The turn before it and its plugin: its end can be told of once the next began.
+    before: Option<(u64, SessionOrigin)>,
 }
 
 pub(crate) struct PluginManager {
@@ -874,11 +881,8 @@ impl PluginManager {
     /// caller does not wait for.
     async fn warm(&self, slot: &Arc<PluginSlot>) -> Result<()> {
         if slot.enabled {
-            let _begins_the_download = slot.node.command_for(
-                &slot.manifest.runtime.command,
-                slot.manifest.permissions.network.is_named(),
-                Some(&slot.dir),
-            );
+            let _begins_the_download =
+                slot.node.command_for(&slot.manifest.runtime.command, slot.manifest.permissions.network.is_named());
         }
         let is_coming = slot.enabled && slot.node.is_coming_for(&slot.manifest.runtime.command);
         let started = if slot.waits_for_node() {
@@ -1689,10 +1693,15 @@ impl PluginManager {
         let normalized = origin_plugin.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         let meta = normalized.as_ref().and_then(|_| origin_meta.filter(|v| !v.is_null()).cloned());
         let _ = self.bridge.set_session_origin(session, normalized.as_deref(), meta.as_ref());
-        self.session_origins
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(session.clone(), LatestOrigin { turn, by: normalized.map(|plugin| (plugin, meta)) });
+        {
+            let mut origins = self.session_origins.lock().unwrap_or_else(|p| p.into_inner());
+            let before = origins.remove(session).and_then(|latest| match (latest.turn, latest.by) {
+                (Some(ended), Some(by)) if latest.turn != turn => Some((ended, by)),
+                _ => latest.before,
+            });
+            let by = normalized.map(|plugin| (plugin, meta));
+            origins.insert(session.clone(), LatestOrigin { turn, by, before });
+        }
         self.steps.changed(session);
     }
 
@@ -1705,7 +1714,11 @@ impl PluginManager {
     /// moment before its origin is set: until then this gives none, not that of the turn before.
     pub(crate) fn turn_origin(&self, session: &SessionId, turn: u64) -> Option<(String, Option<Value>)> {
         let origins = self.session_origins.lock().unwrap_or_else(|p| p.into_inner());
-        origins.get(session).filter(|latest| latest.turn == Some(turn)).and_then(|latest| latest.by.clone())
+        let latest = origins.get(session)?;
+        if latest.turn == Some(turn) {
+            return latest.by.clone();
+        }
+        latest.before.as_ref().filter(|(ended, _)| *ended == turn).map(|(_, by)| by.clone())
     }
 
     /// Returns the `(origin_plugin, origin_meta)` of the most recent turn in `session`
@@ -1721,7 +1734,7 @@ impl PluginManager {
         self.session_origins
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(session.clone(), LatestOrigin { turn: None, by: loaded.clone() });
+            .insert(session.clone(), LatestOrigin { turn: None, by: loaded.clone(), before: None });
         loaded
     }
 

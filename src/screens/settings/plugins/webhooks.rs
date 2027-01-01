@@ -1,5 +1,5 @@
-//! Settings → Plugins webhook list: each webhook's address, Copy, Replace (with confirmation),
-//! missing-secret warning, and live relay connection status.
+//! Settings → Plugins webhook list: each webhook's address and Copy, Replace for all of them at once
+//! (with confirmation), missing-secret warning, and live relay connection status.
 
 use std::time::Duration;
 
@@ -83,6 +83,32 @@ pub(super) fn webhooks_section(desk: Desk, item: ReadSignal<MergedPlugin>, pid: 
         let detail_text = move || status_detail().map_or_else(SharedString::default, |(_, s)| s);
         let detail_is_error = move || status_detail().is_some_and(|(err, _)| err);
 
+        // Replacing makes new keys for the plugin, and so a new address for each of its webhooks.
+        let several = move || item.with(|m| webhook_view_for_plugin(m).0.len() > 1);
+        let replace = move || {
+            let (plugin, count) = (pid_stored.get(), untracked(|| webhooks_list().len()));
+            let (title, about) = if count > 1 {
+                let title = tr_args("settings.plugins.webhooks.replace_all_title", &[("count", &count)]);
+                (title, tr("settings.plugins.webhooks.replace_all_about"))
+            } else {
+                (tr("settings.plugins.webhooks.replace_title"), tr("settings.plugins.webhooks.replace_about"))
+            };
+            crate::ui::confirm_destructive(title, about, tr("settings.plugins.webhooks.replace"), move || {
+                if let Some(host) = item.with_untracked(|m| webhook_host_for_plugin(desk, m)) {
+                    host.command(Call::ReplacePluginWebhook { plugin });
+                }
+            });
+        };
+        let replace_button = move |wording: Tr| {
+            button(Variant::Default, Size::Xs, wording)
+                .test_id(&format!("settings-plugin-webhook-replace-{}", pid_stored.get()))
+                .on_press(replace)
+                .nav_focus_in_trap(2, 161, false, move || {
+                    replace();
+                    true
+                })
+        };
+
         let one_webhook = move |wh: ReadSignal<PluginWebhookSummary>, _| {
             let wh_id = wh.with_untracked(|w| w.id.clone());
             let pid_now = pid_stored.get();
@@ -115,23 +141,6 @@ pub(super) fn webhooks_section(desk: Desk, item: ReadSignal<MergedPlugin>, pid: 
                 set_timeout(COPIED_FOR, move || copied.set(false));
             };
             let copy_action_nav = copy_action;
-
-            let pid_for_replace = stored(pid_now.clone());
-            let replace_action = move || {
-                let plugin = pid_for_replace.get();
-                crate::ui::confirm_destructive(
-                    tr("settings.plugins.webhooks.replace_title"),
-                    tr("settings.plugins.webhooks.replace_about"),
-                    tr("settings.plugins.webhooks.replace"),
-                    move || {
-                        let m = item.get_untracked();
-                        if let Some(host) = webhook_host_for_plugin(desk, &m) {
-                            host.command(Call::ReplacePluginWebhook { plugin });
-                        }
-                    },
-                );
-            };
-            let replace_action_nav = replace_action;
 
             let copy_label = move || {
                 if copied.get() { tr("settings.plugins.webhooks.copied") } else { tr("settings.plugins.webhooks.copy") }
@@ -190,21 +199,18 @@ pub(super) fn webhooks_section(desk: Desk, item: ReadSignal<MergedPlugin>, pid: 
                                 .test_id(&format!("settings-plugin-webhook-copy-{pid_now}-{wh_id}"))
                                 .disabled(move || !has_url())
                                 .on_press(copy_action)
-                                .nav_focus_in_trap(2, 160, false, move || {
+                                .nav_focus_in_trap_when(2, 160, false, has_url, move || {
                                     copy_action_nav();
                                     true
                                 }),
                         )
-                        .child(
-                            button(Variant::Default, Size::Xs, Tr("settings.plugins.webhooks.replace"))
-                                .accessibility_label(replace_a11y)
-                                .test_id(&format!("settings-plugin-webhook-replace-{pid_now}-{wh_id}"))
-                                .on_press(replace_action)
-                                .nav_focus_in_trap(2, 161, false, move || {
-                                    replace_action_nav();
-                                    true
-                                }),
-                        ),
+                        .child(when(
+                            move || !several(),
+                            move || {
+                                replace_button(Tr("settings.plugins.webhooks.replace"))
+                                    .accessibility_label(replace_a11y)
+                            },
+                        )),
                 )
                 .child(when(has_missing_secret, move || {
                     label(missing_secret_text, Type::Micro)
@@ -243,5 +249,8 @@ pub(super) fn webhooks_section(desk: Desk, item: ReadSignal<MergedPlugin>, pid: 
                     .text_color(move || if detail_is_error() { theme().destructive } else { theme().muted_foreground })
             }))
             .child(each(webhooks_list, |w: &PluginWebhookSummary| w.id.clone(), one_webhook))
+            .child(when(several, move || {
+                view().flex_row().child(replace_button(Tr("settings.plugins.webhooks.replace_all")))
+            }))
     })
 }

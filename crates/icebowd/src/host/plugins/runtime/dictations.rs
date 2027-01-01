@@ -209,14 +209,28 @@ impl Dictations {
 pub(in crate::host::plugins) struct PluginSpeech {
     plugin: String,
     declared: Vec<DeclaredRecognizer>,
-    /// Of those that are not ready.
-    states: Mutex<BTreeMap<String, RecognizerState>>,
+    told: Mutex<Told>,
     all: Arc<Dictations>,
+}
+
+/// What the plugin's process said of its recognizers.
+#[derive(Default)]
+struct Told {
+    /// Which process, counted from the first. One that was replaced may take a while to go.
+    by: u64,
+    /// Of those that are not ready.
+    states: BTreeMap<String, RecognizerState>,
+}
+
+/// The recognizers of a plugin as one process of it has them.
+pub(in crate::host::plugins) struct ProcessSpeech {
+    of: Arc<PluginSpeech>,
+    process: u64,
 }
 
 impl PluginSpeech {
     pub(in crate::host::plugins) fn new(plugin: &str, declared: &[DeclaredRecognizer], all: Arc<Dictations>) -> Self {
-        Self { plugin: plugin.to_owned(), declared: declared.to_vec(), states: Mutex::default(), all }
+        Self { plugin: plugin.to_owned(), declared: declared.to_vec(), told: Mutex::default(), all }
     }
 
     pub(super) fn named(&self, recognizer: &str) -> Result<&DeclaredRecognizer> {
@@ -226,31 +240,46 @@ impl PluginSpeech {
 
     /// The recognizers as apps show them, of a plugin that can use the internet when `online`.
     pub(in crate::host::plugins) fn recognizers(&self, online: bool) -> Vec<PluginRecognizer> {
-        let states = held(&self.states);
+        let told = held(&self.told);
         let shown = |one: &DeclaredRecognizer| PluginRecognizer {
             id: one.id.clone(),
             name: one.name.trim().to_owned(),
             languages: one.languages.clone(),
             online,
-            state: states.get(&one.id).cloned().unwrap_or_default(),
+            state: told.states.get(&one.id).cloned().unwrap_or_default(),
         };
         self.declared.iter().map(shown).collect()
     }
 
+    /// Has a new process of the plugin speak for it from now on. What the one before said no longer
+    /// counts, and the second of what this gives is whether there was any.
+    pub(in crate::host::plugins) fn by_new_process(self: &Arc<Self>) -> (ProcessSpeech, bool) {
+        let mut told = held(&self.told);
+        told.by += 1;
+        let said_any = !std::mem::take(&mut told.states).is_empty();
+        (ProcessSpeech { of: self.clone(), process: told.by }, said_any)
+    }
+}
+
+impl ProcessSpeech {
     /// Takes in the state of `recognizer`, and says whether it is another than before.
     fn set(&self, recognizer: &str, state: RecognizerState) -> bool {
-        let mut states = held(&self.states);
+        let mut told = held(&self.of.told);
+        if told.by != self.process {
+            return false;
+        }
         let before = match state.is_ready() {
-            true => states.remove(recognizer),
-            false => states.insert(recognizer.to_owned(), state.clone()),
+            true => told.states.remove(recognizer),
+            false => told.states.insert(recognizer.to_owned(), state.clone()),
         };
         before.unwrap_or_default() != state
     }
 
-    /// Forgets what the plugin said of its recognizers, now that its process is gone, and says
-    /// whether there was any.
+    /// Forgets what this process said of the recognizers, now that it is gone, and says whether there
+    /// was any.
     pub(super) fn forget(&self) -> bool {
-        !std::mem::take(&mut *held(&self.states)).is_empty()
+        let mut told = held(&self.of.told);
+        told.by == self.process && !std::mem::take(&mut told.states).is_empty()
     }
 
     /// Answers the plugin's call of `method` with `params`. `changed` is called when apps are to
@@ -260,17 +289,17 @@ impl PluginSpeech {
             "speech.partial" => {
                 let id = params["dictation"].as_str().context("`speech.partial` requires `dictation`")?;
                 let text = params["text"].as_str().context("`speech.partial` requires `text`")?;
-                Ok(json!({ "wanted": self.all.partial(&self.plugin, id, text) }))
+                Ok(json!({ "wanted": self.of.all.partial(&self.of.plugin, id, text) }))
             }
             "speech.failed" => {
                 let id = params["dictation"].as_str().context("`speech.failed` requires `dictation`")?;
                 let why = params["why"].as_str().context("`speech.failed` requires `why`")?;
-                self.all.failed(&self.plugin, id, why);
+                self.of.all.failed(&self.of.plugin, id, why);
                 Ok(json!({}))
             }
             "speech.status" => {
                 let recognizer = params["recognizer"].as_str().context("`speech.status` requires `recognizer`")?;
-                let recognizer = &self.named(recognizer)?.id;
+                let recognizer = &self.of.named(recognizer)?.id;
                 let state = match params["state"].as_str() {
                     Some("ready") => RecognizerState::Ready,
                     Some("preparing") => {
@@ -329,6 +358,33 @@ mod tests {
         assert!(!all.partial("mouth", &done.id, "not its own"));
         all.failed("mouth", &done.id, "not its own");
         assert!(changes.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+    #[test]
+    fn a_process_that_was_replaced_says_nothing_more_of_the_recognizers() {
+        let home = std::env::temp_dir().join(format!("icebow-dictations-replaced-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let all = Arc::new(Dictations::new(Shared::open(&home).unwrap()));
+        let declared = serde_json::from_value(json!([{ "id": "sharp", "name": "Sharp ears" }])).unwrap();
+        let declared: Vec<DeclaredRecognizer> = declared;
+        let speech = Arc::new(PluginSpeech::new("ears", &declared, all));
+        let state = || speech.recognizers(false).remove(0).state;
+        let says = |process: &ProcessSpeech, state: &str| {
+            process.answer("speech.status", &json!({ "recognizer": "sharp", "state": state }), || {}).unwrap();
+        };
+
+        let (first, said_any) = speech.by_new_process();
+        assert!(!said_any);
+        says(&first, "unavailable");
+        assert!(matches!(state(), RecognizerState::Unavailable { .. }));
+        // As when its key was changed: the new one begins while the other still goes.
+        let (second, said_any) = speech.by_new_process();
+        assert!(said_any && state() == RecognizerState::Ready);
+        says(&second, "preparing");
+        says(&first, "ready");
+        assert!(!first.forget());
+        assert_eq!(state(), RecognizerState::Preparing { percent: None });
+        assert!(second.forget() && state() == RecognizerState::Ready);
         let _ = std::fs::remove_dir_all(&home);
     }
 }

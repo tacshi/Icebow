@@ -9,10 +9,11 @@ use nsh_core::prelude::*;
 use crate::{
     i18n::tr,
     ui::{
-        button::focus_ring,
+        NavFocusable,
+        button::{message_act_side, small_button_sized},
         icons::{Icon, icon_of},
         layout::{anchored_menu_placed, system_menu},
-        motion, paint, room,
+        paint, room, status,
     },
 };
 
@@ -133,13 +134,7 @@ pub fn plugin_actions_button(
             let menu_items = move || to_menu_items(&items());
             let name = || tr("app.plugins_actions.actions");
             let glyph = move || {
-                if busy.get() {
-                    Icon::Arc
-                } else if ticked.get() {
-                    Icon::Check
-                } else {
-                    Icon::Sparkles
-                }
+                if ticked.get() { Icon::Check } else { Icon::Sparkles }
             };
             let glyph_color = move || {
                 if ticked.get() {
@@ -152,10 +147,14 @@ pub fn plugin_actions_button(
             };
 
             let (side, icon_size, radius) = match style {
-                PluginActionsStyle::Toolbar => (room::small(), 15.0, paint::CORNER_SM()),
-                PluginActionsStyle::Message => (24.0, 13.0, px(6.0).into()),
+                PluginActionsStyle::Toolbar => (room::small(), 16.0, paint::CORNER_SM()),
+                PluginActionsStyle::Message => (message_act_side(), 15.0, paint::CORNER_SM()),
                 PluginActionsStyle::SelectionPill => (30.0, 14.0, paint::CORNER_MD()),
             };
+            let face = dynamic(move || match busy.get() {
+                true => status::ring_with(glyph_color, icon_size).into_element(),
+                false => icon_of(glyph, icon_size).into_element(),
+            });
             let slop = if room::fingers() { ((room::touch_target() - side) / 2.0).max(0.0) } else { 0.0 };
 
             if !is_desktop() {
@@ -169,7 +168,7 @@ pub fn plugin_actions_button(
                         v.border_1().border_color(paint::BORDER).bg(paint::CARD).shadow_lg()
                     })
                     .text_color(glyph_color)
-                    .child(icon_of(glyph, icon_size));
+                    .child(face);
                 return system_menu(name, menu_items, run_picked, trigger)
                     .disabled(move || busy.get())
                     .on_shown(move |shown: &bool| open.set(*shown))
@@ -177,27 +176,29 @@ pub fn plugin_actions_button(
                     .into_element();
             }
 
-            let trigger = nsh_base::button()
-                .size(px(side))
-                .items_center()
-                .justify_center()
+            let trigger = small_button_sized(side, name, Placement::Bottom)
                 .rounded(radius)
                 .when(style == PluginActionsStyle::SelectionPill, |b| {
                     b.border_1().border_color(paint::BORDER).bg(paint::CARD).shadow_lg()
                 })
                 .text_color(glyph_color)
-                .transition_colors()
-                .duration(motion::INSTANT)
-                .ease_out()
-                .hover(|s| s.bg(paint::MUTED).text_color(paint::FOREGROUND))
                 .style_when(move || open.get(), |s| s.bg(paint::MUTED).text_color(paint::FOREGROUND))
-                .active(|s| s.bg(|| theme().muted.opacity(0.6)).scale(motion::press_scale(true)))
                 .disabled(move || busy.get())
-                .disabled_style(|s| s.opacity(0.5))
-                .focus_visible(focus_ring)
-                .accessibility_label(move || Some(name()))
                 .test_id(test_id)
-                .child(icon_of(glyph, icon_size));
+                .child(face);
+            let trigger = match style {
+                PluginActionsStyle::Toolbar => trigger.nav_focus_in_scope_when(
+                    0,
+                    60,
+                    false,
+                    move || !busy.get(),
+                    move || {
+                        open.set(true);
+                        true
+                    },
+                ),
+                PluginActionsStyle::Message | PluginActionsStyle::SelectionPill => trigger,
+            };
             anchored_menu_placed(menu_items, open, placement, align, run_picked, trigger).into_element()
         },
     )

@@ -1262,15 +1262,9 @@ fn opened_feed_live(
     // Quotes in the message box of the main chat, this one or the one whose side chat this is, with
     // nothing over it: opening that chat can bring its side chat back up.
     let quote_in_main = move |quote: icebow_proto::Quote| {
-        let (target_host, target) = match untracked(of).role {
-            Some(role) => {
-                let Some(parent_host) = untracked(|| desk.resolve_sidecar_parent_host(host, &role)) else {
-                    host.say(tr("app.sessions_beside.main_runs_on_another_computer_this_devic"));
-                    return;
-                };
-                (parent_host, role.parent)
-            }
-            None => (host, id()),
+        let (target_host, target) = match desk.main_chat_of(host, &id()) {
+            Ok(main) => main,
+            Err(why) => return host.say(why),
         };
         desk.ask_about(&target_host, &target, quote);
         desk.stage().reveal_main_composer();

@@ -1282,7 +1282,8 @@ impl Merging {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         for args in [&["init", "--quiet"][..], &["remote", "add", "origin", "https://github.com/ada/icebow.git"]] {
-            assert!(std::process::Command::new("git").arg("-C").arg(&home).args(args).status().unwrap().success());
+            let done = std::process::Command::new("git").arg("-C").arg(&home).args(args).output().unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
         }
         let shared = Shared::open(&home).unwrap();
         let taken = crate::store::Taken { agent: "Codex", choice: "codex-acp", hops: 0 };

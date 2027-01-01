@@ -30,6 +30,8 @@ pub(in crate::host::plugins) use crate::http::dial::HostResolver;
 #[cfg(test)]
 pub(super) use crate::http::dial::ResolveFuture;
 use crate::http::dial::{SystemResolver, UpstreamError, connect_plain_http, connect_tunnel};
+#[cfg(unix)]
+use crate::machine::disk::access::socket_folder;
 
 pub(in crate::host::plugins) const MAX_CONCURRENT_CONNS: usize = 64;
 pub(in crate::host::plugins) const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -222,7 +224,7 @@ impl PluginProxy {
     ) -> Result<Self> {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = unix_proxy_dir()?;
+        let dir = socket_folder("px")?;
         let seq = SOCKET_SEQ.fetch_add(1, Ordering::Relaxed);
         let socket_path = dir.join(format!("p-{}-{seq}.sock", std::process::id()));
         let _ = std::fs::remove_file(&socket_path);
@@ -291,23 +293,6 @@ impl Drop for PluginProxy {
     fn drop(&mut self) {
         self.shutdown();
     }
-}
-
-#[cfg(unix)]
-fn unix_proxy_dir() -> Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let uid = unsafe { libc::geteuid() };
-    // Keep path short so Unix socket path stays well below the 104/108-byte `sun_path` cap.
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir() && p.to_string_lossy().len() <= 56)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    let dir = base.join(format!("icebow-px-{uid}"));
-    std::fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-        .with_context(|| format!("could not secure {}", dir.display()))?;
-    Ok(dir)
 }
 
 async fn accept_loop(listener: ProxyListener, state: Arc<ProxyState>, mut stop: watch::Receiver<bool>) {
@@ -722,7 +707,10 @@ where
             }
         };
 
-    let is_upgrade = asks_only_for_websocket(headers);
+    // One with a body is no WebSocket's. A server that goes on with HTTP instead must not wait for more.
+    let is_upgrade = method == "GET"
+        && matches!(req_framing, BodyFraming::None | BodyFraming::ContentLength(0))
+        && asks_only_for_websocket(headers);
     let req_target = if forward_absolute {
         format_absolute_http_url(&url)
     } else {
@@ -744,7 +732,14 @@ where
         let lower = h.name.to_ascii_lowercase();
         if matches!(
             lower.as_str(),
-            "proxy-authorization" | "proxy-connection" | "connection" | "keep-alive" | "te" | "expect"
+            "proxy-authorization"
+                | "proxy-connection"
+                | "connection"
+                | "keep-alive"
+                | "te"
+                | "expect"
+                | "content-length"
+                | "transfer-encoding"
         ) || (lower == "upgrade" && !is_upgrade)
             || (!(is_upgrade && lower == "upgrade") && connection_nominated.iter().any(|n| n == &lower))
         {
@@ -761,6 +756,14 @@ where
     if !saw_host {
         let host_hdr = if port == 80 { raw_host.to_owned() } else { format!("{raw_host}:{port}") };
         out_head.extend_from_slice(format!("Host: {host_hdr}\r\n").as_bytes());
+    }
+    // As the body is forwarded, so that the server can't take it to end elsewhere.
+    match req_framing {
+        BodyFraming::None => {}
+        BodyFraming::ContentLength(length) => {
+            out_head.extend_from_slice(format!("Content-Length: {length}\r\n").as_bytes());
+        }
+        BodyFraming::Chunked => out_head.extend_from_slice(b"Transfer-Encoding: chunked\r\n"),
     }
     if let Some(auth) = upstream_proxy_auth {
         out_head.extend_from_slice(format!("Proxy-Authorization: {auth}\r\n").as_bytes());
@@ -1198,6 +1201,10 @@ fn format_absolute_http_url(url: &reqwest::Url) -> String {
     out
 }
 
+/// What HTTP lets stand around a header's value. Another server would not take the other blanks of
+/// Unicode for such.
+const BLANKS: [char; 2] = [' ', '\t'];
+
 fn parse_plain_http_framing(headers: &[httparse::Header<'_>], url_host: &str, url_port: u16) -> Option<BodyFraming> {
     let mut host_count = 0usize;
     let mut content_length: Option<u64> = None;
@@ -1209,14 +1216,14 @@ fn parse_plain_http_framing(headers: &[httparse::Header<'_>], url_host: &str, ur
                 return None;
             }
             let raw = std::str::from_utf8(h.value).ok()?;
-            if !host_header_matches(raw.trim(), url_host, url_port) {
+            if !host_header_matches(raw.trim_matches(BLANKS), url_host, url_port) {
                 return None;
             }
         } else if h.name.eq_ignore_ascii_case("content-length") {
             if content_length.is_some() {
                 return None;
             }
-            let raw = std::str::from_utf8(h.value).ok()?.trim();
+            let raw = std::str::from_utf8(h.value).ok()?.trim_matches(BLANKS);
             if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
@@ -1226,7 +1233,7 @@ fn parse_plain_http_framing(headers: &[httparse::Header<'_>], url_host: &str, ur
             if te_count > 1 {
                 return None;
             }
-            let raw = std::str::from_utf8(h.value).ok()?.trim();
+            let raw = std::str::from_utf8(h.value).ok()?.trim_matches(BLANKS);
             if !raw.eq_ignore_ascii_case("chunked") {
                 return None;
             }
@@ -1237,12 +1244,8 @@ fn parse_plain_http_framing(headers: &[httparse::Header<'_>], url_host: &str, ur
     }
     if te_count > 0 {
         Some(BodyFraming::Chunked)
-    } else if let Some(len) = content_length
-        && len > 0
-    {
-        Some(BodyFraming::ContentLength(len))
     } else {
-        Some(BodyFraming::None)
+        Some(content_length.map_or(BodyFraming::None, BodyFraming::ContentLength))
     }
 }
 

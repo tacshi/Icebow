@@ -3360,7 +3360,13 @@
         }
       },
       "description": "Lista canales de Slack, lee y busca mensajes, publica avisos y responde al instante a menciones @ y mensajes directos mediante Socket Mode.",
-      "name": "Canales y mensajes de Slack"
+      "name": "Canales y mensajes de Slack",
+      "secrets": {
+        "SLACK_APP_TOKEN": {
+          "description": "Token xapp-... de Slack con el permiso connections:write, necesario solo para escuchar mensajes entrantes.",
+          "label": "Token de nivel de app (Socket Mode)"
+        }
+      }
     },
     "soniox": {
       "config": {
@@ -3397,6 +3403,12 @@
         "live": {
           "name": "Soniox"
         }
+      },
+      "secrets": {
+        "SONIOX_API_KEY": {
+          "description": "De console.soniox.com. Soniox cobra a tu cuenta por lo que dictas.",
+          "label": "Clave de API"
+        }
       }
     },
     "speech-server": {
@@ -3419,6 +3431,12 @@
       "recognizers": {
         "server": {
           "name": "Servidor de voz"
+        }
+      },
+      "secrets": {
+        "SPEECH_SERVER_KEY": {
+          "description": "Solo para un servidor que pida una.",
+          "label": "Clave de API"
         }
       }
     },
@@ -4891,6 +4909,9 @@
         "replace": "Reemplazar",
         "replace_a11y": "Reemplazar dirección del webhook %{name}",
         "replace_about": "La dirección anterior dejará de funcionar de inmediato y Icebow creará nuevas claves para este complemento.",
+        "replace_all": "Reemplazar todas las direcciones",
+        "replace_all_about": "Las direcciones anteriores dejarán de funcionar de inmediato y Icebow creará nuevas claves para este complemento.",
+        "replace_all_title": "¿Reemplazar las %{count} direcciones de webhook?",
         "replace_title": "¿Reemplazar la dirección del webhook?",
         "secret_missing": "No se entregará nada hasta que configures %{secret} abajo.",
         "title": "Webhooks",

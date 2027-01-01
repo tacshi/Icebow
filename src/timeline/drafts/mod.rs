@@ -650,6 +650,7 @@ impl Drafts {
             self.editing.set(None);
             self.quotes.set(restored_quotes);
             self.draft.set(restored_text);
+            self.undo.set(None);
         });
     }
 

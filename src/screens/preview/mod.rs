@@ -1182,20 +1182,10 @@ impl Surface for PreviewSurface {
                                 .unwrap_or_default();
                             if !errors.is_empty() {
                                 let quote = format_errors_quote(&errors, &logical_url);
-                                let (target_host, target_session) =
-                                    match untracked(|| host.session(&session).and_then(|s| s.role)) {
-                                        Some(role) => {
-                                            let Some(ph) = untracked(|| desk.resolve_sidecar_parent_host(host, &role))
-                                            else {
-                                                host.say(tr(
-                                                    "app.sessions_beside.main_runs_on_another_computer_this_devic",
-                                                ));
-                                                return;
-                                            };
-                                            (ph, role.parent)
-                                        }
-                                        None => (host, session),
-                                    };
+                                let (target_host, target_session) = match desk.main_chat_of(host, &session) {
+                                    Ok(main) => main,
+                                    Err(why) => return host.say(why),
+                                };
                                 desk.ask_about(&target_host, &target_session, quote);
                                 after_quote(ctx);
                             }
@@ -1664,19 +1654,9 @@ impl Surface for PreviewSurface {
                                     {
                                         let quote = format_picked_quote(&parsed["element"], &open.logical_url);
                                         let (target_host, target_session) =
-                                            match untracked(|| open.host.session(&session).and_then(|s| s.role)) {
-                                                Some(role) => {
-                                                    let Some(ph) = untracked(|| {
-                                                        desk.resolve_sidecar_parent_host(open.host, &role)
-                                                    }) else {
-                                                        open.host.say(
-                                                            tr("app.sessions_beside.main_runs_on_another_computer_this_devic"),
-                                                        );
-                                                        return;
-                                                    };
-                                                    (ph, role.parent)
-                                                }
-                                                None => (open.host, session),
+                                            match desk.main_chat_of(open.host, &session) {
+                                                Ok(main) => main,
+                                                Err(why) => return open.host.say(why),
                                             };
                                         desk.ask_about(&target_host, &target_session, quote);
                                         after_quote(ctx);

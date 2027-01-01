@@ -3360,7 +3360,13 @@
         }
       },
       "description": "List Slack channels, read and search messages, post updates, and reply instantly to @mentions and DMs via Socket Mode.",
-      "name": "Slack Channels & Messages"
+      "name": "Slack Channels & Messages",
+      "secrets": {
+        "SLACK_APP_TOKEN": {
+          "description": "Slack xapp-... token with connections:write scope, required only for listening to incoming messages.",
+          "label": "App-Level Token (Socket Mode)"
+        }
+      }
     },
     "soniox": {
       "config": {
@@ -3397,6 +3403,12 @@
         "live": {
           "name": "Soniox"
         }
+      },
+      "secrets": {
+        "SONIOX_API_KEY": {
+          "description": "From console.soniox.com. Soniox charges your account for what you dictate.",
+          "label": "API key"
+        }
       }
     },
     "speech-server": {
@@ -3419,6 +3431,12 @@
       "recognizers": {
         "server": {
           "name": "Speech Server"
+        }
+      },
+      "secrets": {
+        "SPEECH_SERVER_KEY": {
+          "description": "Only for a server that asks for one.",
+          "label": "API key"
         }
       }
     },
@@ -4891,6 +4909,9 @@
         "replace": "Replace",
         "replace_a11y": "Replace %{name} webhook address",
         "replace_about": "The old address stops working right away, and Icebow makes new keys for this plugin.",
+        "replace_all": "Replace all addresses",
+        "replace_all_about": "The old addresses stop working right away, and Icebow makes new keys for this plugin.",
+        "replace_all_title": "Replace all %{count} webhook addresses?",
         "replace_title": "Replace webhook address?",
         "secret_missing": "Nothing is delivered until %{secret} is set below.",
         "title": "Webhooks",

@@ -196,11 +196,9 @@ impl SecretVault {
         let mut guard = self.configured.lock().unwrap_or_else(|p| p.into_inner());
         match cleaned {
             Some(secret) => {
-                if use_file_backend_only(&self.root) || !os_keychain_set(plugin_id, key, secret) {
-                    self.write_file_secret(plugin_id, key, Some(secret))?;
-                } else {
-                    let _ = self.write_file_secret(plugin_id, key, None);
-                }
+                let in_keychain = !use_file_backend_only(&self.root) && os_keychain_set(plugin_id, key, secret);
+                // A value left in the file would count before the one in the keychain.
+                self.write_file_secret(plugin_id, key, (!in_keychain).then_some(secret))?;
                 guard.entry(plugin_id.to_owned()).or_default().insert(key.to_owned());
                 self.save_index(&guard)?;
             }
@@ -208,7 +206,7 @@ impl SecretVault {
                 if !use_file_backend_only(&self.root) {
                     let _ = os_keychain_delete(plugin_id, key);
                 }
-                let _ = self.write_file_secret(plugin_id, key, None);
+                self.write_file_secret(plugin_id, key, None)?;
                 if let Some(set) = guard.get_mut(plugin_id) {
                     set.remove(key);
                     if set.is_empty() {
@@ -233,22 +231,8 @@ impl SecretVault {
         }
         let guard = self.configured.lock().unwrap_or_else(|p| p.into_inner());
         let indexed = guard.get(plugin_id).is_some_and(|keys| keys.contains(key));
-        if !use_file_backend_only(&self.root)
-            && let Some(val) = os_keychain_get(plugin_id, key)
-        {
-            return SecretRead::Present(val);
-        }
-        match self.read_file_secret_state(plugin_id, key) {
-            SecretRead::Present(val) => SecretRead::Present(val),
-            SecretRead::Unreadable(why) => SecretRead::Unreadable(why),
-            SecretRead::Absent => {
-                if indexed {
-                    SecretRead::Unreadable("Could not read secret from keychain or vault".to_owned())
-                } else {
-                    SecretRead::Absent
-                }
-            }
-        }
+        let in_keychain = || if use_file_backend_only(&self.root) { None } else { os_keychain_get(plugin_id, key) };
+        latest_of(self.read_file_secret_state(plugin_id, key), in_keychain, indexed)
     }
 
     pub(crate) fn get(&self, plugin_id: &str, key: &str) -> Result<Option<String>> {
@@ -320,8 +304,12 @@ impl SecretVault {
             }
         }
         if map.is_empty() {
-            let _ = std::fs::remove_file(&dst);
-            return Ok(());
+            return match std::fs::remove_file(&dst) {
+                Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
+                    Err(why).with_context(|| format!("could not remove {}", dst.display()))
+                }
+                _ => Ok(()),
+            };
         }
         let seq = VAULT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = self.root.join(format!("{plugin_id}.vault.tmp.{}.{seq}", std::process::id()));
@@ -341,6 +329,21 @@ impl SecretVault {
     }
 }
 
+/// The value set last. The file has one only when the keychain refused it, as a locked one does, so
+/// it's newer than what the keychain may still hold.
+fn latest_of(in_file: SecretRead, in_keychain: impl FnOnce() -> Option<String>, indexed: bool) -> SecretRead {
+    if let SecretRead::Present(_) = in_file {
+        return in_file;
+    }
+    match in_keychain() {
+        Some(value) => SecretRead::Present(value),
+        None if in_file == SecretRead::Absent && indexed => {
+            SecretRead::Unreadable("Could not read secret from keychain or vault".to_owned())
+        }
+        None => in_file,
+    }
+}
+
 fn ensure_private_dir(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
     #[cfg(unix)]
@@ -349,7 +352,7 @@ fn ensure_private_dir(dir: &Path) -> Result<()> {
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
     #[cfg(windows)]
-    let _ = super::acl::seal_private_dir(dir);
+    let _ = super::disk::access::seal_private_dir(dir);
     Ok(())
 }
 
@@ -789,6 +792,17 @@ mod tests {
         assert_eq!(vault.read_state("linear", "LINEAR_API_KEY"), SecretRead::Absent);
         assert!(vault.configured_values_for_scrubbing("linear").is_empty());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_secret_the_keychain_refused_counts_before_the_old_one_it_still_has() {
+        let present = |value: &str| SecretRead::Present(value.to_owned());
+        let old = || Some("old".to_owned());
+        assert_eq!(latest_of(present("new"), old, true), present("new"));
+        assert_eq!(latest_of(SecretRead::Absent, old, true), present("old"));
+        assert_eq!(latest_of(SecretRead::Unreadable("corrupted".to_owned()), old, true), present("old"));
+        assert!(matches!(latest_of(SecretRead::Absent, || None, true), SecretRead::Unreadable(_)));
+        assert_eq!(latest_of(SecretRead::Absent, || None, false), SecretRead::Absent);
     }
 
     #[cfg(target_os = "macos")]

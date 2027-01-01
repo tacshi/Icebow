@@ -1409,7 +1409,10 @@ fn update_progress(updating: impl Fn() -> Updating + Copy + 'static) -> View {
         .child(bar)
 }
 
-const MESSAGE_ACT: f32 = 26.0;
+/// How wide a button under a message is.
+pub(in crate::ui) fn message_act_side() -> f32 {
+    if room::fingers() { room::small() } else { 26.0 }
+}
 
 fn told(name: &'static str, about: Option<&'static str>) -> impl IntoElement {
     let says = view()
@@ -1439,7 +1442,7 @@ pub fn message_act(
     about: Option<&'static str>,
 ) -> ButtonElement {
     let scale = motion::press_scale(true);
-    let side = if room::fingers() { room::small() } else { MESSAGE_ACT };
+    let side = message_act_side();
     nsh_base::button()
         .size(px(side))
         .hit_slop(square_hit_slop(side))
@@ -1459,7 +1462,11 @@ pub fn message_act(
         .child(icon_of(glyph, 15.0))
 }
 
-fn small_button_sized(side: f32, name: impl Fn() -> SharedString + Copy + 'static, hint: Placement) -> ButtonElement {
+pub(in crate::ui) fn small_button_sized(
+    side: f32,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    hint: Placement,
+) -> ButtonElement {
     small_button_sized_inner(side, stored(Rc::new(name)), hint)
 }
 

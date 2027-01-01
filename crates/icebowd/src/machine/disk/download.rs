@@ -1,11 +1,6 @@
 //! Files Icebow downloads: checked against the hash they must have, and unpacked.
 
-use std::{
-    io,
-    path::{Component, Path, PathBuf},
-    process::Stdio,
-    time::Duration,
-};
+use std::{io, path::Path, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::Fetched;
@@ -200,19 +195,6 @@ pub(crate) fn in_place(into: &Path, within: &Path, called: &str) -> Result<()> {
     Ok(())
 }
 
-/// `program` as a path that stays inside the folder it is joined to, or nothing.
-pub(crate) fn inside(program: &str) -> Option<PathBuf> {
-    let mut within = PathBuf::new();
-    for part in Path::new(program).components() {
-        match part {
-            Component::CurDir => {}
-            Component::Normal(part) => within.push(part),
-            _ => return None,
-        }
-    }
-    (within.components().count() > 0).then_some(within)
-}
-
 fn runnable(program: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -237,15 +219,6 @@ mod tests {
         assert_eq!(size_said(redirected), Some(48213));
         assert_eq!(size_said("HTTP/2 302\r\ncontent-length: 9\r\n\r\nHTTP/2 200\r\n"), None, "not said yet");
         assert_eq!(size_said(""), None);
-    }
-
-    #[test]
-    fn a_program_in_an_archive_stays_inside_it() {
-        assert_eq!(inside("./claude-agent-acp"), Some(PathBuf::from("claude-agent-acp")));
-        assert_eq!(inside("bin/agent"), Some(Path::new("bin").join("agent")));
-        assert_eq!(inside("../agent"), None);
-        assert_eq!(inside("/usr/bin/agent"), None);
-        assert_eq!(inside("."), None);
     }
 
     #[test]
