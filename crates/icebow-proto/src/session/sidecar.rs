@@ -236,15 +236,16 @@ pub fn provider_handles<'a>(agents: impl IntoIterator<Item = (&'a str, &'a str)>
 }
 
 /// Resolves a user-supplied provider query (handle, `@handle`, alias, agent ID, or display name)
-/// against `handles`.
+/// against `handles`. With an `@`, a handle goes before another's ID, as one can be the other.
 pub fn resolve_provider_handle<'a>(query: &str, handles: &'a [ProviderHandle]) -> Option<&'a ProviderHandle> {
     let q = query.trim().trim_start_matches('@').to_ascii_lowercase();
     if q.is_empty() {
         return None;
     }
-    handles
-        .iter()
-        .find(|h| h.handle == q || h.agent_id.eq_ignore_ascii_case(&q))
+    let by_handle = || handles.iter().find(|h| h.handle == q);
+    let called = if query.trim().starts_with('@') { by_handle() } else { None };
+    called
+        .or_else(|| handles.iter().find(|h| h.handle == q || h.agent_id.eq_ignore_ascii_case(&q)))
         .or_else(|| handles.iter().find(|h| h.aliases.iter().any(|a| a == &q) || h.name.eq_ignore_ascii_case(&q)))
 }
 
@@ -306,6 +307,28 @@ mod tests {
         assert_eq!((found("codex"), found("@codex")), (Some("codex-acp"), Some("codex-acp")));
         assert_eq!(found("@codex-2"), Some("w-7p3q8r"), "two of one name are told apart by handle");
         assert_eq!((found("heron"), found("@"), found("")), (None, None, None));
+    }
+
+    #[test]
+    fn each_handle_told_finds_its_own_provider_though_it_is_another_ones_id_or_name() {
+        let agents = [
+            ("claude-agent-acp", "Claude Code"),
+            ("codex-acp", "Codex"),
+            ("codex.acp", "Codex at work"),
+            ("codex", "Codex Local"),
+            ("w-4k9m2x", "@claude"),
+            ("w-7p3q8r", "Codex"),
+        ];
+        let handles = provider_handles(agents);
+        assert_eq!(handles[2].handle, "codex-acp", "the ID of the one before it");
+        for told in &handles {
+            let wanted = format!("@{}", told.handle);
+            assert_eq!(resolve_provider_handle(&wanted, &handles), Some(told), "{wanted}");
+            let found = find_provider(agents, &wanted, |agent| *agent).map(|(id, _)| id);
+            assert_eq!(found, Some(told.agent_id.as_str()), "{wanted}");
+        }
+        let bare = resolve_provider_handle("codex-acp", &handles).map(|told| told.agent_id.as_str());
+        assert_eq!(bare, Some("codex-acp"), "without an @ it is the ID, as a kept choice is");
     }
 
     #[test]

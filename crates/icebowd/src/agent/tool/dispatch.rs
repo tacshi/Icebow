@@ -419,7 +419,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         CONSULT => {
-            let agent = text("agent")?.trim().trim_start_matches('@').to_owned();
+            let agent = text("agent")?.trim().to_owned();
             let request = text("request")?;
             let model = maybe("model");
             let effort = maybe("effort");
@@ -467,7 +467,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         READ_SIDECAR => {
-            let agent = text("agent")?.trim().trim_start_matches('@').to_owned();
+            let agent = text("agent")?.trim().to_owned();
             let include_history = given["include_history"].as_bool().unwrap_or(false);
             let answer = icebow_client::ask_once(
                 home,
