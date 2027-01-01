@@ -1236,6 +1236,28 @@ fn phone_capsule_voice_dictation_keeps_tools_height_and_sends() {
 }
 
 #[test]
+fn a_sidecars_quote_reads_without_markup_while_others_stay_as_written() {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn SidecarQuoteLine() -> impl IntoElement {
+        let quotes = signal(vec![
+            Quote::sidecar("codex", "**Request changes** on [PR #884](https://github.com/tacshi/Icebow/pull/884)."),
+            Quote::from("[Canvas `deploy-board`]: 2 * 3 * 4"),
+        ]);
+        view().w_full().p_4().child(quotes_going(quotes))
+    }
+
+    let mut config = EngineConfig::new(Root::of::<SidecarQuoteLine>());
+    config.viewport = Size::new(Points(600.0), Points(200.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:Request changes on PR #884.").unwrap();
+    app.wait_for("label:Quoted: @codex: Request changes on PR #884.").unwrap();
+    app.wait_for("text:\u{201c}[Canvas `deploy-board`]: 2 * 3 * 4\u{201d}").unwrap();
+}
+
+#[test]
 fn phone_capsule_quote_banner_is_concentric_and_aligned_with_capsule_actions() {
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Root};

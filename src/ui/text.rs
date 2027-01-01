@@ -1,5 +1,5 @@
 use crate::ui::room;
-use nsh_base::theme;
+use nsh_base::{text_view::Parser, theme};
 use nsh_core::{
     desktop::MenuRole,
     element::{FontAsset, desktop::MenuItem},
@@ -73,6 +73,15 @@ pub fn code_tile(content: impl IntoReactive<SharedString>) -> View {
         .rounded(crate::ui::paint::CORNER_SM)
         .bg(crate::ui::paint::MUTED)
         .child(mono(content, Type::Meta).selectable(true))
+}
+
+/// Markdown `words` as they read once shown: without markup, and without blank lines. Only for words
+/// known to be Markdown, as it takes `[App]: words` for where a link goes and leaves it out.
+pub(crate) fn unmarked(words: &str) -> String {
+    let read = Parser::new().markdown(words).plain_text();
+    let lines = read.lines().map(str::trim_end).filter(|line| !line.is_empty()).collect::<Vec<_>>();
+    // A picture without a name, or a rule, has no words of its own.
+    if lines.is_empty() { words.trim().to_owned() } else { lines.join("\n") }
 }
 
 pub fn quoted(content: impl IntoReactive<SharedString>) -> View {

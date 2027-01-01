@@ -51,7 +51,7 @@ use super::{
     },
     icons::{Icon, icon},
     motion,
-    text::{STRONG, Type, label},
+    text::{STRONG, Type, label, unmarked},
     tokens::{self, Corner},
 };
 
@@ -186,27 +186,23 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
             quote.quoted_picture().map(|(name, address)| (name.to_owned(), address.to_owned()))
         });
         let has_picture = picture.is_some();
-        let role = quote
-            .with_untracked(|quote| quote.quoted_sidecar().map(|(handle, body)| (handle.to_owned(), body.to_owned())));
         let flat = |words: &str| words.split_whitespace().collect::<Vec<_>>().join(" ");
+        let role = quote.with_untracked(|quote| {
+            quote.quoted_sidecar().map(|(handle, body)| (handle.to_owned(), flat(&unmarked(body))))
+        });
         let what = match (&picture, &role) {
             (Some((name, _)), _) if name.is_empty() => "a picture".to_owned(),
             (Some((name, _)), _) => tr_args_string("app.ui_line.the_picture_name", &[("name", &name)]),
-            (None, Some((handle, body))) => format!("@{handle}: {}", flat(body)),
+            (None, Some((handle, body))) => format!("@{handle}: {body}"),
             (None, None) => quote.with_untracked(|quote| quote.words.clone()),
         };
-        let said = move || match quote.with(|quote| {
-            if let Some((name, _)) = quote.quoted_picture() {
-                (Some(name.to_owned()), None)
-            } else if let Some((_, body)) = quote.quoted_sidecar() {
-                (None, Some(flat(body)))
-            } else {
-                (None, None)
-            }
-        }) {
+        // A quote is known by its words, so what it quotes stays what it was.
+        let (pictured, role_words) =
+            (picture.as_ref().map(|(name, _)| name.clone()), role.as_ref().map(|(_, body)| body.clone()));
+        let said = move || match (&pictured, &role_words) {
             (Some(name), _) if name.is_empty() => tr("app.ui_line.picture"),
-            (Some(name), _) => SharedString::from(name),
-            (None, Some(body)) => SharedString::from(body),
+            (Some(name), _) => SharedString::from(name.clone()),
+            (None, Some(body)) => SharedString::from(body.clone()),
             (None, None) => SharedString::from(format!("\u{201c}{}\u{201d}", quote.with(|quote| flat(&quote.words)))),
         };
         let role_tag = role.as_ref().map(|(handle, _)| SharedString::from(handle.to_owned()));
