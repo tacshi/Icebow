@@ -13,10 +13,13 @@ use rusqlite::{Connection, OptionalExtension};
 pub(crate) use steps::{PastChange, PastChanges, PastFailure, past_changed, past_failed};
 
 use self::scope::{Scope, projects_of};
-use super::{Manner, every_match, reader};
+use super::{Manner, every_match};
 use crate::{
     machine::vault::hiding::without_secrets,
-    store::{as_it_stands, sessions::parse_timed_item_row},
+    store::{
+        database::reader,
+        items::{Kind, as_it_stands, of_kinds},
+    },
 };
 
 const EXCERPT: Manner = Manner { before: 80, after: 240, for_agent: true };
@@ -77,7 +80,7 @@ fn listed(db: &Connection, id: &str) -> Result<Option<(i64, PastSession, PastSai
     let found = db.query_row(
         "SELECT id, title, agent, COALESCE(asked, title), created_ms,
                 asked_by IS NULL AND started_by IS NULL FROM sessions
-         WHERE COALESCE(public_id, 'w' || id) = ?1 AND archived = 0 AND role_meta IS NULL",
+         WHERE public_id = ?1 AND archived = 0 AND role_meta IS NULL",
         [id],
         |row| {
             let by = if row.get(5)? { "the person" } else { "another agent" };
@@ -95,7 +98,7 @@ fn listed(db: &Connection, id: &str) -> Result<Option<(i64, PastSession, PastSai
 pub(crate) fn past_found(path: &Path, query: &str, reach: &Reach) -> Result<PastFound<SessionMatch>> {
     let db = reader(path)?;
     let scope = Scope::of(&db, reach)?;
-    let hits = every_match(&db, query, EXCERPT)?
+    let hits = every_match(&db, query, EXCERPT, usize::MAX)?
         .into_iter()
         .filter_map(|said| scope.hit(said.session.0.clone(), said.at_ms, said));
     scope.sift(&db, hits.collect())
@@ -108,12 +111,7 @@ pub(crate) fn past_read(path: &Path, session: &SessionId, at: Option<u64>) -> Re
         bail!("There is no session {} to read here.", session.0)
     };
     told.projects = projects_of(&db, &session.0)?;
-    let mut of = db.prepare(
-        "SELECT seq, at_ms, body FROM items INDEXED BY said_items
-         WHERE substr(body, 1, 12) IN ('{\"item\":\"mes', '{\"item\":\"sai', '{\"item\":\"rew') AND session_id = ?1
-         ORDER BY seq",
-    )?;
-    let items = of.query_map([row], parse_timed_item_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let items = of_kinds(&db, row, &[Kind::Said, Kind::Message, Kind::Rewound])?;
     let mut said = vec![opening];
     for timed in as_it_stands(items) {
         let (by, text) = match timed.item {

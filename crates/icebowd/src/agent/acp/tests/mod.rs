@@ -1,4 +1,5 @@
 mod hosted;
+mod refused;
 mod v2;
 
 use super::{
@@ -317,6 +318,7 @@ fn finish_stop_commits_uncommitted_streamed_words_before_stopping() {
         step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
+            session: None,
             folders: Vec::new(),
             agent_session: None,
             outbox: PathBuf::new(),
@@ -368,6 +370,7 @@ fn finish_stop_commits_uncommitted_streamed_words_before_stopping() {
         stopping: None,
         allowed_while_planning: false,
         read_only_denied: None,
+        acts_unasked: None,
         read_only_continuations: 0,
         plan_answered: false,
         confirm_model: false,
@@ -418,6 +421,7 @@ async fn antigravity_transcript_completes_subagents_mid_turn_and_turn_end_settle
         step_times: Arc::default(),
         command: vec!["agy".into(), "acp".into()],
         start: Start {
+            session: None,
             folders: Vec::new(),
             agent_session: None,
             outbox: std::path::PathBuf::new(),
@@ -469,6 +473,7 @@ async fn antigravity_transcript_completes_subagents_mid_turn_and_turn_end_settle
         stopping: None,
         allowed_while_planning: false,
         read_only_denied: None,
+        acts_unasked: None,
         read_only_continuations: 0,
         plan_answered: false,
         confirm_model: false,
@@ -682,6 +687,7 @@ async fn ask_folders_updates_start_folders_immediately_and_queues_delta_mid_turn
         step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
+            session: None,
             folders: vec![PathBuf::from("/code/primary")],
             agent_session: Some("sess-1".into()),
             outbox: PathBuf::new(),
@@ -733,6 +739,7 @@ async fn ask_folders_updates_start_folders_immediately_and_queues_delta_mid_turn
         stopping: None,
         allowed_while_planning: false,
         read_only_denied: None,
+        acts_unasked: None,
         read_only_continuations: 0,
         plan_answered: false,
         confirm_model: false,
@@ -850,6 +857,7 @@ async fn deferred_mode_promotes_when_tier_loads_and_lost_restores_last_chosen() 
         step_times: Arc::default(),
         command: vec!["agy".into(), "acp".into()],
         start: Start {
+            session: None,
             folders: Vec::new(),
             agent_session: None,
             outbox: PathBuf::new(),
@@ -901,6 +909,7 @@ async fn deferred_mode_promotes_when_tier_loads_and_lost_restores_last_chosen() 
         stopping: None,
         allowed_while_planning: false,
         read_only_denied: None,
+        acts_unasked: None,
         read_only_continuations: 0,
         plan_answered: false,
         confirm_model: false,
@@ -980,6 +989,7 @@ async fn config_updates_while_stopping_do_not_clobber_choices_and_empty_model_re
         step_times: Arc::default(),
         command: vec!["claude-agent-acp".into()],
         start: Start {
+            session: None,
             folders: Vec::new(),
             agent_session: None,
             outbox: PathBuf::new(),
@@ -1034,6 +1044,7 @@ async fn config_updates_while_stopping_do_not_clobber_choices_and_empty_model_re
         stopping: Some(tokio::time::Instant::now() + CANCEL_GRACE),
         allowed_while_planning: false,
         read_only_denied: None,
+        acts_unasked: None,
         read_only_continuations: 0,
         plan_answered: false,
         confirm_model: false,
@@ -1117,6 +1128,7 @@ async fn set_read_only_false_restores_workspace_mode_from_last_chosen_or_codex_r
         step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
+            session: None,
             folders: Vec::new(),
             agent_session: None,
             outbox: PathBuf::new(),
@@ -1168,6 +1180,7 @@ async fn set_read_only_false_restores_workspace_mode_from_last_chosen_or_codex_r
         stopping: None,
         allowed_while_planning: false,
         read_only_denied: Some("blocked".into()),
+        acts_unasked: None,
         read_only_continuations: 2,
         plan_answered: false,
         confirm_model: false,
@@ -1211,6 +1224,7 @@ async fn trailing_executor_error_preserves_prose_and_fails_cleanly() {
         step_times: Arc::default(),
         command: vec!["agy".into(), "acp".into()],
         start: Start {
+            session: None,
             folders: Vec::new(),
             agent_session: None,
             outbox: PathBuf::new(),
@@ -1262,6 +1276,7 @@ async fn trailing_executor_error_preserves_prose_and_fails_cleanly() {
         stopping: None,
         allowed_while_planning: false,
         read_only_denied: None,
+        acts_unasked: None,
         read_only_continuations: 0,
         plan_answered: false,
         confirm_model: false,
@@ -1331,6 +1346,7 @@ async fn idle_runner_auto_wakes_on_unsolicited_autonomous_updates_and_settles_cl
         step_times: Arc::default(),
         command: vec!["agy".into(), "acp".into()],
         start: Start {
+            session: None,
             folders: Vec::new(),
             agent_session: None,
             outbox: PathBuf::new(),
@@ -1382,6 +1398,7 @@ async fn idle_runner_auto_wakes_on_unsolicited_autonomous_updates_and_settles_cl
         stopping: None,
         allowed_while_planning: false,
         read_only_denied: None,
+        acts_unasked: None,
         read_only_continuations: 0,
         plan_answered: false,
         confirm_model: false,
@@ -1518,6 +1535,7 @@ async fn shared_workspace_conflict_escalates_mutations_to_ask_while_allowing_rea
         step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
+            session: None,
             folders: vec![root.clone()],
             agent_session: None,
             outbox: std::path::PathBuf::from("/tmp/outbox"),
@@ -1572,6 +1590,7 @@ async fn shared_workspace_conflict_escalates_mutations_to_ask_while_allowing_rea
         stopping: None,
         allowed_while_planning: false,
         read_only_denied: None,
+        acts_unasked: None,
         read_only_continuations: 0,
         plan_answered: false,
         confirm_model: false,

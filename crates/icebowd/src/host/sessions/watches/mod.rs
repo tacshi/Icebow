@@ -6,6 +6,7 @@
 //! the watched job finishes.
 
 mod command;
+mod dev_servers;
 mod process;
 mod under_way;
 mod workflow;

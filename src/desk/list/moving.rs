@@ -1,11 +1,7 @@
 //! Moving a session to another of the person's computers: where it could go on, what the person
 //! chose of that, and following it there once it is.
 
-use std::{
-    collections::{HashMap, HashSet},
-    path::PathBuf,
-    time::Duration,
-};
+use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use icebow_proto::{Call, HostId, MoveAct, MoveLook, MoveStage, Project, SessionId, SessionMove, SessionSummary};
 use nsh_core::prelude::*;
@@ -129,14 +125,24 @@ fn move_of(host: &Host, session: &SessionId) -> Option<SessionMove> {
     host.session(session)?.moving
 }
 
-/// Leaves a session that moved in `all` only where it goes on, once that computer lists it.
+/// Leaves a session that moved in `all` only where it goes on, once that computer lists it. Until then
+/// the copy that it left last stands for it, which says where it went.
 pub(in crate::desk) fn list_where_they_go_on<T>(all: &mut Vec<T>, session: impl Fn(&T) -> &SessionSummary) {
     if all.iter().all(|one| goes_on(session(one))) {
         return;
     }
-    let going = all.iter().map(&session).filter(|session| goes_on(session));
-    let going: HashSet<SessionId> = going.map(|session| session.id.clone()).collect();
-    all.retain(|one| goes_on(session(one)) || !going.contains(&session(one).id));
+    let left_at = |session: &SessionSummary| session.moving.as_ref().map(|moved| moved.at_ms);
+    let mut stands: HashMap<&SessionId, usize> = HashMap::new();
+    for (at, one) in all.iter().map(&session).enumerate() {
+        let best = stands.entry(&one.id).or_insert(at);
+        let before = session(&all[*best]);
+        if (goes_on(one), left_at(one)) > (goes_on(before), left_at(before)) {
+            *best = at;
+        }
+    }
+    let stays = all.iter().map(&session).enumerate().map(|(at, one)| goes_on(one) || stands[&one.id] == at);
+    let mut stays = stays.collect::<Vec<bool>>().into_iter();
+    all.retain(|_| stays.next() == Some(true));
 }
 
 /// Whether `session` goes on where it is listed, rather than being the copy it left there or leaves as
@@ -235,12 +241,13 @@ impl Desk {
         self.moving
     }
 
-    /// Whether `session` on `host` is one that can move, were there a computer for it.
+    /// Whether `session` on `host` is one that can move, were there a computer for it. The lead of a
+    /// team stays where the team's board is, and a session beside another where that one is.
     pub(crate) fn can_move(&self, host: Host, session: &SessionSummary) -> bool {
-        let alone = session.role.is_none() && session.team.is_none();
+        let free = session.role.is_none() && session.team.as_ref().is_none_or(|team| !team.is_root);
         let still = |moved: &SessionMove| matches!(moved.stage, MoveStage::Waits | MoveStage::Came | MoveStage::Stayed);
         let put = session.moving.as_ref().is_none_or(still);
-        self.several() && host.moves_sessions() && alone && put && !session.archived
+        self.several() && host.moves_sessions() && free && put && !session.archived
     }
 
     /// Opens the panel that moves `session`, over that session.
@@ -478,9 +485,26 @@ impl Desk {
         self.act_on_move(host, session, MoveAct::Begin { to: moved.host, agent: None, now: false, left_out: false });
     }
 
+    /// Whether the computer with the board of the team of `session` has not heard yet that it moved: the one
+    /// it left still tells it.
+    pub(crate) fn is_unheard_by_its_team(&self, session: &SessionId) -> bool {
+        let waits = |moved: SessionMove| moved.stage == MoveStage::Left && moved.why.is_some();
+        self.hosts().iter().filter_map(|host| move_of(host, session)).any(waits)
+    }
+
     /// The other computer of a move, as this device names it.
     pub(crate) fn moved_name(&self, moved: &SessionMove) -> SharedString {
         self.host_by_id(&moved.host).map_or_else(|| moved.computer.clone().into(), |host| host.computer_name())
+    }
+
+    /// Has what is being written in the Stage to `session` go along from `from` to `to`, where it goes on.
+    pub(crate) fn reply_goes_to(&self, session: &SessionId, from: Host, to: Host) {
+        let key = |host: Host| (untracked(|| host.place().home().clone()), session.clone());
+        self.replies.with(|replies| {
+            if let Some(reply) = replies.remove(&key(from)) {
+                replies.insert(key(to), reply);
+            }
+        });
     }
 
     /// How a move is going, in a few words.

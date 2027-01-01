@@ -215,6 +215,10 @@ impl Stage {
         let text = serde_json::to_string(payload)?;
         let at = now_ms();
         let seq = self.shared.store().write(|tx| {
+            // What is sent from one that was closed meanwhile would wait for the next of its name.
+            if find(tx, &key, producer, id)?.is_none() {
+                bail!("That canvas is closed.");
+            }
             tx.execute(
                 "INSERT INTO canvas_events (scope, producer, canvas_id, action, payload, at_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -434,6 +438,10 @@ mod tests {
         assert!(!stage.close(&scope, CANVAS_PRODUCER_AGENT, "pricing").unwrap());
         assert!(stage.list(Some(&session)).unwrap().is_empty());
         assert!(stage.read(&scope, CANVAS_PRODUCER_AGENT, "pricing", false).is_err());
+        assert!(
+            stage.heard(&scope, CANVAS_PRODUCER_AGENT, "pricing", "submit", &json!({ "late": true })).is_err(),
+            "a closed canvas hears nothing more"
+        );
 
         let _ = std::fs::remove_dir_all(&home);
     }

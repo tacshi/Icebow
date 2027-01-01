@@ -100,12 +100,7 @@ pub(in crate::screens) fn top_bar_panes(desk: Desk, open: Open) -> impl IntoElem
                 select: Rc::new(move |picked| open.focus_pane(desk, host, picked)),
                 add: Rc::new(move || {
                     let Some((_, target, _)) = state.get_untracked() else { return };
-                    let cwd = host.rex_cache().with_untracked(|c| {
-                        c.panes
-                            .get(&target.key())
-                            .or(c.pane.as_ref())
-                            .and_then(|s| s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()))
-                    });
+                    let cwd = super::super::cwd_for_target(host, &target);
                     add_pane_for_target(host, &target, cwd, RexAddMode::Window);
                 }),
                 close: Rc::new(move |closed| {

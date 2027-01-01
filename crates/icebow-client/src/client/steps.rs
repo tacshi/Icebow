@@ -1,6 +1,12 @@
 use crate::link::{By, Step};
 use icebow_proto::{CompactionStatus, ContextUsage};
 
+pub(super) enum StepChange {
+    Pushed,
+    Replaced(usize),
+    Rewound(u64),
+}
+
 pub(super) fn apply_step(
     steps: &mut Vec<Step>,
     text: String,
@@ -8,26 +14,29 @@ pub(super) fn apply_step(
     mut detail: Option<icebow_proto::StepDetail>,
     at: u64,
     seq: u64,
-) {
+) -> StepChange {
     if !moment && let Some(incoming) = detail.as_ref().filter(|d| !d.id.is_empty()) {
-        let existing = if incoming.subagent.is_some() {
-            steps.iter_mut().rev().find(|s| {
-                s.by == By::Agent && s.detail.as_ref().is_some_and(|d| d.subagent.is_some() && d.id == incoming.id)
+        let existing_idx = if incoming.subagent.is_some() {
+            steps.iter().enumerate().rev().find_map(|(idx, s)| {
+                (s.by == By::Agent && s.detail.as_ref().is_some_and(|d| d.subagent.is_some() && d.id == incoming.id))
+                    .then_some(idx)
             })
         } else {
             let mut crossed_person = false;
-            steps.iter_mut().rev().take_while(|s| s.by != By::Answer).find(|s| {
+            steps.iter().enumerate().rev().take_while(|(_, s)| s.by != By::Answer).find_map(|(idx, s)| {
                 if s.by == By::Person {
                     crossed_person = true;
-                    return false;
+                    return None;
                 }
-                s.by == By::Agent
+                (s.by == By::Agent
                     && s.detail.as_ref().is_some_and(|d| {
                         d.id == incoming.id && (!crossed_person || d.status == icebow_proto::StepStatus::Running)
-                    })
+                    }))
+                .then_some(idx)
             })
         };
-        if let Some(existing) = existing {
+        if let Some(idx) = existing_idx {
+            let existing = &mut steps[idx];
             if !text.is_empty() {
                 existing.text = text;
             }
@@ -53,7 +62,7 @@ pub(super) fn apply_step(
                 }
             }
             existing.detail = detail;
-            return;
+            return StepChange::Replaced(idx);
         }
     }
     steps.push(Step {
@@ -76,6 +85,7 @@ pub(super) fn apply_step(
         point: None,
         turn: None,
     });
+    StepChange::Pushed
 }
 
 pub(super) fn compaction_label(

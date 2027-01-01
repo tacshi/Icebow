@@ -101,7 +101,7 @@ impl Bench {
         let home = std::env::temp_dir().join(format!("mf-{name}-{}-{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(home.join("prefs"), "welcomed=role,agents,history,permissions,phone\n").unwrap();
+        std::fs::write(home.join("prefs"), "local_host=on\nwelcomed=role,agents,history,permissions,phone\n").unwrap();
 
         let mut overrides = HostOverrides::new();
         overrides.isolate_process_proxy = true;
@@ -179,6 +179,9 @@ impl Bench {
         let folder = self.home.join("code").join(name);
         std::fs::create_dir_all(&folder).unwrap();
         git(&folder, &["init", "--quiet"]);
+        git(&folder, &["config", "user.name", "Ada"]);
+        git(&folder, &["config", "user.email", "ada@example.com"]);
+        git(&folder, &["config", "commit.gpgsign", "false"]);
         std::fs::write(folder.join("tides.csv"), "day,high\nmon,04:12\ntue,05:03\n").unwrap();
         git(&folder, &["add", "--all"]);
         git(&folder, &["commit", "--quiet", "-m", "first"]);

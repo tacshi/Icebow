@@ -1457,7 +1457,6 @@ mod tests {
                     title: "Moving sessions between computers".into(),
                     folders: vec!["Icebow".into()],
                     state: SessionState::Running,
-                    on: None,
                 })
             }
             fn open(&self, _: &str, _: Option<&str>) {}

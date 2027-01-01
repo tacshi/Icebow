@@ -51,7 +51,7 @@ fn first_launch_keeps_the_computer_choice_until_answered() -> Result<(), String>
 #[test]
 fn welcome_walks_through_all_steps_and_imports_sessions() -> Result<(), String> {
     let mut bench = Bench::new("welcome-steps");
-    std::fs::write(bench.home.join("prefs"), "").unwrap();
+    std::fs::write(bench.home.join("prefs"), "local_host=on\n").unwrap();
     let apps = bench.home.with_extension("apps");
     let _ = std::fs::remove_dir_all(&apps);
     let project = apps.join("code").join("tide-tables");

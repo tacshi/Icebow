@@ -70,6 +70,7 @@ impl Seen {
 
     fn lost(&mut self) {
         self.waiting = false;
+        self.refused = None;
     }
 
     fn refuse(&mut self, why: SharedString) {

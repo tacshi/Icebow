@@ -90,7 +90,7 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
 
     // Live limit check respects Settings (`team_max_live`) both locally and across computers via `TeamRead`.
     host.answer_on(Call::Set { key: "team_max_live".into(), value: "2".into() }, None, Screen::Own).await.unwrap();
-    let limit_err = host.check_team_live_limit(&root_id).unwrap_err();
+    let limit_err = host.take_team_place(&root_id).err().unwrap();
     assert!(limit_err.to_string().contains("Team live session limit reached (2/2)"), "{limit_err:#}");
     let read_val = host
         .answer_on(
@@ -102,8 +102,22 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
         .unwrap();
     assert_eq!(read_val["live_count"], 2);
     assert_eq!(read_val["max_live"], 2);
-    let remote_limit_err = Sessions::enforce_remote_team_live_limit(&read_val, 8).unwrap_err();
+    let remote_limit_err = Sessions::has_room_there(&read_val, 0, 8).unwrap_err();
     assert!(remote_limit_err.to_string().contains("Team live session limit reached (2/2)"), "{remote_limit_err:#}");
+
+    // Only the computer a team is rooted on tells whether it has room. Of two sessions that come from
+    // here for the last room, the first has it.
+    let lent = host.shared.store().start("Look", "", &[], Taken { agent: "Codex", choice: "codex", hops: 1 }, None);
+    let Event::Session { session: lent, .. } = lent.unwrap() else { panic!("expected a session") };
+    let (root, root_host) = (&SessionId("w-far".into()), &peer_b_host);
+    let bound = TeamOp::BindRemoteChildMeta { member: &lent.id, root, root_host, root_computer: "OTHERPC" };
+    host.shared.store().team_mutate(bound).unwrap();
+    let places = [host.take_team_place(&lent.id).unwrap(), host.take_team_place(&lent.id).unwrap()];
+    let has_room = |live: u32| {
+        let read = serde_json::json!({ "live_count": live, "max_live": 4 });
+        places.each_ref().map(|place| Sessions::has_room_there(&read, place.before(), 8).is_ok())
+    };
+    assert_eq!([has_room(2), has_room(3), has_room(4)], [[true, true], [true, false], [false, false]]);
     host.answer_on(Call::Set { key: "team_max_live".into(), value: "8".into() }, None, Screen::Own).await.unwrap();
 
     // Peer auth on `BoardPost`:
@@ -945,6 +959,32 @@ async fn a_task_is_handed_to_one_session_only_and_given_back_when_none_was_start
     let _ = std::fs::remove_dir_all(&home);
 }
 
+#[tokio::test]
+async fn a_sidecar_moves_no_teammate_though_it_may_change_files_and_lead_a_team() {
+    let (home, host, lead, member) = parent_and_child("sidecar-moves");
+    assert_eq!(host.sessions.teammate_to_move(&lead, &member).unwrap().session, member);
+    let role = icebow_proto::SessionSidecar {
+        agent_id: "agy".into(),
+        handle: "agy".into(),
+        label: "Antigravity".into(),
+        parent: lead.clone(),
+        parent_host: None,
+        access: icebow_proto::SidecarAccess::Workspace,
+        model: None,
+        effort: None,
+    };
+    let taken = || Taken { agent: "Antigravity", choice: "agy", hops: 0 };
+    let started = host.shared.store().begin_role("Look", "Starting", &[], taken(), &role).unwrap();
+    let Event::Session { session: sidecar, .. } = started else { panic!("expected a session") };
+    let started = host.shared.store().start("Write the tests", "Working", &[], taken(), None).unwrap();
+    let Event::Session { session: child, .. } = started else { panic!("expected a session") };
+    let op = TeamOp::RegisterLocal { root: &sidecar.id, parent: &sidecar.id, member: &child.id };
+    host.sessions.store().team_mutate(op).unwrap();
+    let refused = host.sessions.teammate_to_move(&sidecar.id, &child.id).unwrap_err();
+    assert!(refused.to_string().contains("beside another"), "{refused:#}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn a_change_is_told_by_what_became_of_the_task() {
     let task = |status| TeamTask { id: 1, title: "Store drafts".into(), status, ..TeamTask::default() };
@@ -1006,7 +1046,7 @@ fn apply_team_start_gives_the_lead_its_models_and_rejects_child_member() {
             },
         ],
     };
-    let (prompt, moment) = host.sessions.apply_team_start(&lead, &start, false, true).unwrap();
+    let (prompt, moment) = host.sessions.apply_team_start(&lead, &start, false, true, true).unwrap();
     assert_eq!(moment, "Started team \u{00b7} Claude Code, OpenCode", "an agent with two models is named once");
     for line in [
         "- agent `claude-agent-acp` (Claude Code), model `sonnet`, effort `high` \u{2014} use it for: Review sign-in diff",
@@ -1018,17 +1058,36 @@ fn apply_team_start_gives_the_lead_its_models_and_rejects_child_member() {
     assert!(prompt.contains("Start them only with these"), "{prompt}");
     assert!(prompt.contains("as many teammates as the work needs"), "{prompt}");
 
+    // Person-selected providers are persisted in `team_allowed_agents` for the lead and teammates.
+    assert_eq!(host.sessions.query_team_allowed_agents(&lead).unwrap(), ["claude-agent-acp", "opencode"]);
+    assert_eq!(host.sessions.query_team_allowed_agents(&member).unwrap(), ["claude-agent-acp", "opencode"]);
+
     // What a model is for is a hint for the lead, which plans the tasks itself.
     let snap = host.sessions.team_snapshot_for(&lead).unwrap().unwrap();
     assert!(snap.tasks.is_empty(), "{:?}", snap.tasks);
     assert!(host.shared.store().summary(&lead).unwrap().unwrap().team.is_some_and(|team| team.planned));
 
     // Child members cannot be promoted as a nested root.
-    assert!(host.sessions.apply_team_start(&member, &icebow_proto::TeamStart::default(), true, true).is_err());
+    assert!(host.sessions.apply_team_start(&member, &icebow_proto::TeamStart::default(), true, true, true).is_err());
+
+    // Security invariant: non-user (`from_user = false`) calls can NEVER write `team_allowed_agents`.
+    let agent_attempt = icebow_proto::TeamStart {
+        members: vec![icebow_proto::TeamStartMember {
+            agent: "grok".into(),
+            agent_name: "Grok Build".into(),
+            ..Default::default()
+        }],
+    };
+    host.sessions.apply_team_start(&lead, &agent_attempt, true, false, false).unwrap();
+    assert_eq!(
+        host.sessions.query_team_allowed_agents(&lead).unwrap(),
+        ["claude-agent-acp", "opencode"],
+        "from_user = false must never modify team_allowed_agents"
+    );
 
     // Auto mode generates clean planning instructions.
     let (auto_prompt, auto_moment) =
-        host.sessions.apply_team_start(&lead, &icebow_proto::TeamStart::default(), true, false).unwrap();
+        host.sessions.apply_team_start(&lead, &icebow_proto::TeamStart::default(), true, false, true).unwrap();
     assert_eq!(auto_moment, "Started team (Auto)");
     assert!(auto_prompt.contains("continue as the team lead"), "{auto_prompt}");
     assert!(auto_prompt.contains("start_session"), "{auto_prompt}");
@@ -1037,10 +1096,10 @@ fn apply_team_start_gives_the_lead_its_models_and_rejects_child_member() {
     // One that names neither an agent nor a model leaves the choice to the lead, as none at all does.
     let nameless = icebow_proto::TeamStartMember { agent: " ".into(), focus: "Anything".into(), ..Default::default() };
     let start = |member| icebow_proto::TeamStart { members: vec![member] };
-    let said = host.sessions.apply_team_start(&lead, &start(nameless), true, false).unwrap();
+    let said = host.sessions.apply_team_start(&lead, &start(nameless), true, false, true).unwrap();
     assert_eq!(said, (auto_prompt, auto_moment));
     let only_model = icebow_proto::TeamStartMember { model: Some("opus".into()), ..Default::default() };
-    let (prompt, moment) = host.sessions.apply_team_start(&lead, &start(only_model), true, false).unwrap();
+    let (prompt, moment) = host.sessions.apply_team_start(&lead, &start(only_model), true, false, true).unwrap();
     assert_eq!(moment, "Started team \u{00b7} opus");
     assert!(prompt.lines().any(|line| line == "- model `opus`"), "{prompt}");
     let _ = std::fs::remove_dir_all(&home);
@@ -1094,5 +1153,365 @@ fn start_team_preserves_waiting_approval_card_and_activates_team_immediately() {
     assert!(summary.team.as_ref().is_some_and(|t| t.planned), "lead must immediately be marked planned");
     assert_eq!(summary.held.len(), 1);
     assert_eq!(summary.held[0].text, "Started team \u{00b7} Claude Code");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn moving_a_task_into_review_posts_board_note_and_wakes_lead_once() {
+    let (home, host, lead, member) = parent_and_child("review-wake");
+    ends(&host, &lead, SessionState::Done, "Waiting for updates");
+    for title in ["Store drafts", "Lead task", "Person task"] {
+        host.answer_on(task_by(&lead, new_task(title, &[])), None, Screen::Own).await.unwrap();
+    }
+    hands(&host, &lead, &member, 1).await;
+
+    // Non-lead member moving task 1 into Review posts a concise system note and wakes lead once.
+    let to_review = TeamTaskEdit { task: Some(1), status: Some(TeamTaskStatus::Review), ..TeamTaskEdit::default() };
+    host.answer_on(task_by(&member, to_review), None, Screen::Own).await.unwrap();
+    let told = board_told(&host, &lead, 1).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let note = "In review: task 1 (Store drafts). Ready to review.";
+    assert!(told[0].contains(note), "{told:?}");
+    assert_eq!(logged(&host, &lead), [note]);
+
+    // Editing a task that is already in Review must NOT post another note or double-wake.
+    let still_review = TeamTaskEdit {
+        task: Some(1),
+        status: Some(TeamTaskStatus::Review),
+        details: Some("Added PR link".into()),
+        ..TeamTaskEdit::default()
+    };
+    host.answer_on(task_by(&member, still_review), None, Screen::Own).await.unwrap();
+    assert_eq!(logged(&host, &lead), [note]);
+
+    // Lead moving its own task into Review does NOT post or wake itself.
+    let lead_review = TeamTaskEdit { task: Some(2), status: Some(TeamTaskStatus::Review), ..TeamTaskEdit::default() };
+    host.answer_on(task_by(&lead, lead_review), None, Screen::Own).await.unwrap();
+    assert_eq!(logged(&host, &lead), [note]);
+
+    // Person moving a task into Review posts the note and wakes the lead (free wake).
+    let by_person = Call::BoardTask {
+        session: lead.clone(),
+        edit: TeamTaskEdit { task: Some(3), status: Some(TeamTaskStatus::Review), ..TeamTaskEdit::default() },
+        from_user: true,
+        author_session: None,
+    };
+    host.answer_on(by_person, None, Screen::Own).await.unwrap();
+    assert_eq!(logged(&host, &lead), [note, "In review: task 3 (Person task). Ready to review."]);
+
+    // When both Review transition and ready tasks occur on the same edit, lead_note combines them into one note.
+    let combined = crate::store::TaskEdited {
+        task: TeamTask { id: 4, title: "API".into(), status: TeamTaskStatus::Review, ..TeamTask::default() },
+        was: Some(TeamTaskStatus::Doing),
+        ready: vec![TeamTask { id: 5, title: "UI".into(), status: TeamTaskStatus::Todo, ..TeamTask::default() }],
+        event: None,
+    };
+    assert_eq!(
+        super::tasks::lead_note(&combined, false, false).as_deref(),
+        Some("In review: task 4 (API). Ready to review. Ready to start: task 5 (UI).")
+    );
+    let already_review = crate::store::TaskEdited { was: Some(TeamTaskStatus::Review), ready: Vec::new(), ..combined };
+    assert_eq!(super::tasks::lead_note(&already_review, false, false), None);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn person_moving_task_to_doing_without_live_owner_posts_note_and_wakes_lead() {
+    let (home, host, lead, member) = parent_and_child("person-doing-wake");
+    ends(&host, &lead, SessionState::Done, "Waiting for updates");
+    for title in ["Verify release", "Owned task", "Active task"] {
+        host.answer_on(task_by(&lead, new_task(title, &[])), None, Screen::Own).await.unwrap();
+    }
+    // Task 2 has a waiting owner; task 3 has a live (Running) owner.
+    hands(&host, &lead, &member, 2).await;
+    ends(&host, &member, SessionState::Done, "Paused");
+    let to_todo = TeamTaskEdit { task: Some(2), status: Some(TeamTaskStatus::Todo), ..TeamTaskEdit::default() };
+    host.answer_on(task_by(&lead, to_todo), None, Screen::Own).await.unwrap();
+
+    // Person tapping Doing on unowned task 1 posts a concise note and wakes the lead.
+    let person_doing = |task_id: u32| Call::BoardTask {
+        session: lead.clone(),
+        edit: TeamTaskEdit { task: Some(task_id), status: Some(TeamTaskStatus::Doing), ..TeamTaskEdit::default() },
+        from_user: true,
+        author_session: None,
+    };
+    host.answer_on(person_doing(1), None, Screen::Own).await.unwrap();
+    let told = board_told(&host, &lead, 1).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let note1 = "Started by you: task 1 (Verify release).";
+    assert!(told[0].contains(note1), "{told:?}");
+    assert_eq!(logged(&host, &lead), [note1]);
+
+    // Editing an already-Doing task does not double-post or double-wake.
+    let edit_again = Call::BoardTask {
+        session: lead.clone(),
+        edit: TeamTaskEdit {
+            task: Some(1),
+            status: Some(TeamTaskStatus::Doing),
+            details: Some("Extra note".into()),
+            ..TeamTaskEdit::default()
+        },
+        from_user: true,
+        author_session: None,
+    };
+    host.answer_on(edit_again, None, Screen::Own).await.unwrap();
+    assert_eq!(logged(&host, &lead), [note1]);
+
+    // Person moving task 2 (waiting owner) back to Doing also wakes the lead.
+    host.answer_on(person_doing(2), None, Screen::Own).await.unwrap();
+    let note2 = "Started by you: task 2 (Owned task).";
+    assert_eq!(logged(&host, &lead), [note1, note2]);
+
+    // Non-person moving a task to Doing does not post "Started by you".
+    let agent_doing = crate::store::TaskEdited {
+        task: TeamTask { id: 4, title: "Agent task".into(), status: TeamTaskStatus::Doing, ..TeamTask::default() },
+        was: Some(TeamTaskStatus::Todo),
+        ready: Vec::new(),
+        event: None,
+    };
+    assert_eq!(super::tasks::lead_note(&agent_doing, false, false), None);
+    assert_eq!(super::tasks::lead_note(&agent_doing, true, true), None);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn in_review_task_handoff_keeps_review_status_and_preserves_owner() {
+    let (home, host, lead, implementer) = parent_and_child("review-handoff");
+    let start_member = |title: &str| {
+        let taken = Taken { agent: "Codex", choice: "codex", hops: 1 };
+        let Event::Session { session, .. } = host.shared.store().start(title, "Working", &[], taken, None).unwrap()
+        else {
+            panic!("expected session");
+        };
+        let here = HostId(THIS_COMPUTER.into());
+        host.register_team_child(&lead, &here, &session.id, "here", title, "codex", "Codex", None, None, None, None);
+        session.id
+    };
+    let reviewer1 = start_member("Reviewer 1");
+    let reviewer2 = start_member("Reviewer 2");
+
+    host.answer_on(task_by(&lead, new_task("Refactor team board", &[])), None, Screen::Own).await.unwrap();
+    hands(&host, &lead, &implementer, 1).await;
+
+    // Implementer moves task 1 to Review while still finishing its own turn.
+    let to_review = TeamTaskEdit { task: Some(1), status: Some(TeamTaskStatus::Review), ..TeamTaskEdit::default() };
+    host.answer_on(task_by(&implementer, to_review), None, Screen::Own).await.unwrap();
+
+    // Lead assigns reviewer1 via task_to_hand -> take_task -> hand_task.
+    let task = host.task_to_hand(&lead, 1).await.expect("In-review task without active reviewer must be handable");
+    assert_eq!(
+        (task.status, task.owner.as_ref(), task.reviewer.as_ref()),
+        (TeamTaskStatus::Review, Some(&implementer), None)
+    );
+
+    let taken = host.take_task(&lead, &task).await.unwrap();
+    assert_eq!(taken.status, TeamTaskStatus::Review, "take_task must NOT knock an In-review task back to Doing");
+    assert_eq!(taken.owner, Some(implementer.clone()), "take_task must preserve the implementer as owner");
+    assert_eq!(taken.reviewer, Some(lead.clone()), "take_task reserves reviewer for asker while launching");
+
+    // If launch fails before starting, give_back_task restores prior reviewer (None) and keeps Review + owner.
+    host.give_back_task(&lead, &task, &taken).await;
+    let after_rollback = host.sessions.team_snapshot_for(&lead).unwrap().unwrap().tasks.remove(0);
+    assert_eq!(
+        (after_rollback.status, after_rollback.owner.as_ref(), after_rollback.reviewer.as_ref()),
+        (TeamTaskStatus::Review, Some(&implementer), None)
+    );
+
+    // Take and hand to reviewer1: status stays Review, owner stays implementer, reviewer becomes reviewer1.
+    let task = host.task_to_hand(&lead, 1).await.unwrap();
+    host.take_task(&lead, &task).await.unwrap();
+    host.sessions.hand_task(&lead, &lead, &reviewer1, 1);
+    let assigned = host.sessions.team_snapshot_for(&lead).unwrap().unwrap().tasks.remove(0);
+    assert_eq!(
+        (assigned.status, assigned.owner.as_ref(), assigned.reviewer.as_ref()),
+        (TeamTaskStatus::Review, Some(&implementer), Some(&reviewer1))
+    );
+
+    // Reject assigning another reviewer while reviewer1 is actively working.
+    let busy_err = host.task_to_hand(&lead, 1).await.unwrap_err().to_string();
+    assert!(busy_err.contains("is reviewing task 1 now"), "{busy_err}");
+
+    // Once reviewer1 finishes its turn (Waiting), lead can re-assign a second reviewer; if that
+    // launch fails, give_back_task restores reviewer1 cleanly.
+    ends(&host, &reviewer1, SessionState::Done, "Left comments");
+    let round2_was = host.task_to_hand(&lead, 1).await.unwrap();
+    let round2_taken = host.take_task(&lead, &round2_was).await.unwrap();
+    host.give_back_task(&lead, &round2_was, &round2_taken).await;
+    let restored = host.sessions.team_snapshot_for(&lead).unwrap().unwrap().tasks.remove(0);
+    assert_eq!(
+        (restored.status, restored.owner.as_ref(), restored.reviewer.as_ref()),
+        (TeamTaskStatus::Review, Some(&implementer), Some(&reviewer1))
+    );
+
+    // Handing round 2 to reviewer2 succeeds and lets reviewer2 approve (Done).
+    let round2_was = host.task_to_hand(&lead, 1).await.unwrap();
+    host.take_task(&lead, &round2_was).await.unwrap();
+    host.sessions.hand_task(&lead, &lead, &reviewer2, 1);
+    let approved = host.answer_on(task_by(&reviewer2, done(1)), None, Screen::Own).await.unwrap();
+    assert_eq!(
+        (&approved["task"]["status"], &approved["task"]["owner"], &approved["task"]["reviewer"]),
+        (&json!("done"), &json!(implementer.0), &json!(reviewer2.0))
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn take_task_revalidates_resumed_reviewer_and_blocks_active_reviewer_self_handoff() {
+    let (home, host, lead, implementer) = parent_and_child("review-revalidate");
+    let taken = Taken { agent: "Codex", choice: "codex", hops: 1 };
+    let Event::Session { session: rev_sess, .. } =
+        host.shared.store().start("Reviewer", "Working", &[], taken, None).unwrap()
+    else {
+        panic!("expected session");
+    };
+    let reviewer = rev_sess.id;
+    let here = HostId(THIS_COMPUTER.into());
+    host.register_team_child(&lead, &here, &reviewer, "here", "Reviewer", "codex", "Codex", None, None, None, None);
+
+    // Reviewer creates task 1 (so `is_open_to(reviewer)` is true via `added_by`) and lead assigns
+    // implementer as owner, moves to Review, and assigns reviewer.
+    host.answer_on(task_by(&reviewer, new_task("Check race", &[])), None, Screen::Own).await.unwrap();
+    hands(&host, &lead, &implementer, 1).await;
+    host.answer_on(
+        task_by(
+            &implementer,
+            TeamTaskEdit { task: Some(1), status: Some(TeamTaskStatus::Review), ..Default::default() },
+        ),
+        None,
+        Screen::Own,
+    )
+    .await
+    .unwrap();
+    host.answer_on(
+        task_by(&lead, TeamTaskEdit { task: Some(1), reviewer: Some(reviewer.clone()), ..Default::default() }),
+        None,
+        Screen::Own,
+    )
+    .await
+    .unwrap();
+
+    // Active reviewer cannot bypass the active-reviewer guard even when `added_by == reviewer`.
+    let self_err = host.task_to_hand(&reviewer, 1).await.unwrap_err().to_string();
+    assert!(self_err.contains("is reviewing task 1 now"), "{self_err}");
+
+    // Reviewer finishes (Waiting) -> lead passes initial `task_to_hand`.
+    ends(&host, &reviewer, SessionState::Done, "Paused");
+    let candidate = host.task_to_hand(&lead, 1).await.expect("waiting reviewer allows candidate check");
+
+    // While launch approval is pending, reviewer resumes (`Running`) WITHOUT bumping `task.updated_ms`.
+    host.shared.store().woke(&reviewer, "Resumed review").unwrap().expect("reviewer should wake to Running");
+
+    // `take_task` revalidates live state at reservation time and fails cleanly without mutating the task.
+    let err = host.take_task(&lead, &candidate).await.unwrap_err().to_string();
+    assert!(err.contains("is reviewing task 1 now"), "{err}");
+    let unchanged = host.sessions.team_snapshot_for(&lead).unwrap().unwrap().tasks.remove(0);
+    assert_eq!(unchanged.reviewer, Some(reviewer));
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn team_start_canonicalizes_remote_provider_aliases_against_builtin_catalog() {
+    let (home, host, lead, _) = parent_and_child("alias-canon");
+    let start = icebow_proto::TeamStart {
+        members: vec![
+            icebow_proto::TeamStartMember { agent: "codex".into(), agent_name: "Codex".into(), ..Default::default() },
+            icebow_proto::TeamStartMember {
+                agent: "claude".into(),
+                agent_name: "Claude Code".into(),
+                ..Default::default()
+            },
+            icebow_proto::TeamStartMember {
+                agent: "custom-remote".into(),
+                agent_name: "Custom Remote".into(),
+                ..Default::default()
+            },
+        ],
+    };
+    host.sessions.apply_team_start(&lead, &start, false, false, true).unwrap();
+    assert_eq!(
+        host.sessions.query_team_allowed_agents(&lead).unwrap(),
+        ["claude-agent-acp", "codex-acp", "custom-remote"]
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn team_read_exposes_person_allowed_agents_and_non_user_team_start_cannot_self_grant() {
+    let (home, host, lead, _) = parent_and_child("allowed-agents-read");
+    let start = icebow_proto::TeamStart {
+        members: vec![icebow_proto::TeamStartMember {
+            agent: "grok".into(),
+            agent_name: "Grok Build".into(),
+            ..Default::default()
+        }],
+    };
+    host.sessions.apply_team_start(&lead, &start, false, false, true).unwrap();
+
+    // `Call::TeamRead` includes `allowed_agents` so remote members on paired computers can read it.
+    let read = host
+        .answer_on(Call::TeamRead { session: lead.clone(), since_post: NO_POSTS }, None, Screen::Own)
+        .await
+        .unwrap();
+    assert_eq!(read["allowed_agents"], json!(["grok"]));
+    assert!(host.team_allowed_agents(&lead).await.contains("grok"));
+
+    // Starting a brand-new session with `started_by: Some(...)` (agent-started `new_team`)
+    // must NEVER persist `team_allowed_agents` even if `TeamStart.members` is populated.
+    let mut agent_lead_said = icebow_proto::Saying {
+        text: "Coordinate".into(),
+        team: Some(start),
+        started_by: Some(icebow_proto::Asker {
+            session: lead.clone(),
+            title: "Parent".into(),
+            on: "RockyMac".into(),
+            hops: 0,
+            team_root: None,
+            team_host: None,
+            team_computer: None,
+            report: false,
+        }),
+        ..icebow_proto::Saying::default()
+    };
+    agent_lead_said.agent = Some("custom".into());
+    // Directly test `apply_team_start(..., from_user = false)` on a fresh solo root as well.
+    let Event::Session { session: fresh_root, .. } = host
+        .shared
+        .store()
+        .start("Agent team", "Working", &[], Taken { agent: "Codex", choice: "codex", hops: 1 }, None)
+        .unwrap()
+    else {
+        panic!("expected session");
+    };
+    host.sessions
+        .apply_team_start(&fresh_root.id, agent_lead_said.team.as_ref().unwrap(), false, false, false)
+        .unwrap();
+    assert!(
+        host.team_allowed_agents(&fresh_root.id).await.is_empty(),
+        "agent-initiated team start must never populate team_allowed_agents"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn format_team_start_prompt_guides_small_tasks_workflow_review_pipelining_and_paired_computers() {
+    let (home, host, lead, _) = parent_and_child("start-prompt");
+    let (prompt, _) =
+        host.sessions.apply_team_start(&lead, &icebow_proto::TeamStart::default(), false, false, true).unwrap();
+    let lower = prompt.to_ascii_lowercase();
+    assert!(lower.contains("small") && lower.contains("independent"), "must guide small independent tasks: {prompt}");
+    assert!(
+        lower.contains("todo") && lower.contains("doing") && lower.contains("review") && lower.contains("done"),
+        "must guide full board workflow: {prompt}"
+    );
+    assert!(
+        lower.contains("pipeline") && lower.contains("review") && prompt.contains("start_session"),
+        "must guide immediate review pipelining: {prompt}"
+    );
+    assert!(
+        prompt.contains("list_computers") && lower.contains("parallel"),
+        "must guide distributing parallel tasks across paired computers: {prompt}"
+    );
     let _ = std::fs::remove_dir_all(&home);
 }

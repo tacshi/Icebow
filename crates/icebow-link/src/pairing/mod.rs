@@ -15,10 +15,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
     Code, Given, PairError, Relays,
-    carrier::{self, ALPN, Open, endpoint, identity, name_of, resolve_address, runtime, send_open},
+    carrier::{ALPN, Open, endpoint, runtime, send_open},
     conn::{LinkConn, LinkRecv, LinkSend},
     kept::keep,
     nearby::{self, Heard},
+    private::{self, identity, name_of},
+    reach::{self, resolve_address},
     relays::relays_of,
     tailscale,
 };
@@ -258,7 +260,7 @@ impl Offers {
 
     pub(crate) fn make(self: &Arc<Self>, host: &HostId, near: &[String]) -> (Code, String) {
         let generation = self.generations.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let (code, secret) = (Code::new(), carrier::secret());
+        let (code, secret) = (Code::new(), private::secret());
         let until = Instant::now() + LASTS;
         let before = self.offered().take();
         drop(before);
@@ -317,7 +319,7 @@ impl Offers {
         let Some(code) = &offer.code else { return Err(0) };
         // What is no code at all is not a try at one.
         let Some(typed) = Code::parse(typed) else { return Err(offer.tries) };
-        if carrier::same(code.digits().as_bytes(), typed.digits().as_bytes()) {
+        if crate::constant_time_eq(code.digits().as_bytes(), typed.digits().as_bytes()) {
             *offered = None;
             return Ok(());
         }
@@ -497,7 +499,7 @@ async fn connect_any_for_pair(
         let to = resolve_address(host, reach).await.ok()?;
         return connect_for_pair(endpoint, to).await;
     }
-    let static_to = crate::carrier::address(host, reach).ok()?;
+    let static_to = reach::address(host, reach).ok()?;
     let target_id = static_to.id;
     let mut race: tokio::task::JoinSet<Option<LinkConn>> = tokio::task::JoinSet::new();
     // Start `tsnet:` pairing dials immediately without waiting on OS MagicDNS resolution.
@@ -792,9 +794,7 @@ mod tests {
 
     #[test]
     fn host_join_proof_verifies_ed25519_key_and_rejects_wrong_host_or_screen() {
-        let dir = std::env::temp_dir().join(format!("icebow-join-proof-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::private::TestHome::new("join-proof");
 
         let key = identity(&dir.join("host.key")).unwrap();
         let claiming_host = HostId(name_of(key.public()));
@@ -858,7 +858,5 @@ mod tests {
             ts_ms,
             &sig
         ));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -3,18 +3,24 @@ package dev.icebow.app.notices;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 /**
- * JVM unit tests for {@link PushCrypto}: verifies RFC 8439 ChaCha20-Poly1305 decryption,
- * Icebow per-host key derivation, interactive action MAC verification, AAD binding,
- * and JSON string decoding.
+ * JVM unit tests for {@link PushCrypto} and {@link NoticeGrouping}: verifies RFC 8439
+ * ChaCha20-Poly1305 decryption, Icebow per-host key derivation, interactive action MAC
+ * verification, AAD binding, JSON string decoding, and Android notification group reconciliation.
  */
 public final class PushCryptoTest {
     public static void main(String[] args) {
         testRfc8439Vector();
         testJsonParser();
         testActionTagAndAad();
+        testNotificationTagFallbacks();
+        testPendingIntentUriAvoidsHashCollisions();
+        testGroupSummaryReconciliation();
+        testDismissedNoncePreservesReplacement();
         System.out.println("PushCryptoTest: all checks passed");
     }
 
@@ -90,6 +96,97 @@ public final class PushCryptoTest {
                                 PushCrypto.aad("rex", "h1", null))
                         == null,
                 "too-short sealed payload must return null");
+    }
+
+    private static void testNotificationTagFallbacks() {
+        assertEquals("dev.icebow.app.notices", NoticeGrouping.GROUP_KEY);
+        assertEquals("icebow:summary", NoticeGrouping.SUMMARY_TAG);
+        assertEquals(1002, NoticeGrouping.SUMMARY_ID);
+        assertTrue(NoticeGrouping.SUMMARY_ID != NoticeGrouping.CHILD_ID, "summary id must differ from child id");
+
+        assertEquals("s1@h1", NoticeGrouping.effectivePushTag("s1@h1", 1234L));
+        assertEquals("push:1234", NoticeGrouping.effectivePushTag("", 1234L));
+        assertEquals("session:w7:/tmp", NoticeGrouping.effectiveLocalTag("session:w7:/tmp", "w7"));
+        assertEquals("local:w7", NoticeGrouping.effectiveLocalTag("", "w7"));
+        assertEquals("plugin:linear:6:eng-41:/tmp", NoticeGrouping.effectiveLocalNoticeTag("plugin:linear:6:eng-41:/tmp"));
+        assertEquals("icebow", NoticeGrouping.effectiveLocalNoticeTag(""));
+        assertEquals("unanswered", NoticeGrouping.effectiveSimpleTag("unanswered"));
+        assertEquals("icebow", NoticeGrouping.effectiveSimpleTag(""));
+    }
+
+    private static void testPendingIntentUriAvoidsHashCollisions() {
+        String tagA = "plugin:linear:2:an:/Users/ada/.icebow/hosts/studio";
+        String tagB = "plugin:linear:2:c0:/Users/ada/.icebow/hosts/studio";
+        assertEquals(tagA.hashCode(), tagB.hashCode());
+
+        String openA = NoticeGrouping.pendingIntentUri("open", tagA);
+        String openB = NoticeGrouping.pendingIntentUri("open", tagB);
+        assertTrue(!openA.equals(openB), "colliding hashCode tags must yield distinct open PendingIntent URIs");
+        assertEquals(openA, NoticeGrouping.pendingIntentUri("open", tagA));
+
+        String dismissA = NoticeGrouping.pendingIntentUri("dismiss", tagA, "1001");
+        String dismissB = NoticeGrouping.pendingIntentUri("dismiss", tagB, "1001");
+        assertTrue(!dismissA.equals(dismissB), "colliding hashCode tags must yield distinct dismiss URIs");
+        assertTrue(!openA.equals(dismissA), "open and dismiss URIs must remain distinct");
+
+        String actionA = NoticeGrouping.pendingIntentUri("action", "a/b", "r1", "allow");
+        String actionB = NoticeGrouping.pendingIntentUri("action", "a", "b/r1", "allow");
+        assertTrue(!actionA.equals(actionB), "percent-encoding must prevent path boundary collisions");
+    }
+
+    private static void testGroupSummaryReconciliation() {
+        NoticeGrouping.ActiveNotice summaryByFlag = new NoticeGrouping.ActiveNotice(
+                NoticeGrouping.GROUP_KEY, true, NoticeGrouping.SUMMARY_TAG, NoticeGrouping.SUMMARY_ID, null);
+        NoticeGrouping.ActiveNotice summaryById = new NoticeGrouping.ActiveNotice(
+                NoticeGrouping.GROUP_KEY, false, NoticeGrouping.SUMMARY_TAG, NoticeGrouping.SUMMARY_ID, null);
+        NoticeGrouping.ActiveNotice childOne = new NoticeGrouping.ActiveNotice(
+                NoticeGrouping.GROUP_KEY, false, "s1@h1", NoticeGrouping.CHILD_ID, "nonce-1");
+        NoticeGrouping.ActiveNotice childTwo = new NoticeGrouping.ActiveNotice(
+                NoticeGrouping.GROUP_KEY, false, "s2@h1", NoticeGrouping.CHILD_ID, "nonce-2");
+        NoticeGrouping.ActiveNotice ungrouped = new NoticeGrouping.ActiveNotice(null, false, "other", 1, null);
+        NoticeGrouping.ActiveNotice nshSilent =
+                new NoticeGrouping.ActiveNotice("com.longbridge.nsh.silent", false, "other", 1, null);
+        NoticeGrouping.NoticeKey cancelChildOne = new NoticeGrouping.NoticeKey("s1@h1", NoticeGrouping.CHILD_ID);
+
+        assertTrue(
+                NoticeGrouping.shouldCancelSummary(Collections.singletonList(summaryByFlag), cancelChildOne, null),
+                "summary flagged with FLAG_GROUP_SUMMARY must not keep summary alive");
+        assertTrue(
+                NoticeGrouping.shouldCancelSummary(Collections.singletonList(summaryById), cancelChildOne, null),
+                "summary tag/id must not keep summary alive");
+        assertTrue(
+                NoticeGrouping.shouldCancelSummary(Arrays.asList(summaryByFlag, childOne), cancelChildOne, null),
+                "explicit cancel must exclude the cancelled child while nm.cancel settles");
+        assertTrue(
+                !NoticeGrouping.shouldCancelSummary(
+                        Arrays.asList(summaryByFlag, childOne, childTwo), cancelChildOne, null),
+                "another active child in Icebow group must keep summary alive");
+        assertTrue(
+                NoticeGrouping.shouldCancelSummary(Arrays.asList(summaryByFlag, ungrouped, nshSilent), null, null),
+                "foreground reconcile must cancel orphan summary when only non-Icebow notices exist");
+        assertTrue(
+                !NoticeGrouping.shouldCancelSummary(Arrays.asList(summaryByFlag, childTwo), null, null),
+                "foreground reconcile must keep summary when an Icebow child is active");
+    }
+
+    private static void testDismissedNoncePreservesReplacement() {
+        NoticeGrouping.ActiveNotice summary = new NoticeGrouping.ActiveNotice(
+                NoticeGrouping.GROUP_KEY, true, NoticeGrouping.SUMMARY_TAG, NoticeGrouping.SUMMARY_ID, null);
+        NoticeGrouping.ActiveNotice oldChild = new NoticeGrouping.ActiveNotice(
+                NoticeGrouping.GROUP_KEY, false, "s1@h1", NoticeGrouping.CHILD_ID, "nonce-old");
+        NoticeGrouping.ActiveNotice replacedChild = new NoticeGrouping.ActiveNotice(
+                NoticeGrouping.GROUP_KEY, false, "s1@h1", NoticeGrouping.CHILD_ID, "nonce-new");
+        NoticeGrouping.NoticeKey key = new NoticeGrouping.NoticeKey("s1@h1", NoticeGrouping.CHILD_ID);
+
+        List<NoticeGrouping.ActiveNotice> withOld = Arrays.asList(summary, oldChild);
+        assertTrue(
+                NoticeGrouping.shouldCancelSummary(withOld, key, "nonce-old"),
+                "dismissing the matching child nonce must prune the orphan summary");
+
+        List<NoticeGrouping.ActiveNotice> withReplacement = Arrays.asList(summary, replacedChild);
+        assertTrue(
+                !NoticeGrouping.shouldCancelSummary(withReplacement, key, "nonce-old"),
+                "stale dismiss broadcast must not cancel summary for a newer replacement child");
     }
 
     private static byte[] fromHex(String hex) {

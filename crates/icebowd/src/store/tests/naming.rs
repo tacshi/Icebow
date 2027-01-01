@@ -1,3 +1,5 @@
+//! What a session is called, and by whom.
+
 use super::*;
 
 #[test]
@@ -118,161 +120,32 @@ fn agent_naming_honors_title_settled_across_retries_followups_steers_and_sidecar
 }
 
 #[test]
-fn schema_v8_migration_calls_agy_by_its_name_and_keeps_what_was_chosen_for_it() {
-    let (folder, mut store) = fresh("migrate-v8-agy");
-    let Event::Session { session, .. } = store
-        .start("Fix the tide tables", "Starting", &[], Taken { agent: "Claude Code", choice: "", hops: 0 }, None)
-        .unwrap()
-    else {
-        panic!("expected session")
+fn a_session_named_later_still_says_what_the_person_first_asked() {
+    let (folder, mut store) = fresh("asked");
+    let session = begun(&mut store, "Make the floating terminal feel like part of the page");
+    assert_eq!(session.asked, None, "the title is still what they asked");
+    let Some(Event::Session { session, .. }) = store.name(&session.id, "Floating terminal UX").unwrap() else {
+        panic!("a session named anew says so")
     };
+    assert_eq!(session.title, "Floating terminal UX");
+    assert_eq!(session.asked.as_deref(), Some("Make the floating terminal feel like part of the page"));
+    let first_file =
+        HandedFile { name: "first.png".into(), bytes: 10, at: "0123456789abcdef".into(), place: String::new() };
+    let later_file =
+        HandedFile { name: "later.png".into(), bytes: 20, at: "fedcba9876543210".into(), place: String::new() };
+    store.attach(&session.id, std::slice::from_ref(&first_file)).unwrap();
     store.settle(&session.id, SessionState::Done, "Done").unwrap();
-    let said = "Ask Antigravity too";
-    let follow = Item::Said { delivery: None, text: said.into(), about: Vec::new(), from: None, files: Vec::new() };
-    store.again(&session.id, follow, "Starting", Taken { agent: "Antigravity", choice: "agy", hops: 0 }, None).unwrap();
-    let paused = icebow_proto::Paused {
-        agent: "agy".into(),
-        name: "Antigravity".into(),
-        why: "Out".into(),
-        ..Default::default()
+    let follow = Item::Said {
+        delivery: None,
+        text: "continue".into(),
+        about: Vec::new(),
+        from: None,
+        files: vec![later_file.clone()],
     };
-    store.set_paused(&session.id, Some(&paused)).unwrap();
-    let role = icebow_proto::SessionSidecar {
-        agent_id: "agy".into(),
-        handle: "antigravity".into(),
-        label: "Antigravity".into(),
-        parent: session.id.clone(),
-        parent_host: None,
-        access: icebow_proto::SidecarAccess::ReadOnly,
-        model: None,
-        effort: None,
-    };
-    let Event::Session { session: beside, .. } = store
-        .begin_role("Review it", "Starting", &[], Taken { agent: "Antigravity", choice: "agy", hops: 0 }, &role)
-        .unwrap()
-    else {
-        panic!("expected sidecar session")
-    };
-    store.name(&beside.id, "Antigravity (@antigravity)").unwrap();
-    store
-        .db
-        .execute_batch(
-            r#"INSERT INTO settings (key, value) VALUES
-                 ('offers:Antigravity', '[]'),
-                 ('option:Antigravity:model', 'gemini-pro'), ('option-at:Antigravity:model', '300'),
-                 ('option:Antigravity:mode', 'auto'), ('option-at:Antigravity:mode', '100'),
-                 ('option-at:agy:mode', '200'),
-                 ('option:Claude Code:model', 'opus');
-               UPDATE meta SET value = 7 WHERE key = 'schema_version';"#,
-        )
-        .unwrap();
-    drop(store);
-
-    let store = Store::open(&folder.join("state.sqlite")).unwrap();
-    let main = store.summary(&session.id).unwrap().unwrap();
-    assert_eq!((main.agent.as_str(), main.title.as_str()), ("agy", "Fix the tide tables"));
-    assert_eq!(main.agents, ["Claude Code", "agy"]);
-    assert_eq!(store.paused_sessions(Some("agy")).unwrap().len(), 1, "it still goes on when agy can work again");
-    let beside = store.summary(&beside.id).unwrap().unwrap();
-    let role = beside.role.unwrap();
-    assert_eq!((beside.agent.as_str(), beside.title.as_str()), ("agy", "agy (@agy)"));
-    assert_eq!((role.handle.as_str(), role.label.as_str()), ("agy", "agy"));
-
-    let mut kept = store.db.prepare("SELECT key, value FROM settings ORDER BY key").unwrap();
-    let kept: Vec<(String, String)> =
-        kept.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().map(Result::unwrap).collect();
-    let kept: Vec<_> = kept.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
-    assert_eq!(
-        kept,
-        [
-            ("offers:agy", "[]"),
-            ("option-at:agy:mode", "200"),
-            ("option-at:agy:model", "300"),
-            ("option:Claude Code:model", "opus"),
-            ("option:agy:model", "gemini-pro"),
-        ],
-        "a mode a paired computer cleared later stays cleared"
-    );
-    let words: String = store.db.query_row("SELECT group_concat(body) FROM items", [], |row| row.get(0)).unwrap();
-    assert!(words.contains(said), "what was said stays as it was said");
-    let _ = std::fs::remove_dir_all(&folder);
-}
-
-#[test]
-fn schema_v6_migration_settles_existing_multiturn_and_sidecar_titles_only() {
-    let (folder, mut store) = fresh("migrate-v6-title-settled");
-    let single = begun(&mut store, "Single turn").id;
-    let multi = begun(&mut store, "Multi turn").id;
-    store.settle(&multi, SessionState::Done, "Done").unwrap();
-    let follow =
-        Item::Said { delivery: None, text: "Follow-up".into(), about: Vec::new(), from: None, files: Vec::new() };
-    store.again(&multi, follow, "Starting", Taken { agent: "", choice: "", hops: 0 }, None).unwrap();
-    store
-        .db
-        .execute_batch(
-            "UPDATE sessions SET title_settled = 0;
-             UPDATE meta SET value = 5 WHERE key = 'schema_version';",
-        )
-        .unwrap();
-    drop(store);
-
-    let mut reopened = Store::open(&folder.join("state.sqlite")).unwrap();
-    assert!(
-        reopened.name_by_agent(&multi, "Overwritten").unwrap().is_none(),
-        "migrated multi-turn session should have title_settled = 1"
-    );
-    assert!(
-        reopened.name_by_agent(&single, "Named after upgrade").unwrap().is_some(),
-        "migrated unsettled turn-1 session should remain nameable"
-    );
-    let _ = std::fs::remove_dir_all(&folder);
-}
-
-#[test]
-fn schema_v8_migration_settles_each_agy_option_kept_under_both_names_as_sync_does() {
-    // What was kept for one option: a choice, when it was made, or only when it was cleared.
-    type Kept<'a> = (Option<&'a str>, Option<u64>);
-    const NOTHING: Kept<'_> = (None, None);
-    let cases: [(&str, Kept<'_>, Kept<'_>, Kept<'_>); 9] = [
-        ("earlier-name-later", (Some("pro"), Some(300)), (Some("flash"), Some(200)), (Some("pro"), Some(300))),
-        ("new-name-later", (Some("pro"), Some(200)), (Some("flash"), Some(300)), (Some("flash"), Some(300))),
-        ("cleared-later-under-earlier-name", (None, Some(300)), (Some("flash"), Some(200)), (None, Some(300))),
-        ("cleared-later-under-new-name", (Some("pro"), Some(200)), (None, Some(300)), (None, Some(300))),
-        ("chosen-again-after-clearing", (Some("pro"), Some(300)), (None, Some(200)), (Some("pro"), Some(300))),
-        ("never-stamped", (Some("pro"), None), (Some("flash"), Some(200)), (Some("flash"), Some(200))),
-        ("same-moment", (Some("pro"), Some(200)), (Some("flash"), Some(200)), (Some("pro"), Some(200))),
-        ("only-earlier-name", (Some("pro"), None), NOTHING, (Some("pro"), Some(1))),
-        ("only-new-name", NOTHING, (Some("flash"), Some(200)), (Some("flash"), Some(200))),
-    ];
-    let (folder, store) = fresh("migrate-v8-agy-options");
-    let keep = |key: String, value: String| {
-        store.db.execute("INSERT INTO settings (key, value) VALUES (?1, ?2)", [key, value]).unwrap();
-    };
-    for (option, earlier, new, _) in cases {
-        for (name, (choice, at)) in [("Antigravity", earlier), ("agy", new)] {
-            if let Some(choice) = choice {
-                keep(format!("option:{name}:{option}"), choice.into());
-            }
-            if let Some(at) = at {
-                keep(format!("option-at:{name}:{option}"), at.to_string());
-            }
-        }
-    }
-    store.db.execute("UPDATE meta SET value = 7 WHERE key = 'schema_version'", []).unwrap();
-    drop(store);
-
-    let store = Store::open(&folder.join("state.sqlite")).unwrap();
-    let kept = |key: String| -> Option<String> {
-        store.db.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| row.get(0)).optional().unwrap()
-    };
-    for (option, _, _, (choice, at)) in cases {
-        assert_eq!(kept(format!("option:agy:{option}")).as_deref(), choice, "{option}");
-        assert_eq!(kept(format!("option-at:agy:{option}")), at.map(|at| at.to_string()), "{option}");
-    }
-    let earlier: i64 = store
-        .db
-        .query_row("SELECT count(*) FROM settings WHERE key LIKE '%Antigravity%'", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(earlier, 0, "nothing is left under the earlier name");
+    store.again(&session.id, follow, "Starting", Taken { agent: "", choice: "", hops: 0 }, None).unwrap();
+    store.attach(&session.id, &[later_file]).unwrap();
+    let (asked, files) = store.opening(&session.id).unwrap();
+    assert_eq!(asked, "Make the floating terminal feel like part of the page");
+    assert_eq!(files, vec![first_file]);
     let _ = std::fs::remove_dir_all(&folder);
 }

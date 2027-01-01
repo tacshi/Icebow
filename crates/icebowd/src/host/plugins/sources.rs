@@ -76,6 +76,26 @@ pub(super) fn expand_spell_template(template: &str, args: &str) -> String {
     }
 }
 
+/// Where the code ends which the run of `ticks` backticks at `start` opens, or `None` if they open
+/// none: then they are only backticks.
+fn code_end(text: &str, start: usize, ticks: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut at = start + ticks;
+    while let Some(next) = bytes[at..].iter().position(|b| *b == b'`') {
+        at += next;
+        let run = bytes[at..].iter().take_while(|b| **b == b'`').count();
+        at += run;
+        if run == ticks {
+            return Some(at);
+        }
+    }
+    // A fenced block that is never closed goes on to the end.
+    let line_start = text[..start].rfind('\n').map_or(0, |newline| newline + 1);
+    let info = text[start + ticks..].lines().next().unwrap_or_default();
+    let is_fence = ticks >= 3 && text[line_start..start].trim().is_empty() && !info.contains('`');
+    is_fence.then_some(text.len())
+}
+
 /// Extracts deduplicated `(prefix, id)` pairs referenced in `text` via either:
 /// - Markdown source links `[@<prefix>:<id>](plugin://<prefix>/<id>)`
 /// - Bare `@<prefix>:<id>` tokens outside backtick code spans
@@ -109,20 +129,10 @@ pub(super) fn extract_source_refs(text: &str, known_prefixes: &BTreeSet<String>)
             while i + ticks < bytes.len() && bytes[i + ticks] == b'`' {
                 ticks += 1;
             }
+            let opened_at = i;
             i += ticks;
-            while i < bytes.len() {
-                if bytes[i] == b'`' {
-                    let mut close_ticks = 0;
-                    while i + close_ticks < bytes.len() && bytes[i + close_ticks] == b'`' {
-                        close_ticks += 1;
-                    }
-                    i += close_ticks;
-                    if close_ticks == ticks {
-                        break;
-                    }
-                } else {
-                    i += 1;
-                }
+            if let Some(after) = code_end(text, opened_at, ticks) {
+                i = after;
             }
             continue;
         }
@@ -208,5 +218,15 @@ mod tests {
             extract_source_refs(mixed, &known),
             vec![("linear".into(), "ENG-412".into()), ("linear".into(), "ENG-413".into())]
         );
+    }
+
+    #[test]
+    fn a_backtick_that_opens_nothing_hides_no_reference() {
+        let known: BTreeSet<String> = ["linear".to_owned()].into_iter().collect();
+        let found = |text: &str| extract_source_refs(text, &known).into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+        assert_eq!(found("the ` key, see @linear:ENG-1"), ["ENG-1"]);
+        assert_eq!(found("``` @linear:ENG-1 `@linear:SKIP-1` @linear:ENG-2"), ["ENG-1", "ENG-2"]);
+        assert_eq!(found("``a ` b @linear:SKIP-1`` @linear:ENG-2"), ["ENG-2"]);
+        assert_eq!(found("@linear:ENG-1\n```sh\necho @linear:SKIP-1"), ["ENG-1"]);
     }
 }

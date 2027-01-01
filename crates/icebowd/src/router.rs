@@ -7,13 +7,16 @@ use std::{
 
 use anyhow::{Context, Result};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
 
 const HEAD: usize = 16 * 1024;
 const SLOW: Duration = Duration::from_secs(10);
-const SERVING: Duration = Duration::from_secs(300);
+/// How long one who asked for something may take none of it until it is given up.
+const STALLED: Duration = Duration::from_secs(60);
+/// How much of a file is read at once.
+const PIECE: usize = 64 * 1024;
 const MAX_CONNECTIONS: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,7 +410,7 @@ impl Reply {
         self.status
     }
 
-    pub(crate) async fn send(self, stream: &mut TcpStream) -> std::io::Result<()> {
+    pub(crate) async fn send(self, stream: &mut (impl AsyncWrite + Unpin)) -> std::io::Result<()> {
         let mut reply = self;
         let length = reply.file.as_ref().map_or(reply.body.len() as u64, |(_, length)| *length);
         let mut sent = format!(
@@ -420,18 +423,34 @@ impl Reply {
             sent.push_str("\r\n");
         }
         sent.push_str("\r\n");
-        stream.write_all(sent.as_bytes()).await?;
+        put(stream, sent.as_bytes()).await?;
         if !reply.head_only {
             match reply.file.as_mut() {
                 Some((file, length)) => {
-                    let mut limited = file.take(*length);
-                    let _ = tokio::time::timeout(SERVING, tokio::io::copy(&mut limited, stream)).await;
+                    let (mut limited, mut piece) = (file.take(*length), vec![0; PIECE]);
+                    loop {
+                        match limited.read(&mut piece).await? {
+                            0 => break,
+                            read => put(stream, &piece[..read]).await?,
+                        }
+                    }
                 }
-                None => stream.write_all(&reply.body).await?,
+                None => put(stream, &reply.body).await?,
             }
         }
-        stream.shutdown().await
+        tokio::time::timeout(STALLED, stream.shutdown()).await?
     }
+}
+
+/// Writes `bytes`, however long that takes, as long as some of it is taken now and then.
+async fn put(stream: &mut (impl AsyncWrite + Unpin), mut bytes: &[u8]) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        match tokio::time::timeout(STALLED, stream.write(bytes)).await?? {
+            0 => return Err(std::io::ErrorKind::WriteZero.into()),
+            taken => bytes = &bytes[taken..],
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -597,6 +616,53 @@ mod tests {
         assert!(head_reply.contains(&format!("Content-Length: {}\r\n", bytes.len())), "{head_reply}");
         assert!(head_reply.ends_with("\r\n\r\n"), "HEAD must not send body: {head_reply}");
 
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// How much of what `reply` holds comes to one that takes 64 bytes at a time, `every` so often.
+    async fn taken(reply: Reply, every: Duration) -> usize {
+        let (mut near, mut far) = tokio::io::duplex(64);
+        let sending = async move {
+            let _ = reply.send(&mut near).await;
+        };
+        let taking = async {
+            let (mut taken, mut some) = (Vec::new(), [0; 64]);
+            loop {
+                tokio::time::sleep(every).await;
+                match far.read(&mut some).await.unwrap() {
+                    0 => break,
+                    read => taken.extend_from_slice(&some[..read]),
+                }
+            }
+            taken.windows(4).position(|end| end == b"\r\n\r\n").map_or(0, |head| taken.len() - head - 4)
+        };
+        tokio::join!(sending, taking).1
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_download_goes_on_for_as_long_as_some_of_it_is_taken() {
+        let folder = std::env::temp_dir().join(format!("mf-router-slow-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("long.bin"), vec![7; 4096]).unwrap();
+        let file = async || {
+            let file = tokio::fs::File::open(folder.join("long.bin")).await.unwrap();
+            Reply { file: Some((file, 4096)), ..Reply::of("application/octet-stream", Vec::new(), Vec::new()) }
+        };
+        let held = || Reply::of("application/octet-stream", vec![7; 4096], Vec::new());
+
+        // Longer than five minutes in all.
+        let slowly = Duration::from_secs(20);
+        assert_eq!(taken(file().await, slowly).await, 4096);
+        assert_eq!(taken(held(), slowly).await, 4096);
+
+        // One that takes no more of it does not hold it for ever.
+        for stuck in [file().await, held()] {
+            let began = tokio::time::Instant::now();
+            let (mut near, far) = tokio::io::duplex(64);
+            assert!(stuck.send(&mut near).await.is_err(), "it is given up");
+            assert!(began.elapsed() <= Duration::from_secs(120), "{:?}", began.elapsed());
+            drop(far);
+        }
         let _ = std::fs::remove_dir_all(&folder);
     }
 

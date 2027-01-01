@@ -37,6 +37,7 @@ const ATVV_RX_UUID: &str = "AB5E0003-5A21-4F05-BC7D-AF01F617B664";
 const ATVV_CTL_UUID: &str = "AB5E0004-5A21-4F05-BC7D-AF01F617B664";
 
 const CB_MANAGER_STATE_POWERED_ON: isize = 5;
+const CB_INIT_OPTION_SHOW_POWER_ALERT: &str = "kCBInitOptionShowPowerAlert";
 const CB_CHAR_PROP_WRITE_WITHOUT_RESPONSE: usize = 0x04;
 const CB_WRITE_WITH_RESPONSE: usize = 0;
 const CB_WRITE_WITHOUT_RESPONSE: usize = 1;
@@ -201,6 +202,7 @@ define_class!(
                 }
             }
 
+            let mut caps_now = None;
             let mut open_now = None;
             STATE.with_borrow_mut(|st| {
                 if let Some(tx) = tx_found {
@@ -215,7 +217,7 @@ define_class!(
                 if let Some(tx) = st.tx_char.clone() {
                     if !st.caps_sent {
                         st.caps_sent = true;
-                        write_bytes(peripheral, &tx, &CMD_GET_CAPS);
+                        caps_now = Some(tx.clone());
                     }
                     if st.want_mic {
                         st.decoder.reset();
@@ -223,6 +225,9 @@ define_class!(
                     }
                 }
             });
+            if let Some(tx) = caps_now {
+                write_bytes(peripheral, &tx, &CMD_GET_CAPS);
+            }
             if let Some(tx) = open_now {
                 write_bytes(peripheral, &tx, &CMD_MIC_OPEN);
             }
@@ -294,57 +299,65 @@ impl AtvvDelegate {
 }
 
 fn start_on_main(mtm: MainThreadMarker, generation: u64, pcm_tx: UnboundedSender<Vec<f32>>) {
-    let mut ready_pair = None;
-    let mut need_connect = None;
+    let mut need_central = false;
+    let mut maybe_pair = None;
+    let mut existing_central = None;
 
     STATE.with_borrow_mut(|st| {
         st.generation = generation;
         st.want_mic = true;
         st.pcm_tx = Some(pcm_tx);
         st.decoder.reset();
-
-        if st.central.is_none()
-            && let Some(central_cls) = AnyClass::get(c"CBCentralManager")
-        {
-            let delegate = AtvvDelegate::new(mtm);
-            let show_alert_key = NSString::from_str("kCBManagerOptionShowPowerAlert");
-            let no = NSNumber::new_bool(false);
-            let opts = NSDictionary::<NSString, AnyObject>::from_slices(&[&*show_alert_key], &[no.as_ref()]);
-            let central: Option<Retained<AnyObject>> = unsafe {
-                let alloc: Allocated<AnyObject> = msg_send![central_cls, alloc];
-                msg_send![alloc, initWithDelegate: &*delegate, queue: None::<&AnyObject>, options: &*opts]
-            };
-            if let Some(central) = central {
-                st.delegate = Some(delegate);
-                st.central = Some(central);
-            }
-        }
-
+        need_central = st.central.is_none();
         if let (Some(periph), Some(tx)) = (st.peripheral.clone(), st.tx_char.clone()) {
-            let conn_state: isize = unsafe { msg_send![&*periph, state] };
-            if conn_state == 2 {
-                ready_pair = Some((periph, tx));
-                return;
-            }
+            maybe_pair = Some((periph, tx));
         }
-
-        if let Some(central) = st.central.clone() {
-            let ble_state: isize = unsafe { msg_send![&*central, state] };
-            if ble_state == CB_MANAGER_STATE_POWERED_ON {
-                need_connect = Some(central);
-            }
-        }
+        existing_central = st.central.clone();
     });
 
-    if let Some((periph, tx)) = ready_pair {
-        write_bytes(&periph, &tx, &CMD_MIC_OPEN);
-    } else if let Some(central) = need_connect {
-        connect_known_remote(&central);
+    if need_central && let Some(central_cls) = AnyClass::get(c"CBCentralManager") {
+        let delegate = AtvvDelegate::new(mtm);
+        STATE.with_borrow_mut(|st| {
+            if st.delegate.is_none() {
+                st.delegate = Some(delegate.clone());
+            }
+        });
+        let show_alert_key = NSString::from_str(CB_INIT_OPTION_SHOW_POWER_ALERT);
+        let no = NSNumber::new_bool(false);
+        let opts = NSDictionary::<NSString, AnyObject>::from_slices(&[&*show_alert_key], &[no.as_ref()]);
+        // Release `STATE` before `initWithDelegate:` because CoreBluetooth may synchronously invoke
+        // `centralManagerDidUpdateState:` on the main thread during initialization.
+        let central: Option<Retained<AnyObject>> = unsafe {
+            let alloc: Allocated<AnyObject> = msg_send![central_cls, alloc];
+            msg_send![alloc, initWithDelegate: &*delegate, queue: None::<&AnyObject>, options: &*opts]
+        };
+        if let Some(central) = central {
+            STATE.with_borrow_mut(|st| {
+                st.delegate = Some(delegate);
+                st.central = Some(central.clone());
+            });
+            existing_central = Some(central);
+        }
+    }
+
+    if let Some((periph, tx)) = maybe_pair {
+        let conn_state: isize = unsafe { msg_send![&*periph, state] };
+        if conn_state == 2 {
+            write_bytes(&periph, &tx, &CMD_MIC_OPEN);
+            return;
+        }
+    }
+
+    if let Some(central) = existing_central {
+        let ble_state: isize = unsafe { msg_send![&*central, state] };
+        if ble_state == CB_MANAGER_STATE_POWERED_ON {
+            connect_known_remote(&central);
+        }
     }
 }
 
 fn stop_on_main(generation: u64) {
-    let mut close_cmd = None;
+    let mut candidate = None;
     STATE.with_borrow_mut(|st| {
         if generation < st.generation {
             return;
@@ -352,18 +365,19 @@ fn stop_on_main(generation: u64) {
         st.want_mic = false;
         st.pcm_tx = None;
         if let (Some(periph), Some(tx)) = (st.peripheral.clone(), st.tx_char.clone()) {
-            let conn_state: isize = unsafe { msg_send![&*periph, state] };
-            if conn_state == 2 {
-                let payload = match st.session_id.take() {
-                    Some(sid) => vec![CMD_MIC_CLOSE, sid],
-                    None => vec![CMD_MIC_CLOSE],
-                };
-                close_cmd = Some((periph, tx, payload));
-            }
+            let sid = st.session_id.take();
+            candidate = Some((periph, tx, sid));
         }
     });
-    if let Some((periph, tx, payload)) = close_cmd {
-        write_bytes(&periph, &tx, &payload);
+    if let Some((periph, tx, sid)) = candidate {
+        let conn_state: isize = unsafe { msg_send![&*periph, state] };
+        if conn_state == 2 {
+            let payload = match sid {
+                Some(sid) => vec![CMD_MIC_CLOSE, sid],
+                None => vec![CMD_MIC_CLOSE],
+            };
+            write_bytes(&periph, &tx, &payload);
+        }
     }
 }
 
@@ -375,14 +389,15 @@ fn connect_known_remote(central: &AnyObject) {
     let Some(found) = found else { return };
     let Some(periph) = found.iter().next() else { return };
 
-    STATE.with_borrow_mut(|st| {
-        if let Some(delegate) = st.delegate.as_ref() {
-            unsafe {
-                let _: () = msg_send![&*periph, setDelegate: &**delegate];
-            }
-        }
+    let delegate = STATE.with_borrow_mut(|st| {
         st.peripheral = Some(periph.clone());
+        st.delegate.clone()
     });
+    if let Some(delegate) = delegate {
+        unsafe {
+            let _: () = msg_send![&*periph, setDelegate: &*delegate];
+        }
+    }
     unsafe {
         let _: () = msg_send![central, connectPeripheral: &*periph, options: None::<&AnyObject>];
     }

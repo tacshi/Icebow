@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     id::{HostId, SessionId},
-    session::{SessionState, Task, error::parse_stopped_error},
+    session::{SessionState, Task, error::parse_stopped_error, moving::is_stopped_to_go_on},
 };
 use task::TeamTask;
 
@@ -56,6 +56,7 @@ impl TeamMemberState {
             SessionState::Done if settled => Self::Stopped,
             SessionState::Done => Self::Waiting,
             SessionState::Stopped if settled => Self::Stopped,
+            SessionState::Stopped if is_stopped_to_go_on(says) => Self::Starting,
             SessionState::Stopped if parse_stopped_error(says).is_some() => Self::Failed,
             SessionState::Stopped => Self::Stopped,
         }
@@ -234,6 +235,26 @@ pub struct SessionTeam {
     pub planned: bool,
 }
 
+impl SessionTeam {
+    /// What a member of the team of `root` carries: `host` and its name are the computer that is on,
+    /// for a member on another.
+    pub fn member(root: SessionId, host: Option<(HostId, String)>) -> Self {
+        let (root_host, root_computer) = host.unzip();
+        Self {
+            root,
+            root_host,
+            root_computer,
+            is_root: false,
+            working: 0,
+            waiting: 0,
+            needs_you: 0,
+            total_members: 0,
+            has_tasks: false,
+            planned: false,
+        }
+    }
+}
+
 /// Extracts unique normalized `@mention` handles from a board message, skipping fenced code
 /// blocks, inline backtick spans, and email addresses.
 pub fn parse_board_mentions(body: &str) -> Vec<String> {
@@ -308,6 +329,14 @@ mod tests {
         );
         assert_eq!(TeamMemberState::from_session(SessionState::Done, false, 1, "Turn ended"), TeamMemberState::Waiting);
         assert_eq!(TeamMemberState::from_session(SessionState::Done, true, 1, "Turn ended"), TeamMemberState::Stopped);
+    }
+
+    #[test]
+    fn a_member_on_its_way_to_another_computer_has_not_failed() {
+        let says = crate::session::moving::stopped_to_go_on("ROCKYPC");
+        assert_eq!(TeamMemberState::from_session(SessionState::Stopped, false, 2, &says), TeamMemberState::Starting);
+        let failed = "The agent could not go on: it ran out of memory.";
+        assert_eq!(TeamMemberState::from_session(SessionState::Stopped, false, 2, failed), TeamMemberState::Failed);
     }
 
     #[test]

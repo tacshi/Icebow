@@ -2,8 +2,6 @@
 //! a browser has only the WebSocket of the host it came from, and `web` stands in for the rest.
 
 #[cfg(not(target_arch = "wasm32"))]
-mod bridge;
-#[cfg(not(target_arch = "wasm32"))]
 mod carrier;
 #[cfg(not(target_arch = "wasm32"))]
 mod conn;
@@ -16,13 +14,15 @@ mod kept;
 #[cfg(not(target_arch = "wasm32"))]
 mod listen;
 #[cfg(not(target_arch = "wasm32"))]
-mod local;
-#[cfg(not(target_arch = "wasm32"))]
 mod nearby;
 #[cfg(not(target_arch = "wasm32"))]
 mod pairing;
 #[cfg(not(target_arch = "wasm32"))]
+mod private;
+#[cfg(not(target_arch = "wasm32"))]
 mod proxy;
+#[cfg(not(target_arch = "wasm32"))]
+mod reach;
 #[cfg(not(target_arch = "wasm32"))]
 mod relays;
 #[cfg(not(target_arch = "wasm32"))]
@@ -32,29 +32,29 @@ mod terms;
 mod web;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use carrier::{Hears, Local, Says, probe_relay, probe_relay_async, valid_host};
+pub use carrier::{probe_relay, probe_relay_async};
 #[cfg(not(target_arch = "wasm32"))]
-pub use dial::{DialCancel, Line, dial, dial_until, dial_via_local_daemon};
+pub use dial::{DialCancel, dial, dial_until, dial_via_local_daemon};
 #[cfg(not(target_arch = "wasm32"))]
-pub use doors::{Doors, Way, probe_local, probe_local_async};
+pub use doors::{
+    Doors, Hears, Line, Local, LocalDoor, LocalHostState, LocalLock, Says, Way, open_locally, open_locally_locked,
+    probe_local, probe_local_async, probe_local_host, reach_locally,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use kept::{
-    awaiting_vouch, device_of, host_name, host_of, keep_host_name, keep_pending_vouch, keep_reach, keep_screen,
-    own_host, pair_with, paired, reach_of, screen_of, unpair,
+    awaiting_vouch, device_of, home, host_name, host_of, keep_host_name, keep_pending_vouch, keep_reach, keep_screen,
+    machine_name, other, others, own_host, own_program, pair_with, paired, reach_of, screen_of, unpair,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use listen::{Gate, Linked, Listening, Reached, listen, listen_with_tsnet};
-#[cfg(not(target_arch = "wasm32"))]
-pub use local::{
-    LocalDoor, LocalHostState, LocalLock, home, machine_name, open_locally, open_locally_locked, other, others,
-    own_program, probe_local_host, reach_locally,
-};
+pub use listen::{Gate, Linked, Listening, listen_with_tsnet};
 #[cfg(not(target_arch = "wasm32"))]
 pub use nearby::ask_leave_to_look;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pairing::{
     pair, push_action_tag, push_host_key, sign_host_join_proof, verify_host_join_proof, verify_push_action,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use private::{constant_time_eq, valid_host};
 #[cfg(not(target_arch = "wasm32"))]
 pub use proxy::{
     PROXY_ENV_KEYS, active_subprocess_env, detect_system_proxy, host_matches_no_proxy, invalidate_system_proxy_cache,
@@ -68,12 +68,11 @@ pub use tailscale::{
     apply_login_config as apply_tsnet_login_config, clear_config_on_logout as clear_tsnet_config_on_logout,
     default_tsnet_hostname, detect as detect_tailscale, find_tsnet_binary, is_tsnet_available,
     load_config as load_tsnet_config, merge_endpoint_ips as merge_tailscale_ips, random_hex_32,
-    save_config as save_tsnet_config, validate_control_url as validate_tsnet_control_url,
-    validate_hostname as validate_tsnet_hostname,
+    save_config as save_tsnet_config,
 };
 pub use terms::{
     Code, DialError, Given, Invitation, NotACode, PairError, PortProbe, RelayProbe, SubprocessProxyEnv, SystemProxy,
-    Ticket, Transport, TsnetConfig,
+    Ticket, Transport, TsnetConfig, validate_tsnet_control_url, validate_tsnet_hostname,
 };
 #[cfg(target_arch = "wasm32")]
 pub use web::*;
@@ -125,14 +124,4 @@ pub fn set_proxy(settings: icebow_proto::ProxySettings) -> bool {
         carrier::clear_client_endpoints();
     }
     changed
-}
-
-/// Compares two byte slices in constant time with respect to their contents (returning `false`
-/// immediately only when their lengths differ).
-pub fn constant_time_eq(given: &[u8], kept: &[u8]) -> bool {
-    if given.len() != kept.len() {
-        return false;
-    }
-    let diff = given.iter().zip(kept).fold(0u8, |differs, (a, b)| differs | (a ^ b));
-    std::hint::black_box(diff) == 0
 }

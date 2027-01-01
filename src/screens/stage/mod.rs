@@ -22,9 +22,8 @@ use crate::{
     host::Host,
     keybindings::{ActionId, NavMode, NavZone, current_keybindings, focus_scope},
     stage::{
-        GitHubSurfaceProbe, MIN_SPLIT_PANE_HEIGHT, MIN_SPLIT_TOTAL_HEIGHT, MIN_STAGE_WIDTH, Presentation, Shown, Stage,
-        Surface, SurfaceContext, SurfaceId, clamp_split_ratio, clamp_stage_width, should_close_github_surface,
-        should_close_session_surface, should_park_side_in_posture,
+        MIN_SPLIT_PANE_HEIGHT, MIN_SPLIT_TOTAL_HEIGHT, MIN_STAGE_WIDTH, Presentation, Shown, Stage, Surface,
+        SurfaceContext, SurfaceId, should_park_side_in_posture,
     },
     ui::{
         BASE, FoldPosture, INSTANT, Icon, LineField, MARGIN, NavFocusable, SwipeRule, Type, across, arriving, compact,
@@ -33,7 +32,11 @@ use crate::{
     },
 };
 
+mod rules;
 mod switcher;
+use rules::{
+    GitHubSurfaceProbe, clamp_split_ratio, clamp_stage_width, should_close_github_surface, should_close_session_surface,
+};
 use switcher::switcher_bar;
 
 const HEAD: f32 = 38.0;
@@ -510,8 +513,7 @@ pub(crate) fn controller(desk: Desk) {
     });
 
     // Open Changes in the Files surface whenever any host opens `shown` (from the Changes button,
-    // Command Palette, etc.).
-    let changes_open_id = SurfaceId::files();
+    // Command Palette, etc.), without yanking the user away from other Stage tabs on background updates.
     let last_changes_req = Cell::new(None::<(std::path::PathBuf, icebow_proto::SessionId, bool)>);
     effect(move || {
         let active = desk.hosts().into_iter().find_map(|host| {
@@ -519,13 +521,11 @@ pub(crate) fn controller(desk: Desk) {
             Some((host, shown.session, shown.loaded))
         });
         let key = active.as_ref().map(|(h, s, loaded)| (h.place().home().clone(), s.clone(), *loaded));
-        let prev = last_changes_req.replace(key.clone());
-        if let Some((host, _, loaded)) = active {
-            let freshly_requested = !loaded || prev.is_none();
-            let showing = untracked(|| {
-                stage.is_surface_open(&changes_open_id) && stage.files_tab() == crate::stage::FilesTab::Changes
-            });
-            if freshly_requested || !showing {
+        let prev = last_changes_req.replace(key);
+        if let Some((host, session, loaded)) = active {
+            let switched_session = prev.as_ref().is_some_and(|(ph, ps, _)| ph != host.place().home() || *ps != session);
+            let freshly_requested = !loaded || prev.is_none() || switched_session;
+            if freshly_requested {
                 untracked(|| stage.sync_changes_in_stage(host));
             }
         }

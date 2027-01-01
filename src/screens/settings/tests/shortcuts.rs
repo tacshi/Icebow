@@ -498,7 +498,7 @@ fn remote_mode_indicator_and_hud_reflect_active_mode_changes() {
     app.press("id:sim-hold-tv").unwrap();
     app.wait_for("id:remote-mode-hint-strip").unwrap();
     app.wait_for("text:/Scroll/").unwrap();
-    assert_eq!(NavMode::Stage.label(), "Stage");
+    assert_eq!(NavMode::Stage.label(), "Side panel");
 
     app.press("id:sim-hold-tv").unwrap();
     app.wait_for("text:Hold ⌂").unwrap();

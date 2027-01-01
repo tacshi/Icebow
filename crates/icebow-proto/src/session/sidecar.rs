@@ -92,7 +92,7 @@ fn is_reserved_or_session_handle(handle: &str) -> bool {
 }
 
 /// Validates a `@handle` token: 1–32 lowercase ASCII chars starting with a letter, avoiding
-/// session-id collisions (`w12`) and reserved handles.
+/// session-id collisions (`w-4k9m2x`) and reserved handles.
 pub fn valid_sidecar_handle(handle: &str) -> bool {
     if handle.is_empty() || handle.len() > 32 {
         return false;
@@ -179,7 +179,7 @@ pub fn provider_handle(agent_id: &str, agent_name: &str) -> String {
     match id_lower.as_str() {
         "claude-agent-acp" | "claude-acp" | "claude" => return "claude".to_owned(),
         "codex-acp" | "codex" => return "codex".to_owned(),
-        "agy" | "antigravity" => return "agy".to_owned(),
+        "agy" => return "agy".to_owned(),
         _ => {}
     }
     let stripped = slugify(strip_adapter_suffix(&id_lower));
@@ -221,7 +221,7 @@ pub fn provider_handles<'a>(agents: impl IntoIterator<Item = (&'a str, &'a str)>
         push_alias(&id_stripped);
         let name_slug = slugify(agent_name);
         push_alias(&name_slug);
-        // Its handle before Icebow called it by its command, which people and older hosts still say.
+        // `agy` is the command of Antigravity, which a person may know it by.
         if handle == "agy" {
             push_alias("antigravity");
         }
@@ -283,9 +283,7 @@ mod tests {
         assert_eq!(provider_handle("agy", "agy"), "agy");
         assert_eq!(provider_handle("gemini-acp", "Gemini CLI"), "gemini");
         assert_eq!(provider_handle("opencode", "OpenCode"), "opencode");
-        assert_eq!(provider_handle("w12", "Work Profile"), "work-profile");
         assert_eq!(provider_handle("w-4k9m2x", "Work Profile"), "work-profile");
-        assert!(!valid_sidecar_handle("w12"));
         assert!(!valid_sidecar_handle("w-4k9m2x"));
         assert_eq!(provider_handle("main", "My Custom"), "my-custom");
         assert!(valid_sidecar_handle(&provider_handle("123", "456")));

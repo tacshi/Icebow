@@ -49,7 +49,7 @@ fn another_session_is_pointed_at_by_typing_an_at() -> Result<(), String> {
     let s2 = bench.session_id_by_title(&format!("Do the same for Staithes {}", s1.0));
     let point_s2 = format!("label:Point at {}", s2.0);
     app.press(FOLDED)?;
-    app.wait_for("text:/^README\\.md$/")?;
+    app.wait_for("text:/^Read README\\.md$/")?;
     app.wait_for("text:/^Run ls$/")?;
     assert_eq!(app.screen().count(&format!("text:/@{}/", s1.0))?, 0);
     app.type_text(LINE, "@")?;

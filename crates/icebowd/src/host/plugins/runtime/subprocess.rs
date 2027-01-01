@@ -45,6 +45,7 @@ use super::{
     steps::PluginSteps,
 };
 use crate::{
+    agent::LONGEST_WAIT,
     host::schedule_words,
     machine::{terminals::job::Tree, vault::SecretVault},
 };
@@ -698,10 +699,16 @@ impl PluginProcess {
         let (exit_tx, exited) = tokio::sync::watch::channel(false);
         let pending: Arc<PendingMap> = Arc::new(Mutex::new(HashMap::new()));
 
+        let (write_alive, write_tree) = (alive.clone(), tree.clone());
         tokio::spawn(async move {
             let mut writer = stdin;
             while let Some(Line { text, written }) = stdin_rx.recv().await {
                 if writer.write_all(text.as_bytes()).await.is_err() || writer.flush().await.is_err() {
+                    // It no longer listens, so another is to take its place.
+                    write_alive.store(false, Ordering::SeqCst);
+                    if let Some(tree) = write_tree.as_ref() {
+                        tree.end();
+                    }
                     break;
                 }
                 if let Some(written) = written {
@@ -1152,7 +1159,7 @@ async fn dispatch_request_approval(ctx: &HostContext, params: &Value) -> Result<
         .chars()
         .take(40)
         .collect::<String>();
-    let wait_secs = params["wait_secs"].as_u64().unwrap_or(120).clamp(1, 300);
+    let wait_secs = params["wait_secs"].as_u64().unwrap_or(LONGEST_WAIT).clamp(1, LONGEST_WAIT);
     let mut details = Vec::new();
     if let Some(fields) = params.get("fields").and_then(Value::as_array) {
         for field in fields.iter().take(MAX_APPROVAL_FIELDS) {
@@ -1256,7 +1263,7 @@ async fn dispatch_jobs_start(ctx: &HostContext, params: &Value) -> Result<Value>
     }
 
     let mut reservation = {
-        let mut scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
+        let scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
         if !scope.try_reserve_job_slot() {
             bail!(
                 "Plugin `{}` already has {MAX_CONCURRENT_PLUGIN_JOBS} running host jobs. Wait or stop one first.",

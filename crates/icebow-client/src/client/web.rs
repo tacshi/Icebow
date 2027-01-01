@@ -4,7 +4,7 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
-    sync::{Arc, atomic::Ordering, mpsc::TrySendError},
+    sync::{Arc, Weak, atomic::Ordering, mpsc::TrySendError},
     time::Duration,
 };
 
@@ -21,7 +21,8 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{Event, MessageEvent, WebSocket};
 
 use super::{
-    Asking, Host, Keeper, NO_ANSWER, NOT_OPEN, Next, Out, Shared, UNANSWERED, VERSIONS, emit,
+    Asking, BestEffortSend, Host, Keeper, NO_ANSWER, NOT_OPEN, Next, Out, Shared, SubscribeMode, UNANSWERED, VERSIONS,
+    emit,
     frames::Parts,
     patience::{ANSWERS, Rested, Watched, wall_now_ms},
 };
@@ -142,14 +143,28 @@ impl Socket {
     }
 }
 
+struct TimeoutGuard(Option<i32>);
+
+impl Drop for TimeoutGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.0.take()
+            && let Some(window) = web_sys::window()
+        {
+            window.clear_timeout_with_handle(id);
+        }
+    }
+}
+
 async fn sleep(duration: Duration) {
     let millis = i32::try_from(duration.as_millis()).unwrap_or(i32::MAX);
+    let mut guard = TimeoutGuard(None);
     let rings = js_sys::Promise::new(&mut |done, _| {
         if let Some(window) = web_sys::window() {
-            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&done, millis);
+            guard.0 = window.set_timeout_with_callback_and_timeout_and_arguments_0(&done, millis).ok();
         }
     });
     let _ = JsFuture::from(rings).await;
+    guard.0 = None;
 }
 
 /// The key of the address the page was opened at, which lets one browser in, and is of no more use
@@ -190,16 +205,38 @@ struct Answer {
     pass: Option<String>,
 }
 
+struct HashChangeGuard {
+    closure: Closure<dyn FnMut(Event)>,
+}
+
+impl Drop for HashChangeGuard {
+    fn drop(&mut self) {
+        if let Some(window) = web_sys::window() {
+            let _ = window.remove_event_listener_with_callback("hashchange", self.closure.as_ref().unchecked_ref());
+        }
+    }
+}
+
 /// Runs the client on the page's own thread.
 pub(super) fn start(keeper: Keeper) {
     // A new address for the page that is open changes only what comes after its `#`.
-    let shared = keeper.shared.clone();
-    let turns = Closure::<dyn FnMut(Event)>::new(move |_| shared.wake_keeper(false));
-    if let Some(window) = web_sys::window() {
-        let _ = window.add_event_listener_with_callback("hashchange", turns.as_ref().unchecked_ref());
-    }
-    turns.forget();
-    spawn_local(keeper.keep());
+    let weak: Weak<Shared> = Arc::downgrade(&keeper.shared);
+    let turns = Closure::<dyn FnMut(Event)>::new(move |_| {
+        if let Some(shared) = weak.upgrade() {
+            shared.wake_keeper(false);
+        }
+    });
+    let guard = if let Some(window) = web_sys::window()
+        && window.add_event_listener_with_callback("hashchange", turns.as_ref().unchecked_ref()).is_ok()
+    {
+        Some(HashChangeGuard { closure: turns })
+    } else {
+        None
+    };
+    spawn_local(async move {
+        let _guard = guard;
+        keeper.keep().await;
+    });
 }
 
 /// Opens the page anew, for the host that let it in now. Nothing after this runs.
@@ -275,6 +312,8 @@ impl Keeper {
     }
 
     async fn connection(&mut self, key: &mut Option<String>) -> Result<Link, String> {
+        self.shared.subscribe_full.store(matches!(self.subscribe, SubscribeMode::Full), Ordering::Release);
+        self.shared.subscribe_synced.store(false, Ordering::Release);
         let Host::Linked { home, name, .. } = self.host.clone() else { return Ok(Link::NoHost) };
         let code = self.shared.code.lock().unwrap_or_else(|p| p.into_inner()).take();
         let code = match code.map(|code| pair::given(&code)) {
@@ -388,7 +427,7 @@ impl Keeper {
                     Rested::Gone => break,
                 },
             };
-            if !shared.probe_connection(resync) {
+            if matches!(shared.probe_connection(resync), BestEffortSend::Disconnected) {
                 break;
             }
             rest = Box::pin(sleep(answer));

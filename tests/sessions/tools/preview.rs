@@ -52,7 +52,7 @@ fn preview_surface_opens_as_sheet_and_receives_host_open_commands() -> Result<()
         let _ = icebow_client::ask_once(
             &home,
             icebow_proto::Call::PreviewCommand {
-                session: icebow_proto::SessionId("w1".into()),
+                session: icebow_proto::SessionId("w-prev01".into()),
                 command: icebow_proto::PreviewCommand::Open {
                     url: "http://127.0.0.1:4321/demo".into(),
                     focus: icebow_proto::PreviewFocus::Auto,

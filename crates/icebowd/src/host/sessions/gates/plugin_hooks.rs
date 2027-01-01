@@ -1,7 +1,7 @@
 //! Session-side plugin hooks, interceptors, turn-bound `origin_plugin` propagation, and
 //! Creator Mode (`propose_plugin`) confirmation flow.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{Result, bail};
 use icebow_proto::{
@@ -16,8 +16,9 @@ use super::{
     TurnOrigin,
 };
 use crate::{
-    agent::{AmbiguousClassifier, ClassifierFuture, GuardianVerdict, PluginClassifier, Start},
+    agent::{AmbiguousClassifier, ClassifierFuture, GuardianVerdict, PluginClassifier, Start, waits_for},
     host::{
+        asking::Reply,
         plugins::{
             PluginManager, PluginSessionCreate, PluginSessionSend, PluginSessionSetModel, PluginVerdict,
             build_plugin_delete_request, build_plugin_save_request,
@@ -25,9 +26,6 @@ use crate::{
         shared::Change,
     },
 };
-
-const DEFAULT_PLUGIN_APPROVAL_WAIT: u64 = 60;
-const MAX_PLUGIN_APPROVAL_WAIT: u64 = 600;
 
 fn truncate_reply_bytes(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
@@ -766,39 +764,15 @@ impl Sessions {
             }
         };
 
-        struct OnDrop<F: FnOnce()>(Option<F>);
-        impl<F: FnOnce()> Drop for OnDrop<F> {
-            fn drop(&mut self) {
-                if let Some(f) = self.0.take() {
-                    f();
-                }
+        let time = waits_for(wait);
+        match self.ask_person(session, request, time).await? {
+            Reply::Chose(choice) if choice == "allow" => {}
+            Reply::Chose(_) => return Ok(format!("Declined by the person. Plugin `{plugin_id}` was not changed.")),
+            Reply::Expired => {
+                let secs = time.as_secs();
+                return Ok(format!("Approval expired after {secs}s. Plugin `{plugin_id}` was not changed."));
             }
-        }
-        let request_id = request.id.clone();
-        let sessions_ref = self.clone();
-        let session_ref = session.clone();
-        let req_for_drop = request_id.clone();
-        let _pending = OnDrop(Some(move || {
-            let _ = sessions_ref.expire_approval(&session_ref, &req_for_drop);
-        }));
-
-        let mut answered = self.raise(session, request)?;
-        let secs = if wait == 0 { DEFAULT_PLUGIN_APPROVAL_WAIT } else { wait.min(MAX_PLUGIN_APPROVAL_WAIT) };
-        let choice = match tokio::time::timeout(Duration::from_secs(secs), &mut answered).await {
-            Ok(Ok(choice)) => choice,
-            Ok(Err(_)) => return Ok("The plugin proposal request was cancelled. Nothing was changed.".to_owned()),
-            Err(_) => {
-                if self.expire_approval(session, &request_id)? {
-                    return Ok(format!("Approval expired after {secs}s. Plugin `{plugin_id}` was not changed."));
-                }
-                match answered.try_recv() {
-                    Ok(choice) => choice,
-                    Err(_) => return Ok("The plugin proposal request was no longer pending.".to_owned()),
-                }
-            }
-        };
-        if choice != "allow" {
-            return Ok(format!("Declined by the person. Plugin `{plugin_id}` was not changed."));
+            Reply::Ended => return Ok("The plugin proposal request was cancelled. Nothing was changed.".to_owned()),
         }
         match staged_opt {
             Some(staged) => {
@@ -825,7 +799,7 @@ impl Sessions {
         static APPROVAL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let req_id = format!("plugin-approval-{}", APPROVAL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let request = icebow_proto::Request {
-            id: req_id.clone(),
+            id: req_id,
             title: prompt.title,
             what: (!prompt.summary.is_empty()).then_some(prompt.summary),
             choices: vec![
@@ -847,37 +821,8 @@ impl Sessions {
             url: None,
         };
 
-        struct OnDrop<F: FnOnce()>(Option<F>);
-        impl<F: FnOnce()> Drop for OnDrop<F> {
-            fn drop(&mut self) {
-                if let Some(f) = self.0.take() {
-                    f();
-                }
-            }
-        }
-        let sessions_ref = self.clone();
-        let session_ref = prompt.session.clone();
-        let req_for_drop = req_id.clone();
-        let _pending = OnDrop(Some(move || {
-            let _ = sessions_ref.expire_approval(&session_ref, &req_for_drop);
-        }));
-
-        let mut answered = self.raise(&prompt.session, request)?;
-        let secs = if prompt.wait_secs == 0 { 120 } else { prompt.wait_secs.min(300) };
-        let choice = match tokio::time::timeout(Duration::from_secs(secs), &mut answered).await {
-            Ok(Ok(choice)) => choice,
-            Ok(Err(_)) => return Ok(false),
-            Err(_) => {
-                if self.expire_approval(&prompt.session, &req_id)? {
-                    return Ok(false);
-                }
-                match answered.try_recv() {
-                    Ok(choice) => choice,
-                    Err(_) => return Ok(false),
-                }
-            }
-        };
-        Ok(choice == "allow")
+        let reply = self.ask_person(&prompt.session, request, waits_for(prompt.wait_secs)).await?;
+        Ok(reply == Reply::Chose("allow".to_owned()))
     }
 }
 
@@ -919,9 +864,29 @@ fn resolve_plugin_option_choices(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use icebow_proto::OptionChoice;
 
     use super::*;
+    use crate::{agent::Reviewed, host::sessions::gates::commands::tests::Scene};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_plugins_card_goes_before_the_agent_gives_up_on_the_tool_it_is_for() {
+        let scene = Scene::new("plugin-card", Reviewed::Runs);
+        let asked = tokio::time::Instant::now();
+        let approved = scene.host.sessions.request_plugin_approval(crate::host::plugins::PluginApprovalPrompt {
+            session: scene.session.clone(),
+            title: "Send it?".into(),
+            summary: String::new(),
+            details: Vec::new(),
+            confirm_label: "Allow".into(),
+            cancel_label: "Decline".into(),
+            wait_secs: 300,
+        });
+        assert!(!approved.await.unwrap());
+        assert!(asked.elapsed() <= Duration::from_secs(121), "{:?}", asked.elapsed());
+    }
 
     fn sample_options() -> Vec<AgentOption> {
         vec![

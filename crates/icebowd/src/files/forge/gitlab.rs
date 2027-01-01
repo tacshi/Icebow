@@ -4,7 +4,7 @@
 //! (`org/subgroup/team/repo`), native `sha`-guarded merges, approval status, diff discussions,
 //! pipeline job logs, and fail-closed `AuthorTrust` via project membership checks.
 
-use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
@@ -12,29 +12,23 @@ use icebow_proto::{
     GitHubComment, GitHubKind, IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull, PullDetail, PullFile,
     PullRequest, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
-use reqwest::StatusCode;
+use reqwest::Method;
 use serde_json::{Value, json};
 
 use super::{
     ForgeCtx, ForgeFuture, ForgeProvider, ListQuery, NewPull, OpenedPull,
     auth::ForgeConnectors,
-    common::{
-        BranchTip, MAX_PAGES, clean_repo_path, count_changes, encode_path_segment, ensure_head, merged_branch,
-        parse_iso_ms, split_git_remote,
-    },
+    common::{BranchTip, MAX_PAGES, count_changes, encode_path_segment, ensure_head, merged_branch, parse_iso_ms},
+    rest::{RestClient, SignIn, origin},
 };
-use crate::{
-    files::{
-        self, BranchPr, PrLinkMeta,
-        github::{
-            AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, checks::rollup_checks, file_patch, opened_by,
-        },
+use crate::files::{
+    self, BranchPr, PrLinkMeta,
+    github::{
+        AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, checks::rollup_checks, clean_repo_path,
+        file_patch, opened_by, split_git_remote,
     },
-    http,
 };
 
-const API_TIMEOUT: Duration = Duration::from_secs(20);
-const MUTATE_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_TAIL_LINES: u32 = 200;
 const MAX_TAIL_LINES: u32 = 2000;
 /// GitLab access level for Developer (30), Maintainer (40), Owner (50).
@@ -73,7 +67,7 @@ impl GitLabProvider {
 
     /// Reads `origin` from `folder` and returns a [`ForgeRemote`] if it points to a GitLab host.
     pub(crate) fn detect_remote(&self, folder: &Path) -> Option<ForgeRemote> {
-        let origin = files::git_output(folder, &["remote", "get-url", "origin"])?;
+        let origin = files::origin_address(folder)?;
         self.parse_remote(&origin)
     }
 
@@ -114,84 +108,25 @@ impl GitLabProvider {
         ctx.target(self.detect_remote(ctx.folder), |host| self.is_gitlab_host(host).then_some(ForgeKind::GitLab))
     }
 
-    fn api_base(&self, host: &str) -> String {
-        if let Some(base) = &self.api_base_override {
-            return format!("{}/api/v4", base.trim_end_matches('/'));
-        }
-        if let Ok(env_base) = std::env::var("ICEBOW_GITLAB_API_URL")
-            && !env_base.trim().is_empty()
-        {
-            return format!("{}/api/v4", env_base.trim().trim_end_matches('/'));
-        }
-        format!("https://{host}/api/v4")
+    async fn api(&self, host: &str) -> Result<RestClient> {
+        let origin = origin(self.api_base_override.as_deref(), "ICEBOW_GITLAB_API_URL", || format!("https://{host}"));
+        let key = self.connections.credential_for(ForgeKind::GitLab, host).await;
+        let base = format!("{origin}/api/v4");
+        RestClient::signed_in(ForgeKind::GitLab, host, base, key.map(SignIn::Bearer), extract_gitlab_error)
     }
 
-    async fn require_token(&self, host: &str) -> Result<String> {
-        self.connections
-            .credential_for(ForgeKind::GitLab, host)
-            .await
-            .with_context(|| format!("GitLab is not connected for {host}. Connect it in Settings \u{2192} Connectors."))
+    async fn get(&self, host: &str, path: &str) -> Result<Value> {
+        self.api(host).await?.get(path).await
     }
 
-    async fn api_json(
-        &self,
-        host: &str,
-        method: reqwest::Method,
-        path_and_query: &str,
-        body: Option<Value>,
-        timeout: Duration,
-    ) -> Result<Value> {
-        let token = self.require_token(host).await?;
-        let url = format!("{}{path_and_query}", self.api_base(host));
-        let client = http::client(timeout)?;
-        // Not `PRIVATE-TOKEN`: only `Authorization` is left behind when a redirect leaves this host, as
-        // a job's trace does for object storage.
-        let mut req = client.request(method, &url).bearer_auth(&token).header("Accept", "application/json");
-        if let Some(payload) = body {
-            req = req.json(&payload);
-        }
-        let resp = req.send().await.with_context(|| format!("Could not reach GitLab ({host})."))?;
-        let status = resp.status();
-        let text = resp.text().await.with_context(|| format!("Could not reach GitLab ({host})."))?;
-        if !status.is_success() {
-            let msg = extract_gitlab_error(&text).unwrap_or_else(|| format!("GitLab HTTP {}", status.as_u16()));
-            bail!("{msg}");
-        }
-        if text.trim().is_empty() {
-            return Ok(Value::Null);
-        }
-        serde_json::from_str(&text).context("GitLab returned unexpected JSON.")
-    }
-
-    async fn api_text(&self, host: &str, path_and_query: &str, timeout: Duration) -> Result<String> {
-        let token = self.require_token(host).await?;
-        let url = format!("{}{path_and_query}", self.api_base(host));
-        let client = http::client(timeout)?;
-        let resp = client
-            .get(&url)
-            .bearer_auth(&token)
-            .send()
-            .await
-            .with_context(|| format!("Could not reach GitLab ({host})."))?;
-        let status = resp.status();
-        let text = resp.text().await.with_context(|| format!("Could not reach GitLab ({host})."))?;
-        if !status.is_success() {
-            let msg = extract_gitlab_error(&text).unwrap_or_else(|| format!("GitLab HTTP {}", status.as_u16()));
-            bail!("{msg}");
-        }
-        Ok(text)
+    async fn change(&self, host: &str, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+        self.api(host).await?.change(method, path, body).await
     }
 
     async fn branch_tip(&self, remote: &ForgeRemote, branch: &str) -> Result<BranchTip> {
-        let token = self.require_token(&remote.host).await?;
         let pid = encode_path_segment(&remote.repo);
-        let b = encode_path_segment(branch);
-        let url = format!("{}/projects/{pid}/repository/branches/{b}", self.api_base(&remote.host));
-        let resp = http::client(API_TIMEOUT)?.get(&url).bearer_auth(&token).send().await?;
-        if resp.status() == StatusCode::NOT_FOUND {
-            return Ok(BranchTip::Gone);
-        }
-        let body: Value = resp.error_for_status()?.json().await?;
+        let at = format!("/projects/{pid}/repository/branches/{}", encode_path_segment(branch));
+        let Some(body) = self.api(&remote.host).await?.find(&at).await? else { return Ok(BranchTip::Gone) };
         Ok(BranchTip::At {
             sha: body["commit"]["id"].as_str().unwrap_or_default().to_owned(),
             protected: body["protected"].as_bool().unwrap_or(true),
@@ -204,7 +139,7 @@ impl GitLabProvider {
         for page in 1..=MAX_PAGES {
             let page_of = if page == 1 { String::new() } else { format!("&page={page}") };
             let path = format!("{path}?per_page=100{page_of}");
-            let told = self.api_json(host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            let told = self.get(host, &path).await?;
             let items = told.as_array().context("GitLab returned unexpected JSON.")?;
             all.extend_from_slice(items);
             if items.len() < 100 {
@@ -216,36 +151,54 @@ impl GitLabProvider {
 
     async fn fetch_mr_raw(&self, remote: &ForgeRemote, number: u64) -> Result<Value> {
         let pid = encode_path_segment(&remote.repo);
-        self.api_json(
-            &remote.host,
-            reqwest::Method::GET,
-            &format!("/projects/{pid}/merge_requests/{number}"),
-            None,
-            API_TIMEOUT,
-        )
-        .await
+        self.get(&remote.host, &format!("/projects/{pid}/merge_requests/{number}")).await
     }
 
     async fn fetch_pipeline_checks(&self, remote: &ForgeRemote, mr: &Value) -> Result<Vec<CheckItem>> {
         let Some(pipeline_id) = mr["head_pipeline"]["id"].as_u64() else {
             return Ok(Vec::new());
         };
-        let pid = encode_path_segment(&remote.repo);
-        let jobs = self.all_pages(&remote.host, &format!("/projects/{pid}/pipelines/{pipeline_id}/jobs")).await?;
-        Ok(parse_pipeline_jobs(&jobs))
+        let jobs = self.pipeline_jobs(remote, pipeline_id).await?;
+        Ok(jobs.iter().map(PipelineJob::check).collect())
+    }
+
+    /// The jobs of a pipeline of `remote`, and of the pipelines it starts.
+    async fn pipeline_jobs(&self, remote: &ForgeRemote, pipeline: u64) -> Result<Vec<PipelineJob>> {
+        let mut jobs = Vec::new();
+        self.add_jobs(&remote.host, Pipeline::first(remote, pipeline), &mut jobs).await?;
+        Ok(jobs)
+    }
+
+    /// Adds the jobs of `pipeline` to `jobs`, then those of each pipeline it starts, or that one as a
+    /// whole, when it has not begun or is in a project that cannot be read.
+    fn add_jobs<'a>(
+        &'a self,
+        host: &'a str,
+        pipeline: Pipeline,
+        jobs: &'a mut Vec<PipelineJob>,
+    ) -> ForgeFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let at = format!("/projects/{}/pipelines/{}", pipeline.project, pipeline.id);
+            let own = self.all_pages(host, &format!("{at}/jobs")).await?;
+            jobs.extend(own.into_iter().filter_map(|job| pipeline.job(job)));
+            for bridge in self.all_pages(host, &format!("{at}/bridges")).await? {
+                let known = jobs.len();
+                let read = match pipeline.started_by(&bridge) {
+                    Some(started) => self.add_jobs(host, started, jobs).await.is_ok(),
+                    None => false,
+                };
+                if !read || jobs.len() == known {
+                    jobs.truncate(known);
+                    jobs.extend(pipeline.as_a_whole(bridge));
+                }
+            }
+            Ok(())
+        })
     }
 
     async fn fetch_review_decision(&self, remote: &ForgeRemote, number: u64) -> ReviewDecision {
         let pid = encode_path_segment(&remote.repo);
-        let Ok(approvals) = self
-            .api_json(
-                &remote.host,
-                reqwest::Method::GET,
-                &format!("/projects/{pid}/merge_requests/{number}/approvals"),
-                None,
-                API_TIMEOUT,
-            )
-            .await
+        let Ok(approvals) = self.get(&remote.host, &format!("/projects/{pid}/merge_requests/{number}/approvals")).await
         else {
             return ReviewDecision::None;
         };
@@ -258,11 +211,7 @@ impl GitLabProvider {
     }
 
     async fn fetch_viewer_login(&self, host: &str) -> String {
-        self.api_json(host, reqwest::Method::GET, "/user", None, API_TIMEOUT)
-            .await
-            .ok()
-            .and_then(|v| v["username"].as_str().map(str::to_owned))
-            .unwrap_or_default()
+        self.get(host, "/user").await.ok().and_then(|v| v["username"].as_str().map(str::to_owned)).unwrap_or_default()
     }
 
     async fn author_trust(
@@ -278,16 +227,7 @@ impl GitLabProvider {
             return cached;
         }
         let pid = encode_path_segment(&remote.repo);
-        let trust = match self
-            .api_json(
-                &remote.host,
-                reqwest::Method::GET,
-                &format!("/projects/{pid}/members/all/{uid}"),
-                None,
-                API_TIMEOUT,
-            )
-            .await
-        {
+        let trust = match self.get(&remote.host, &format!("/projects/{pid}/members/all/{uid}")).await {
             Ok(member) if member["access_level"].as_i64().unwrap_or(0) >= TRUSTED_ACCESS_LEVEL => AuthorTrust::Trusted,
             _ => AuthorTrust::Untrusted,
         };
@@ -352,13 +292,7 @@ impl ForgeProvider for GitLabProvider {
             let pid = encode_path_segment(&remote.repo);
             let b = encode_path_segment(branch);
             let list = self
-                .api_json(
-                    &remote.host,
-                    reqwest::Method::GET,
-                    &format!("/projects/{pid}/merge_requests?source_branch={b}&state=all&order_by=updated_at&sort=desc&per_page=20"),
-                    None,
-                    API_TIMEOUT,
-                )
+                .get(&remote.host, &format!("/projects/{pid}/merge_requests?source_branch={b}&state=all&order_by=updated_at&sort=desc&per_page=20"))
                 .await
                 .ok()?;
             let newest = list.as_array()?.iter().find(|mr| !mr_is_fork(mr));
@@ -372,13 +306,7 @@ impl ForgeProvider for GitLabProvider {
             let pid = encode_path_segment(&remote.repo);
             let b = encode_path_segment(branch);
             let Ok(list) = self
-                .api_json(
-                    &remote.host,
-                    reqwest::Method::GET,
-                    &format!("/projects/{pid}/merge_requests?source_branch={b}&state=merged&order_by=updated_at&sort=desc&per_page=20"),
-                    None,
-                    API_TIMEOUT,
-                )
+                .get(&remote.host, &format!("/projects/{pid}/merge_requests?source_branch={b}&state=merged&order_by=updated_at&sort=desc&per_page=20"))
                 .await
             else {
                 return false;
@@ -401,15 +329,8 @@ impl ForgeProvider for GitLabProvider {
         Box::pin(async move {
             let Some(remote) = self.detect_remote(folder) else { return Vec::new() };
             let pid = encode_path_segment(&remote.repo);
-            let Ok(list) = self
-                .api_json(
-                    &remote.host,
-                    reqwest::Method::GET,
-                    &format!("/projects/{pid}/merge_requests?state=opened&per_page=30"),
-                    None,
-                    API_TIMEOUT,
-                )
-                .await
+            let Ok(list) =
+                self.get(&remote.host, &format!("/projects/{pid}/merge_requests?state=opened&per_page=30")).await
             else {
                 return Vec::new();
             };
@@ -430,7 +351,7 @@ impl ForgeProvider for GitLabProvider {
                 path.push_str("&search_namespaces=true&search=");
                 path.push_str(&encode_path_segment(query.trim()));
             }
-            let list = self.api_json(ctx.host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            let list = self.get(ctx.host, &path).await?;
             let projects = list.as_array().context("GitLab returned unexpected JSON.")?;
             Ok(projects.iter().filter_map(|v| parse_repo(v, ctx.host)).collect())
         })
@@ -448,7 +369,7 @@ impl ForgeProvider for GitLabProvider {
             };
             let narrowed = narrowed(&asked);
             let path = format!("/projects/{pid}/merge_requests?state={gl_state}{narrowed}");
-            let list = self.api_json(&remote.host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            let list = self.get(&remote.host, &path).await?;
             Ok(list
                 .as_array()
                 .map(|arr| arr.iter().filter_map(|v| parse_pull_summary(v, &remote)).collect())
@@ -470,7 +391,7 @@ impl ForgeProvider for GitLabProvider {
                 _ => "opened",
             };
             let path = format!("/projects/{pid}/issues?state={gl_state}{}", narrowed(&asked));
-            let list = self.api_json(&remote.host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            let list = self.get(&remote.host, &path).await?;
             Ok(list
                 .as_array()
                 .map(|arr| arr.iter().filter_map(|v| parse_issue_summary(v, &remote)).collect())
@@ -530,24 +451,10 @@ impl ForgeProvider for GitLabProvider {
         Box::pin(async move {
             let remote = self.remote_at(ctx)?;
             let pid = encode_path_segment(&remote.repo);
-            let issue = self
-                .api_json(
-                    &remote.host,
-                    reqwest::Method::GET,
-                    &format!("/projects/{pid}/issues/{number}"),
-                    None,
-                    API_TIMEOUT,
-                )
-                .await?;
+            let issue = self.get(&remote.host, &format!("/projects/{pid}/issues/{number}")).await?;
             let summary = parse_issue_summary(&issue, &remote).context("GitLab returned an invalid issue.")?;
             let notes = self
-                .api_json(
-                    &remote.host,
-                    reqwest::Method::GET,
-                    &format!("/projects/{pid}/issues/{number}/notes?sort=asc&per_page=100"),
-                    None,
-                    API_TIMEOUT,
-                )
+                .get(&remote.host, &format!("/projects/{pid}/issues/{number}/notes?sort=asc&per_page=100"))
                 .await
                 .ok()
                 .and_then(|v| v.as_array().cloned())
@@ -751,35 +658,19 @@ impl ForgeProvider for GitLabProvider {
             let remote = self.remote_of(folder)?;
             let pid = encode_path_segment(&remote.repo);
             let sha = encode_path_segment(commit);
-            let pipelines = self
-                .api_json(
-                    &remote.host,
-                    reqwest::Method::GET,
-                    &format!("/projects/{pid}/pipelines?sha={sha}&per_page=5"),
-                    None,
-                    API_TIMEOUT,
-                )
-                .await?;
+            let pipelines = self.get(&remote.host, &format!("/projects/{pid}/pipelines?sha={sha}&per_page=5")).await?;
             let Some(pipeline_id) = pipelines.as_array().and_then(|arr| arr.first()).and_then(|p| p["id"].as_u64())
             else {
                 bail!("No GitLab pipeline found for commit {commit}.");
             };
-            let arr = self.all_pages(&remote.host, &format!("/projects/{pid}/pipelines/{pipeline_id}/jobs")).await?;
+            let jobs = self.pipeline_jobs(&remote, pipeline_id).await?;
             let needle = check.map(|c| c.trim().to_ascii_lowercase()).filter(|c| !c.is_empty());
-            let chosen = arr
-                .iter()
-                .find(|j| {
-                    let failed = j["status"].as_str() == Some("failed");
-                    let name = j["name"].as_str().unwrap_or_default().to_ascii_lowercase();
-                    failed && needle.as_ref().is_none_or(|n| name.contains(n))
-                })
-                .or_else(|| arr.iter().find(|j| j["status"].as_str() == Some("failed")));
-            let Some(job) = chosen else {
+            let failed = || jobs.iter().filter(|job| job.told["status"] == "failed" && job.log.is_some());
+            let asked = |job: &&PipelineJob| needle.as_ref().is_none_or(|n| job.name.to_ascii_lowercase().contains(n));
+            let Some(log) = failed().find(asked).or_else(|| failed().next()).and_then(|job| job.log.as_ref()) else {
                 bail!("No failing GitLab CI jobs found for pipeline #{pipeline_id}.");
             };
-            let job_id = job["id"].as_u64().context("GitLab job missing id.")?;
-            let trace =
-                self.api_text(&remote.host, &format!("/projects/{pid}/jobs/{job_id}/trace"), API_TIMEOUT).await?;
+            let trace = self.api(&remote.host).await?.get_text(log).await?;
             let limit = tail_lines.unwrap_or(DEFAULT_TAIL_LINES).clamp(1, MAX_TAIL_LINES) as usize;
             let lines: Vec<&str> = trace.lines().collect();
             let start = lines.len().saturating_sub(limit);
@@ -810,12 +701,11 @@ impl ForgeProvider for GitLabProvider {
                 payload[if squash { "squash_commit_message" } else { "merge_commit_message" }] = json!(title);
             }
             let merged = self
-                .api_json(
+                .change(
                     &remote.host,
-                    reqwest::Method::PUT,
+                    Method::PUT,
                     &format!("/projects/{pid}/merge_requests/{number}/merge"),
                     Some(payload),
-                    MUTATE_TIMEOUT,
                 )
                 .await?;
             let merged_sha = mr_head_sha(&merged);
@@ -841,12 +731,11 @@ impl ForgeProvider for GitLabProvider {
             let pid = encode_path_segment(&remote.repo);
             match verdict {
                 ReviewVerdict::Approve => {
-                    self.api_json(
+                    self.change(
                         &remote.host,
-                        reqwest::Method::POST,
+                        Method::POST,
                         &format!("/projects/{pid}/merge_requests/{number}/approve"),
                         Some(json!({ "sha": live })),
-                        MUTATE_TIMEOUT,
                     )
                     .await?;
                     if !body.trim().is_empty() {
@@ -889,12 +778,11 @@ impl ForgeProvider for GitLabProvider {
                 GitHubKind::Issue => "issues",
                 _ => "merge_requests",
             };
-            self.api_json(
+            self.change(
                 &remote.host,
-                reqwest::Method::POST,
+                Method::POST,
                 &format!("/projects/{pid}/{resource}/{number}/notes"),
                 Some(json!({ "body": body.trim() })),
-                MUTATE_TIMEOUT,
             )
             .await?;
             Ok(())
@@ -906,14 +794,8 @@ impl ForgeProvider for GitLabProvider {
             let remote = self.remote_of(folder)?;
             let pid = encode_path_segment(&remote.repo);
             let branch = encode_path_segment(id);
-            self.api_json(
-                &remote.host,
-                reqwest::Method::DELETE,
-                &format!("/projects/{pid}/repository/branches/{branch}"),
-                None,
-                MUTATE_TIMEOUT,
-            )
-            .await?;
+            self.change(&remote.host, Method::DELETE, &format!("/projects/{pid}/repository/branches/{branch}"), None)
+                .await?;
             Ok(())
         })
     }
@@ -933,7 +815,7 @@ impl ForgeProvider for GitLabProvider {
                 "target_branch": new.base,
             });
             let path = format!("/projects/{}/merge_requests", encode_path_segment(&remote.repo));
-            let told = self.api_json(&remote.host, reqwest::Method::POST, &path, Some(payload), MUTATE_TIMEOUT).await?;
+            let told = self.change(&remote.host, Method::POST, &path, Some(payload)).await?;
             OpenedPull::of(&told, "iid", "/web_url")
         })
     }
@@ -1006,31 +888,90 @@ fn parse_pipeline_status(status: &str) -> CheckRollup {
     }
 }
 
-fn parse_pipeline_jobs(jobs: &[Value]) -> Vec<CheckItem> {
-    jobs.iter()
-        .filter_map(|job| {
-            let name = job["name"].as_str()?.to_owned();
-            let raw_status = job["status"].as_str().unwrap_or_default();
-            let allowed_to_fail = job["allow_failure"].as_bool().unwrap_or(false);
-            let (status, conclusion) = match raw_status {
-                "success" => ("completed", "success"),
-                "failed" if allowed_to_fail => ("completed", "neutral"),
-                "failed" => ("completed", "failure"),
-                "canceled" => ("completed", "cancelled"),
-                "skipped" => ("completed", "skipped"),
-                "manual" => ("completed", "neutral"),
-                _ => ("in_progress", ""),
-            };
-            Some(CheckItem {
-                name,
-                status: status.to_owned(),
-                conclusion: conclusion.to_owned(),
-                url: job["web_url"].as_str().unwrap_or_default().to_owned(),
-                required: !allowed_to_fail,
-                awaiting_approval: false,
-            })
+/// How many pipelines may start one another in a row and still be read.
+const MOST_PIPELINES_DEEP: u32 = 4;
+
+/// A pipeline, of the merge request's project or started by one of its jobs, perhaps in another.
+struct Pipeline {
+    /// How its project is named in an address.
+    project: String,
+    id: u64,
+    /// What its jobs are named after: the jobs that led to it.
+    from: String,
+    /// Whether it may fail, as whatever started it may.
+    allowed_to_fail: bool,
+    deep: u32,
+}
+
+impl Pipeline {
+    fn first(remote: &ForgeRemote, id: u64) -> Self {
+        let project = encode_path_segment(&remote.repo);
+        Self { project, id, from: String::new(), allowed_to_fail: false, deep: 1 }
+    }
+
+    /// The pipeline that the job `bridge` of this one started, if it has.
+    fn started_by(&self, bridge: &Value) -> Option<Self> {
+        let started = &bridge["downstream_pipeline"];
+        let (project, id) = started["project_id"].as_u64().zip(started["id"].as_u64())?;
+        (self.deep < MOST_PIPELINES_DEEP).then(|| Self {
+            project: project.to_string(),
+            id,
+            from: format!("{}{} / ", self.from, bridge["name"].as_str().unwrap_or_default()),
+            allowed_to_fail: self.allowed_to_fail || bridge["allow_failure"] == true,
+            deep: self.deep + 1,
         })
-        .collect()
+    }
+
+    fn job(&self, told: Value) -> Option<PipelineJob> {
+        let log = told["id"].as_u64().map(|id| format!("/projects/{}/jobs/{id}/trace", self.project));
+        Some(PipelineJob {
+            name: format!("{}{}", self.from, told["name"].as_str()?),
+            allowed_to_fail: self.allowed_to_fail || told["allow_failure"] == true,
+            log,
+            told,
+        })
+    }
+
+    /// The pipeline `bridge` started as one job, which went as that pipeline did.
+    fn as_a_whole(&self, mut bridge: Value) -> Option<PipelineJob> {
+        let started = bridge["downstream_pipeline"].take();
+        for key in ["status", "web_url"] {
+            if started[key].is_string() {
+                bridge[key] = started[key].clone();
+            }
+        }
+        Some(PipelineJob { log: None, ..self.job(bridge)? })
+    }
+}
+
+/// A job as GitLab tells of it, and where its log is.
+struct PipelineJob {
+    name: String,
+    allowed_to_fail: bool,
+    told: Value,
+    log: Option<String>,
+}
+
+impl PipelineJob {
+    fn check(&self) -> CheckItem {
+        let (status, conclusion) = match self.told["status"].as_str().unwrap_or_default() {
+            "success" => ("completed", "success"),
+            "failed" if self.allowed_to_fail => ("completed", "neutral"),
+            "failed" => ("completed", "failure"),
+            "canceled" => ("completed", "cancelled"),
+            "skipped" => ("completed", "skipped"),
+            "manual" => ("completed", "neutral"),
+            _ => ("in_progress", ""),
+        };
+        CheckItem {
+            name: self.name.clone(),
+            status: status.to_owned(),
+            conclusion: conclusion.to_owned(),
+            url: self.told["web_url"].as_str().unwrap_or_default().to_owned(),
+            required: !self.allowed_to_fail,
+            awaiting_approval: false,
+        }
+    }
 }
 
 fn parse_approvals(v: &Value) -> ReviewDecision {
@@ -1424,6 +1365,12 @@ mod tests {
             ),
             (
                 "GET".into(),
+                "/api/v4/projects/org%2Fsub%2Fapp/pipelines/501/bridges?per_page=100".into(),
+                200,
+                "[]".into(),
+            ),
+            (
+                "GET".into(),
                 "/api/v4/projects/org%2Fsub%2Fapp/pipelines?sha=deadbeef1234&per_page=5".into(),
                 200,
                 r#"[{"id":501}]"#.into(),
@@ -1512,6 +1459,41 @@ mod tests {
         routes.lock().unwrap().retain(|(_, path, _, _)| !path.contains("/discussions"));
         assert!(gl.pr_watch_snapshot(ForgeCtx::new(&repo_dir, "org/sub/app"), 19).await.is_none());
 
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn the_jobs_of_the_pipelines_a_pipeline_starts_count_as_its_own() {
+        let home = std::env::temp_dir().join(format!("icebow-gl-children-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let conns = ForgeConnectors::open(&home).unwrap();
+        conns.set(ForgeKind::GitLab, "gitlab.com", Some("glpat-mock-token"), None).unwrap();
+        let project = "/api/v4/projects/org%2Fapp/pipelines/501";
+        let get = |path: String, told: Value| ("GET".to_owned(), path, 200, told.to_string());
+        let bridge = |name: &str, id: u64, project: u64, status: &str| {
+            json!({ "name": name, "status": "success", "downstream_pipeline":
+                { "id": id, "project_id": project, "status": status, "web_url": format!("https://gitlab.com/p/{id}") } })
+        };
+        let routes = Arc::new(Mutex::new(vec![
+            get(format!("{project}/jobs?per_page=100"), json!([{ "name": "lint", "status": "success" }])),
+            get(
+                format!("{project}/bridges?per_page=100"),
+                json!([bridge("web", 601, 7, "failed"), bridge("closed to me", 602, 8, "failed"), { "name": "not yet", "status": "created" }]),
+            ),
+            get(
+                "/api/v4/projects/7/pipelines/601/jobs?per_page=100".into(),
+                json!([{ "name": "test", "status": "failed" }]),
+            ),
+            get("/api/v4/projects/7/pipelines/601/bridges?per_page=100".into(), json!([])),
+        ]));
+        let gl = GitLabProvider::with_api_base(conns, spawn_mock_gitlab(routes, Arc::default()).await);
+        let remote = ForgeRemote { kind: ForgeKind::GitLab, host: "gitlab.com".into(), repo: "org/app".into() };
+        let checks = gl.fetch_pipeline_checks(&remote, &json!({ "head_pipeline": { "id": 501 } })).await.unwrap();
+        let told: Vec<_> = checks.iter().map(|check| (check.name.as_str(), check.conclusion.as_str())).collect();
+        assert_eq!(
+            told,
+            [("lint", "success"), ("web / test", "failure"), ("closed to me", "failure"), ("not yet", "")]
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 

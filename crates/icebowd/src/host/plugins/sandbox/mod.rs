@@ -27,7 +27,7 @@
 pub(crate) mod network;
 #[cfg(windows)]
 mod windows;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod windows_preload;
 
 use std::{
@@ -769,18 +769,14 @@ pub(in crate::host::plugins) fn build_macos_sbpl(
         && let Some(uh_path) = user_home
     {
         let uh = sbpl_escape(uh_path);
-        for personal in PERSONAL_HOME_DIRS_NON_HOST {
-            rules.push_str(&format!("(deny file-read* file-write* (subpath \"{uh}/{personal}\"))\n"));
-        }
-        if fs_mode == FsMode::None {
-            for dev in DEV_HOME_DIRS_FS_NONE {
-                rules.push_str(&format!("(deny file-read* file-write* (subpath \"{uh}/{dev}\"))\n"));
-                let target = uh_path.join(dev);
-                if let Ok(canon_target) = std::fs::canonicalize(&target) {
-                    let escaped = sbpl_escape_str(&canon_target.to_string_lossy());
-                    if escaped != format!("{uh}/{dev}") {
-                        rules.push_str(&format!("(deny file-read* file-write* (subpath \"{escaped}\"))\n"));
-                    }
+        let dev: &[&str] = if fs_mode == FsMode::None { DEV_HOME_DIRS_FS_NONE } else { &[] };
+        for name in PERSONAL_HOME_DIRS_NON_HOST.iter().chain(dev) {
+            rules.push_str(&format!("(deny file-read* file-write* (subpath \"{uh}/{name}\"))\n"));
+            // Seatbelt goes by where a link leads.
+            if let Ok(target) = std::fs::canonicalize(uh_path.join(name)) {
+                let escaped = sbpl_escape_str(&target.to_string_lossy());
+                if escaped != format!("{uh}/{name}") {
+                    rules.push_str(&format!("(deny file-read* file-write* (subpath \"{escaped}\"))\n"));
                 }
             }
         }
@@ -1126,6 +1122,46 @@ pub(in crate::host::plugins) fn build_linux_bwrap_args(
 #[cfg(test)]
 mod tests {
     use super::{network::NetworkPermission, *};
+
+    fn link_folder(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let mut mklink = std::process::Command::new("cmd.exe");
+            let made = mklink.args(["/d", "/c", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+    }
+
+    #[test]
+    fn a_personal_folder_kept_on_another_disk_is_closed_on_macos_too() {
+        let tmp = std::env::temp_dir().join(format!("icebow-sbx-linked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (home, disk) = (tmp.join("home"), tmp.join("disk"));
+        for folder in [&home, &disk.join("papers"), &disk.join("code")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        link_folder(&disk.join("papers"), &home.join("Documents"));
+        link_folder(&disk.join("code"), &home.join("Projects"));
+        let icebow_home = home.join(".icebow");
+        let (plugin_dir, data_dir) = (icebow_home.join("plugins/demo"), icebow_home.join("plugins/data/demo"));
+        let paths = SandboxPaths {
+            icebow_home: &icebow_home,
+            plugin_dir: &plugin_dir,
+            data_dir: &data_dir,
+            workspace_roots: &[],
+        };
+        for (filesystem, closed) in [("none", ["papers", "code"].as_slice()), ("worktree_read", &["papers"])] {
+            let perms = SandboxPolicy { network: &NetworkPermission::Blocked, filesystem };
+            let profile = build_macos_sbpl(perms, &paths, Some(&home), None).unwrap();
+            for folder in closed {
+                let denied = format!("(deny file-read* file-write* (subpath \"{}\"))", sbpl_escape(&disk.join(folder)));
+                assert!(profile.contains(&denied), "{filesystem}: {folder}: {profile}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn sbpl_and_bwrap_isolate_control_socket_icebow_home_keychain_and_dotfiles() {

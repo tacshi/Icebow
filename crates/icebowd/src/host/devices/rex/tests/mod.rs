@@ -2,7 +2,7 @@ mod sync;
 
 use std::path::PathBuf;
 
-use icebow_proto::{Event, HostId, Item, SessionState, THIS_COMPUTER};
+use icebow_proto::{Event, HostId, Item, RexSessionInfo, SessionState, THIS_COMPUTER};
 use serde_json::json;
 use tokio::sync::oneshot;
 
@@ -808,6 +808,74 @@ async fn block_watch_inline_wait_and_fallback_async_wake_work_cleanly() {
     assert_eq!(rex.watches.lock().unwrap().len(), 0);
 
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A Rex server with a pane that the session `w77` waits for, and what that session was woken with.
+fn waited_pane(name: &str) -> (std::path::PathBuf, Arc<RexBridge>, String, Arc<Mutex<Vec<String>>>) {
+    let home = std::env::temp_dir().join(format!("icebow-rex-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let pairing = Pairing::new(shared.clone());
+    let rex = RexBridge::new(shared, pairing.clone(), pairing.tsnet_supervisor());
+    let woken = Arc::new(Mutex::new(Vec::new()));
+    let wakes = woken.clone();
+    rex.attach_session_sender(Arc::new(move |said, _origin| {
+        wakes.lock().unwrap().push(said.text.clone());
+        Ok(RexSessionDelivery { session: SessionId("w77".into()), turn: Some(1), held: None })
+    }));
+    let host = rex.add_host(Some("Linux".into()), "linux.tail1234.ts.net".into(), None).unwrap().id;
+    let (session, block) = ("session:1".to_owned(), "block:1".to_owned());
+    let waits = Some(SessionId("w77".into()));
+    rex.arm_block_watch(
+        host.clone(),
+        "Linux".into(),
+        session,
+        "work".into(),
+        block,
+        "claude".into(),
+        waits,
+        true,
+        None,
+    );
+    (home, rex, host, woken)
+}
+
+/// What a server lists once it is connected again: the pane, whose program is in `state`.
+fn listed(state: &str) -> Vec<RexSessionInfo> {
+    let blocks = json!([{ "block_id": "block:1", "program_state": state }]);
+    serde_json::from_value(json!([{ "session_id": "session:1", "blocks": blocks }])).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pane_that_finished_while_its_server_was_away_wakes_who_waits_for_it() {
+    let (home, rex, host, woken) = waited_pane("missed-idle");
+    rex.sync_blocked_from_sessions(&host, &listed("idle"));
+    assert_eq!(rex.watches.lock().unwrap().len(), 1, "it has not begun yet");
+    rex.miss_watches_for_host(&host);
+    rex.sync_blocked_from_sessions(&host, &listed("idle"));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(woken.lock().unwrap().iter().any(|said| said.contains("is now idle")), "{:?}", woken.lock().unwrap());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pane_is_watched_for_a_day_and_no_longer() {
+    let (home, rex, host, woken) = waited_pane("day");
+    tokio::time::sleep(REX_WATCH_TTL - Duration::from_secs(1)).await;
+    assert_eq!(rex.watches.lock().unwrap().len(), 1);
+    rex.miss_watches_for_host(&host);
+    // Its server comes back at the very moment.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    rex.sync_blocked_from_sessions(&host, &[]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(rex.watches.lock().unwrap().is_empty());
+    assert!(woken.lock().unwrap().is_empty(), "{:?}", woken.lock().unwrap());
+
+    let (other_home, rex, ..) = waited_pane("day-alone");
+    tokio::time::sleep(REX_WATCH_TTL + Duration::from_secs(1)).await;
+    assert!(rex.watches.lock().unwrap().is_empty(), "it goes though nothing is heard of its server");
+    let _ = (std::fs::remove_dir_all(&home), std::fs::remove_dir_all(&other_home));
 }
 
 #[tokio::test]

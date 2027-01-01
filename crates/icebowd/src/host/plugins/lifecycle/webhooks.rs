@@ -59,13 +59,7 @@ impl PluginManager {
     ) -> (Vec<PluginWebhookSummary>, Option<PluginWebhookStatus>, u64) {
         let id = &slot.manifest.id;
         let runs_here = !self.runs_schedules_elsewhere(id);
-        let waiting_for_synced = {
-            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            st.desired(id)
-                .filter(|d| !d.deleted)
-                .and_then(|d| d.webhook_inbox.as_ref())
-                .is_some_and(|w| w.configured && w.secret_version > 0)
-        };
+        let waiting_for_synced = self.shares_inbox(slot);
         let (webhooks, webhook_status, has_keys) =
             self.webhooks.summary_bundle(id, &slot.manifest.webhooks, slot.enabled, runs_here, waiting_for_synced);
         let webhook_inbox_version = if has_keys {
@@ -84,6 +78,38 @@ impl PluginManager {
         }
     }
 
+    /// Notes for the paired computers that the keys of `slot`'s inbox changed here, or are gone.
+    fn note_inbox(&self, slot: &PluginSlot, is_there: bool) {
+        let source = self.resolved_source(slot);
+        let own_host_id = self.own_host_id();
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if sync::is_sync_owned(&source, st.record(&slot.manifest.id)) {
+            Self::record_local_webhook_inbox_in(
+                &mut st,
+                &slot.manifest,
+                &source,
+                &slot.dir,
+                own_host_id.as_deref(),
+                slot.enabled,
+                is_there,
+            );
+            let _ = st.save(&self.plugins_root);
+        }
+    }
+
+    /// Whether the paired computers share an inbox for `slot`'s plugin, whose keys come from them.
+    fn shares_inbox(&self, slot: &PluginSlot) -> bool {
+        let id = &slot.manifest.id;
+        let source = self.resolved_source(slot);
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        sync::is_sync_owned(&source, st.record(id))
+            && st
+                .desired(id)
+                .filter(|d| !d.deleted)
+                .and_then(|d| d.webhook_inbox.as_ref())
+                .is_some_and(|w| w.configured && w.secret_version > 0)
+    }
+
     pub(in crate::host::plugins) fn reconcile_slot_webhooks(&self, fresh: &PluginSlot, prev: Option<&PluginSlot>) {
         let id = &fresh.manifest.id;
         if fresh.manifest.webhooks.is_empty() {
@@ -93,34 +119,14 @@ impl PluginManager {
             if let Some(old_keys) = old_keys {
                 self.webhooks.forget_plugin(id);
                 self.give_up_inbox(old_keys);
+                if self.shares_inbox(fresh) {
+                    self.note_inbox(fresh, false);
+                }
             }
             return;
         }
-        let wait_for_synced = {
-            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            st.desired(id)
-                .filter(|d| !d.deleted)
-                .and_then(|d| d.webhook_inbox.as_ref())
-                .is_some_and(|w| w.configured && w.secret_version > 0)
-        };
-        match self.webhooks.ensure_keys(id, &fresh.manifest.webhooks, wait_for_synced) {
-            Ok((KeyState::Present(_), true)) => {
-                let source = self.resolved_source(fresh);
-                let own_host_id = self.own_host_id();
-                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                if sync::is_sync_owned(&source, st.record(id)) {
-                    Self::record_local_webhook_inbox_in(
-                        &mut st,
-                        &fresh.manifest,
-                        &source,
-                        &fresh.dir,
-                        own_host_id.as_deref(),
-                        fresh.enabled,
-                        true,
-                    );
-                    let _ = st.save(&self.plugins_root);
-                }
-            }
+        match self.webhooks.ensure_keys(id, &fresh.manifest.webhooks, self.shares_inbox(fresh)) {
+            Ok((KeyState::Present(_), true)) => self.note_inbox(fresh, true),
             Ok(_) => {}
             Err(why) => {
                 crate::host_log!("could not prepare webhook keys for plugin `{id}`: {why:#}");
@@ -154,23 +160,7 @@ impl PluginManager {
             bail!("Plugin `{}` does not declare any webhooks.", slot.manifest.id);
         }
         let _ = self.webhooks.rotate_keys(&slot.manifest.id, &slot.manifest.webhooks).await?;
-        let source = self.resolved_source(&slot);
-        let own_host_id = self.own_host_id();
-        {
-            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if sync::is_sync_owned(&source, st.record(&slot.manifest.id)) {
-                Self::record_local_webhook_inbox_in(
-                    &mut st,
-                    &slot.manifest,
-                    &source,
-                    &slot.dir,
-                    own_host_id.as_deref(),
-                    slot.enabled,
-                    true,
-                );
-                let _ = st.save(&self.plugins_root);
-            }
-        }
+        self.note_inbox(&slot, true);
         self.sync_plugin_webhook(&slot);
         self.shared.tell(Change::Settings);
         Ok(self.slot_summary(&slot))
@@ -222,7 +212,7 @@ impl PluginManager {
             if slot.manifest.webhooks.is_empty() {
                 continue;
             }
-            let Ok(keys) = InboxKeys::parse_json(&entry.value) else {
+            let Ok(mut keys) = InboxKeys::parse_json(&entry.value) else {
                 continue;
             };
             let allowed = {
@@ -241,6 +231,7 @@ impl PluginManager {
                 continue;
             }
             let replaced = self.webhooks.load_keys(plugin);
+            let has_more = replaced.as_ref().is_some_and(|held| keys.add_tokens_of(held));
             self.webhooks.save_keys(plugin, &keys)?;
             {
                 let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -253,6 +244,9 @@ impl PluginManager {
                 meta.secret_version = entry.secret_version;
                 meta.local_secret_version = entry.secret_version;
                 let _ = st.save(&self.plugins_root);
+            }
+            if has_more {
+                self.note_inbox(&slot, true);
             }
             self.reconcile_slot_webhooks(&slot, None);
             // This computer may have opened the old one again since it was deleted.

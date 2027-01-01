@@ -67,14 +67,15 @@ fn plugins_body(desk: Desk, open: Open, aim: Signal<Option<Aim>>) -> impl IntoEl
     let plugins = move || merged_plugins(desk);
     let built_ins = move || merged_built_ins(desk);
     let expanded: Signal<Option<String>> = signal(None);
-    // Once, as the page opens.
+    // Expand the targeted plugin whenever `aim` asks for one.
     effect(move || {
-        untracked(|| {
-            if let Some(Aim::Plugin(id)) = aim.get() {
+        let target = aim.get();
+        if let Some(Aim::Plugin(id)) = target {
+            untracked(|| {
                 aim.set(None);
                 expanded.set(plugins().into_iter().find(|plugin| plugin.id == id).map(|plugin| plugin.key));
-            }
-        });
+            });
+        }
     });
     let installing: Signal<Option<String>> = signal(None);
     let checking_updates = signal(false);

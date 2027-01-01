@@ -11,20 +11,22 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use icebow_proto::{FileChangeKind, LooseFile};
 
 use super::{
     branch::{is_managed_origin, on_branch},
-    git, git_bare, out,
-    put_back::take_to,
-    record, word,
+    git::{
+        git,
+        moves::{Moved, moves},
+        out,
+        settings::{ORIGIN, Settings},
+        status::loose,
+        word,
+    },
+    snapshot::{record, take_to},
 };
 
 /// Long enough for a repository's own checks before a commit or a push.
 const TAKES_AT_MOST: Duration = Duration::from_secs(600);
-
-/// The place a repository is pushed to unless it says otherwise, and whose pull requests Icebow shows.
-pub(crate) const ORIGIN: &str = "origin";
 
 /// Held while a stash is added, found or dropped. All worktrees of a repository share one list, whose
 /// entries go by their place in it.
@@ -37,23 +39,6 @@ pub(crate) async fn aside<T: Send + 'static>(
 ) -> Result<T> {
     let folder = folder.to_path_buf();
     tokio::task::spawn_blocking(move || act(&folder)).await?
-}
-
-/// What is not committed in `folder`.
-pub(crate) fn loose(folder: &Path) -> Result<Vec<LooseFile>> {
-    let told = out(git(folder).args(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"]))?;
-    let file = |line: &[u8]| {
-        let line = String::from_utf8_lossy(line);
-        let (marks, path) = (line.get(..2)?, line.get(3..)?);
-        let kind = match marks {
-            "??" => FileChangeKind::Added,
-            marks if marks.contains('D') => FileChangeKind::Removed,
-            marks if marks.contains('A') => FileChangeKind::Added,
-            _ => FileChangeKind::Changed,
-        };
-        Some(LooseFile { path: path.to_owned(), kind })
-    };
-    Ok(told.split(|byte| *byte == 0).filter_map(file).collect())
 }
 
 /// Commits everything not committed in `folder`, saying `message`.
@@ -97,12 +82,8 @@ pub(crate) struct Destination {
 /// someone's copy of the repository goes there, and not to `origin`.
 pub(crate) fn destination(folder: &Path) -> Option<Destination> {
     let branch = on_branch(folder)?;
-    let set = |key: &str| word(git(folder).args(["config", "--get", key])).ok().filter(|set| !set.is_empty());
-    let remote = set(&format!("branch.{branch}.pushRemote"))
-        .or_else(|| set("remote.pushDefault"))
-        .or_else(|| set(&format!("branch.{branch}.remote")))
-        .filter(|remote| remote != ".");
-    Some(Destination { branch, remote: remote.unwrap_or_else(|| ORIGIN.to_owned()) })
+    let remote = Settings::of(folder).pushes_to(&branch).unwrap_or(ORIGIN).to_owned();
+    Some(Destination { branch, remote })
 }
 
 /// Pushes the branch checked out in `folder`, never over work that is only there.
@@ -140,14 +121,8 @@ fn stash_name(mark: &str) -> String {
 /// its commit.
 fn stashes(folder: &Path, mark: &str) -> Vec<(String, String)> {
     let said = format!(": {}", stash_name(mark));
-    let told = out(git(folder).args(["stash", "list", "--format=%gd%x00%H%x00%gs"])).unwrap_or_default();
-    let told = String::from_utf8_lossy(&told);
-    let entry = |line: &str| {
-        let mut parts = line.splitn(3, '\0');
-        let (at, commit, words) = (parts.next()?, parts.next()?, parts.next()?);
-        words.ends_with(&said).then(|| (at.to_owned(), commit.to_owned()))
-    };
-    told.lines().filter_map(entry).collect()
+    let entry = |(at, moved): (usize, Moved)| moved.by.ends_with(&said).then(|| (format!("stash@{{{at}}}"), moved.to));
+    moves(folder, "refs/stash").into_iter().rev().enumerate().filter_map(entry).collect()
 }
 
 pub(crate) fn stashed(folder: &Path, mark: &str) -> u32 {
@@ -161,9 +136,8 @@ pub(crate) fn stash(folder: &Path, mark: &str) -> Result<()> {
     }
     let _one_at_a_time = STASHING.lock().unwrap_or_else(PoisonError::into_inner);
     // Told to take paths literally, as all else here is, git stashes new files but leaves them there.
-    let mut asked = git_bare();
-    asked.arg("-C").arg(folder).args(["stash", "push", "--quiet", "--include-untracked", "-m", &stash_name(mark)]);
-    out(&mut asked).map(drop)
+    let aside = ["--no-literal-pathspecs", "stash", "push", "--quiet", "--include-untracked", "-m", &stash_name(mark)];
+    out(git(folder).args(aside)).map(drop)
 }
 
 /// Brings back what was put aside for `mark` last. It stays put aside when it does not fit.
@@ -213,6 +187,8 @@ fn piped(input: Option<&str>) -> Result<Option<Stdio>> {
 
 #[cfg(test)]
 mod tests {
+    use icebow_proto::FileChangeKind;
+
     use super::{super::tests::*, *};
 
     fn paths(repo: &Path) -> Vec<(String, FileChangeKind)> {

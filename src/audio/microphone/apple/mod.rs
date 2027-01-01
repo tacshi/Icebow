@@ -6,7 +6,7 @@
 mod session;
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, RefCell},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -253,13 +253,17 @@ impl Engine {
 
         let to = self.to.clone();
         let heard = Arc::clone(&self.heard);
-        // Made of the first buffer, as only that tells for sure what comes.
-        let converter = OnceCell::new();
+        // Made of the first valid buffer, retrying on subsequent buffers if initialization failed.
+        let converter: std::sync::Mutex<Option<Converter>> = std::sync::Mutex::new(None);
         let tap = RcBlock::new(move |sound: *mut AnyObject, _when: *mut AnyObject| {
             autoreleasepool(|_| {
                 let Some(sound) = (unsafe { sound.as_ref() }) else { return };
-                let Some(converter) = converter.get_or_init(|| Converter::from(sound)) else { return };
-                let samples = converter.convert(sound);
+                let Ok(mut slot) = converter.lock() else { return };
+                if slot.is_none() {
+                    *slot = Converter::from(sound);
+                }
+                let Some(conv) = slot.as_ref() else { return };
+                let samples = conv.convert(sound);
                 if !samples.is_empty() {
                     heard.store(true, Ordering::Relaxed);
                     let _ = to.send(samples);
@@ -306,14 +310,19 @@ impl Converter {
     fn from(sound: &AnyObject) -> Option<Self> {
         let given: Option<Retained<AnyObject>> = unsafe { msg_send![sound, format] };
         let given = given?;
+        let given_rate = rate(&given);
+        if !given_rate.is_finite() || given_rate <= 0.0 {
+            log::warn!("the microphone reported an invalid sample rate: {given_rate}");
+            return None;
+        }
         let converter: Option<Retained<AnyObject>> = AnyClass::get(c"AVAudioConverter").and_then(|converter| unsafe {
             let new: Allocated<AnyObject> = msg_send![converter, alloc];
             msg_send![new, initFromFormat: &*given, toFormat: &*format()?]
         });
         if converter.is_none() {
-            log::warn!("the microphone's sound can't be converted from {} Hz", rate(&given));
+            log::warn!("the microphone's sound can't be converted from {given_rate} Hz");
         }
-        Some(Self { converter: converter?, per_frame: f64::from(SAMPLE_RATE) / rate(&given) })
+        Some(Self { converter: converter?, per_frame: f64::from(SAMPLE_RATE) / given_rate })
     }
 
     fn convert(&self, sound: &AnyObject) -> Vec<f32> {
@@ -325,7 +334,11 @@ impl Converter {
         const SPARE: u32 = 256;
 
         let frames: u32 = unsafe { msg_send![sound, frameLength] };
-        let Some(converted) = buffer((f64::from(frames) * self.per_frame).ceil() as u32 + SPARE) else {
+        let scaled = (f64::from(frames) * self.per_frame).ceil();
+        if !scaled.is_finite() || scaled < 0.0 || scaled > f64::from(u32::MAX - SPARE) {
+            return Vec::new();
+        }
+        let Some(converted) = buffer((scaled as u32).saturating_add(SPARE)) else {
             return Vec::new();
         };
         let taken = Cell::new(false);

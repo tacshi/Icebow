@@ -76,6 +76,11 @@ pub(super) fn now_unix_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
+/// A time for a change to what was last changed at `prev`: now, or just after it if that lies ahead.
+pub(super) fn later_than(prev: u64) -> u64 {
+    now_unix_ms().max(prev.saturating_add(1))
+}
+
 pub(super) fn min_interval_secs() -> u64 {
     if cfg!(test) {
         return 1;
@@ -356,7 +361,11 @@ impl CronExpr {
         let months = parse_field_u64(parts[3], 1, 12, false)? as u16;
         let dow_star = parts[4] == "*";
         let days_of_week = parse_field_u64(parts[4], 0, 7, true)? as u8;
-        Ok(Self { minutes, hours, days_of_month, months, days_of_week, dom_star, dow_star })
+        let expr = Self { minutes, hours, days_of_month, months, days_of_week, dom_star, dow_star };
+        if expr.next_after_ms(0).is_none() {
+            bail!("Cron `{raw}` names a day that never comes.");
+        }
+        Ok(expr)
     }
 
     fn next_after_ms(&self, after_ms: u64) -> Option<u64> {
@@ -407,15 +416,15 @@ fn parse_field_u64(field: &str, min: u8, max: u8, fold_sunday_7: bool) -> Result
         if part.is_empty() {
             bail!("Empty cron field segment in `{field}`.");
         }
-        let (range_part, step) = match part.split_once('/') {
+        let (range_part, step, is_stepped) = match part.split_once('/') {
             Some((r, s)) => {
                 let st: u8 = s.parse().context("invalid cron step")?;
                 if st == 0 {
                     bail!("Cron step cannot be 0.");
                 }
-                (r, st)
+                (r, st, true)
             }
-            None => (part, 1),
+            None => (part, 1, false),
         };
         let (lo, hi) = if range_part == "*" {
             (min, max)
@@ -431,7 +440,8 @@ fn parse_field_u64(field: &str, min: u8, max: u8, fold_sunday_7: bool) -> Result
             if single < min || single > max {
                 bail!("Cron value `{single}` out of bounds ({min}..={max}).");
             }
-            (single, single)
+            // `5/15` is every 15 from 5 on.
+            (single, if is_stepped { max } else { single })
         };
         let mut v = lo;
         while v <= hi {
@@ -658,6 +668,15 @@ mod tests {
         let mon_0900 = fri_0900 + 3 * 86_400_000;
         assert_eq!(weekday_nine.compute_next_ms(fri_0855), Some(fri_0900));
         assert_eq!(weekday_nine.compute_next_ms(fri_0900), Some(mon_0900));
+
+        let cron = |expr: &str| ScheduleSpec { cron: Some(expr.into()), ..weekday_nine.clone() };
+        let quarterly = cron("0/15 * * * *");
+        assert_eq!(quarterly.compute_next_ms(fri_0900), Some(fri_0900 + 15 * 60_000));
+        assert_eq!(quarterly.compute_next_ms(fri_0855), Some(fri_0900));
+        cron("0 0 29 2 *").validate(30).unwrap();
+        for never in ["0 0 31 2 *", "0 0 31 4,6,9,11 *", "0 0 30 2 *"] {
+            assert!(cron(never).validate(30).is_err(), "{never}");
+        }
 
         let invalid = ScheduleSpec {
             id: "bad".into(),

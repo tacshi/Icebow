@@ -12,12 +12,13 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::{
-    REX_BLOCKED_PUSH_COOLDOWN, REX_WATCH_TAIL_LINES, REX_WATCH_TTL, RexBlockKey, RexBridge,
+    REX_BLOCKED_PUSH_COOLDOWN, REX_WAKE_WINDOW, REX_WATCH_QUIET, REX_WATCH_TAIL_LINES, REX_WATCH_TTL, RexBlockKey,
+    RexBridge,
     client::{BlockEventCallback, RexBlockEvent, RexBlockEventKind, RexClient},
     config::tail_lines,
     query::{fetch_terminal_meta, select_program_status},
 };
-use crate::host::devices::ActiveErrand;
+use crate::host::shared::Tallied;
 
 const REX_AUTH_SIGNING_IN_MAX_POLLS: usize = 20;
 
@@ -47,10 +48,12 @@ pub(super) struct BlockWatch {
     host_label: String,
     session_label: String,
     block_label: String,
-    created_at: Instant,
+    created_at: tokio::time::Instant,
     saw_working: bool,
+    /// The connection went since, so what the pane did meanwhile was not heard.
+    missed: bool,
     /// Suppresses premature parent `Done` phone pushes while Icebow is waiting on this Rex pane.
-    _errand: Option<ActiveErrand>,
+    _errand: Option<Tallied>,
     /// Synchronous inline waiter from `message_rex` / `start_rex` (`seconds > 0`).
     waiter: Option<oneshot::Sender<RexWatchOutcome>>,
     /// Whether to asynchronously wake `icebow_session` if no synchronous waiter consumes the event.
@@ -97,10 +100,20 @@ impl RexBridge {
     }
 
     pub(super) fn clear_watches_for_host(&self, host_id: &str) {
-        {
-            let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
-            watches.retain(|(h, _, _), _| h != host_id);
+        self.watches.lock().unwrap_or_else(|e| e.into_inner()).retain(|(h, _, _), _| h != host_id);
+        self.drop_pending_blocked(host_id);
+    }
+
+    /// Notes that nothing is heard of the panes of a server until it is connected again and
+    /// [`Self::sync_blocked_from_sessions`] tells how they stand.
+    pub(super) fn miss_watches_for_host(&self, host_id: &str) {
+        for ((h, _, _), watch) in self.watches.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
+            watch.missed |= h == host_id;
         }
+        self.drop_pending_blocked(host_id);
+    }
+
+    fn drop_pending_blocked(&self, host_id: &str) {
         let mut pending = self.blocked_pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.retain(|(h, _, _), entry| {
             if h == host_id {
@@ -125,7 +138,7 @@ impl RexBridge {
         wake_on_done: bool,
         waiter: Option<oneshot::Sender<RexWatchOutcome>>,
     ) -> u64 {
-        let now = Instant::now();
+        let now = tokio::time::Instant::now();
         let watch_id = self.watch_seq.fetch_add(1, Ordering::Relaxed);
         let errand = icebow_session
             .as_ref()
@@ -144,21 +157,38 @@ impl RexBridge {
                     block_label,
                     created_at: now,
                     saw_working: false,
+                    missed: false,
                     _errand: errand,
                     waiter,
                     wake_on_done,
                 },
             );
         }
-        // Release expired watches proactively so `ActiveErrand` push suppression never lingers past TTL.
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let bridge = self.clone();
+            let bridge = Arc::downgrade(self);
             handle.spawn(async move {
-                tokio::time::sleep(REX_WATCH_TTL).await;
-                bridge.disarm_block_watch(&key, watch_id);
+                tokio::time::sleep(REX_WATCH_QUIET).await;
+                // A session that waits for a pane for long is told of its own turns again.
+                if !bridge.upgrade().is_some_and(|bridge| bridge.quit_holding_back(&key, watch_id)) {
+                    return;
+                }
+                tokio::time::sleep(REX_WATCH_TTL - REX_WATCH_QUIET).await;
+                if let Some(bridge) = bridge.upgrade() {
+                    bridge.disarm_block_watch(&key, watch_id);
+                }
             });
         }
         watch_id
+    }
+
+    /// Lets the notices of the session that waits for a pane go out, and returns whether it still waits.
+    fn quit_holding_back(&self, key: &RexBlockKey, watch_id: u64) -> bool {
+        let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+        let watch = watches.get_mut(key).filter(|watch| watch.watch_id == watch_id);
+        watch.is_some_and(|watch| {
+            watch._errand = None;
+            true
+        })
     }
 
     pub(super) fn disarm_block_watch(&self, key: &(String, String, String), watch_id: u64) {
@@ -239,7 +269,7 @@ impl RexBridge {
         // pushes can deep-link into the originating Icebow session when one exists.
         let watch_snapshot = {
             let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
-            watches.retain(|_, w| now.duration_since(w.created_at) < REX_WATCH_TTL);
+            watches.retain(|_, w| w.created_at.elapsed() < REX_WATCH_TTL);
             watches.get(&key).map(|w| WatchContext {
                 icebow_session: w.icebow_session.clone(),
                 session_label: w.session_label.clone(),
@@ -249,10 +279,14 @@ impl RexBridge {
         };
 
         self.handle_status_transition(host_id, &ev, watch_snapshot.as_ref(), now);
+        self.settle_watch(key, ev);
+    }
 
+    /// Ends the watch of the pane `ev` tells of when its program finished, blocked or exited, and
+    /// tells who waits for it.
+    fn settle_watch(self: &Arc<Self>, key: RexBlockKey, ev: RexBlockEvent) {
         let triggered: Option<(BlockWatch, String)> = {
             let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
-            watches.retain(|_, w| now.duration_since(w.created_at) < REX_WATCH_TTL);
             let Some(watch) = watches.get_mut(&key) else {
                 return;
             };
@@ -304,8 +338,8 @@ impl RexBridge {
             return;
         };
         let bridge = self.clone();
-        let host_id = host_id.to_owned();
         handle.spawn(async move {
+            let host_id = key.0.clone();
             let client = bridge.client_for_host(&host_id);
             let tail = match client {
                 Some(ref client) => fetch_watch_tail(client, &ev.session_id, &ev.block_id).await,
@@ -336,12 +370,13 @@ impl RexBridge {
             let Some(icebow_session) = watch.icebow_session else {
                 return;
             };
-            if bridge.check_wake_budget(&host_id).is_err() {
-                return;
-            }
             let Some(send_session) = bridge.session_sender.get() else {
                 return;
             };
+            // The session was promised this, so it waits for its turn.
+            while bridge.check_wake_budget(&host_id).is_err() {
+                tokio::time::sleep(REX_WAKE_WINDOW / 4).await;
+            }
             let sess_name = if watch.session_label.is_empty() { &ev.session_id } else { &watch.session_label };
             let blk_name = if watch.block_label.is_empty() { &ev.block_id } else { &watch.block_label };
             let body = if tail.is_empty() {
@@ -360,7 +395,7 @@ impl RexBridge {
         });
     }
 
-    pub(super) fn sync_blocked_from_sessions(&self, host_id: &str, sessions: &[RexSessionInfo]) {
+    pub(super) fn sync_blocked_from_sessions(self: &Arc<Self>, host_id: &str, sessions: &[RexSessionInfo]) {
         let mut live_blocked = HashSet::new();
         for sess in sessions {
             for blk in &sess.blocks {
@@ -370,6 +405,42 @@ impl RexBridge {
             }
         }
         self.replace_blocked_blocks(host_id, live_blocked, sessions.len());
+        self.catch_up_watches(host_id, sessions);
+    }
+
+    /// Settles the watches of panes that changed while their server was out of reach.
+    fn catch_up_watches(self: &Arc<Self>, host_id: &str, sessions: &[RexSessionInfo]) {
+        let mut stands = Vec::new();
+        let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+        watches.retain(|_, watch| watch.created_at.elapsed() < REX_WATCH_TTL);
+        for (key, watch) in watches.iter_mut() {
+            if key.0 != host_id || !watch.missed {
+                continue;
+            }
+            let session = sessions.iter().find(|session| session.session_id == key.1);
+            if session.is_some_and(|session| session.blocks.is_empty()) {
+                // Its panes could not be listed: the next list tells.
+                continue;
+            }
+            watch.missed = false;
+            // A program that rests now has worked meanwhile on what it was asked.
+            watch.saw_working = true;
+            let block = session.and_then(|session| session.blocks.iter().find(|block| block.block_id == key.2));
+            let kind = match block {
+                None => RexBlockEventKind::ChildExited { exit_code: None },
+                Some(block) => RexBlockEventKind::ProgramStatus {
+                    state: block.program_state.clone().unwrap_or_default(),
+                    kind: block.program_kind.clone(),
+                    detail: block.program_detail.clone(),
+                },
+            };
+            stands.push((key.clone(), kind));
+        }
+        drop(watches);
+        for (key, kind) in stands {
+            let ev = RexBlockEvent { session_id: key.1.clone(), block_id: key.2.clone(), kind };
+            self.settle_watch(key, ev);
+        }
     }
 
     fn cancel_pending_blocked(&self, key: &RexBlockKey) {
@@ -743,6 +814,137 @@ mod tests {
         },
         shared::Shared,
     };
+
+    type Woken = Arc<Mutex<Vec<String>>>;
+
+    /// A bridge with one Rex server it is connected to, and the messages its sessions are woken with.
+    fn bridged(name: &str) -> (std::path::PathBuf, Arc<Pushes>, Arc<RexBridge>, String, Woken) {
+        let home = std::env::temp_dir().join(format!("icebow-rex-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        let pairing = Pairing::new(shared.clone());
+        let pushes = Pushes::new(shared.clone(), None);
+        let rex = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());
+        rex.attach_pushes(&pushes);
+        let woken = Woken::default();
+        let heard = woken.clone();
+        rex.attach_session_sender(Arc::new(move |said, _| {
+            heard.lock().unwrap().push(said.text.clone());
+            let session = said.session.clone().unwrap();
+            Ok(crate::host::devices::rex::RexSessionDelivery { session, turn: Some(1), held: None })
+        }));
+        let server = rex.add_host(Some("Linux".into()), "linux.tail1234.ts.net".into(), None).unwrap().id;
+        link(&rex, &server, RexHostState::Connected);
+        (home, pushes, rex, server, woken)
+    }
+
+    fn link(rex: &Arc<RexBridge>, server: &str, state: RexHostState) {
+        rex.set_host_state(server, state, None, None, None, None);
+    }
+
+    fn promise(rex: &Arc<RexBridge>, server: &str, pane: &str) {
+        let text = |words: &str| words.to_owned();
+        let session = Some(SessionId("w77".into()));
+        rex.arm_block_watch(
+            text(server),
+            text("Linux"),
+            text("s1"),
+            text("work"),
+            text(pane),
+            text(pane),
+            session,
+            true,
+            None,
+        );
+    }
+
+    fn says(pane: &str, state: &str) -> RexBlockEvent {
+        let kind = RexBlockEventKind::ProgramStatus { state: state.into(), kind: None, detail: None };
+        RexBlockEvent { session_id: "s1".into(), block_id: pane.into(), kind }
+    }
+
+    fn listed(panes: &[(&str, &str)]) -> Vec<RexSessionInfo> {
+        let blocks = panes
+            .iter()
+            .map(|(pane, state)| icebow_proto::RexBlockInfo {
+                block_id: (*pane).into(),
+                program_state: Some((*state).into()),
+                ..Default::default()
+            })
+            .collect();
+        vec![RexSessionInfo { session_id: "s1".into(), label: "work".into(), blocks, ..Default::default() }]
+    }
+
+    async fn settled() {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_promised_wake_comes_after_an_hour_too() {
+        let (home, _pushes, rex, server, woken) = bridged("hour");
+        promise(&rex, &server, "b1");
+        rex.handle_block_event(&server, says("b1", "working"));
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        {
+            let watches = rex.watches.lock().unwrap();
+            let watch = watches.values().next().expect("the pane is still watched");
+            assert!(watch._errand.is_none(), "notices of the session are held back for a while only");
+        }
+        rex.handle_block_event(&server, says("b1", "done"));
+        settled().await;
+        assert_eq!(woken.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn what_ended_while_rex_was_out_of_reach_wakes_once_it_is_back() {
+        let (home, _pushes, rex, server, woken) = bridged("away");
+        for pane in ["ends", "works", "goes", "idles"] {
+            promise(&rex, &server, pane);
+            rex.handle_block_event(&server, says(pane, "working"));
+        }
+        // A list read while nothing was missed may show how a pane stood before it was told anything.
+        rex.sync_blocked_from_sessions(
+            &server,
+            &listed(&[("ends", "done"), ("works", "done"), ("goes", "done"), ("idles", "done")]),
+        );
+        settled().await;
+        assert!(woken.lock().unwrap().is_empty(), "{:?}", woken.lock().unwrap());
+
+        link(&rex, &server, RexHostState::Disconnected);
+        link(&rex, &server, RexHostState::Connecting);
+        link(&rex, &server, RexHostState::Connected);
+        rex.sync_blocked_from_sessions(&server, &listed(&[("ends", "done"), ("works", "working"), ("idles", "idle")]));
+        settled().await;
+        let mut heard = woken.lock().unwrap().clone();
+        heard.sort();
+        assert_eq!(heard.len(), 3, "{heard:#?}");
+        for (said, pane) in heard.iter().zip(["ends is now done", "goes is now exited", "idles is now idle"]) {
+            assert!(said.contains(pane), "{said}");
+        }
+        assert_eq!(rex.watches.lock().unwrap().len(), 1, "the pane that works is still watched");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn panes_that_finish_together_all_wake_their_sessions() {
+        let (home, _pushes, rex, server, woken) = bridged("many");
+        let most = crate::host::devices::rex::REX_WAKE_LIMIT_PER_MIN;
+        for pane in 0..=most {
+            let pane = format!("b{pane}");
+            promise(&rex, &server, &pane);
+            rex.handle_block_event(&server, says(&pane, "done"));
+        }
+        settled().await;
+        assert_eq!(woken.lock().unwrap().len(), most, "no more than that in a minute");
+        tokio::time::sleep(Duration::from_secs(90)).await;
+        settled().await;
+        assert_eq!(woken.lock().unwrap().len(), most + 1);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[tokio::test]
     #[allow(clippy::result_large_err)]

@@ -11,7 +11,10 @@ use crate::machine::simulators;
 
 const EVERY_ACTIVE: Duration = Duration::from_secs(3);
 const EVERY_IDLE_INITIAL: Duration = Duration::from_secs(4);
-const EVERY_IDLE_MAX: Duration = Duration::from_secs(15);
+const EVERY_IDLE_MAX: Duration = Duration::from_secs(60);
+/// How soon after a look the next may follow when a session went on, which may have started one. To look
+/// runs a program or two, and a session goes on many times a second.
+const AFTER_A_CHANGE: Duration = Duration::from_secs(10);
 
 pub(in crate::host) struct Simulators {
     shared: Arc<Shared>,
@@ -58,14 +61,15 @@ impl Simulators {
                     idle_delay = (idle_delay * 2).min(EVERY_IDLE_MAX);
                     d
                 };
-                let deadline = tokio::time::Instant::now() + delay;
+                let looked = tokio::time::Instant::now();
+                let mut deadline = looked + delay;
                 loop {
                     tokio::select! {
                         () = tokio::time::sleep_until(deadline) => break,
                         res = heard.recv() => match res {
                             Ok(Change::Shell(_)) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                                 idle_delay = EVERY_IDLE_INITIAL;
-                                break;
+                                deadline = deadline.min(looked + AFTER_A_CHANGE);
                             }
                             Ok(_) => {}
                             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,

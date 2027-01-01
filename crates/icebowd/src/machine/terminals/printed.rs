@@ -2,6 +2,8 @@ use vte::{Params, Parser, Perform};
 
 const MOST_LINES: usize = 80;
 const MOST_CHARS: usize = 8 * 1024;
+/// How many lines a page holds at least, once more were printed: more than are ever shown.
+const PAGE_LINES: usize = 4096;
 const ALTERNATE: [u16; 3] = [47, 1047, 1049];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,10 +37,26 @@ impl Page {
         (self.lowest + 1).saturating_sub(self.rows)
     }
 
+    fn bottom(&self) -> usize {
+        self.top() + self.rows - 1
+    }
+
+    /// Goes to `row`, at most to the last of the screen.
     fn go_to(&mut self, row: usize) {
-        let row = row.min(4096);
-        self.row = row;
-        self.lowest = self.lowest.max(row);
+        self.row = row.min(self.bottom().max(self.row));
+        self.lowest = self.lowest.max(self.row);
+    }
+
+    /// Goes to the next line, which scrolls the screen up from its last one.
+    fn feed(&mut self) {
+        self.row += 1;
+        self.lowest = self.lowest.max(self.row);
+        // The first lines go many at a time, as the others move for it.
+        if self.row >= 2 * PAGE_LINES {
+            self.lines.drain(..PAGE_LINES.min(self.lines.len()));
+            self.row -= PAGE_LINES;
+            self.lowest -= PAGE_LINES;
+        }
     }
 
     fn set_col(&mut self, col: usize) {
@@ -58,7 +76,26 @@ impl Page {
         match how {
             0 => line.truncate(col),
             1 => line.iter_mut().take(col + 1).for_each(|cell| *cell = ' '),
-            _ => line.clear(),
+            2 => line.clear(),
+            _ => {}
+        }
+    }
+
+    /// Clears the screen below the cursor, above it or all of it, or what scrolled out of it.
+    fn clear(&mut self, how: usize) {
+        let (top, row) = (self.top().min(self.lines.len()), self.row.min(self.lines.len()));
+        match how {
+            0 => {
+                self.erase(0);
+                self.lines.truncate(self.row + 1);
+            }
+            1 => {
+                self.lines[top.min(row)..row].iter_mut().for_each(Vec::clear);
+                self.erase(1);
+            }
+            2 => self.lines[top..].iter_mut().for_each(Vec::clear),
+            3 => self.lines[..top].iter_mut().for_each(Vec::clear),
+            _ => {}
         }
     }
 
@@ -105,7 +142,7 @@ impl Perform for Page {
             return;
         }
         match byte {
-            b'\n' | 0x0b | 0x0c => self.go_to(self.row + 1),
+            b'\n' | 0x0b | 0x0c => self.feed(),
             b'\r' => self.col = 0,
             0x08 => self.col = self.col.saturating_sub(1),
             b'\t' => self.set_col((self.col / 8 + 1) * 8),
@@ -126,10 +163,10 @@ impl Perform for Page {
         }
         let first = usize::from(values.next().unwrap_or(0));
         let count = first.max(1);
-        let (top, bottom) = (self.top(), self.top() + self.rows - 1);
+        let top = self.top();
         match action {
             'A' => self.row = self.row.saturating_sub(count).max(top),
-            'B' | 'e' => self.go_to((self.row + count).min(bottom.max(self.row))),
+            'B' | 'e' => self.go_to(self.row + count),
             'C' | 'a' => self.set_col(self.col.saturating_add(count)),
             'D' => self.col = self.col.saturating_sub(count),
             'E' => {
@@ -146,6 +183,7 @@ impl Perform for Page {
                 self.go_to(top.saturating_add(count - 1));
                 self.set_col(usize::from(values.next().unwrap_or(1).max(1)) - 1);
             }
+            'J' => self.clear(first),
             'K' => self.erase(first),
             'X' => {
                 let col = self.col;
@@ -201,6 +239,28 @@ mod tests {
     #[test]
     fn a_full_screen_program_leaves_nothing_behind() {
         assert_eq!(text("before\r\n\x1b[?1049h\x1b[Hmenu\x1b[?1049lafter\r\n"), "before\nafter");
+    }
+
+    #[test]
+    fn what_is_printed_last_is_kept_however_much_came_before() {
+        let many: String = (1..=10_000).map(|n| format!("{n}\r\n")).collect();
+        let kept = text(&many);
+        assert!(kept.ends_with("9998\n9999\n10000"), "{}", &kept[kept.len() - 40..]);
+        assert!(text(&format!("{many}\x1b[2Agone\x1b[K")).ends_with("9998\ngone\n10000"));
+        assert!(text(&format!("{many}\x1b[9999E\x1b[9999Bend")).ends_with("10000\nend"), "a screen ends somewhere");
+    }
+
+    #[test]
+    fn what_was_cleared_is_gone() {
+        assert_eq!(text("first line\r\n\x1b[H\x1b[2Jok\r\n"), "ok");
+        assert_eq!(text("one\r\ntwo\r\nthree\x1b[2;2H\x1b[J"), "one\nt");
+        assert_eq!(text("one\r\ntwo\r\nthree\x1b[2;2H\x1b[1J"), "  o\nthree");
+        let tall: String = (1..=30).map(|n| format!("line {n}\r\n")).collect();
+        let cleared = text(&format!("{tall}\x1b[H\x1b[2Jok"));
+        assert!(cleared.starts_with("line 1\n") && cleared.ends_with("line 7\nok"), "{cleared}");
+        assert_eq!(text(&format!("{tall}\x1b[H\x1b[2J\x1b[3Jok")), "ok");
+        assert_eq!(text("one\r\ntwo\x1b[9J\x1b[9K"), "one\ntwo", "there is no such way to clear");
+        assert_eq!(text(&format!("{tall}\x1b[4J")), text(&tall));
     }
 
     #[test]

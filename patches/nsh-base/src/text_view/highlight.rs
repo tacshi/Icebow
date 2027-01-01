@@ -145,8 +145,17 @@ impl CodePart {
 /// part is the one made before while it and every line before it read the
 /// same: its tokens are then the same too, as the parser reads a line from
 /// the state the lines before it leave.
+///
+/// Tracks newline offsets and total line count incrementally across appends
+/// so streaming tokens never rescan the full buffer to count lines.
 #[derive(Default)]
-pub(super) struct CodeParts(Vec<(Range<usize>, CodePart)>);
+pub(super) struct CodeParts {
+    parts: Vec<(Range<usize>, CodePart)>,
+    prev_len: usize,
+    newlines: usize,
+    ends_with_nl: bool,
+    ends: [usize; 2],
+}
 
 impl CodeParts {
     /// How many parts a block's lines are in.
@@ -154,20 +163,57 @@ impl CodeParts {
 
     /// The parts of `code`, whose tokens are `tokens`.
     pub(super) fn update(&mut self, code: &str, tokens: &[(Range<usize>, Token)]) -> Vec<CodePart> {
-        let [first, second] = part_ends(code);
+        let is_append = self.parts.len() == Self::COUNT
+            && code.len() >= self.prev_len
+            && self
+                .parts
+                .iter()
+                .all(|(kept, part)| code.get(kept.clone()).is_some_and(|slice| slice == part.0.0));
+
+        if is_append {
+            let suffix = &code[self.prev_len..];
+            for (rel_at, _) in suffix.match_indices('\n') {
+                let abs_at = self.prev_len + rel_at;
+                self.newlines += 1;
+                for (end, lines) in self.ends.iter_mut().zip(PART_LINES) {
+                    if self.newlines % lines == 0 {
+                        *end = abs_at + 1;
+                    }
+                }
+            }
+            self.prev_len = code.len();
+            self.ends_with_nl = code.ends_with('\n');
+        } else {
+            let mut ends = [0; 2];
+            let mut newlines = 0_usize;
+            for (at, _) in code.match_indices('\n') {
+                newlines += 1;
+                for (end, lines) in ends.iter_mut().zip(PART_LINES) {
+                    if newlines % lines == 0 {
+                        *end = at + 1;
+                    }
+                }
+            }
+            self.prev_len = code.len();
+            self.newlines = newlines;
+            self.ends_with_nl = code.ends_with('\n');
+            self.ends = ends;
+        }
+
+        let [first, second] = self.ends;
         let ranges = [0..first, first..second, second..code.len()];
         let mut same = true;
         for (i, range) in ranges.into_iter().enumerate() {
             same = same
                 && self
-                    .0
+                    .parts
                     .get(i)
-                    .is_some_and(|(kept, part)| *kept == range && part.0.0 == code[range.clone()]);
+                    .is_some_and(|(kept, part)| *kept == range && (is_append || part.0.0 == code[range.clone()]));
             if !same {
                 let part = (range.clone(), CodePart::new(code, range, tokens));
-                match self.0.get_mut(i) {
+                match self.parts.get_mut(i) {
                     Some(kept) => *kept = part,
-                    None => self.0.push(part),
+                    None => self.parts.push(part),
                 }
             }
         }
@@ -176,13 +222,28 @@ impl CodeParts {
 
     /// The parts made last.
     pub(super) fn current(&self) -> Vec<CodePart> {
-        self.0.iter().map(|(_, part)| part.clone()).collect()
+        self.parts.iter().map(|(_, part)| part.clone()).collect()
+    }
+
+    /// Displayed line count of the code last passed to [`Self::update`], matching
+    /// `code.strip_suffix('\n').unwrap_or(code).split('\n').count().max(1)` in O(1).
+    pub(super) fn line_count(&self) -> usize {
+        if self.prev_len == 0 {
+            return 1;
+        }
+        let internal = if self.ends_with_nl {
+            self.newlines.saturating_sub(1)
+        } else {
+            self.newlines
+        };
+        internal + 1
     }
 }
 
 /// Where the parts of `code` before its last end: after the last line whose
 /// number is a whole multiple of each of [`PART_LINES`] (0 before there is
 /// one).
+#[cfg(test)]
 fn part_ends(code: &str) -> [usize; 2] {
     let mut ends = [0; 2];
     for (line, (at, _)) in code.match_indices('\n').enumerate() {
@@ -1365,6 +1426,8 @@ mod part_tests {
             let shown = &code[..end];
             let tokens = tokens(shown);
             let now = parts.update(shown, &tokens);
+            let expected_lines = shown.strip_suffix('\n').unwrap_or(shown).split('\n').count().max(1);
+            assert_eq!(parts.line_count(), expected_lines, "incremental line_count at {end}");
             assert_eq!(now.len(), CodeParts::COUNT);
             let text: String = now.iter().map(|part| part.text()).collect();
             assert_eq!(text, shown);
@@ -1393,7 +1456,18 @@ mod part_tests {
         let edited = format!("x{}", &code[1..]);
         let now = parts.update(&edited, &tokens(&edited));
         assert!(now.iter().zip(&before).all(|(a, b)| a != b));
+        assert_eq!(
+            parts.line_count(),
+            edited.strip_suffix('\n').unwrap_or(&edited).split('\n').count().max(1)
+        );
+        // Edge cases: empty, single trailing newline, double trailing newline, shrink.
+        for sample in ["", "\n", "\n\n", "one", "one\n", "one\ntwo", "one\ntwo\n"] {
+            let _ = parts.update(sample, &[]);
+            let expected = sample.strip_suffix('\n').unwrap_or(sample).split('\n').count().max(1);
+            assert_eq!(parts.line_count(), expected, "sample={sample:?}");
+        }
         // The same code again keeps them all.
+        let now = parts.update(&edited, &tokens(&edited));
         assert_eq!(parts.update(&edited, &tokens(&edited)), now);
     }
 }

@@ -33,6 +33,14 @@ impl GitActs {
     pub(in crate::host) fn let_go(&self) {
         self.acting.set(None);
     }
+
+    /// Clears all cached repository checkouts and capability flags on host unpair.
+    pub(in crate::host) fn forget(&self) {
+        self.can.set(false);
+        self.checkouts.set(None);
+        self.acting.set(None);
+        self.done.set(0);
+    }
 }
 
 impl Host {

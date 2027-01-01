@@ -18,6 +18,9 @@ pub struct Computer {
     pub name: String,
     #[serde(default)]
     pub unasked: bool,
+    /// Whether leads move teammates there without asking the person first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moves_unasked: bool,
     #[serde(default)]
     pub reach: Vec<String>,
 }

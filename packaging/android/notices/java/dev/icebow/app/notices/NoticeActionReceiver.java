@@ -13,18 +13,28 @@ import android.util.Log;
 public final class NoticeActionReceiver extends BroadcastReceiver {
     private static final String TAG = "IcebowNotices";
     public static final String ACTION_CHOOSE = "dev.icebow.app.notices.CHOOSE";
+    public static final String ACTION_DISMISSED = "dev.icebow.app.notices.DISMISSED";
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (context == null || intent == null || !ACTION_CHOOSE.equals(intent.getAction())) {
+        if (context == null || intent == null) {
             return;
         }
+        final String action = intent.getAction();
         final Context appContext = context.getApplicationContext();
         final String tag = intent.getStringExtra("tag");
-        final int notifyId = intent.getIntExtra("notify_id", 1001);
+        final int notifyId = intent.getIntExtra("notify_id", NoticePoster.NOTIFY_ID);
+        if (ACTION_DISMISSED.equals(action)) {
+            final String noticeNonce = intent.getStringExtra(NoticePoster.EXTRA_NOTICE_NONCE);
+            NoticePoster.reconcileGroupSummary(appContext, tag, notifyId, noticeNonce);
+            return;
+        }
+        if (!ACTION_CHOOSE.equals(action)) {
+            return;
+        }
         NotificationManager nm = (NotificationManager) appContext.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null && tag != null && !tag.isEmpty()) {
-            nm.cancel(tag, notifyId);
+            NoticePoster.cancelNotification(nm, tag, notifyId);
         }
 
         final String kind = nonNull(intent.getStringExtra("kind"));

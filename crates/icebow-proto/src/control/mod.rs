@@ -1269,6 +1269,9 @@ pub enum Call {
     Disown { of: DeviceId },
     #[serde(rename = "hosts.unasked")]
     Unasked { host: HostId, unasked: bool },
+    /// Whether leads here move teammates to `host` without asking the person first.
+    #[serde(rename = "hosts.movesUnasked")]
+    MovesUnasked { host: HostId, unasked: bool },
     #[serde(rename = "errands.ask")]
     Errand {
         session: SessionId,
@@ -1897,6 +1900,22 @@ pub enum Call {
         /// The team's task it was started for.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<u32>,
+    },
+    /// The agent of `session`, which leads a team, has `member` of it move to `computer`, and hears how
+    /// far that got within `wait` seconds.
+    #[serde(rename = "team.move_member")]
+    MoveMember {
+        session: SessionId,
+        member: SessionId,
+        computer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        now: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        left_out: bool,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        wait: u64,
     },
 }
 

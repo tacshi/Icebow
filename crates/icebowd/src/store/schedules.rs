@@ -151,13 +151,13 @@ fn update_finished_run(
 
 fn query_runs_for_schedule(db: &Connection, schedule_id: &str, limit: usize) -> Result<Vec<ScheduleRunRow>> {
     let mut stmt =
-        db.prepare(&format!("{SELECT_RUNS} WHERE schedule_id = ?1 ORDER BY begun_ms DESC, id DESC LIMIT ?2"))?;
+        db.prepare_cached(&format!("{SELECT_RUNS} WHERE schedule_id = ?1 ORDER BY begun_ms DESC, id DESC LIMIT ?2"))?;
     let rows = stmt.query_map(params![schedule_id, limit as i64], parse_row)?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 fn query_recent_notable_outcomes(db: &Connection, schedule_id: &str, limit: usize) -> Result<Vec<RunOutcome>> {
-    let mut stmt = db.prepare(
+    let mut stmt = db.prepare_cached(
         "SELECT outcome FROM schedule_runs
          WHERE schedule_id = ?1 AND outcome NOT IN ('skipped', 'running')
          ORDER BY begun_ms DESC, id DESC LIMIT ?2",
@@ -179,7 +179,7 @@ impl Store {
     }
 
     pub(crate) fn open_schedule_runs(&self) -> Result<Vec<ScheduleRunRow>> {
-        let mut stmt = self.db.prepare(&format!("{SELECT_RUNS} WHERE ended_ms IS NULL ORDER BY id ASC"))?;
+        let mut stmt = self.db.prepare_cached(&format!("{SELECT_RUNS} WHERE ended_ms IS NULL ORDER BY id ASC"))?;
         let rows = stmt.query_map([], parse_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }

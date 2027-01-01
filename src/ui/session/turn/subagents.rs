@@ -140,7 +140,7 @@ fn is_spawn_receipt(text: &str) -> bool {
         || text.starts_with("Launched subagent ")
 }
 
-fn is_legacy_brief_echo(output: &str, brief: Option<&str>) -> bool {
+fn is_brief_echo(output: &str, brief: Option<&str>) -> bool {
     let out = output.trim();
     if out.is_empty() || is_spawn_receipt(out) {
         return true;
@@ -151,44 +151,8 @@ fn is_legacy_brief_echo(output: &str, brief: Option<&str>) -> bool {
     out == brief || out.ends_with(brief)
 }
 
-fn parse_legacy_meta(output: &str) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
-    let trimmed = output.trim();
-    if trimmed.is_empty() || is_spawn_receipt(trimmed) {
-        return (None, None, None, None);
-    }
-    let (header, rest) = match trimmed.split_once("\n\n") {
-        Some((head, body))
-            if head.starts_with("Model: ") || head.starts_with("Workspace: ") || head.starts_with("Type: ") =>
-        {
-            (Some(head), body.trim())
-        }
-        None if trimmed.starts_with("Model: ")
-            || trimmed.starts_with("Workspace: ")
-            || trimmed.starts_with("Type: ") =>
-        {
-            (Some(trimmed), "")
-        }
-        _ => (None, trimmed),
-    };
-    let (mut kind, mut model, mut workspace) = (None, None, None);
-    if let Some(head) = header {
-        for part in head.split('\u{00b7}') {
-            let part = part.trim();
-            if let Some(v) = part.strip_prefix("Type:").map(str::trim).filter(|s| !s.is_empty()) {
-                kind = Some(v.to_owned());
-            } else if let Some(v) = part.strip_prefix("Model:").map(str::trim).filter(|s| !s.is_empty()) {
-                model = Some(v.to_owned());
-            } else if let Some(v) = part.strip_prefix("Workspace:").map(str::trim).filter(|s| !s.is_empty()) {
-                workspace = Some(v.to_owned());
-            }
-        }
-    }
-    let body = (!rest.is_empty()).then(|| rest.to_owned());
-    (kind, model, workspace, body)
-}
-
 /// Extracts a structured [`SubagentRun`] from a timeline step when it represents a delegated
-/// subagent or swarm worker (supporting both structured `StepSubagent` metadata and legacy steps).
+/// subagent or swarm worker.
 pub(super) fn extract_subagent_run(
     work_at: usize,
     entry_at: usize,
@@ -197,80 +161,47 @@ pub(super) fn extract_subagent_run(
     live: bool,
 ) -> Option<SubagentRun> {
     let key = step_key(work_at, entry_at, detail);
-    if let Some(detail) = detail
-        && let Some(sub) = detail.subagent.as_ref()
-    {
-        let role = if !sub.role.trim().is_empty() {
-            sub.role.trim().to_owned()
-        } else {
-            text.strip_prefix("Subagent \u{00b7} ")
-                .or_else(|| text.strip_prefix("Swarm \u{00b7} Start "))
-                .unwrap_or(text)
-                .trim()
-                .to_owned()
-        };
-        let status = if !live && detail.status == StepStatus::Running { StepStatus::Done } else { detail.status };
-        let non_empty =
-            |opt: Option<&str>| opt.map(str::trim).filter(|s| !s.is_empty()).map(|s| SharedString::from(s.to_owned()));
-        let brief = non_empty(sub.brief.as_deref());
-        let result = (status != StepStatus::Running)
-            .then(|| {
-                detail
-                    .output
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|out| !is_legacy_brief_echo(out, sub.brief.as_deref()))
-                    .map(|out| SharedString::from(out.to_owned()))
-            })
-            .flatten();
-        let activity = (status == StepStatus::Running).then(|| non_empty(sub.activity.as_deref())).flatten();
-        return Some(SubagentRun {
-            key,
-            role: SharedString::from(role),
-            kind: non_empty(sub.kind.as_deref()),
-            model: non_empty(sub.model.as_deref()),
-            workspace: non_empty(sub.workspace.as_deref()),
-            count: sub.count,
-            status,
-            activity,
-            steps: sub.steps.clone(),
-            started_ms: sub.started_ms,
-            finished_ms: sub.finished_ms,
-            brief,
-            result,
-            cut: detail.cut,
-        });
-    }
-
-    // Legacy fallback for persisted timelines without `StepDetail::subagent`.
-    let (role, legacy_kind) = if let Some(role) = text.strip_prefix("Subagent \u{00b7} ") {
-        (role.trim(), None)
+    let detail = detail?;
+    let sub = detail.subagent.as_ref()?;
+    let role = if !sub.role.trim().is_empty() {
+        sub.role.trim().to_owned()
     } else {
-        (text.strip_prefix("Swarm \u{00b7} Start ")?.trim(), Some("swarm"))
+        text.strip_prefix("Subagent \u{00b7} ")
+            .or_else(|| text.strip_prefix("Swarm \u{00b7} Start "))
+            .unwrap_or(text)
+            .trim()
+            .to_owned()
     };
-    if role.is_empty() {
-        return None;
-    }
-    let raw_status = detail.map_or(StepStatus::Done, |d| d.status);
-    let status = if !live && raw_status == StepStatus::Running { StepStatus::Done } else { raw_status };
-    let (kind, model, workspace, body) =
-        detail.and_then(|d| d.output.as_deref()).map(parse_legacy_meta).unwrap_or((None, None, None, None));
-    let (brief, result) = if status == StepStatus::Running { (body, None) } else { (None, body) };
+    let status = if !live && detail.status == StepStatus::Running { StepStatus::Done } else { detail.status };
+    let non_empty =
+        |opt: Option<&str>| opt.map(str::trim).filter(|s| !s.is_empty()).map(|s| SharedString::from(s.to_owned()));
+    let brief = non_empty(sub.brief.as_deref());
+    let result = (status != StepStatus::Running)
+        .then(|| {
+            detail
+                .output
+                .as_deref()
+                .map(str::trim)
+                .filter(|out| !is_brief_echo(out, sub.brief.as_deref()))
+                .map(|out| SharedString::from(out.to_owned()))
+        })
+        .flatten();
+    let activity = (status == StepStatus::Running).then(|| non_empty(sub.activity.as_deref())).flatten();
     Some(SubagentRun {
         key,
-        role: SharedString::from(role.to_owned()),
-        kind: kind.or_else(|| legacy_kind.map(str::to_owned)).map(SharedString::from),
-        model: model.map(SharedString::from),
-        workspace: workspace.map(SharedString::from),
-        count: None,
+        role: SharedString::from(role),
+        kind: non_empty(sub.kind.as_deref()),
+        model: non_empty(sub.model.as_deref()),
+        workspace: non_empty(sub.workspace.as_deref()),
+        count: sub.count,
         status,
-        activity: None,
-        steps: Vec::new(),
-        started_ms: None,
-        finished_ms: None,
-        brief: brief.map(SharedString::from),
-        result: result.map(SharedString::from),
-        cut: detail.is_some_and(|d| d.cut),
+        activity,
+        steps: sub.steps.clone(),
+        started_ms: sub.started_ms,
+        finished_ms: sub.finished_ms,
+        brief,
+        result,
+        cut: detail.cut,
     })
 }
 
@@ -927,7 +858,7 @@ mod tests {
         assert_eq!(run.brief.as_deref(), Some("Audit settings for overflow."));
         assert_eq!(run.steps.len(), 1);
         assert_eq!(run.started_ms, Some(1_000));
-        assert_eq!(run.result, None, "legacy fallback brief echo must not duplicate as result");
+        assert_eq!(run.result, None, "the brief said again is no result");
 
         let ts_receipt_detail = StepDetail {
             status: StepStatus::Done,

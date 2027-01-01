@@ -341,9 +341,39 @@ struct Replying {
     at: (f32, f32),
 }
 
+/// Available horizontal room around a [`quotable`] passage so the inline reply card is never
+/// crushed to a narrow shrink-to-fit message bubble or pushed past the feed's right edge.
+#[derive(Clone, Copy)]
+pub(super) struct QuoteRoom {
+    width: Signal<f32>,
+    right_pad: f32,
+    align_end: bool,
+}
+
+impl QuoteRoom {
+    pub(super) fn end_aligned(width: Signal<f32>, right_pad: f32) -> Self {
+        Self { width, right_pad, align_end: true }
+    }
+}
+
 impl Replying {
-    fn left(&self, room: f32) -> f32 {
-        self.at.0.min(room - REPLY_WIDTH).max(0.0)
+    fn frame(&self, local_w: f32, host: Option<QuoteRoom>) -> (f32, f32) {
+        if let Some(host) = host
+            && host.align_end
+        {
+            let feed_w = host.width.get();
+            if feed_w.is_finite() && feed_w > 0.0 {
+                let width = REPLY_WIDTH.min(feed_w);
+                let right_edge = if local_w.is_finite() { local_w } else { 0.0 } + host.right_pad;
+                let min_left = right_edge - feed_w;
+                let max_left = right_edge - width;
+                let left = self.at.0.clamp(min_left, max_left);
+                return (left, width);
+            }
+        }
+        let width = if local_w.is_finite() && local_w > 0.0 { REPLY_WIDTH.min(local_w) } else { REPLY_WIDTH };
+        let left = if local_w.is_finite() { self.at.0.min((local_w - width).max(0.0)).max(0.0) } else { 0.0 };
+        (left, width)
     }
 
     fn bottom(&self, tall: f32) -> f32 {
@@ -397,6 +427,7 @@ pub(super) fn quotable(
     let typed = signal(String::new());
     let let_go = signal(None::<(f32, f32)>);
     let room = signal((f32::INFINITY, 0.0_f32));
+    let select_owner = Owner::current();
     let selected = move |text: &str, bounds: Option<Bounds<Points>>, dragging: bool| {
         let next = bounds.and_then(|bounds| {
             let (left, top) = (bounds.origin.x.0, bounds.origin.y.0);
@@ -414,15 +445,17 @@ pub(super) fn quotable(
             None => {
                 selection_active.replace(false);
                 settled.set(true);
-                let was = marked.get_untracked();
-                spawn(async move {
-                    timer(LINGER).await;
-                    if !actions_open.get_untracked()
-                        && !pinned_for_menu.get_untracked()
-                        && marked.get_untracked() == was
-                    {
-                        marked.set(None);
-                    }
+                let was = untracked(|| marked.try_get()).flatten();
+                select_owner.run(|| {
+                    drop(spawn(async move {
+                        timer(LINGER).await;
+                        if untracked(|| actions_open.try_get()) == Some(false)
+                            && untracked(|| pinned_for_menu.try_get()) == Some(false)
+                            && untracked(|| marked.try_get()).flatten() == was
+                        {
+                            let _ = marked.try_set(None);
+                        }
+                    }));
                 });
             }
         }
@@ -592,20 +625,25 @@ pub(super) fn quotable(
             )
             .child(plugin_btn)
     });
+    let quote_room = use_context::<QuoteRoom>();
     let reply = when(
         move || replying.with(Option::is_some),
         move || {
-            let shown =
-                move || replying.get().map(|replying| (replying.left(room.get().0), replying.bottom(room.get().1)));
+            let shown = move || {
+                replying.get().map(|replying| {
+                    let (local_w, local_h) = room.get();
+                    let (left, width) = replying.frame(local_w, quote_room);
+                    (left, replying.bottom(local_h), width)
+                })
+            };
             let words = move || {
                 replying.with(|replying| replying.as_ref().map(|replying| replying.words.clone()).unwrap_or_default())
             };
             view()
                 .absolute()
-                .left(move || px(shown().map_or(0.0, |(left, _)| left)))
-                .bottom(move || px(shown().map_or(0.0, |(_, bottom)| bottom)))
-                .w(px(REPLY_WIDTH))
-                .max_w(relative(1.0))
+                .left(move || px(shown().map_or(0.0, |(left, _, _)| left)))
+                .bottom(move || px(shown().map_or(0.0, |(_, bottom, _)| bottom)))
+                .w(move || px(shown().map_or(REPLY_WIDTH, |(_, _, width)| width)))
                 .child(kept_in_view(reply_card(words, typed, keep, close)))
         },
     );
@@ -691,10 +729,37 @@ mod tests {
     #[test]
     fn a_reply_grows_up_and_right_out_of_the_quote_button_and_stays_inside() {
         let replying = Replying { words: "at 02:14".into(), at: (100.0, 12.0) };
-        assert_eq!(replying.left(600.0), 100.0);
-        assert_eq!(replying.left(380.0), 380.0 - REPLY_WIDTH, "kept inside on the right");
-        assert_eq!(replying.left(200.0), 0.0, "narrower than it, from the left");
+        assert_eq!(replying.frame(600.0, None), (100.0, REPLY_WIDTH));
+        assert_eq!(replying.frame(380.0, None), (380.0 - REPLY_WIDTH, REPLY_WIDTH), "kept inside on the right");
+        assert_eq!(replying.frame(200.0, None), (0.0, 200.0), "narrower than it, from the left");
         assert_eq!(replying.bottom(300.0), 300.0 - 12.0 - QUOTE_HEIGHT, "its foot where the button's was");
+    }
+
+    #[test]
+    fn a_reply_in_a_narrow_right_aligned_bubble_uses_feed_width_and_never_overflows() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (_scope, ()) = nsh_core::element::create_root(|| {
+            // 390pt iPhone feed (358pt column), short right-aligned bubble ("Since it's ready." ≈ 108pt)
+            // with 16pt (`px_4`) right padding inside the bubble.
+            let feed_w = signal(358.0_f32);
+            let host = Some(QuoteRoom::end_aligned(feed_w, 16.0));
+            let replying = Replying { words: "Since it's ready.".into(), at: (0.0, 0.0) };
+            let (left, width) = replying.frame(108.0, host);
+            assert_eq!(width, REPLY_WIDTH, "reply card must stay full width instead of crushing to 108pt");
+            assert_eq!(left, -196.0, "extends leftward from the bubble's right edge");
+            // In feed coordinates, bubble text starts at 358 - 16 - 108 = 234pt.
+            let card_left = 234.0 + left;
+            let card_right = card_left + width;
+            assert!(card_left >= 0.0 && card_right <= 358.0, "card {card_left}..{card_right} stays inside 0..358");
+
+            // Narrower 288pt column clamps cleanly to 288pt spanning 0..288.
+            feed_w.set(288.0);
+            let (narrow_left, narrow_width) = replying.frame(108.0, host);
+            assert_eq!(narrow_width, 288.0);
+            let narrow_card_left = (288.0 - 16.0 - 108.0) + narrow_left;
+            assert_eq!((narrow_card_left, narrow_card_left + narrow_width), (0.0, 288.0));
+        });
     }
 
     #[test]
@@ -732,7 +797,6 @@ mod tests {
                 title: "Schedules function use cases, and what wakes an existing lead".into(),
                 folders: Vec::new(),
                 state: icebow_proto::SessionState::Done,
-                on: None,
             })
         }
 

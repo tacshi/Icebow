@@ -100,6 +100,9 @@ pub struct TextViewProps {
     /// scroll view (default true).
     #[prop(default = true)]
     pub code_block_scrollbar: Prop<bool>,
+    /// Whether code blocks show a leading line-number gutter beside the code (default false).
+    #[prop(default)]
+    pub code_line_numbers: Prop<bool>,
     /// Whether code blocks name their language where the view shows it:
     /// in a terminal, a label above the code (default true). Off where the
     /// app names the language itself, around the view (a header of its
@@ -442,6 +445,23 @@ impl TextViewCodeAction {
         self.label = Some(label.into());
         self
     }
+}
+
+fn code_line_count(code: &str) -> usize {
+    let trimmed = code.strip_suffix('\n').unwrap_or(code);
+    trimmed.split('\n').count().max(1)
+}
+
+fn format_line_numbers(lines: usize) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(lines * 3);
+    for n in 1..=lines {
+        if n > 1 {
+            out.push('\n');
+        }
+        let _ = write!(out, "{n}");
+    }
+    out
 }
 
 /// A press on a link of a [`TextView`] (`onLinkPress`).
@@ -929,6 +949,7 @@ struct Cx {
     styles: TextViewStyles,
     selectable: bool,
     code_scroll_indicator: bool,
+    code_line_numbers: bool,
     /// Whether a terminal's code block names its language above it.
     code_language_label: bool,
     table_scrollbar: bool,
@@ -982,6 +1003,7 @@ impl Cx {
             styles: props.styles.get(),
             selectable: props.selectable.get(),
             code_scroll_indicator: props.code_block_scrollbar.get(),
+            code_line_numbers: props.code_line_numbers.get(),
             code_language_label: props.code_block_language_label.get(),
             table_scrollbar: props.table_scrollbar.get(),
             caret: props.streaming_caret.get(),
@@ -1905,8 +1927,9 @@ impl Cx {
                 },
             },
         };
+        let lines = code_line_count(&code.code);
         let block = code.clone();
-        self.code_frame(body, code.wrap, key, tail, move || block.clone())
+        self.code_frame(body, code.wrap, key, tail, move || lines, move || block.clone())
     }
 
     /// A top-level code block of a streaming view whose tokens the built-in
@@ -1927,17 +1950,21 @@ impl Cx {
             row.with(|r| {
                 let mut cache = cache.borrow_mut();
                 match (&*r.block, tokens) {
-                    (Block::CodeBlock(block), Some(tokens)) => cache.update(&block.code, &tokens),
+                    (Block::CodeBlock(block), Some(tokens)) => {
+                        let list = cache.update(&block.code, &tokens);
+                        (list, cache.line_count())
+                    }
                     // On its way back to the general path, which makes the
                     // block again: nothing to make here meanwhile.
-                    _ => cache.current(),
+                    _ => (cache.current(), cache.line_count()),
                 }
             })
         });
         let body = text("").children((0..super::highlight::CodeParts::COUNT).map(|i| {
-            let part = computed(move || parts.with(|p| p.get(i).cloned()));
+            let part = computed(move || parts.with(|(p, _)| p.get(i).cloned()));
             dynamic(move || part.with(|p| p.as_ref().map(|p| p.spans()).unwrap_or_default()))
         }));
+        let line_count = computed(move || parts.with(|(_, n)| *n));
         let key = row.with_untracked(|r| r.index.to_string());
         let block = move || {
             row.with_untracked(|r| match &*r.block {
@@ -1945,7 +1972,7 @@ impl Cx {
                 _ => CodeBlock::default(),
             })
         };
-        self.code_frame(body, shape.wrap, &key, shape.last, block)
+        self.code_frame(body, shape.wrap, &key, shape.last, move || line_count.get(), block)
     }
 
     /// A code block's frame around its code `body`: the app's actions
@@ -1958,6 +1985,7 @@ impl Cx {
         wrap: bool,
         key: &str,
         tail: bool,
+        line_count: impl Fn() -> usize + 'static,
         code: impl Fn() -> CodeBlock + Clone + 'static,
     ) -> AnyElement {
         // The app's actions float over the top right corner, so the code
@@ -1998,7 +2026,8 @@ impl Cx {
         let body = self.caret_after(
             body.font_family(mono_font)
                 .writing_direction(WritingDirection::Ltr)
-                .px(px(16.0))
+                .pl(px(if self.code_line_numbers { 12.0 } else { 16.0 }))
+                .pr(px(16.0))
                 .py(px(14.0))
                 .when(self.selectable, |t| t.select_text()),
             tail,
@@ -2023,6 +2052,52 @@ impl Cx {
             )
             .child(body)
             .into_element()
+        };
+        let content = if self.code_line_numbers {
+            let gutter_state = std::cell::RefCell::new((0_usize, String::new(), SharedString::default()));
+            let gutter_text = computed(move || {
+                use std::fmt::Write as _;
+                let lines = line_count().max(1);
+                let mut state = gutter_state.borrow_mut();
+                if state.0 == lines && !state.2.is_empty() {
+                    return state.2.clone();
+                }
+                if lines > state.0 && state.0 > 0 {
+                    for n in (state.0 + 1)..=lines {
+                        state.1.push('\n');
+                        let _ = write!(state.1, "{n}");
+                    }
+                } else {
+                    state.1 = format_line_numbers(lines);
+                }
+                state.0 = lines;
+                state.2 = SharedString::from(state.1.clone());
+                state.2.clone()
+            });
+            let gutter = view()
+                .flex_none()
+                .items_end()
+                .pl(px(14.0))
+                .pr(px(12.0))
+                .py(px(14.0))
+                .child(
+                    text(move || gutter_text.get())
+                        .font_family(mono_font)
+                        .text_size(px(CODE_SIZE))
+                        .line_height(px(CODE_SIZE * CODE_LINE))
+                        .tabular_nums()
+                        .text_right()
+                        .text_color(move || theme().muted_foreground)
+                        .selectable(false),
+                );
+            view()
+                .flex_row()
+                .items_start()
+                .child(gutter)
+                .child(view().flex_1().min_w_0().overflow_hidden().child(content))
+                .into_element()
+        } else {
+            content
         };
         // The actions last, so they are drawn over the code.
         self.part(block, Part::CodeBlock)

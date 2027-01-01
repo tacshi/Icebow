@@ -31,7 +31,9 @@ of it.
 
 - Paired devices know each other by keys and speak over an encrypted, authenticated connection (iroh, QUIC).
 - Updates are checked against a public key built into the app before anything is opened.
-- Keys and sign-ins are in the system's keychain. A connector's go only to your own paired computers, over that
-  connection, and are never shown again once given.
+- Keys and sign-ins are in Keychain on a Mac and in the system keyring on a Linux desktop. On Windows they are in
+  files inside `~/.icebow`, encrypted for your Windows account (with DPAPI), and on a Linux server without a keyring
+  in a file there that only you can read. A connector's go only to your own paired computers, over the encrypted
+  connection above, and are never shown again once given.
 - A plugin says what it needs (network, files, secrets, tools) and gets only that, and the pages plugins and
   agents draw run in a sandbox with no network.

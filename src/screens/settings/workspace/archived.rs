@@ -88,7 +88,7 @@ pub(in crate::screens::settings) fn archived(desk: Desk, open: Open) -> impl Int
             tr_args("confirm.clear_archived_title_many", &[("count", &count)])
         };
         confirm_destructive(title, tr("confirm.clear_archived_about"), tr("common.clear"), move || {
-            kept_notice.set(None);
+            let _ = kept_notice.try_set(None);
             spawn(async move {
                 let mut kept_total = 0u64;
                 let mut last_error: Option<String> = None;

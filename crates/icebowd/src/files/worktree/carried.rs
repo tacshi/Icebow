@@ -1,14 +1,15 @@
 //! A worktree made as a session had it on the computer it came from.
 
-use std::path::Path;
+use std::{path::Path, sync::Mutex};
 
 use anyhow::{Context, Result, bail};
 
-use super::{Worktree, validate_branch};
+use super::{Worktree, making::validate_branch};
 use crate::files::{
-    branch::{succeeds, trunk, worktree_of},
+    branch::{on_branch, trunk, worktree_of},
     carry::Carried,
-    files_of, git, git_output, keep_after, on_branch, out, word,
+    git::{git, git_output, history::is_surely_within, out, refs::commit_at, word},
+    snapshot::{files_of, keep_after},
 };
 
 /// How many names a branch of the session's own is looked for under before giving up.
@@ -55,7 +56,7 @@ impl Worktree {
         }
         self.follow(carried);
         if !stands {
-            self.initialize()?;
+            self.initialize(&Mutex::new(()))?;
         }
         Ok(aside)
     }
@@ -103,14 +104,14 @@ impl Worktree {
             return false;
         }
         let kept = format!("refs/heads/{name}");
-        let Some(at) = git_output(&self.origin, &["rev-parse", "--verify", "--quiet", &kept]) else { return true };
+        let Some(at) = commit_at(&self.origin, &kept) else { return true };
         let elsewhere = worktree_of(&self.origin, &kept).is_some_and(|at| {
             let same =
                 |a: &Path, b: &Path| a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b);
             !same(&at, &self.at)
         });
-        let as_left = left.is_some_and(|left| left.head == at.trim());
-        !elsewhere && (as_left || succeeds(git(&self.origin).args(["merge-base", "--is-ancestor", &kept, head])))
+        let as_left = left.is_some_and(|left| left.head == at);
+        !elsewhere && (as_left || is_surely_within(&self.origin, &at, head))
     }
 
     /// Keeps what this worktree holds now, commits and all, unless it is as the session left it.
@@ -138,7 +139,7 @@ impl Worktree {
             return;
         }
         let remembered = format!("refs/remotes/origin/{}", self.branch);
-        if !succeeds(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &remembered])) {
+        if commit_at(&self.origin, &remembered).is_none() {
             let _ = out(git(&self.origin).args(["update-ref", &remembered, pushed]));
         }
         let _ = out(git(&self.origin).args(["config", &format!("branch.{}.remote", self.branch), "origin"]));
@@ -184,6 +185,7 @@ mod tests {
     use super::*;
     use crate::files::{
         carry,
+        snapshot::record,
         tests::{repository, run},
     };
 
@@ -233,7 +235,7 @@ mod tests {
     fn a_worktree_arrives_with_its_commits_its_changes_and_what_its_turns_began_with() {
         let (home, here, there) = two("arrives");
         run(&here, &["switch", "--quiet", "-c", "ebb"]);
-        let before = crate::files::record(&home.join("tmp"), &here, "refs/icebow/turns/w1/1/before").unwrap();
+        let before = record(&home.join("tmp"), &here, "refs/icebow/turns/w1/1/before").unwrap();
         std::fs::write(here.join("ebb.csv"), "mon,10:20\n").unwrap();
         run(&here, &["add", "--all"]);
         run(&here, &["commit", "--quiet", "-m", "the ebb"]);

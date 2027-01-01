@@ -278,7 +278,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         if self.start.read_only {
             self.deferred_chosen.retain(|(option, _)| !shape::is_mode_option(&self.options, option));
-            if let Some((mode, asks)) = shape::asking_mode(&self.options) {
+            if let Some((mode, asks)) = shape::asking_mode(&self.options).filter(|_| self.acts_unasked.is_none()) {
                 // A read-only role stays in a mode where the agent asks before it edits or runs
                 // anything, whatever was chosen for it, so every such step meets the read-only gate.
                 self.chosen.retain(|(option, _)| *option != mode && !shape::is_mode_option(&self.options, option));
@@ -299,11 +299,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
             let Some(session) = self.session.as_mut() else { return };
             let asked = if self.legacy_modes && shape::is_mode_option(&self.options, &option) {
                 let mode = json!({ "sessionId": session.id, "modeId": value });
-                session.wire.request("session/set_mode", mode).await
+                session.wire.request("session/set_mode", mode)
             } else if self.legacy_models && shape::is_model_option(&self.options, &option) {
-                session.wire.set_legacy_model(&session.id, &value).await
+                session.wire.set_legacy_model(&session.id, &value)
             } else {
-                session.wire.set_option(&session.id, &option, &value).await
+                session.wire.set_option(&session.id, &option, &value)
             };
             if let Ok(asked) = asked {
                 self.choosing =
@@ -341,11 +341,26 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 self.promote_deferred();
             }
             Err(refused) => {
+                self.did_not_choose(&choosing.option, &refused.said);
                 if setting_model {
                     self.last_model_error = Some(refused.said);
                 }
             }
         }
         self.choose().await;
+    }
+
+    /// Its session goes on as it was, for `why`. A read-only role whose agent will not ask before it acts
+    /// is told of no turn, and not asked over and over.
+    pub(super) fn did_not_choose(&mut self, option: &str, why: &str) {
+        if self.start.read_only && shape::is_mode_option(&self.options, option) {
+            self.acts_unasked = Some(why.to_owned());
+        }
+    }
+
+    /// Why nothing may be said to the agent of a read-only role, when it would not ask before it acts.
+    pub(super) fn would_act_unasked(&mut self) -> Option<String> {
+        let why = self.acts_unasked.take()?;
+        Some(format!("This role is read-only, and its agent would not ask before it acts: {why}"))
     }
 }

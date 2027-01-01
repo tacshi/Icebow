@@ -155,7 +155,7 @@ fn another_session_pointed_at_is_told_to_the_agent_in_a_few_lines() {
     assert!(said.contains("Its agent\u{2019}s last words were:\n\n**Looked.** This is turn 1"), "{said}");
     sessions_when(&updates, |sessions| done(sessions) && sessions[0].id == second);
     assert!(!lists_mentions(&home, &second));
-    let unknown = SessionId("w404".into());
+    let unknown = SessionId("w-404404".into());
     assert!(own.send_with("And like that one", None, &[], &[&unknown]));
     assert_eq!(refused(&updates), "A session that was pointed at is not on this host.");
 }
@@ -183,7 +183,8 @@ fn a_session_of_another_computer_is_carried_by_the_device_that_sees_both() {
     assert!(said.contains(there), "{said}");
     sessions_when(&mac_updates, done);
     assert!(!lists_mentions(&mac_home, &session));
-    let unknown = icebow_client::describe(&icebow_client::Host::Here(pc_home), &SessionId("w404".into())).unwrap_err();
+    let unknown =
+        icebow_client::describe(&icebow_client::Host::Here(pc_home), &SessionId("w-404404".into())).unwrap_err();
     assert_eq!(unknown, "A session that was pointed at is not on this host.");
 }
 

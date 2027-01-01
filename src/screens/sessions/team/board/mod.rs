@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use icebow_proto::{BoardPost, HostId, SessionId, TeamMember, TeamSnapshot, parse_board_mentions};
+use icebow_proto::{BoardPost, HostId, SessionId, TeamMember, TeamMemberState, TeamSnapshot, parse_board_mentions};
 use nsh_base::theme;
 use nsh_core::{FadingEdge, prelude::*};
 
@@ -21,9 +21,9 @@ use crate::{
     stage::Stage,
     timeline::{HostClock, ago},
     ui::{
-        ChipSurface, INSTANT, Icon, Ink, NavFocusable, STRONG, Type, brief_text_with_mentions, fingers, icon, icon_of,
-        ink, known_board_handles, label, line_arrives, mono, pressable, segment_tab, segment_track, stage_scroll,
-        touch_hit_slop, touch_target,
+        ChipSurface, INSTANT, Icon, Ink, NavFocusable, Reading, STRONG, Type, brief_text_with_mentions, fingers, icon,
+        icon_of, ink, known_board_handles, label, line_arrives, mono, pressable, scroll_to_latest_button, segment_tab,
+        segment_track, touch_hit_slop, touch_target,
     },
 };
 
@@ -319,6 +319,10 @@ impl Board {
         let feed_laid_out = signal(false);
         let laid_out_target = signal(0_u64);
         let last_revealed_nonce = stored(0_u64);
+        let reading = Reading::new();
+        if let Some(kb) = crate::keybindings::current_keybindings() {
+            kb.set_stage_scroll_when(PaneActive::current(), move |delta: f32| reading.step(delta));
+        }
 
         // Reveal a jumped-to post using native `ElementRef::reveal()` once the feed and target
         // card have laid out. `last_revealed_nonce` ensures each Jump request fires once while
@@ -339,7 +343,7 @@ impl Board {
                 return;
             }
             last_revealed_nonce.replace(nonce);
-            target.reveal(RevealOptions::default().vertical(ScrollAlignment::Center).animated(!reduce_motion()));
+            reading.reveal_target(target, ScrollAlignment::Center);
         });
 
         // Seed pre-layout long-post estimates for newly arriving posts without overriding heights
@@ -446,8 +450,37 @@ impl Board {
                     .child(unread),
             );
 
-        let (composer_overlay, input_ref) =
-            composer::board_composer(self.panel.root_host, self.draft, self.filter, composer_h, snap);
+        let any_working = computed(move || {
+            snap().members.iter().any(|m| matches!(m.state, TeamMemberState::Starting | TeamMemberState::Working))
+        });
+
+        let (composer_overlay, input_ref, popover_open) =
+            composer::board_composer(self.panel.root_host, self.draft, self.filter, composer_h, snap, move || {
+                reading.to_end()
+            });
+        let hide_latest = move || popover_open.get();
+        let pause_follow = move || {
+            popover_open.get()
+                || self.reveal_post.with(|req| req.is_some_and(|(_, n)| last_revealed_nonce.with(|prev| *prev != n)))
+        };
+        let board_scroll = reading.holds(
+            scroll()
+                .flex_1()
+                .min_h(px(0.0))
+                .test_id("team-board-scroll")
+                .fading_edge_length(|| FadingEdge::both(px(12.0)))
+                .on_mouse_up(move |_: &MouseEvent| input_ref.blur()),
+            view().child(feed),
+            pause_follow,
+            || {},
+        );
+        let scroll_latest = scroll_to_latest_button(
+            move || reading.scrolled_up() && !hide_latest(),
+            move || any_working.get(),
+            move || composer_h.get(),
+            move || reading.to_end(),
+            Some("team-board-scroll-latest"),
+        );
 
         view()
             .flex_1()
@@ -459,12 +492,8 @@ impl Board {
                     .relative()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(
-                        stage_scroll()
-                            .fading_edge_length(|| FadingEdge::both(px(12.0)))
-                            .on_mouse_up(move |_: &MouseEvent| input_ref.blur())
-                            .child(feed),
-                    )
+                    .child(board_scroll)
+                    .child(scroll_latest)
                     .child(composer_overlay),
             )
             .into_element()

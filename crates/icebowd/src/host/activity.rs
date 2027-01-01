@@ -18,8 +18,11 @@ const SCREEN_HOLD: Duration = Duration::from_secs(5);
 
 const POLL_ACTIVE: Duration = Duration::from_millis(1200);
 
-/// How often to check when nothing appears active (wakes immediately on shell/screen changes).
+/// How often to check when nothing appears active (a change of a session brings it forward).
 const POLL_IDLE: Duration = Duration::from_secs(15);
+
+/// How long what the folders of the agents' browsers told holds: to read it walks through them.
+const BROWSERS_HOLD: Duration = Duration::from_secs(3);
 
 pub(super) struct Activity {
     shared: Arc<Shared>,
@@ -32,6 +35,8 @@ pub(super) struct Activity {
 struct State {
     screen_until: Option<Instant>,
     screen_device: Option<DeviceId>,
+    /// The sessions with a browser open, and when that was looked up.
+    browsers: Option<(Instant, Vec<SessionId>)>,
     current: HostActivity,
 }
 
@@ -73,14 +78,19 @@ impl Activity {
         let mut heard = self.shared.listen();
         let activity = Arc::downgrade(self);
         tokio::spawn(async move {
-            let mut next_poll = tokio::time::Instant::now() + POLL_IDLE;
+            let mut polled = tokio::time::Instant::now();
+            let mut next_poll = polled + POLL_IDLE;
             loop {
                 let Some(act_ref) = activity.upgrade() else { return };
                 let tick = tokio::select! {
                     _ = tokio::time::sleep_until(next_poll) => true,
                     _ = act_ref.wake.notified() => true,
                     res = heard.recv() => match res {
-                        Ok(Change::Shell(_)) | Err(broadcast::error::RecvError::Lagged(_)) => true,
+                        // Many come in a row, which one look answers.
+                        Ok(Change::Shell(_)) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                            next_poll = next_poll.min(polled + POLL_ACTIVE);
+                            false
+                        }
                         Ok(_) => false,
                         Err(broadcast::error::RecvError::Closed) => return,
                     }
@@ -90,7 +100,10 @@ impl Activity {
                     continue;
                 }
                 let now = Instant::now();
-                act_ref.refresh(now);
+                let refreshed = act_ref.clone();
+                if tokio::task::spawn_blocking(move || refreshed.refresh(now)).await.is_err() {
+                    return;
+                }
                 let delay = {
                     let state = act_ref.state.lock().unwrap_or_else(|p| p.into_inner());
                     if !state.current.browser_sessions.is_empty() || state.current.computer_session.is_some() {
@@ -102,9 +115,22 @@ impl Activity {
                     }
                 };
                 drop(act_ref);
-                next_poll = tokio::time::Instant::now() + delay;
+                polled = tokio::time::Instant::now();
+                next_poll = polled + delay;
             }
         });
+    }
+
+    fn browsers(&self, now: Instant) -> Vec<SessionId> {
+        let known = self.state.lock().unwrap_or_else(|p| p.into_inner()).browsers.clone();
+        if let Some((at, open)) = known
+            && now.saturating_duration_since(at) < BROWSERS_HOLD
+        {
+            return open;
+        }
+        let open = Browser::active_sessions();
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).browsers = Some((now, open.clone()));
+        open
     }
 
     fn refresh(&self, now: Instant) {
@@ -122,7 +148,7 @@ impl Activity {
         };
         let claims = self.shared.store().claims().unwrap_or_default();
         let resolved_device = device_id.as_ref().and_then(|id| self.devices.name_of(id));
-        let browsers = Browser::active_sessions();
+        let browsers = self.browsers(now);
         let changed = {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let (screen_active, screen_device) = match state.screen_until {

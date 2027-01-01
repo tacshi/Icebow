@@ -48,9 +48,9 @@ pub(crate) use layout::{
     for_form, frame, frame_with_sub, frame_with_swipes, group, home, home_around_line, leave_room_underneath,
     line_glider, list_ends, listing_with, nav_bar_tabs, nav_bar_title, notice, overlay_presence, pane_over_picture,
     panel_over_picture, panes, pictures, provide_keyboard_accessory, provide_window_status, quiet_search,
-    result_frame_with, result_sheet_stack, room_above, room_below, row, search_field, sheet_page_body, side_list,
-    side_list_with_pull, side_search_with, sidebar_tabs, stack, stacked, stacked_over_picture, stage_scroll,
-    stage_scroll_when, system_menu, toast, toast_over, waiting,
+    result_frame_with, result_sheet_stack, room_above, room_below, row, scroll_to_latest_button, search_field,
+    sheet_page_body, side_list, side_list_with_pull, side_search_with, sidebar_tabs, stack, stacked,
+    stacked_over_picture, stage_scroll, stage_scroll_when, system_menu, toast, toast_over, waiting,
 };
 pub(crate) use line::{
     AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, CloudRepo,
@@ -83,7 +83,7 @@ pub(crate) use room::{FoldPosture, fold_posture, occlusion_insets, regular_touch
 pub(crate) use session::turn::{
     BOARD_BUILTIN_HANDLES, KeptInputs, Unfolded, brief_text, brief_text_with_mentions, history, known_board_handles,
     prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},
-    reading, reading_document, said_by_person,
+    reading, reading_document, reading_http_document, said_by_person,
     todos::docked_todos,
 };
 pub(crate) use session::{

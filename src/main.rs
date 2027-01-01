@@ -39,7 +39,7 @@ fn main() -> ! {
         platform::AppSource::Rust(
             platform::Root::of::<icebow::App>()
                 .tokens(theme.into_tokens())
-                .translations(icebow::translations())
+                .translations(icebow::startup_translations())
                 .app_id(app_id),
         ),
         options,
@@ -91,7 +91,7 @@ fn main() -> impl std::process::Termination {
         platform::AppSource::Rust(
             platform::Root::of::<icebow::App>()
                 .tokens(theme.into_tokens())
-                .translations(icebow::translations())
+                .translations(icebow::startup_translations())
                 .app_id(app_id),
         ),
         options,

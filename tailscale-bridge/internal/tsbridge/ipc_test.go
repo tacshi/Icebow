@@ -37,6 +37,13 @@ func (m *mockDialer) Listen(_ uint16) (net.Listener, error) {
 	return ln, err
 }
 
+// newTestController is a Controller over a dialer of the test's own, with no node.
+func newTestController(out io.Writer, dialer Dialer) *Controller {
+	c := newController(out, func(string, ...any) {})
+	c.dialer = dialer
+	return c
+}
+
 func TestValidateDialTargetEnforcesTailnetSSRFGuard(t *testing.T) {
 	allowed := map[string]struct{}{
 		"100.88.1.2:55123": {},
@@ -49,7 +56,7 @@ func TestValidateDialTargetEnforcesTailnetSSRFGuard(t *testing.T) {
 		"100.88.1.2:55123",
 	}
 	for _, target := range valid {
-		if err := ValidateDialTarget(target, DefaultIcebowPort, allowed); err != nil {
+		if _, err := validateDialTarget(target, DefaultIcebowPort, allowed, ""); err != nil {
 			t.Fatalf("expected %q to be valid, got %v", target, err)
 		}
 	}
@@ -70,7 +77,7 @@ func TestValidateDialTargetEnforcesTailnetSSRFGuard(t *testing.T) {
 		"[::ffff:192.168.1.10]:44330",
 	}
 	for _, target := range rejected {
-		if err := ValidateDialTarget(target, DefaultIcebowPort, allowed); err == nil {
+		if _, err := validateDialTarget(target, DefaultIcebowPort, allowed, ""); err == nil {
 			t.Fatalf("expected %q to be rejected", target)
 		}
 	}
@@ -123,7 +130,7 @@ func TestDialSocketAuthTokenAndPipingAndWatchdog(t *testing.T) {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 
-	ctrl := NewTestController(outW, &mockDialer{dialTarget: echoLn.Addr().String()})
+	ctrl := newTestController(outW, &mockDialer{dialTarget: echoLn.Addr().String()})
 	done := make(chan struct{})
 	go func() {
 		ctrl.Run(inR)
@@ -153,7 +160,7 @@ func TestDialSocketAuthTokenAndPipingAndWatchdog(t *testing.T) {
 		Op:         "start",
 		DialListen: "unix:" + sockPath,
 		DialToken:  token,
-		IcebowPort:  DefaultIcebowPort,
+		IcebowPort: DefaultIcebowPort,
 	})
 	if !resp.OK || resp.DialAddr != "unix:"+sockPath {
 		t.Fatalf("unexpected start response: %+v", resp)
@@ -253,7 +260,7 @@ func TestInboundListenForwardingAuthenticatesWithToken(t *testing.T) {
 	mock := &mockDialer{}
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	ctrl := NewTestController(outW, mock)
+	ctrl := newTestController(outW, mock)
 	done := make(chan struct{})
 	go func() {
 		ctrl.Run(inR)
@@ -316,7 +323,7 @@ func TestControllerPeersOpAndAllowlistedRexPort(t *testing.T) {
 	mock := &mockDialer{dialTarget: echoLn.Addr().String()}
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	ctrl := NewTestController(outW, mock)
+	ctrl := newTestController(outW, mock)
 	done := make(chan struct{})
 	go func() {
 		ctrl.Run(inR)
@@ -438,7 +445,7 @@ func TestAllowedTargetsBeforeMagicSuffixLearned(t *testing.T) {
 	mock := &mockDialer{dialTarget: echoLn.Addr().String()}
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	ctrl := NewTestController(outW, mock)
+	ctrl := newTestController(outW, mock)
 	ctrl.magicSuffixFn = node.MagicDNSSuffix
 	done := make(chan struct{})
 	go func() {

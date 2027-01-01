@@ -11,23 +11,31 @@ use serde_json::{Value, json};
 
 /// How much of a file is read at a time.
 const PART: u64 = 2 * 1024 * 1024;
-const MAX_PENDING_LINE_BYTES: usize = 512 * 1024;
+/// A longer line is skipped.
+const MAX_LINE_BYTES: usize = 512 * 1024;
 
 /// The lines added to a file since they were last read.
 pub(super) struct Tail {
     path: PathBuf,
     offset: u64,
     pending_line: Vec<u8>,
+    /// Whether the line being read is too long.
+    skips: bool,
 }
 
 impl Tail {
     pub(super) fn new(path: PathBuf) -> Self {
-        Self { path, offset: 0, pending_line: Vec::new() }
+        Self { path, offset: 0, pending_line: Vec::new(), skips: false }
     }
 
     pub(super) fn skip_to_end(&mut self) {
         self.offset = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+        self.forget_line();
+    }
+
+    fn forget_line(&mut self) {
         self.pending_line.clear();
+        self.skips = false;
     }
 
     /// The complete lines appended since the last read, in order.
@@ -43,7 +51,7 @@ impl Tail {
         let len = file.metadata()?.len();
         if len < self.offset {
             self.offset = 0;
-            self.pending_line.clear();
+            self.forget_line();
         }
         file.seek(SeekFrom::Start(self.offset))?;
         while self.offset < len {
@@ -54,16 +62,15 @@ impl Tail {
             }
             self.offset += read as u64;
             for piece in part.split_inclusive(|byte| *byte == b'\n') {
-                self.pending_line.extend(piece);
-                if piece.last() == Some(&b'\n') {
-                    let line = std::mem::take(&mut self.pending_line);
-                    lines.extend(
-                        Some(String::from_utf8_lossy(&line).trim_end().to_owned()).filter(|line| !line.is_empty()),
-                    );
+                self.skips |= self.pending_line.len() + piece.len() > MAX_LINE_BYTES;
+                if !self.skips {
+                    self.pending_line.extend(piece);
                 }
-            }
-            if self.pending_line.len() > MAX_PENDING_LINE_BYTES {
-                self.pending_line.clear();
+                if piece.last() == Some(&b'\n') {
+                    let line = String::from_utf8_lossy(&self.pending_line).trim_end().to_owned();
+                    lines.extend(Some(line).filter(|line| !self.skips && !line.is_empty()));
+                    self.forget_line();
+                }
             }
         }
         Ok(())
@@ -106,6 +113,23 @@ mod tests {
         std::fs::write(&path, "new\n").unwrap();
         assert_eq!(tail.lines(), ["new"]);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_long_line_is_read_whole_however_it_comes_and_one_too_long_not_even_in_part() {
+        let path = std::env::temp_dir().join(format!("icebow-journal-long-{}", std::process::id()));
+        let (mut file, mut tail) = (File::create(&path).unwrap(), Tail::new(path.clone()));
+        let long = "x".repeat(MAX_LINE_BYTES / 2);
+        file.write_all(long.as_bytes()).unwrap();
+        assert!(tail.lines().is_empty());
+        file.write_all(b"end\nnext\n").unwrap();
+        assert_eq!(tail.lines(), [format!("{long}end"), "next".to_owned()]);
+        for part in [&*long, &long, &long, "}\nlast\n"] {
+            file.write_all(part.as_bytes()).unwrap();
+            let lines = tail.lines();
+            assert!(lines.is_empty() || lines == ["last"], "{}", lines[0].len());
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

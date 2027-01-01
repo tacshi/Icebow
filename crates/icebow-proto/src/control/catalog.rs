@@ -392,6 +392,11 @@ pub static SETTINGS: &[Setting] = &[
         .usual("false")
         .guard(Guardrail)
         .at_home(),
+    computer("teams", "auto-move:", "Auto-allow moving teammates", SWITCH)
+        .about("Whether leads here move teammates without asking, to this computer (here) or to a paired one.")
+        .usual("false")
+        .guard(Guardrail)
+        .at_home(),
     computer("teams", "errand-defaults-only", "Agent model guardrail", MODEL_CHOICE)
         .about("Which models agents may start sessions with unasked: any (false), the defaults (true), or none, so you pick (pick).")
         .usual("false")

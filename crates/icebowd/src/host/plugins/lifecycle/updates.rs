@@ -15,13 +15,19 @@ use flate2::read::GzDecoder;
 use icebow_proto::{CanvasScope, PluginSummary, PluginTier, PluginToolApproval, PluginUpdatePreview, Schedule};
 use reqwest::{StatusCode, header::HeaderMap};
 use semver::Version;
+use sha2::{Digest, Sha256};
 use tar::Archive;
 
 use super::super::{
-    INSTALL_SEQ, PluginManager, PluginSlot, StagedUpdate, builtin,
+    PluginManager, PluginSlot, StagedUpdate, builtin,
+    folder::{
+        hash_files, is_safe_relative,
+        skills::ResolvedSkill,
+        staging::{self, Staged},
+    },
     manifest::{
-        CachedUpdateCheck, FetchPolicy, MANIFEST_FILE, NOTICES, PluginManifest, PluginSource, hash_files,
-        is_safe_relative, sha256_bytes, valid_github_repo, validate_url_syntax,
+        CachedUpdateCheck, FetchPolicy, MANIFEST_FILE, NOTICES, PluginManifest, PluginSource, valid_github_repo,
+        validate_url_syntax,
     },
     runtime::subprocess::PluginApprovalPrompt,
     sandbox::{Unasked, network::NetworkPermission},
@@ -436,6 +442,10 @@ pub(in crate::host::plugins) async fn fetch_json_release(
     Ok(FetchOutcome::Release(RemoteRelease { version, notes, url: page_url, archive_url, archive_sha256, etag }))
 }
 
+pub(in crate::host::plugins) fn sha256_of(archive: &[u8]) -> String {
+    Sha256::digest(archive).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// Downloads a `.tar.gz` release archive via per-hop SSRF validation, verifies `expected_sha256`
 /// when provided, and safely unpacks it into `staging_dir`.
 pub(in crate::host::plugins) async fn download_and_extract_archive(
@@ -451,7 +461,7 @@ pub(in crate::host::plugins) async fn download_and_extract_archive(
         bail!("Plugin archive download failed with HTTP {}.", status.as_u16());
     }
     if let Some(want) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
-        let got = sha256_bytes(&bytes);
+        let got = sha256_of(&bytes);
         if !got.eq_ignore_ascii_case(want) {
             bail!("Archive SHA-256 mismatch (expected `{want}`, got `{got}`).");
         }
@@ -751,7 +761,7 @@ pub(in crate::host::plugins) fn compute_update_warnings(
         }
     }
     if !next.resolved_skills.is_empty() {
-        let prev_by_name: BTreeMap<&str, &super::super::skills::ResolvedSkill> =
+        let prev_by_name: BTreeMap<&str, &ResolvedSkill> =
             prev.resolved_skills.iter().map(|s| (s.name.as_str(), s)).collect();
         let added_skills: Vec<&str> = next
             .resolved_skills
@@ -870,23 +880,19 @@ impl PluginManager {
                 crate::host_log!("could not create plugins dir for seeding: {why}");
                 break;
             }
-            let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
-            let staging = self.plugins_root.join(format!(".seed-{id}-{}-{seq}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&staging);
-            match builtin::stage(id, &staging).and_then(|()| {
+            let seeded = Staged::new(&self.plugins_root).and_then(|staging| {
+                builtin::stage(id, &staging)?;
                 let hash = hash_plugin_dir(&staging)?;
-                std::fs::rename(&staging, &dst)
+                std::fs::rename(&*staging, &dst)
                     .with_context(|| format!("could not seed plugin into {}", dst.display()))?;
                 Ok(hash)
-            }) {
+            });
+            match seeded {
                 Ok(hash) => {
                     st.upsert_install(id, false, PluginSource::BuiltIn, hash);
                     changed = true;
                 }
-                Err(why) => {
-                    let _ = std::fs::remove_dir_all(&staging);
-                    crate::host_log!("skipping built-in seed `{id}`: {why:#}");
-                }
+                Err(why) => crate::host_log!("skipping built-in seed `{id}`: {why:#}"),
             }
         }
         if changed && let Err(why) = st.save(&self.plugins_root) {
@@ -953,7 +959,7 @@ impl PluginManager {
                 !r.installed_hash.is_empty() && hash_plugin_dir(&dst).ok().as_deref() == Some(r.installed_hash.as_str())
             });
             if unmodified {
-                if let Ok(manifest) = PluginManifest::load_installed(&dst) {
+                if let Ok(manifest) = PluginManifest::load(&dst) {
                     for canvas in &manifest.canvases {
                         let _ = self.bridge.canvas_close(&CanvasScope::Host, &id, &canvas.id);
                     }
@@ -1020,16 +1026,13 @@ impl PluginManager {
                 r.source == PluginSource::BuiltIn && !r.installed_hash.is_empty() && r.installed_hash == disk_hash
             });
             if unmodified_builtin {
-                let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
-                let staging = self.plugins_root.join(format!(".updating-{id}-{}-{seq}", std::process::id()));
-                let backup = self.plugins_root.join(format!(".backup-{id}-{}-{seq}", std::process::id()));
-                let _ = std::fs::remove_dir_all(&staging);
-                let _ = std::fs::remove_dir_all(&backup);
-                let replaced = builtin::stage(id, &staging).and_then(|()| {
+                let replaced = Staged::new(&self.plugins_root).and_then(|staging| {
+                    builtin::stage(id, &staging)?;
                     let m = PluginManifest::load(&staging)?;
                     let _ = m.seed_canvases(&staging)?;
+                    let backup = staging::aside(&self.plugins_root, id)?;
                     std::fs::rename(&dst, &backup).with_context(|| format!("could not back up {}", dst.display()))?;
-                    if let Err(why) = std::fs::rename(&staging, &dst) {
+                    if let Err(why) = std::fs::rename(&*staging, &dst) {
                         let _ = std::fs::rename(&backup, &dst);
                         return Err(why).with_context(|| format!("could not replace {}", dst.display()));
                     }
@@ -1043,10 +1046,7 @@ impl PluginManager {
                         changed = true;
                         crate::host_log!("auto-updated built-in plugin `{id}` to v{new_ver}");
                     }
-                    Err(why) => {
-                        let _ = std::fs::remove_dir_all(&staging);
-                        crate::host_log!("could not auto-update built-in plugin `{id}`: {why:#}");
-                    }
+                    Err(why) => crate::host_log!("could not auto-update built-in plugin `{id}`: {why:#}"),
                 }
             } else {
                 // Locally modified built-in: preserve user edits and ensure source stays `BuiltIn`
@@ -1138,28 +1138,16 @@ impl PluginManager {
         if matches!(source, PluginSource::RemoteUrl { .. }) && rel.archive_sha256.is_empty() {
             bail!("Remote release JSON must specify a `sha256` digest for `archive_url`.");
         }
-        std::fs::create_dir_all(&self.plugins_root)?;
-        let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
-        let staging = self.plugins_root.join(format!(".remote-stage-{}-{seq}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&staging);
+        let staging = Staged::new(&self.plugins_root)?;
         let expected_sha = (!rel.archive_sha256.is_empty()).then_some(rel.archive_sha256.as_str());
-        if let Err(why) =
-            download_and_extract_archive(&rel.archive_url, expected_sha, subdir.as_deref(), &staging, policy).await
-        {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(why);
-        }
+        download_and_extract_archive(&rel.archive_url, expected_sha, subdir.as_deref(), &staging, policy).await?;
         if let Some(want_hash) = expected_dir_hash.map(str::trim).filter(|h| !h.is_empty()) {
-            let actual_hash = hash_plugin_dir(&staging).inspect_err(|_| {
-                let _ = std::fs::remove_dir_all(&staging);
-            })?;
+            let actual_hash = hash_plugin_dir(&staging)?;
             if !actual_hash.eq_ignore_ascii_case(want_hash) {
-                let _ = std::fs::remove_dir_all(&staging);
                 bail!("PLUGIN_SYNC_HASH_MISMATCH: expected {want_hash}, got {actual_hash}");
             }
         }
         let res = self.install_from_dir_inner(&staging, source, target_enabled, expected_id, record_sync).await;
-        let _ = std::fs::remove_dir_all(&staging);
         if let Ok(ref summary) = res {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let rec = st.record_mut(&summary.id);
@@ -1386,27 +1374,17 @@ impl PluginManager {
         let slot = self.get_slot(id)?;
         let source = self.resolved_source(&slot);
 
-        std::fs::create_dir_all(&self.plugins_root)?;
-        let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
-        let staging = self.plugins_root.join(format!(".update-stage-{id}-{}-{seq}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&staging);
-
+        let staging = Staged::new(&self.plugins_root)?;
         let (notes, url, next_source) = match &source {
             PluginSource::BuiltIn => {
-                if let Err(why) = builtin::stage(id, &staging) {
-                    let _ = std::fs::remove_dir_all(&staging);
-                    return Err(why);
-                }
+                builtin::stage(id, &staging)?;
                 ("Bundled first-party plugin shipped with icebowd.".to_owned(), String::new(), PluginSource::BuiltIn)
             }
             PluginSource::LocalDir { path } => {
                 if !path.is_dir() {
                     bail!("Source folder `{}` no longer exists.", path.display());
                 }
-                if let Err(why) = copy_plugin_source_to_staging(path, &staging) {
-                    let _ = std::fs::remove_dir_all(&staging);
-                    return Err(why);
-                }
+                copy_plugin_source_to_staging(path, &staging)?;
                 (format!("From {}", path.display()), String::new(), source.clone())
             }
             PluginSource::GitHub { .. } | PluginSource::RemoteUrl { .. } => {
@@ -1430,11 +1408,7 @@ impl PluginManager {
                     PluginSource::GitHub { subdir, .. } => subdir.as_deref(),
                     _ => None,
                 };
-                if let Err(why) = download_and_extract_archive(&archive_url, expected_sha, sub, &staging, policy).await
-                {
-                    let _ = std::fs::remove_dir_all(&staging);
-                    return Err(why);
-                }
+                download_and_extract_archive(&archive_url, expected_sha, sub, &staging, policy).await?;
                 (notes, url, source.clone())
             }
             PluginSource::Custom | PluginSource::Mcp => {
@@ -1442,21 +1416,11 @@ impl PluginManager {
             }
         };
 
-        let manifest = match PluginManifest::load(&staging) {
-            Ok(m) => m,
-            Err(why) => {
-                let _ = std::fs::remove_dir_all(&staging);
-                return Err(why);
-            }
-        };
+        let manifest = PluginManifest::load(&staging)?;
         if manifest.id != id {
-            let _ = std::fs::remove_dir_all(&staging);
             bail!("Update manifest id `{}` does not match installed plugin `{id}`.", manifest.id);
         }
-        if let Err(why) = manifest.seed_canvases(&staging) {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(why);
-        }
+        manifest.seed_canvases(&staging)?;
         let staged_hash = hash_plugin_dir(&staging)?;
         let files = list_plugin_files(&staging)?;
         let has_secrets = self.has_plugin_secrets(id);
@@ -1622,7 +1586,7 @@ mod tests {
     async fn fetch_and_download_remote_release_verifies_etag_sha256_and_blocks_ssrf_redirects() {
         let archive =
             make_test_tar_gz(&[("demo-0.2.0/icebow-plugin.json", br#"{"id":"demo","name":"Demo","version":"0.2.0"}"#)]);
-        let sha = sha256_bytes(&archive);
+        let sha = sha256_of(&archive);
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

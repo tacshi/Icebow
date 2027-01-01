@@ -9,8 +9,8 @@ use anyhow::{Context, Result, bail};
 use icebow_proto::{BuiltInPlugin, PluginAuthSpec};
 
 use super::super::{
-    manifest::{MANIFEST_FILE, PluginManifest, hash_files},
-    skills::extract_bundled_skill_names,
+    folder::hash_files,
+    manifest::{MANIFEST_FILE, PluginManifest},
 };
 
 struct BundledPlugin {
@@ -115,8 +115,17 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
     BundledPlugin { id: "tv-remote", seeded: false, files: &[bundled_file!("tv-remote", "icebow-plugin.json")] },
 ];
 
+/// The skills in the folder `skills` of a plugin's `files`, each of which is a folder itself.
+fn skills_in(skills: &str, files: &[(&str, &str)]) -> Vec<String> {
+    let skill = |path: &str| {
+        let name = path.strip_prefix(skills)?.strip_prefix('/')?.strip_suffix("/SKILL.md")?;
+        (!name.contains('/')).then(|| name.to_owned())
+    };
+    files.iter().filter_map(|(path, _)| skill(path)).collect()
+}
+
 fn manifest_to_catalog_entry(manifest: PluginManifest, files: &[(&str, &str)]) -> BuiltInPlugin {
-    let skills = manifest.skills.as_deref().map(|rel| extract_bundled_skill_names(rel, files)).unwrap_or_default();
+    let skills = manifest.skills.as_deref().map(|rel| skills_in(rel, files)).unwrap_or_default();
     let connectors = manifest.declared_auth_specs().into_iter().map(|a| connector_label(&a)).collect();
     BuiltInPlugin {
         icon: manifest.shown_icon(),

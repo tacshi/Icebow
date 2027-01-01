@@ -515,8 +515,8 @@ fn a_large_history_arrives_as_one_complete_snapshot_even_after_reconnecting() {
         let tx = db.transaction().unwrap();
         for id in start..=end {
             tx.execute(
-                "INSERT INTO sessions (id,title,state,says,updated_ms,archived)
-                        VALUES (?1,?2,'done','Done',?1,1)",
+                "INSERT INTO sessions (id,public_id,title,state,says,updated_ms,archived)
+                        VALUES (?1,printf('w-%06d',?1),?2,'done','Done',?1,1)",
                 rusqlite::params![id, title],
             )
             .unwrap();
@@ -532,7 +532,7 @@ fn a_large_history_arrives_as_one_complete_snapshot_even_after_reconnecting() {
     drop(db);
     let (reader, updates) = device(&home);
     assert_eq!(sessions_when(&updates, |_| true).len(), 320);
-    reader.watch(&icebow_proto::SessionId("w1".into()));
+    reader.watch(&icebow_proto::SessionId("w-000001".into()));
     let first_publication = until(&updates, |update| match update {
         Update::Steps { steps, .. } => Some(steps.len()),
         _ => None,
@@ -569,18 +569,18 @@ fn manual_settle_reconciles_stopped_or_desynced_sessions_and_refuses_running_one
 
     // 2) Seed a session with a non-standard resting state ('interrupted') that maps to
     // `SessionState::Stopped` (`settled = 0`) and an already-settled session (`settled = 1`),
-    // then verify manual `Call::Settle` settles `w2` and re-emits `Update::Sessions` for `w3`.
+    // then verify manual `Call::Settle` settles the first and re-emits `Update::Sessions` for the second.
     {
         let db = rusqlite::Connection::open(home.join("state.sqlite")).unwrap();
         db.execute(
-            "INSERT INTO sessions (id, title, state, says, updated_ms, settled, archived)
-             VALUES (2, 'Fix W1174 Issues On RockyMac', 'interrupted', 'Stopped', 100, 0, 0)",
+            "INSERT INTO sessions (public_id, title, state, says, updated_ms, settled, archived)
+             VALUES ('w-2m7pqe', 'Fix W1174 Issues On RockyMac', 'interrupted', 'Stopped', 100, 0, 0)",
             [],
         )
         .unwrap();
         db.execute(
-            "INSERT INTO sessions (id, title, state, says, updated_ms, settled, archived)
-             VALUES (3, 'Already settled in DB', 'stopped', 'Stopped', 90, 1, 0)",
+            "INSERT INTO sessions (public_id, title, state, says, updated_ms, settled, archived)
+             VALUES ('w-3d7qpe', 'Already settled in DB', 'stopped', 'Stopped', 90, 1, 0)",
             [],
         )
         .unwrap();
@@ -589,18 +589,18 @@ fn manual_settle_reconciles_stopped_or_desynced_sessions_and_refuses_running_one
     let _second = host(&home, 5);
     let (client2, updates2) = device(&home);
     connected(&updates2);
-    let initial = sessions_when(&updates2, |s| s.iter().any(|x| x.id.0 == "w2"));
-    let w2_summary = initial.iter().find(|x| x.id.0 == "w2").unwrap();
+    let initial = sessions_when(&updates2, |s| s.iter().any(|x| x.id.0 == "w-2m7pqe"));
+    let w2_summary = initial.iter().find(|x| x.id.0 == "w-2m7pqe").unwrap();
     assert_eq!(w2_summary.state, SessionState::Stopped);
     assert!(!w2_summary.settled);
 
-    assert!(client2.settle(&icebow_proto::SessionId("w2".into())));
-    let after_w2 = sessions_when(&updates2, |s| s.iter().any(|x| x.id.0 == "w2" && x.settled));
-    assert!(after_w2.iter().any(|x| x.id.0 == "w2" && x.settled));
+    assert!(client2.settle(&icebow_proto::SessionId("w-2m7pqe".into())));
+    let after_w2 = sessions_when(&updates2, |s| s.iter().any(|x| x.id.0 == "w-2m7pqe" && x.settled));
+    assert!(after_w2.iter().any(|x| x.id.0 == "w-2m7pqe" && x.settled));
 
-    assert!(client2.settle(&icebow_proto::SessionId("w3".into())));
+    assert!(client2.settle(&icebow_proto::SessionId("w-3d7qpe".into())));
     until(&updates2, |update| match update {
-        Update::Sessions(s) if s.first().is_some_and(|x| x.id.0 == "w3" && x.settled) => Some(()),
+        Update::Sessions(s) if s.iter().any(|x| x.id.0 == "w-3d7qpe" && x.settled) => Some(()),
         _ => None,
     });
 }
@@ -630,7 +630,7 @@ fn binary_and_text_linked_files_can_be_read_and_downloaded_over_files_door() {
 
     assert!(device.ask(Call::ReadFile { session: session.clone(), path: file_url }));
     let (shown, from) = until(&updates, |update| match update {
-        Update::FileRead { session: of, file, from } if *of == session && file.name == "1796651007-降噪.m4a" => {
+        Update::FileRead { session: of, file, from, .. } if *of == session && file.name == "1796651007-降噪.m4a" => {
             Some((file.as_ref().clone(), from.clone()))
         }
         _ => None,
@@ -664,7 +664,7 @@ fn binary_and_text_linked_files_can_be_read_and_downloaded_over_files_door() {
     };
     assert!(device.ask(Call::ReadFile { session: session.clone(), path: note_url }));
     let (note_shown, note_from) = until(&updates, |update| match update {
-        Update::FileRead { session: of, file, from } if *of == session && file.name == "summary.md" => {
+        Update::FileRead { session: of, file, from, .. } if *of == session && file.name == "summary.md" => {
             Some((file.as_ref().clone(), from.clone()))
         }
         _ => None,
@@ -687,7 +687,7 @@ fn binary_and_text_linked_files_can_be_read_and_downloaded_over_files_door() {
     };
     assert!(device.ask(Call::ReadFile { session: session.clone(), path: pdf_link }));
     let (pdf_shown, pdf_from) = until(&updates, |update| match update {
-        Update::FileRead { session: of, file, from } if *of == session && file.name == "Soflover A5.pdf" => {
+        Update::FileRead { session: of, file, from, .. } if *of == session && file.name == "Soflover A5.pdf" => {
             Some((file.as_ref().clone(), from.clone()))
         }
         _ => None,
@@ -713,7 +713,7 @@ fn binary_and_text_linked_files_can_be_read_and_downloaded_over_files_door() {
     };
     assert!(device.ask(Call::ReadFile { session: session.clone(), path: png_link.clone() }));
     let (png_shown_1, png_from_1) = until(&updates, |update| match update {
-        Update::FileRead { session: of, file, from } if *of == session && file.name == "widgets-dark.png" => {
+        Update::FileRead { session: of, file, from, .. } if *of == session && file.name == "widgets-dark.png" => {
             Some((file.as_ref().clone(), from.clone()))
         }
         _ => None,
@@ -730,7 +730,7 @@ fn binary_and_text_linked_files_can_be_read_and_downloaded_over_files_door() {
 
     assert!(device.ask(Call::ReadFile { session: session.clone(), path: png_link }));
     let (png_shown_2, _) = until(&updates, |update| match update {
-        Update::FileRead { session: of, file, from } if *of == session && file.name == "widgets-dark.png" => {
+        Update::FileRead { session: of, file, from, .. } if *of == session && file.name == "widgets-dark.png" => {
             Some((file.as_ref().clone(), from.clone()))
         }
         _ => None,
@@ -768,7 +768,9 @@ fn binary_and_text_linked_files_can_be_read_and_downloaded_over_files_door() {
     std::fs::write(&dmg_path, &dmg_bytes).unwrap();
     assert!(device.ask(Call::ReadFile { session: session.clone(), path: "./gptvoice-0.1.0-arm64.dmg".into() }));
     let (dmg_shown, dmg_from) = until(&updates, |update| match update {
-        Update::FileRead { session: of, file, from } if *of == session && file.name == "gptvoice-0.1.0-arm64.dmg" => {
+        Update::FileRead { session: of, file, from, .. }
+            if *of == session && file.name == "gptvoice-0.1.0-arm64.dmg" =>
+        {
             Some((file.as_ref().clone(), from.clone()))
         }
         _ => None,
@@ -785,9 +787,9 @@ fn binary_and_text_linked_files_can_be_read_and_downloaded_over_files_door() {
 #[test]
 fn empty_session_folders_are_swept_on_startup_and_pruned_on_settle_while_handed_files_stay() {
     let home = home("empty-session-dirs");
-    let stale_handed = home.join("handed").join("w999");
-    let stale_received = home.join("received").join("w999");
-    let kept_handed = home.join("handed").join("w998");
+    let stale_handed = home.join("handed").join("w-99zzaa");
+    let stale_received = home.join("received").join("w-99zzaa");
+    let kept_handed = home.join("handed").join("w-98zzaa");
     std::fs::create_dir_all(&stale_handed).unwrap();
     std::fs::create_dir_all(&stale_received).unwrap();
     std::fs::create_dir_all(&kept_handed).unwrap();

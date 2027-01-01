@@ -577,14 +577,13 @@ pub(crate) const INSPECTOR_SHIM: &str = r#"(function() {
       let result = null;
       if (kind === 'eval') {
         const src = String(opts.script || '');
-        let val;
+        let fn;
         try {
-          const fn = new Function('return (async () => (' + src + '))()');
-          val = await fn();
+          fn = new Function('return (async () => (' + src + '))()');
         } catch (_) {
-          const fn = new Function('return (async () => {\n' + src + '\n})()');
-          val = await fn();
+          fn = new Function('return (async () => {\n' + src + '\n})()');
         }
+        const val = await fn();
         try {
           result = val === undefined ? null : JSON.parse(JSON.stringify(val));
         } catch (_) {
@@ -1345,6 +1344,7 @@ impl Surface for PreviewSurface {
         });
 
         // Handle host-initiated DOM inspection, console read, and action commands on the mounted WebView.
+        let rpc_owner = Owner::current();
         let seen_seq = stored(RefCell::new(HashMap::<PathBuf, u64>::new()));
         effect(move || {
             let Some(open) = stage.opened_preview() else {
@@ -1423,21 +1423,27 @@ impl Surface for PreviewSurface {
                     };
                     let remote_port = current_open.remote_port;
                     let local_port = current_open.local_port;
-                    drop(spawn(async move {
-                        match web_ref.evaluate(script, eval_options()).await {
-                            Ok(eval) => {
-                                let val = rewrite_reply_url(eval.value, remote_port, local_port);
-                                if let Some(err) = val.get("error").and_then(Value::as_str) {
-                                    host.reply_preview(req_id, false, json!(err));
-                                } else {
-                                    host.reply_preview(req_id, true, val);
+                    rpc_owner.run(|| {
+                        drop(spawn(async move {
+                            match web_ref.evaluate(script, eval_options()).await {
+                                Ok(eval) => {
+                                    let val = rewrite_reply_url(eval.value, remote_port, local_port);
+                                    if let Some(err) = val.get("error").and_then(Value::as_str) {
+                                        host.reply_preview(req_id, false, json!(err));
+                                    } else {
+                                        host.reply_preview(req_id, true, val);
+                                    }
+                                }
+                                Err(err) => {
+                                    host.reply_preview(
+                                        req_id,
+                                        false,
+                                        json!(format!("WebView evaluation failed: {err:?}")),
+                                    );
                                 }
                             }
-                            Err(err) => {
-                                host.reply_preview(req_id, false, json!(format!("WebView evaluation failed: {err:?}")));
-                            }
-                        }
-                    }));
+                        }));
+                    });
                 });
             }
             if newest > last_seen {
@@ -1783,5 +1789,17 @@ mod tests {
         let eq = format_errors_quote(&errs, "http://localhost:5173/settings");
         assert!(eq.words.contains("[error] TypeError"));
         assert!(eq.words.contains("[network] GET /api/me -> 500"));
+    }
+
+    #[test]
+    fn inspector_shim_eval_compiles_syntax_separately_from_awaiting_fn() {
+        let start = INSPECTOR_SHIM.find("if (kind === 'eval')").expect("eval branch in INSPECTOR_SHIM");
+        let end = INSPECTOR_SHIM[start..].find("} else if (kind === 'scroll')").expect("end of eval branch");
+        let block = &INSPECTOR_SHIM[start..start + end];
+        assert_eq!(
+            block.matches("await fn()").count(),
+            1,
+            "INSPECTOR_SHIM eval must compile expression/statement syntax separately and await fn() only once so runtime throws never double-execute side effects:\n{block}"
+        );
     }
 }

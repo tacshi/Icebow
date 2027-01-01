@@ -23,7 +23,7 @@ use icebow_proto::{
 use jpeg_encoder::{ColorType, Encoder};
 use windows_sys::{
     Win32::{
-        Foundation::{CloseHandle, GlobalFree, HWND, INVALID_HANDLE_VALUE, LPARAM, POINT, RECT},
+        Foundation::{CloseHandle, GlobalFree, HWND, INVALID_HANDLE_VALUE, LPARAM, POINT, RECT, UNICODE_STRING},
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
             Gdi::{
@@ -75,10 +75,10 @@ use windows_sys::{
                 VK_UP,
             },
             WindowsAndMessaging::{
-                EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-                GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY, SM_CXVIRTUALSCREEN,
-                SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos, WSF_VISIBLE,
-                WindowFromPoint,
+                EnumChildWindows, EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow, GetSystemMetrics,
+                GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY,
+                SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+                SetCursorPos, WSF_VISIBLE, WindowFromPoint,
             },
         },
     },
@@ -109,13 +109,33 @@ static HELD_BUTTONS: AtomicU8 = AtomicU8::new(0);
 static HELPER_HELD_BUTTONS: AtomicU8 = AtomicU8::new(0);
 static PROMPT_CACHE: Mutex<Option<(Instant, Option<Prompt>)>> = Mutex::new(None);
 
-/// Executables that host Windows permission, consent, credential, or SmartScreen dialogs.
-const ASKERS: [&str; 5] =
-    ["consent.exe", "credentialuibroker.exe", "creddialoghost.exe", "smartscreen.exe", "chxsmartscreen.exe"];
+/// Programs that show nothing but what Windows asks: to allow a change, for a password, whether to
+/// run what was downloaded.
+const ASKERS: [&str; 6] = [
+    "consent.exe",
+    "credentialuibroker.exe",
+    "creddialoghost.exe",
+    "useraccountbroker.exe",
+    "smartscreen.exe",
+    "chxsmartscreen.exe",
+];
+/// Those of them that may ask on the secure desktop.
+const SECURE_ASKERS: [&str; 4] =
+    ["consent.exe", "credentialuibroker.exe", "creddialoghost.exe", "useraccountbroker.exe"];
 /// Window classes dedicated to Windows UAC / credential / XAML consent prompts.
 const ASKER_CLASSES: [&str; 1] = ["Credential Dialog Xaml Host"];
+/// The class of a message of Windows' own (`Windows.UI.Popups.MessageDialog`), which any app may show.
+const MESSAGE: &str = "Shell_Dialog";
+/// The programs of Windows that ask in such a message, and show other windows too.
+const MESSAGE_ASKERS: [&str; 4] = ["shellhost.exe", "sihost.exe", "runtimebroker.exe", "systemsettingsbroker.exe"];
+/// Runs the services of Windows. `ConsentUxUserSvc`, which asks in such a message whether an app may use
+/// the camera, the microphone, the location and so on, is one of this group of them.
+const SERVICES: &str = "svchost.exe";
+const CONSENT_SERVICES: &str = "devicesflow";
 const APPLICATION_FRAME_HOST: &str = "applicationframehost.exe";
-const UAC_CONSENT: &str = "consent.exe";
+/// Runs what a library offers, and so shows the windows of many: the firewall's prompt among them.
+const RUNDLL: &str = "rundll32.exe";
+const FIREWALL_PROMPT: [&str; 2] = ["firewallcontrolpanel.dll", "shownotificationdialog"];
 const MIN_PROMPT_WIDTH: i32 = 120;
 const MIN_PROMPT_HEIGHT: i32 = 60;
 
@@ -205,16 +225,28 @@ fn name(object: *mut c_void) -> Option<Vec<u16>> {
     (read != 0).then(|| name.iter().copied().take_while(|&unit| unit != 0).collect())
 }
 
-/// Whether the person at the computer sees the desktop this host's programs are on, and not one
-/// Windows keeps apart, as it does to ask to allow a change.
-fn sees_ours() -> bool {
+/// The name of the desktop the person at the computer sees, if this host may know it.
+fn seen_desktop() -> Option<Vec<u16>> {
     let seen = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
     if seen.is_null() {
-        return false;
+        return None;
     }
     let seen_name = name(seen);
     unsafe { CloseDesktop(seen) };
-    seen_name.is_some() && seen_name == name(unsafe { GetThreadDesktop(GetCurrentThreadId()) })
+    seen_name
+}
+
+/// Whether the person at the computer sees the desktop this host's programs are on, and not one
+/// Windows keeps apart, as it does to ask to allow a change.
+fn sees_ours() -> bool {
+    let seen = seen_desktop();
+    seen.is_some() && seen == name(unsafe { GetThreadDesktop(GetCurrentThreadId()) })
+}
+
+/// Whether that desktop is the one Windows keeps from every program of a person's, and not that of a
+/// screen saver, say.
+fn secure_desktop_seen() -> bool {
+    seen_desktop().is_none_or(|seen| String::from_utf16_lossy(&seen).eq_ignore_ascii_case("Winlogon"))
 }
 
 /// Refuses what Windows keeps for a person at the computer: its lock screen, and the screen of its
@@ -531,9 +563,41 @@ fn executable_name(path_or_name: &str) -> &str {
     path_or_name.rsplit(['\\', '/']).next().unwrap_or(path_or_name)
 }
 
-fn is_asker_executable(path_or_name: &str) -> bool {
-    let exe = executable_name(path_or_name);
-    ASKERS.iter().any(|asker| exe.eq_ignore_ascii_case(asker))
+fn is_one_of(exe: &str, known: &[&str]) -> bool {
+    known.iter().any(|known| executable_name(exe).eq_ignore_ascii_case(known))
+}
+
+/// Whether the program `exe` is one of Windows' own, and not another by the name of one. Windows tells
+/// where a program is unless it keeps that one from this, as it does its own.
+fn is_of_windows(exe: &str) -> bool {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    let inside = exe.get(..root.len()).is_some_and(|start| start.eq_ignore_ascii_case(&root));
+    executable_name(exe) == exe || inside && exe[root.len()..].starts_with('\\')
+}
+
+/// Whether Windows asks something in a window of `class` that the program `exe` shows, which was
+/// started with `command_line`, where Windows tells.
+fn is_asker(exe: &str, class: &str, command_line: impl Fn() -> Option<String>) -> bool {
+    if !is_of_windows(exe) {
+        return false;
+    }
+    let is_message = class.eq_ignore_ascii_case(MESSAGE);
+    is_one_of(exe, &ASKERS)
+        || is_message && is_one_of(exe, &MESSAGE_ASKERS)
+        || is_message && is_one_of(exe, &[SERVICES]) && command_line().is_none_or(|line| asks_for_apps(&line))
+        || is_one_of(exe, &[RUNDLL]) && command_line().is_some_and(|line| shows_firewall_prompt(&line))
+}
+
+/// Whether the services started with `command_line` are those that ask what an app may use.
+fn asks_for_apps(command_line: &str) -> bool {
+    command_line.to_ascii_lowercase().split_whitespace().any(|part| part == CONSENT_SERVICES)
+}
+
+/// Whether a `rundll32.exe` started with `command_line` shows the firewall's prompt. Its title is in
+/// the person's language, so that does not tell.
+fn shows_firewall_prompt(command_line: &str) -> bool {
+    let line = command_line.to_ascii_lowercase();
+    FIREWALL_PROMPT.iter().all(|part| line.contains(part))
 }
 
 fn is_asker_class(class: &str) -> bool {
@@ -603,54 +667,104 @@ fn process_name(pid: u32, fallback: &mut Option<HashMap<u32, String>>) -> Option
     fallback.get_or_insert_with(snapshot_processes).get(&pid).cloned()
 }
 
-fn core_window(frame: HWND) -> Option<HWND> {
-    let class: Vec<u16> = "Windows.UI.Core.CoreWindow\0".encode_utf16().collect();
-    let child = unsafe { FindWindowExW(frame, null_mut(), class.as_ptr(), null()) };
-    (!child.is_null()).then_some(child)
-}
-
-/// Whether `exe_name` is currently running in this process's WTS session (used to distinguish a
-/// Secure Desktop UAC prompt from a screensaver or Ctrl+Alt+Del when `!sees_ours()`).
-fn process_in_own_session(exe_name: &str) -> bool {
-    let mut own_session = 0u32;
-    if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut own_session) } == 0 {
+/// Has Windows write what `class` of its tells of the process `pid` `into` that, and says whether it did.
+fn told_of(pid: u32, class: i32, into: &mut [usize]) -> bool {
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(
+            process: *mut c_void,
+            class: i32,
+            into: *mut c_void,
+            size: u32,
+            needed: *mut u32,
+        ) -> i32;
+    }
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
         return false;
     }
+    let size = size_of_val(into) as u32;
+    let status = unsafe { NtQueryInformationProcess(process, class, into.as_mut_ptr().cast(), size, &mut 0) };
+    unsafe { CloseHandle(process) };
+    status >= 0
+}
+
+/// Whether Windows has stopped the process `pid` until it is wanted again, as it does an app that shows
+/// nothing.
+fn is_frozen(pid: u32) -> bool {
+    const PROCESS_BASIC_INFORMATION: i32 = 0;
+    const FROZEN: u32 = 1 << 4;
+    // A `PROCESS_EXTENDED_BASIC_INFORMATION`: its own size, six fields as wide as an address, and flags.
+    let mut told = [0usize; 8];
+    told[0] = size_of_val(&told);
+    told_of(pid, PROCESS_BASIC_INFORMATION, &mut told) && told[7] as u32 & FROZEN != 0
+}
+
+/// How the process `pid` was started, if Windows tells it.
+fn command_line(pid: u32) -> Option<String> {
+    const PROCESS_COMMAND_LINE: i32 = 60;
+    // A `UNICODE_STRING`, then what it points to: no longer than 64 KB, as its length is 16 bits.
+    let mut told = vec![0usize; (size_of::<UNICODE_STRING>() + usize::from(u16::MAX) + 1).div_ceil(size_of::<usize>())];
+    if !told_of(pid, PROCESS_COMMAND_LINE, &mut told) {
+        return None;
+    }
+    let line = unsafe { &*told.as_ptr().cast::<UNICODE_STRING>() };
+    if line.Buffer.is_null() {
+        return None;
+    }
+    let units = unsafe { std::slice::from_raw_parts(line.Buffer, usize::from(line.Length) / 2) };
+    Some(String::from_utf16_lossy(units))
+}
+
+/// The process that shows `window`.
+fn process_of(window: HWND) -> Option<u32> {
+    let mut pid = 0;
+    (unsafe { GetWindowThreadProcessId(window, &mut pid) } != 0 && pid != 0).then_some(pid)
+}
+
+/// The windows in `window`, however deep, that are of other programs.
+fn guests(window: HWND) -> Vec<HWND> {
+    unsafe extern "system" fn each(child: HWND, found: LPARAM) -> BOOL {
+        unsafe { &mut *(found as *mut Vec<HWND>) }.push(child);
+        1
+    }
+    let mut children: Vec<HWND> = Vec::new();
+    unsafe { EnumChildWindows(window, Some(each), (&raw mut children) as LPARAM) };
+    let own = process_of(window);
+    children.retain(|child| process_of(*child) != own);
+    children
+}
+
+/// The programs that run in this program's session, whoever they belong to, with their names.
+fn running_beside_us() -> Vec<(u32, String)> {
+    let session_of = |pid: u32| {
+        let mut session = 0;
+        (unsafe { ProcessIdToSessionId(pid, &mut session) } != 0).then_some(session)
+    };
+    let Some(own) = session_of(unsafe { GetCurrentProcessId() }) else { return Vec::new() };
     let mut processes: *mut WTS_PROCESS_INFOW = null_mut();
     let mut count = 0u32;
     if unsafe { WTSEnumerateProcessesW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut processes, &mut count) } != 0
         && !processes.is_null()
     {
-        let found = unsafe { std::slice::from_raw_parts(processes, count as usize) }.iter().any(|info| {
-            info.SessionId == own_session
-                && unsafe { wide_ptr_to_string(info.pProcessName) }
-                    .is_some_and(|name| executable_name(&name).eq_ignore_ascii_case(exe_name))
-        });
+        let all = unsafe { std::slice::from_raw_parts(processes, count as usize) };
+        let beside = all.iter().filter(|info| info.SessionId == own);
+        let named =
+            |info: &WTS_PROCESS_INFOW| Some((info.ProcessId, unsafe { wide_ptr_to_string(info.pProcessName) }?));
+        let named = beside.filter_map(named).collect();
         unsafe { WTSFreeMemory(processes.cast()) };
-        return found;
+        return named;
     }
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
-        return false;
-    }
-    let mut found = false;
-    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-    if unsafe { Process32FirstW(snapshot, &mut entry) } != 0 {
-        loop {
-            if wide_slice_to_string(&entry.szExeFile).eq_ignore_ascii_case(exe_name) {
-                let mut session = 0u32;
-                if unsafe { ProcessIdToSessionId(entry.th32ProcessID, &mut session) } != 0 && session == own_session {
-                    found = true;
-                    break;
-                }
-            }
-            if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
-                break;
-            }
-        }
-    }
-    unsafe { CloseHandle(snapshot) };
-    found
+    snapshot_processes().into_iter().filter(|(pid, _)| session_of(*pid) == Some(own)).collect()
+}
+
+/// Whether Windows' program `asker` runs now. One that asked before may stay, and is frozen.
+fn runs_beside_us(asker: &str) -> bool {
+    let (beside, mut fallback) = (running_beside_us(), None);
+    beside
+        .into_iter()
+        .filter(|(_, exe)| is_one_of(exe, &[asker]))
+        .any(|(pid, _)| !is_frozen(pid) && process_name(pid, &mut fallback).is_none_or(|exe| is_of_windows(&exe)))
 }
 
 fn prompt_on_monitors(rect: RECT, monitors: &[Monitor]) -> Option<Prompt> {
@@ -705,30 +819,36 @@ fn bar_edge(monitors: &[Monitor]) -> Option<Edge> {
     monitors.iter().find(|monitor| monitor.main).map(|monitor| edge_along(rect, monitor))
 }
 
-fn is_asker_window(hwnd: HWND, fallback: &mut Option<HashMap<u32, String>>) -> Option<(bool, bool)> {
-    if window_class(hwnd).is_some_and(|class| is_asker_class(&class)) {
-        return Some((kept(hwnd), true));
+/// Whether Windows asks something in `window`, which the program `shower` shows, and then whether the
+/// window alone tells so.
+fn asks_in(window: HWND, shower: Option<&(u32, String)>) -> Option<bool> {
+    let class = window_class(window).unwrap_or_default();
+    if is_asker_class(&class) {
+        return Some(true);
     }
-    let mut pid = 0u32;
-    if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 || pid == 0 {
+    let (pid, exe) = shower?;
+    is_asker(exe, &class, || command_line(*pid)).then_some(false)
+}
+
+/// Whether Windows asks something in `window`: whether it keeps that for a person at the computer, and
+/// whether the window alone tells so.
+fn asker_in(window: HWND, fallback: &mut Option<HashMap<u32, String>>) -> Option<(bool, bool)> {
+    let mut shower_of = |window| {
+        let pid = process_of(window)?;
+        Some((pid, process_name(pid, fallback)?))
+    };
+    let shower = shower_of(window);
+    if let Some(by_class) = asks_in(window, shower.as_ref()) {
+        return Some((kept(window), by_class));
+    }
+    if !is_one_of(&shower?.1, &[APPLICATION_FRAME_HOST]) {
         return None;
     }
-    let exe = process_name(pid, fallback)?;
-    if is_asker_executable(&exe) {
-        return Some((kept(hwnd), false));
-    }
-    if executable_name(&exe).eq_ignore_ascii_case(APPLICATION_FRAME_HOST) {
-        let child = core_window(hwnd)?;
-        let mut child_pid = 0u32;
-        if unsafe { GetWindowThreadProcessId(child, &mut child_pid) } == 0 || child_pid == 0 {
-            return None;
-        }
-        let child_exe = process_name(child_pid, fallback)?;
-        if is_asker_executable(&child_exe) {
-            return Some((kept(hwnd) || kept(child), false));
-        }
-    }
-    None
+    // The frame is Windows' own around whichever app shows in it.
+    guests(window).into_iter().find_map(|guest| {
+        let by_class = asks_in(guest, shower_of(guest).as_ref())?;
+        Some((kept(window) || kept(guest), by_class))
+    })
 }
 
 fn is_nearly_fullscreen(prompt: &Prompt, monitors: &[Monitor]) -> bool {
@@ -767,7 +887,7 @@ fn found_prompt_on(monitors: &[Monitor]) -> Option<FoundPrompt> {
         let Some(prompt) = prompt_on_monitors(rect, search.monitors) else {
             return 1;
         };
-        if let Some((at_computer, class_match)) = is_asker_window(hwnd, &mut search.fallback) {
+        if let Some((at_computer, class_match)) = asker_in(hwnd, &mut search.fallback) {
             let fullscreen = is_nearly_fullscreen(&prompt, search.monitors);
             let prompt = Prompt { window: Some(hwnd as usize as u64), ..prompt };
             search.candidates.push(FoundPrompt { prompt, at_computer, fullscreen, class_match });
@@ -785,6 +905,25 @@ fn found_prompt_on(monitors: &[Monitor]) -> Option<FoundPrompt> {
     pick_best_prompt(&search.candidates)
 }
 
+/// As the Icebow Screen Service says it.
+impl Asking {
+    fn as_u8(self) -> u8 {
+        match self {
+            Self::No => 0,
+            Self::Remote => 1,
+            Self::AtComputer => 2,
+        }
+    }
+
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Remote,
+            2 => Self::AtComputer,
+            _ => Self::No,
+        }
+    }
+}
+
 /// Whether Windows is currently showing a system permission, consent, credential, or SmartScreen
 /// prompt, and whether Windows keeps it for a person at the computer (Secure Desktop UAC or
 /// elevated/protected prompts when the Icebow Screen Service is not installed).
@@ -793,24 +932,28 @@ pub(super) fn asking() -> Asking {
         return Asking::No;
     }
     if !sees_ours() {
-        if !process_in_own_session(UAC_CONSENT) {
+        if !secure_desktop_seen() {
             return Asking::No;
         }
-        return if windows_service::available() { Asking::Remote } else { Asking::AtComputer };
+        let helper = windows_service::available().then(|| windows_service::call(&HelperRequest::Asking));
+        let found = match helper {
+            Some(Ok(HelperResponse::Asking { state })) => Some(Asking::from_u8(state)),
+            _ => None,
+        };
+        return asking_apart(found, runs_beside_us);
     }
     let _pixels = Pixels::counted();
-    let monitors = displays();
-    match found_prompt_on(&monitors) {
-        Some(found) if found.at_computer => {
-            if windows_service::available() {
-                Asking::Remote
-            } else {
-                Asking::AtComputer
-            }
-        }
+    match found_prompt_on(&displays()) {
+        Some(found) if found.at_computer && !windows_service::available() => Asking::AtComputer,
         Some(_) => Asking::Remote,
         None => Asking::No,
     }
+}
+
+/// What Windows asks on the secure desktop, where only the screen service can look and act: what it
+/// `found` there, or else what the programs that run tell of it.
+fn asking_apart(found: Option<Asking>, runs: impl Fn(&str) -> bool) -> Asking {
+    found.unwrap_or_else(|| if SECURE_ASKERS.iter().any(|asker| runs(asker)) { Asking::AtComputer } else { Asking::No })
 }
 
 /// The integrity level the process `id` runs at, if Windows tells it: the higher it is, the fewer
@@ -1312,7 +1455,7 @@ fn execute_elevated_request(req: HelperRequest, desktop: &mut DesktopAttachment)
                 return HelperResponse::Asking { state: Asking::No.as_u8() };
             }
             let monitors = displays();
-            let state = if found_prompt_on(&monitors).is_some() || process_in_own_session(UAC_CONSENT) {
+            let state = if found_prompt_on(&monitors).is_some() || runs_beside_us("consent.exe") {
                 Asking::Remote
             } else {
                 Asking::No
@@ -1525,18 +1668,196 @@ mod tests {
 
     #[test]
     fn windows_prompt_hosts_and_classes_are_matched_case_insensitively() {
-        assert!(is_asker_executable(r"C:\Windows\System32\consent.exe"));
-        assert!(is_asker_executable(r"C:\Windows\System32\CredentialUIBroker.exe"));
-        assert!(is_asker_executable(
-            r"C:\Windows\SystemApps\microsoft.creddialoghost_cw5n1h2txyewy\CredDialogHost.exe"
-        ));
-        assert!(is_asker_executable("SmartScreen.EXE"));
-        assert!(is_asker_executable("CHXSmartScreen.exe"));
-        assert!(!is_asker_executable(r"C:\Windows\explorer.exe"));
-        assert!(!is_asker_executable(r"C:\Windows\System32\notepad.exe"));
+        let asks = |exe: &str| is_asker(exe, "", || None);
+        assert!(asks(r"C:\Windows\System32\consent.exe"));
+        assert!(asks(r"C:\Windows\System32\CredentialUIBroker.exe"));
+        assert!(asks(r"C:\Windows\SystemApps\microsoft.creddialoghost_cw5n1h2txyewy\CredDialogHost.exe"));
+        assert!(asks("SmartScreen.EXE"));
+        assert!(asks("CHXSmartScreen.exe"));
+        assert!(!asks(r"C:\Windows\explorer.exe"));
+        assert!(!asks(r"C:\Windows\System32\notepad.exe"));
+        assert!(!asks(r"C:\Users\me\Downloads\consent.exe"), "any program can have that name");
+        assert!(!asks(r"C:\Windows-tools\consent.exe"));
         assert!(is_asker_class("Credential Dialog Xaml Host"));
         assert!(is_asker_class("credential dialog xaml host"));
         assert!(!is_asker_class("#32770"));
+    }
+
+    /// The names and classes are as Windows 11 26H2 has them.
+    #[test]
+    fn a_dialog_in_which_windows_asks_is_told_from_any_other_by_who_shows_it() {
+        let system = |exe: &str| format!(r"C:\Windows\System32\{exe}");
+        let asks = |exe: &str, class: &str| is_asker(&system(exe), class, || None);
+        let serves = |group: &str| {
+            let line = format!(r"C:\WINDOWS\system32\svchost.exe -k {group}");
+            is_asker(&system("svchost.exe"), "Shell_Dialog", || Some(line.clone()))
+        };
+        assert!(serves("DevicesFlow"), "may an app use the camera, the microphone, the location?");
+        assert!(serves("DevicesFlow -s ConsentUxUserSvc") && asks("svchost.exe", "Shell_Dialog"));
+        assert!(!serves("UnistackSvcGroup"), "other services show messages too");
+        assert!(asks("ShellHost.exe", "Shell_Dialog") && asks("SystemSettingsBroker.exe", "Shell_Dialog"));
+        for broker in ["UserAccountBroker.exe", "CredentialUIBroker.exe", "consent.exe"] {
+            assert!(asks(broker, "#32770"), "{broker}");
+        }
+        assert!(!asks("SystemSettingsBroker.exe", "#32770"), "it shows what Settings sets too");
+        assert!(!asks("powershell.exe", "Shell_Dialog"), "any app may show a message this way");
+        assert!(!asks("svchost.exe", "tooltips_class32"));
+        assert!(!asks("rundll32.exe", "#32770") && !asks("explorer.exe", "#32770"));
+        let firewall = || Some(FIREWALL_PROMPT.join(","));
+        assert!(is_asker(&system("rundll32.exe"), "#32770", firewall), "the firewall asks");
+        assert!(!is_asker(r"C:\Windows\explorer.exe", "#32770", firewall));
+    }
+
+    /// As of the app that a frame of Windows is around, whose program tells nothing.
+    #[test]
+    fn a_window_that_asks_for_a_password_is_told_by_its_class_whoever_shows_it() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WNDCLASSW,
+        };
+
+        let name: Vec<u16> = ASKER_CLASSES[0].encode_utf16().chain([0]).collect();
+        let class = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), lpszClassName: name.as_ptr(), ..Default::default() };
+        let window = unsafe {
+            RegisterClassW(&class);
+            let (none, unseen) = (null_mut(), 0);
+            CreateWindowExW(0, name.as_ptr(), name.as_ptr(), unseen, 0, 0, 200, 200, none, none, none, null())
+        };
+        assert!(!window.is_null());
+        let own = (std::process::id(), std::env::current_exe().unwrap().to_string_lossy().into_owned());
+        assert_eq!((asks_in(window, Some(&own)), asks_in(window, None)), (Some(true), Some(true)));
+        unsafe { DestroyWindow(window) };
+    }
+
+    /// Stops a program as Windows does an app that shows nothing.
+    #[test]
+    fn a_program_windows_has_stopped_is_told_from_one_that_runs() {
+        use std::os::windows::{io::AsRawHandle, process::CommandExt};
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject,
+        };
+
+        const FREEZE_INFORMATION: i32 = 18;
+        const FREEZES: u32 = 1;
+        const NO_WINDOW: u32 = 0x0800_0000;
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "set /p x="])
+            .stdin(std::process::Stdio::piped())
+            .creation_flags(NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let job = unsafe { CreateJobObjectW(null(), null()) };
+        assert_ne!(unsafe { AssignProcessToJobObject(job, child.as_raw_handle()) }, 0);
+        let set = |frozen: u32| {
+            let told = [FREEZES, frozen, 0, 0];
+            let size = size_of_val(&told) as u32;
+            assert_ne!(unsafe { SetInformationJobObject(job, FREEZE_INFORMATION, told.as_ptr().cast(), size) }, 0);
+        };
+        assert!(!is_frozen(child.id()));
+        set(1);
+        let frozen = is_frozen(child.id());
+        set(0);
+        let thawed = !is_frozen(child.id());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        unsafe { CloseHandle(job) };
+        assert!(frozen && thawed);
+    }
+
+    #[test]
+    fn the_firewall_asks_through_one_call_of_its_control_panel() {
+        let asks = r#"rundll32.exe C:\Windows\System32\FirewallControlPanel.dll,ShowNotificationDialog /configure /ETOnly 0 "C:\a b\tides.exe""#;
+        assert!(shows_firewall_prompt(asks));
+        assert!(shows_firewall_prompt(&asks.to_ascii_lowercase()));
+        assert!(!shows_firewall_prompt(r"rundll32.exe shell32.dll,Control_RunDLL firewall.cpl"));
+        assert!(!shows_firewall_prompt(
+            r"rundll32.exe C:\Windows\System32\FirewallControlPanel.dll,ShowWarningDialogs"
+        ));
+        let own = command_line(std::process::id()).expect("the command line of this very program");
+        assert!(own.to_ascii_lowercase().contains("icebowd"), "{own}");
+    }
+
+    #[test]
+    fn what_asks_on_the_secure_desktop_is_told_by_the_screen_service_or_else_by_what_runs() {
+        let runs = |exe: &'static str| move |asker: &str| asker == exe;
+        for asker in ["consent.exe", "credentialuibroker.exe", "creddialoghost.exe", "useraccountbroker.exe"] {
+            assert_eq!(asking_apart(None, runs(asker)), Asking::AtComputer, "{asker}");
+        }
+        assert_eq!(asking_apart(None, runs("logonui.exe")), Asking::No, "as for Ctrl+Alt+Del");
+        assert_eq!(asking_apart(Some(Asking::Remote), runs("")), Asking::Remote);
+        assert_eq!(asking_apart(Some(Asking::No), runs("creddialoghost.exe")), Asking::No, "it looked, and none shows");
+    }
+
+    /// Has Windows show the prompt itself, on a desktop of its own that nobody sees.
+    #[test]
+    #[ignore = "shows a prompt of this very Windows"]
+    fn the_prompt_of_the_real_firewall_is_found() {
+        use windows_sys::Win32::System::{
+            StationsAndDesktops::CreateDesktopW,
+            Threading::{CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW, TerminateProcess},
+        };
+
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let mut desktop_name = wide(&format!("icebow-test-{}", std::process::id()));
+        const ALL: u32 = 0x1000_0000;
+        let desktop = unsafe { CreateDesktopW(desktop_name.as_ptr(), null(), null(), 0, ALL, null()) };
+        assert!(!desktop.is_null());
+        let shows = r#"rundll32.exe C:\Windows\System32\FirewallControlPanel.dll,ShowNotificationDialog /configure /ETOnly 0 /OnProfiles 6 /OtherAllowed 0 /OtherBlocked 0 /OtherEdgeAllowed 0 /NewBlocked 4 "C:\Windows\System32\curl.exe""#;
+        let found = std::thread::spawn({
+            let desktop = desktop as usize;
+            move || {
+                assert_ne!(unsafe { SetThreadDesktop(desktop as *mut c_void) }, 0);
+                let on = [Monitor { left: -20_000, top: -20_000, width: 60_000, height: 60_000, main: true }];
+                assert_eq!(found_prompt_on(&on), None);
+                let started = STARTUPINFOW {
+                    cb: size_of::<STARTUPINFOW>() as u32,
+                    lpDesktop: desktop_name.as_mut_ptr(),
+                    ..Default::default()
+                };
+                let (mut line, mut process) = (wide(shows), PROCESS_INFORMATION::default());
+                let ran = unsafe {
+                    CreateProcessW(
+                        null(),
+                        line.as_mut_ptr(),
+                        null(),
+                        null(),
+                        0,
+                        0,
+                        null(),
+                        null(),
+                        &started,
+                        &mut process,
+                    )
+                };
+                assert_ne!(ran, 0);
+                let found = (0..100).find_map(|_| {
+                    sleep(Duration::from_millis(100));
+                    found_prompt_on(&on)
+                });
+                unsafe {
+                    TerminateProcess(process.hProcess, 0);
+                    CloseHandle(process.hThread);
+                    CloseHandle(process.hProcess);
+                }
+                found
+            }
+        });
+        let found = found.join();
+        unsafe { CloseDesktop(desktop) };
+        let found = found.unwrap().expect("the firewall's prompt");
+        assert!(!found.at_computer && !found.fullscreen, "a person elsewhere can answer it: {found:?}");
+    }
+
+    /// `winlogon.exe` is the system's, as `consent.exe` is: this program may not open either.
+    #[test]
+    fn a_program_of_the_system_is_found_among_what_runs_beside_this_one() {
+        let running = running_beside_us();
+        let own = std::env::current_exe().unwrap();
+        let own = own.file_name().unwrap().to_string_lossy();
+        assert!(running.iter().any(|(pid, exe)| *pid == std::process::id() && exe.eq_ignore_ascii_case(&own)));
+        let mut session = 0;
+        assert_ne!(unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }, 0);
+        assert!(session == 0 || running.iter().any(|(_, exe)| exe.eq_ignore_ascii_case("winlogon.exe")), "{running:?}");
+        assert!(session == 0 || runs_beside_us("winlogon.exe"));
     }
 
     #[test]

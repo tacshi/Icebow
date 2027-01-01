@@ -593,6 +593,14 @@ impl Host {
         self.rex_feed.with(|feed| feed.terminal_text_for(key))
     }
 
+    pub(crate) fn rex_terminal_tail_text_for(
+        &self,
+        key: &(String, String, String),
+        max_lines: usize,
+    ) -> Option<String> {
+        self.rex_feed.with(|feed| feed.terminal_tail_text_for(key, max_lines))
+    }
+
     pub(crate) fn rex_text_rev(&self) -> u64 {
         self.rex_text_rev.get()
     }

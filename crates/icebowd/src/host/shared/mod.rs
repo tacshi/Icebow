@@ -5,10 +5,11 @@ mod busy;
 mod going;
 mod one_each;
 mod recent_shell;
-mod returns;
 mod said_once;
 pub(super) mod schedule_book;
 mod settings;
+mod tally;
+mod written;
 
 use std::{
     path::Path,
@@ -26,15 +27,13 @@ pub(super) use busy::Busy;
 pub(super) use going::{Going, Stands};
 pub(super) use one_each::OneEach;
 use recent_shell::RecentShell;
-pub(crate) use returns::Awaited;
-pub(super) use returns::Returns;
 pub(super) use said_once::SaidOnce;
 pub(super) use settings::{NAME, Settings};
+pub(crate) use tally::Tallied;
+pub(super) use tally::Tally;
+pub(crate) use written::Written;
 
-use crate::{
-    machine::screen,
-    store::{Store, Timed},
-};
+use crate::store::{Store, Timed};
 
 /// Where a call comes from: the host's own screen, or a device elsewhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -59,7 +58,7 @@ pub(crate) enum Change {
         session: SessionId,
         text: Option<String>,
     },
-    Asking(screen::Asking),
+    Asking,
     PasswordAsk,
     Activity,
     Simulators,
@@ -123,6 +122,8 @@ pub(super) struct Shared {
     home: std::path::PathBuf,
     store: Mutex<Store>,
     changes: broadcast::Sender<Change>,
+    /// The same changes, for clients.
+    told: broadcast::Sender<Arc<(Change, Written)>>,
     recent_shell: RecentShell,
 }
 
@@ -137,6 +138,7 @@ impl Shared {
             home: home.to_path_buf(),
             store: Mutex::new(store),
             changes: broadcast::channel(256).0,
+            told: broadcast::channel(256).0,
             recent_shell: RecentShell::default(),
         }))
     }
@@ -158,43 +160,39 @@ impl Shared {
         tokio::task::spawn_blocking(move || read(&database)).await?
     }
 
-    /// Runs a synchronous SQLite closure on Tokio's blocking thread pool so heavy queries (full
-    /// snapshots, timeline replays) do not starve async worker threads.
-    pub(super) async fn with_store<T: Send + 'static>(
-        self: &Arc<Self>,
-        f: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        let shared = Arc::clone(self);
-        tokio::task::spawn_blocking(move || {
-            let mut store = shared.store();
-            f(&mut store)
-        })
-        .await
-        .map_err(|err| anyhow::anyhow!("store worker panicked: {err}"))?
-    }
-
     pub(super) fn tell(&self, change: Change) {
         if let Change::Shell(event) = &change {
             self.recent_shell.keep(event);
         }
+        if self.told.receiver_count() > 0 {
+            let _ = self.told.send(Arc::new((change.clone(), Written::default())));
+        }
         let _ = self.changes.send(change);
     }
 
-    /// The shell events after `cursor` up to the latest, with the latest's sequence number, when
-    /// none of them is missing from those told lately; none when a whole snapshot is needed.
-    pub(super) fn shell_since(&self, cursor: Seq) -> Result<Option<(Seq, Vec<Event>)>> {
-        let top = self.store().light_snapshot(None)?.seq();
-        Ok(self.recent_shell.since(cursor, top).map(|events| (top, events)))
-    }
-
-    pub(super) async fn shell_since_async(self: &Arc<Self>, cursor: Seq) -> Result<Option<(Seq, Vec<Event>)>> {
-        let shared = Arc::clone(self);
-        tokio::task::spawn_blocking(move || shared.shell_since(cursor))
-            .await
-            .map_err(|err| anyhow::anyhow!("store worker panicked: {err}"))?
+    /// What a device that last heard the shell at `cursor` is told of it, and where it stands then: only
+    /// the events since, when none of them is missing from those told lately, else a whole snapshot.
+    pub(super) async fn shell_from(self: &Arc<Self>, cursor: Option<Seq>) -> Result<(Seq, Vec<Event>)> {
+        let shared = self.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(cursor) = cursor {
+                let top = shared.store().light_snapshot(None)?.seq();
+                if let Some(events) = shared.recent_shell.since(cursor, top) {
+                    return Ok((top, events));
+                }
+            }
+            let snapshot = shared.store().snapshot()?;
+            Ok((snapshot.seq(), vec![snapshot]))
+        })
+        .await?
     }
 
     pub(super) fn listen(&self) -> broadcast::Receiver<Change> {
         self.changes.subscribe()
+    }
+
+    /// The changes from now on, for one client of many.
+    pub(super) fn told(&self) -> broadcast::Receiver<Arc<(Change, Written)>> {
+        self.told.subscribe()
     }
 }

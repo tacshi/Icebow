@@ -43,6 +43,9 @@ pub(crate) fn scanner(on_seen: impl Fn(Seen) + 'static) -> NativeView {
 /// (where the camera's picture does not read codes by itself, as on Android).
 #[cfg(any(target_os = "android", test))]
 fn code_in(luma: &[u8], width: usize, height: usize) -> Option<String> {
+    if width == 0 || height == 0 || width.checked_mul(height).is_none_or(|needed| luma.len() < needed) {
+        return None;
+    }
     let mut image = rqrr::PreparedImage::prepare_from_greyscale(width, height, |x, y| luma[y * width + x]);
     image.detect_grids().into_iter().find_map(|grid| grid.decode().ok().map(|(_, text)| text))
 }
@@ -68,5 +71,8 @@ mod tests {
         }
         assert_eq!(code_in(&luma, width, height).as_deref(), Some(link));
         assert_eq!(code_in(&vec![150_u8; width * height], width, height), None);
+        assert_eq!(code_in(&[], 640, 480), None);
+        assert_eq!(code_in(&[0_u8; 10], 0, 10), None);
+        assert_eq!(code_in(&[0_u8; 10], usize::MAX, 2), None);
     }
 }

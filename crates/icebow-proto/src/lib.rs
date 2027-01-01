@@ -51,8 +51,8 @@ pub use git::{
     PullFile, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
 pub use id::{
-    DeviceId, HostId, ProjectId, SESSION_ID_ALPHABET, SESSION_ID_RANDOM_LEN, Seq, SessionId, is_generated_session_id,
-    is_legacy_session_id, is_session_id_char, parse_legacy_session_id, valid_session_id,
+    DeviceId, HostId, ProjectId, SESSION_ID_ALPHABET, SESSION_ID_RANDOM_LEN, Seq, SessionId, is_session_id_char,
+    valid_session_id,
 };
 pub use plugin::ConnectorCredential;
 pub use plugin::{
@@ -85,7 +85,8 @@ pub use rex::{
 };
 pub use session::error as session_error;
 pub use session::moving::{
-    COPY_KEPT_MS, MoveAct, MoveInAct, MoveLook, MoveMet, MoveStage, MoveStop, MovedRepo, SessionMove,
+    COPY_KEPT_MS, MoveAct, MoveInAct, MoveLook, MoveMet, MoveStage, MoveStop, MovedRepo, MovedTeam, SessionMove,
+    is_stopped_to_go_on, stopped_to_go_on,
 };
 pub use session::notice;
 pub use session::plugin_message::{
@@ -141,7 +142,7 @@ pub use sync::{
     MAX_INSTRUCTION_CHARS, MAX_PINNED_SPELLS, MAX_TEMPLATE_CHARS, ProviderInstructions, SharedConfig, SyncedAgentPrefs,
     SyncedBool, SyncedConfigValue, SyncedConnector, SyncedForge, SyncedOAuthApp, SyncedPiece, SyncedPlugin,
     SyncedPluginSource, SyncedRexHost, SyncedSecretMeta, SyncedStringList, SyncedText, SyncedU64,
-    normalize_pinned_spells, options_by_present_names, valid_pinned_spell,
+    normalize_pinned_spells, valid_pinned_spell,
 };
 pub use terminal::{Cells, DevServer, ProgramStatus, Ran, Shell, TerminalId, compact_viewport_repaints};
 pub use wire::{

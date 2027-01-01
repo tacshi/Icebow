@@ -1,12 +1,13 @@
 mod asks;
 mod dev_server;
 pub(crate) mod job;
+mod listening;
 mod printed;
 pub(crate) mod run;
 mod whereabouts;
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
@@ -26,6 +27,7 @@ use tokio::sync::{broadcast, oneshot};
 pub(crate) use self::job::Tree;
 use self::{
     asks::Asks,
+    listening::{Listener, listening},
     printed::{printed, printed_tail},
     whereabouts::Whereabouts,
 };
@@ -165,6 +167,11 @@ impl Process {
             tree.end();
         }
         self.finish_io();
+    }
+
+    /// Whether `process` is the program or one that it started.
+    fn runs(&self, process: u32) -> bool {
+        held(&self.tree).as_ref().is_some_and(|tree| tree.has(process))
     }
 
     fn reaped(&self) {
@@ -317,8 +324,18 @@ fn agent_of(session: &SessionId) -> TerminalId {
 
 const DEV_SERVER_SIZE: Cells = Cells { cols: 120, rows: 36 };
 const DEV_SERVER_POLL: Duration = Duration::from_millis(200);
+const DEV_SERVER_LETS_GO: Duration = Duration::from_secs(1);
+const REPLACED_LETS_GO: Duration = Duration::from_secs(10);
 const DEV_SERVER_OUTPUT_LINES: usize = 80;
 const DEV_SERVER_OUTPUT_CHARS: usize = 8 * 1024;
+
+/// Waits until nothing listens on `port`, but no longer than `patience`.
+async fn let_go(port: u16, patience: Duration) {
+    let until = tokio::time::Instant::now() + patience;
+    while probe_local_async(port).await == PortProbe::Open && tokio::time::Instant::now() < until {
+        tokio::time::sleep(DEV_SERVER_POLL).await;
+    }
+}
 
 pub(crate) struct DevServerStarted {
     pub shell: Shell,
@@ -447,9 +464,16 @@ impl Terminals {
         let ready_pattern = ready_pattern.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
 
         // If this session already has a dev server with the same name, replace it cleanly.
-        if let Some(ref named) = name {
-            let _ = self.stop_dev_servers(&session, Some(named));
+        let replaced = name.as_deref().map(|named| self.stop_dev_servers(&session, Some(named)));
+        let replaced = replaced.and_then(Result::ok).unwrap_or_default();
+        let left = replaced.iter().find_map(|shell| shell.dev_server.as_ref()?.port);
+        if let Some(port) = left {
+            let_go(port, REPLACED_LETS_GO).await;
         }
+        if let Some(port) = port.filter(|port| left != Some(*port)) {
+            let_go(port, DEV_SERVER_LETS_GO).await;
+        }
+        let before = listening().await;
 
         let initial_url = port.map(|p| format!("http://localhost:{p}"));
         let server = DevServer { name, port, url: initial_url };
@@ -489,6 +513,7 @@ impl Terminals {
                 && let Some(listening_port) = updated_shell.dev_server.as_ref().and_then(|s| s.port)
                 && listening_port >= 1024
                 && probe_local_async(listening_port).await == PortProbe::Open
+                && self.may_serve(&id, listening_port, before.as_ref()).await
             {
                 ready = true;
                 return Ok(DevServerStarted { shell: updated_shell, ready, output, output_cut });
@@ -517,6 +542,18 @@ impl Terminals {
                 () = tokio::time::sleep(step) => {}
             }
         }
+    }
+
+    /// Whether it may be the dev server `id` that listens on `port`: a program does that did not
+    /// `before` that was started, and that no other terminal runs.
+    async fn may_serve(&self, id: &TerminalId, port: u16, before: Option<&HashSet<Listener>>) -> bool {
+        // Where the system does not tell, what the dev server prints has to do.
+        let (Some(before), Some(now)) = (before, listening().await) else { return true };
+        let others: Vec<Arc<Pty>> =
+            held(&self.all).iter().filter(|(other, _)| *other != id).map(|(_, pty)| pty.clone()).collect();
+        let runs = |pty: &Arc<Pty>, process| pty.process.as_ref().is_some_and(|program| program.runs(process));
+        let mut came = now.difference(before).filter(|listener| listener.port == port);
+        came.any(|listener| !others.iter().any(|pty| runs(pty, listener.process)))
     }
 
     fn snapshot_dev_server(&self, id: &TerminalId) -> Result<(Shell, String, bool)> {
@@ -1319,6 +1356,104 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
         }
         assert_eq!(running(), 0, "the child ended with its shell");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_shell_ends_what_it_started_too() {
+        let terminals = Arc::new(Terminals::default());
+        let shell = terminals.open(&std::env::temp_dir(), None, Cells { cols: 100, rows: 30 }).unwrap();
+        let mut watch = terminals.watch(&shell.id).unwrap();
+        let note = std::env::temp_dir().join(format!("icebow-background-{}", std::process::id()));
+        // One goes at the first asking, and one would rather not.
+        let stays = format!("sh -c 'trap \"\" HUP; echo $$ >> {0}; while :; do sleep 1; done' &", note.display());
+        let goes = format!("sh -c 'echo $$ >> {0}; exec sleep 120' &", note.display());
+        terminals.input(&shell.id, format!("{stays} {goes} sleep 1; echo sta''rted\r").as_bytes(), None).unwrap();
+        heard_until(&mut watch, "started\r\n");
+        let started: Vec<i32> = std::fs::read_to_string(&note).unwrap().lines().map(|id| id.parse().unwrap()).collect();
+        assert_eq!(started.len(), 2);
+        let running = || started.iter().filter(|id| unsafe { libc::kill(**id, 0) } == 0).count();
+        assert_eq!(running(), 2);
+        terminals.close(&shell.id).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while running() > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(running(), 0, "its background jobs ended with it");
+        let _ = std::fs::remove_file(&note);
+    }
+
+    #[tokio::test]
+    async fn a_dev_server_is_not_ready_because_something_else_has_its_port() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let fails = match cfg!(windows) {
+            true => "Start-Sleep 2; Write-Output EADDRINUSE; exit 1",
+            false => "sleep 2; echo EADDRINUSE; exit 1",
+        };
+        let terminals = Arc::new(Terminals::default());
+        let (session, folder) = (SessionId("w1".into()), std::env::temp_dir());
+        let started =
+            terminals.start_dev_server(session, folder, fails.to_owned(), None, Some(port), None, 30).await.unwrap();
+        assert!(!started.ready, "{}", started.output);
+        assert!(started.shell.ended.is_some() && started.output.contains("EADDRINUSE"), "{}", started.output);
+    }
+
+    /// What a dev server runs that says it is at `port`, and that listens there once it can if it `serves`.
+    fn says_it_is_at(port: u16, serves: bool) -> String {
+        if cfg!(windows) {
+            let listens = format!(
+                "while ($true) {{ try {{ $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, {port}); \
+                 $l.Start(); break }} catch {{ Start-Sleep -Milliseconds 5 }} }};"
+            );
+            let listens = if serves { &listens } else { "" };
+            return format!("Write-Output 'Local: http://localhost:{port}'; {listens} Start-Sleep 60");
+        }
+        let listens = format!(
+            "perl -MIO::Socket::INET -e 'until ($l = IO::Socket::INET->new(LocalAddr => \"127.0.0.1\", LocalPort => \
+             {port}, Listen => 5, ReuseAddr => 1)) {{ select(undef, undef, undef, 0.005) }} sleep 60'"
+        );
+        format!("echo 'Local: http://localhost:{port}'; {}", if serves { &listens } else { "sleep 60" })
+    }
+
+    #[tokio::test]
+    async fn a_dev_server_that_only_names_a_port_is_not_the_one_that_listens_there() {
+        let terminals = Arc::new(Terminals::default());
+        let start = |session: &str, port: u16, serves: bool, is_given: bool, wait: u64| {
+            let (session, folder) = (SessionId(session.into()), std::env::temp_dir());
+            let given = is_given.then_some(port);
+            terminals.start_dev_server(session, folder, says_it_is_at(port, serves), None, given, None, wait)
+        };
+        let port_of = |socket: &std::net::TcpListener| socket.local_addr().unwrap().port();
+        let [taken, free] = [0, 1].map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+        let (taken_port, free_port) = (port_of(&taken), port_of(&free));
+        drop(free);
+        let (named, serves, late) = tokio::join!(
+            start("w1", taken_port, false, false, 5),
+            start("w2", free_port, true, true, 30),
+            start("w3", free_port, false, true, 5),
+        );
+        let (named, serves, late) = (named.unwrap(), serves.unwrap(), late.unwrap());
+        assert_eq!(named.shell.dev_server.and_then(|server| server.port), Some(taken_port), "{}", named.output);
+        assert!(!named.ready, "a program that no terminal runs had the port before");
+        assert!(serves.ready, "{}", serves.output);
+        assert!(!late.ready, "the dev server of another session has the port");
+    }
+
+    #[tokio::test]
+    async fn a_dev_server_that_gets_its_port_late_is_ready_then() {
+        let terminals = Arc::new(Terminals::default());
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let (session, folder) = (SessionId("w1".into()), std::env::temp_dir());
+        let waits = terminals.start_dev_server(session, folder, says_it_is_at(port, true), None, Some(port), None, 30);
+        let lets_go = async {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            drop(taken);
+        };
+        let (started, ()) = tokio::join!(waits, lets_go);
+        let started = started.unwrap();
+        assert!(started.ready, "{}", started.output);
     }
 
     #[test]

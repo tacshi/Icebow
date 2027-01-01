@@ -7,7 +7,7 @@ mod forge;
 mod haptics;
 mod jobs;
 mod mcp_app;
-mod node;
+mod process;
 mod remote;
 mod schedules;
 mod speech;
@@ -18,7 +18,8 @@ use icebow_proto::{Canvas, CanvasFocus, PluginProposalAction};
 pub(in crate::host::plugins) use self::fake_host::FakeBridge;
 use self::fake_host::{RecordedCreateOptions, RecordedModelSwitch, RecordedSendOptions};
 use super::{
-    manifest::{FetchPolicy, sha256_bytes},
+    lifecycle::updates::sha256_of,
+    manifest::{FetchPolicy, MANIFEST_FILE},
     *,
 };
 use crate::host::shared::Shared;
@@ -1150,13 +1151,13 @@ async fn third_party_remote_install_and_update_over_http() {
         "remote-demo-0.1.0/icebow-plugin.json",
         br#"{"id":"remote-demo","name":"Remote Demo","version":"0.1.0","tier":"declarative"}"#,
     )]);
-    let v1_sha = sha256_bytes(&v1_tgz);
+    let v1_sha = sha256_of(&v1_tgz);
 
     let v2_tgz = updates::make_test_tar_gz(&[(
         "remote-demo-0.2.0/icebow-plugin.json",
         br#"{"id":"remote-demo","name":"Remote Demo","version":"0.2.0","tier":"declarative"}"#,
     )]);
-    let v2_sha = sha256_bytes(&v2_tgz);
+    let v2_sha = sha256_of(&v2_tgz);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

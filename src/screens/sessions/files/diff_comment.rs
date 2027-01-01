@@ -93,7 +93,8 @@ impl PatchIndex {
             // Git leaves an unchanged blank line without its space under `diff.suppressBlankEmpty`.
             let blank = (line.is_empty() && lines.peek().is_some()).then_some("");
             if let Some(rest) = line.strip_prefix(' ').or(blank) {
-                index.old.push(MappedLine { file: file.clone(), number: old_line, text: rest.to_owned() });
+                let old_file = old_path.as_deref().unwrap_or(&file).to_owned();
+                index.old.push(MappedLine { file: old_file, number: old_line, text: rest.to_owned() });
                 index.new.push(MappedLine { file, number: new_line, text: rest.to_owned() });
                 old_line += 1;
                 new_line += 1;
@@ -440,5 +441,29 @@ diff --git a/src/b.rs b/src/b.rs
         assert_eq!(decs.len(), 1);
         assert_eq!(decs[0].path, Some(SharedString::from("src/a.rs")));
         assert_eq!(decs[0].range, EditorRange::new(EditorPosition::new(11, 0), EditorPosition::new(12, u32::MAX)));
+    }
+
+    #[test]
+    fn patch_index_keeps_old_path_consistent_for_context_and_deleted_lines_on_rename() {
+        let patch = "\
+diff --git a/src/old_name.rs b/src/new_name.rs
+--- a/src/old_name.rs
++++ b/src/new_name.rs
+@@ -1,3 +1,3 @@
+ fn keep_me() {}
+-fn removed() {}
++fn added() {}
+ fn tail() {}
+";
+        let index = PatchIndex::parse(patch);
+        assert_eq!(index.old.len(), 3);
+        assert!(
+            index.old.iter().all(|line| line.file == "src/old_name.rs"),
+            "every Old-side line in a renamed file must carry old_path, got: {:?}",
+            index.old
+        );
+        let resolved = index.resolve(line_range(DiffSide::Old, 0, 2)).expect("resolve full old range");
+        assert_eq!(resolved.file, "src/old_name.rs");
+        assert_eq!((resolved.start_line, resolved.end_line), (1, 3));
     }
 }

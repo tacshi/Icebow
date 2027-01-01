@@ -217,11 +217,7 @@ fn is_loopback_host(host: &str) -> bool {
 }
 
 fn strip_ascii_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        Some(&s[prefix.len()..])
-    } else {
-        None
-    }
+    s.get(..prefix.len()).filter(|start| start.eq_ignore_ascii_case(prefix)).map(|_| &s[prefix.len()..])
 }
 
 fn split_authority_and_path<'a>(rest: &'a str, raw: &str) -> Result<(String, &'a str)> {
@@ -425,6 +421,13 @@ mod tests {
         );
         assert_eq!(pull.matches("https://dev.azure.com/acme/proj/_git/web-app/pullrequest/0"), None);
         assert_eq!(pull.matches("https://dev.azure.com/acme/%2e%2e/_git/web-app/pullrequest/42"), None);
+    }
+
+    #[test]
+    fn an_address_that_is_no_plain_text_where_the_scheme_ends_matches_nothing() {
+        let pull = ItemUrlPattern::parse("https://dev.azure.com/{repo:3:_git}/pullrequest/{number}").unwrap();
+        assert_eq!(pull.matches("http://\u{2026}"), None);
+        assert_eq!(pull.matches("https:/\u{e9}dev.azure.com/a/b/_git/c/pullrequest/1"), None);
     }
 
     #[test]

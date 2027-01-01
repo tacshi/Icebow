@@ -10,7 +10,7 @@ use icebow_proto::{
 use rusqlite::{Connection, Transaction, params};
 
 use super::{ensure_team_row_in, recompute_root_meta_in};
-use crate::store::{now_ms, row_in};
+use crate::store::{database::immediate_tx, now_ms, row_in};
 
 /// What came of changing a team's tasks.
 #[derive(Debug, Clone)]
@@ -26,11 +26,14 @@ pub(crate) struct TaskEdited {
 
 /// The tasks of the team rooted in `root_row`, by number, without those taken off the list.
 pub(super) fn tasks_in(db: &Connection, root_row: i64) -> Result<Vec<TeamTask>> {
-    let mut stmt = db.prepare(
-        "SELECT id, title, details, status, owner, after_json, added_by, updated_ms
-         FROM team_tasks
-         WHERE root_session_id = ?1 AND status != 'removed'
-         ORDER BY id ASC",
+    let mut stmt = db.prepare_cached(
+        "SELECT t.id, t.title, t.details, t.status, t.owner, t.after_json, t.added_by, t.updated_ms,
+                COALESCE(r.reviewer, '')
+         FROM team_tasks t
+         LEFT JOIN team_task_reviewers r
+            ON r.root_session_id = t.root_session_id AND r.task_id = t.id
+         WHERE t.root_session_id = ?1 AND t.status != 'removed'
+         ORDER BY t.id ASC",
     )?;
     let named = |raw: String| (!raw.is_empty()).then_some(SessionId(raw));
     let tasks = stmt
@@ -41,6 +44,7 @@ pub(super) fn tasks_in(db: &Connection, root_row: i64) -> Result<Vec<TeamTask>> 
                 details: row.get(2)?,
                 status: TeamTaskStatus::named(&row.get::<_, String>(3)?),
                 owner: named(row.get(4)?),
+                reviewer: named(row.get(8)?),
                 after: serde_json::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
                 added_by: named(row.get(6)?),
                 updated_ms: row.get::<_, i64>(7)?.max(0) as u64,
@@ -70,6 +74,22 @@ fn keep_in(tx: &Transaction<'_>, root_row: i64, task: &TeamTask) -> Result<()> {
             task.updated_ms as i64,
         ],
     )?;
+    match task.reviewer.as_ref().filter(|id| !id.0.is_empty()) {
+        Some(reviewer) if task.status != TeamTaskStatus::Removed => {
+            tx.execute(
+                "INSERT INTO team_task_reviewers (root_session_id, task_id, reviewer)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(root_session_id, task_id) DO UPDATE SET reviewer = excluded.reviewer",
+                params![root_row, task.id, reviewer.0],
+            )?;
+        }
+        _ => {
+            tx.execute(
+                "DELETE FROM team_task_reviewers WHERE root_session_id = ?1 AND task_id = ?2",
+                params![root_row, task.id],
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -106,6 +126,7 @@ fn change(
     task: &mut TeamTask,
     edit: &TeamTaskEdit,
     by: Option<&SessionId>,
+    reviewer_only: bool,
     tasks: &[TeamTask],
     members: &[SessionId],
 ) -> Result<()> {
@@ -140,8 +161,19 @@ fn change(
         task.status = status;
         match status {
             // It is for anybody again.
-            TeamTaskStatus::Todo => task.owner = None,
-            TeamTaskStatus::Doing if task.owner.is_none() => task.owner = by.cloned(),
+            TeamTaskStatus::Todo => {
+                task.owner = None;
+                task.reviewer = None;
+            }
+            TeamTaskStatus::Doing => {
+                if task.owner.is_none() && !reviewer_only {
+                    task.owner = by.cloned();
+                }
+                task.reviewer = None;
+            }
+            TeamTaskStatus::Removed => {
+                task.reviewer = None;
+            }
             _ => {}
         }
     }
@@ -150,6 +182,17 @@ fn change(
             bail!("`{}` is not a session of this team.", owner.0);
         }
         task.owner = (!owner.0.is_empty()).then(|| owner.clone());
+    }
+    if let Some(reviewer) = &edit.reviewer {
+        if !reviewer.0.is_empty() {
+            if task.status != TeamTaskStatus::Review {
+                bail!("A reviewer can only be assigned while a task is in review.");
+            }
+            if !members.contains(reviewer) {
+                bail!("`{}` is not a session of this team.", reviewer.0);
+            }
+        }
+        task.reviewer = (!reviewer.0.is_empty()).then(|| reviewer.clone());
     }
     Ok(())
 }
@@ -162,7 +205,7 @@ pub(super) fn edit_in(
     edit: &TeamTaskEdit,
 ) -> Result<TaskEdited> {
     let now = now_ms();
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let tx = immediate_tx(db)?;
     let root_row = row_in(&tx, root)?;
     ensure_team_row_in(&tx, root_row, now)?;
     let mut tasks = tasks_in(&tx, root_row)?;
@@ -171,24 +214,45 @@ pub(super) fn edit_in(
     };
     let ready_before = ready(&tasks);
     let mut members: Vec<SessionId> = tx
-        .prepare("SELECT member_key FROM team_members WHERE root_session_id = ?1")?
+        .prepare_cached("SELECT member_key FROM team_members WHERE root_session_id = ?1")?
         .query_map([root_row], |row| row.get(0).map(SessionId))?
         .collect::<rusqlite::Result<_>>()?;
     members.push(root.clone());
 
-    let mut task = match edit.task {
+    let (mut task, reviewer_only) = match edit.task {
         Some(id) => {
             let Some(task) = tasks.iter().find(|task| task.id == id) else { bail!("There is no task {id}.") };
-            if by.is_some_and(|by| !task.is_open_to(by, root)) {
-                bail!(
-                    "Only the lead, or the session that does or added task {id}, can change it. Tell them on the \
-                     board instead."
-                );
+            let mut reviewer_only = false;
+            if let Some(by) = by
+                && !task.is_open_to(by, root)
+            {
+                match task.allows_reviewer_edit(by, edit) {
+                    Some(true) => reviewer_only = true,
+                    Some(false) => bail!(
+                        "As reviewer of task {id}, you can only update its status (done, doing, or todo) or clear \
+                         yourself as reviewer while it is in review."
+                    ),
+                    None => bail!(
+                        "Only the lead, or the session that does or added task {id}, can change it. Tell them on the \
+                         board instead."
+                    ),
+                }
             }
             if edit.seen_ms.is_some_and(|seen| seen != task.updated_ms) {
                 bail!("Task {id} was changed meanwhile. Read the board to see how it stands.");
             }
-            task.clone()
+            // Atomically reject reserving a Review task when an existing non-root reviewer is
+            // currently live (e.g. a waiting reviewer resumed while launch approval was pending).
+            if task.status == TeamTaskStatus::Review
+                && edit.seen_ms.is_some()
+                && let Some(new_rev) = edit.reviewer.as_ref().filter(|r| !r.0.is_empty())
+                && by.is_some_and(|caller| caller == new_rev)
+                && let Some(existing) = task.reviewer.as_ref().filter(|r| *r != root)
+                && super::members_in(&tx, root)?.iter().any(|m| m.session == *existing && super::is_live_state(m.state))
+            {
+                bail!("@{} is reviewing task {id} now.", existing.0);
+            }
+            (task.clone(), reviewer_only)
         }
         None => {
             if edit.title.is_none() {
@@ -202,11 +266,11 @@ pub(super) fn edit_in(
                 [root_row],
                 |r| r.get(0),
             )?;
-            TeamTask { id: last + 1, added_by: by.cloned(), ..TeamTask::default() }
+            (TeamTask { id: last + 1, added_by: by.cloned(), ..TeamTask::default() }, false)
         }
     };
     let was = edit.task.map(|_| task.status);
-    change(&mut task, edit, by, &tasks, &members)?;
+    change(&mut task, edit, by, reviewer_only, &tasks, &members)?;
     // Later than before even within a millisecond, for `seen_ms` to tell the two apart.
     task.updated_ms = (now.max(0) as u64).max(task.updated_ms + 1);
     keep_in(&tx, root_row, &task)?;
@@ -238,6 +302,8 @@ mod tests {
         super::tests::{open_test_session, temp_store},
         *,
     };
+    use icebow_proto::SessionState;
+
     use crate::store::{Store, TeamInfo, TeamMut, TeamOp, TeamQuery};
 
     fn edit(store: &mut Store, root: &SessionId, by: Option<&SessionId>, edit: TeamTaskEdit) -> Result<TaskEdited> {
@@ -283,6 +349,22 @@ mod tests {
         let TeamInfo::Snapshot(Some(snap)) = store.team_query(query).unwrap() else { panic!("expected a team") };
         assert_eq!(snap.tasks.iter().map(|task| task.id).collect::<Vec<_>>(), [1, 2, 4, 5]);
         assert_eq!(snap.tasks[2].after, [2]);
+    }
+
+    #[test]
+    fn the_tasks_of_a_team_go_with_its_lead_and_are_not_those_of_a_later_one() {
+        let mut store = temp_store();
+        let cleared = open_test_session(&mut store, "Private plans", "Working");
+        edit(&mut store, &cleared, None, new("Secret", &[])).unwrap();
+        store.settle(&cleared, SessionState::Done, "Done").unwrap();
+        store.archive(&cleared, true).unwrap();
+        assert_eq!(store.clear_archived(None, &HashSet::new()).unwrap().cleared_archived, 1);
+
+        let later = open_test_session(&mut store, "Offline mail", "Working");
+        assert_eq!(edit(&mut store, &later, None, new("First", &[])).unwrap().task.id, 1);
+        let query = TeamQuery::Snapshot { session: &later, since_post: None, max_wakes: 24 };
+        let TeamInfo::Snapshot(Some(snap)) = store.team_query(query).unwrap() else { panic!("expected a team") };
+        assert_eq!(snap.tasks.iter().map(|task| task.title.as_str()).collect::<Vec<_>>(), ["First"]);
     }
 
     #[test]
@@ -338,5 +420,210 @@ mod tests {
         }
         assert!(edit(&mut store, &root, None, new(&"x".repeat(MAX_TASK_TITLE_CHARS + 1), &[])).is_err());
         assert_eq!(edit(&mut store, &root, None, after(3, &[1, 1])).unwrap().task.after, [1]);
+    }
+
+    #[test]
+    fn reviewer_is_persisted_in_companion_table_and_clears_on_todo_or_doing() {
+        let mut store = temp_store();
+        let root = open_test_session(&mut store, "Lead", "Working");
+        let impl_s = open_test_session(&mut store, "Implementer", "Working");
+        let rev_s = open_test_session(&mut store, "Reviewer", "Working");
+        for member in [&impl_s, &rev_s] {
+            store.team_mutate(TeamOp::RegisterLocal { root: &root, parent: &root, member }).unwrap();
+        }
+        edit(&mut store, &root, Some(&root), new("Ship workflow", &[])).unwrap();
+        edit(
+            &mut store,
+            &root,
+            Some(&root),
+            TeamTaskEdit { owner: Some(impl_s.clone()), ..now(1, TeamTaskStatus::Doing) },
+        )
+        .unwrap();
+        edit(&mut store, &root, Some(&impl_s), now(1, TeamTaskStatus::Review)).unwrap();
+
+        // Unknown session cannot be assigned as reviewer.
+        let bad_rev =
+            TeamTaskEdit { task: Some(1), reviewer: Some(SessionId("w-stranger".into())), ..TeamTaskEdit::default() };
+        assert!(edit(&mut store, &root, Some(&root), bad_rev).is_err());
+
+        // Assigning reviewer keeps status == Review and preserves owner.
+        let assigned = edit(
+            &mut store,
+            &root,
+            Some(&root),
+            TeamTaskEdit { task: Some(1), reviewer: Some(rev_s.clone()), ..TeamTaskEdit::default() },
+        )
+        .unwrap();
+        assert_eq!(
+            (assigned.task.status, assigned.task.owner.as_ref(), assigned.task.reviewer.as_ref()),
+            (TeamTaskStatus::Review, Some(&impl_s), Some(&rev_s))
+        );
+
+        // Snapshot reloads reviewer via companion table join.
+        let snap = |store: &Store| {
+            let query = TeamQuery::Snapshot { session: &root, since_post: None, max_wakes: 24 };
+            let TeamInfo::Snapshot(Some(snap)) = store.team_query(query).unwrap() else { panic!("expected team") };
+            snap.tasks[0].clone()
+        };
+        assert_eq!(snap(&store).reviewer, Some(rev_s.clone()));
+
+        // Reviewer cannot remove, rewrite title/details/owner/after, or reassign reviewer.
+        let other_s = open_test_session(&mut store, "Other", "Working");
+        store.team_mutate(TeamOp::RegisterLocal { root: &root, parent: &root, member: &other_s }).unwrap();
+        for forbidden in [
+            now(1, TeamTaskStatus::Removed),
+            TeamTaskEdit { task: Some(1), title: Some("Hijacked".into()), ..TeamTaskEdit::default() },
+            TeamTaskEdit { task: Some(1), details: Some("Altered".into()), ..TeamTaskEdit::default() },
+            TeamTaskEdit { task: Some(1), owner: Some(rev_s.clone()), ..TeamTaskEdit::default() },
+            TeamTaskEdit { task: Some(1), after: Some(vec![]), ..TeamTaskEdit::default() },
+            TeamTaskEdit { task: Some(1), reviewer: Some(other_s.clone()), ..TeamTaskEdit::default() },
+        ] {
+            assert!(
+                edit(&mut store, &root, Some(&rev_s), forbidden.clone()).is_err(),
+                "reviewer must not be allowed to apply {forbidden:?}"
+            );
+        }
+
+        // Reviewer can update status (e.g. return it to Doing, which clears reviewer automatically).
+        let back_to_doing = edit(&mut store, &root, Some(&rev_s), now(1, TeamTaskStatus::Doing)).unwrap();
+        assert_eq!(
+            (back_to_doing.task.status, back_to_doing.task.owner.as_ref(), back_to_doing.task.reviewer.as_ref()),
+            (TeamTaskStatus::Doing, Some(&impl_s), None)
+        );
+        assert_eq!(snap(&store).reviewer, None);
+
+        // Assigning a non-empty reviewer in non-Review statuses (Todo, Doing, Done, Removed) is rejected!
+        for bad_status in [TeamTaskStatus::Todo, TeamTaskStatus::Doing, TeamTaskStatus::Done, TeamTaskStatus::Removed] {
+            let bad = edit(
+                &mut store,
+                &root,
+                Some(&root),
+                TeamTaskEdit { reviewer: Some(rev_s.clone()), ..now(1, bad_status) },
+            );
+            assert!(bad.is_err(), "setting reviewer on {bad_status:?} must fail");
+        }
+        // Creating a new Todo task with a reviewer is also rejected.
+        let new_with_rev = edit(
+            &mut store,
+            &root,
+            Some(&root),
+            TeamTaskEdit { title: Some("Draft".into()), reviewer: Some(rev_s.clone()), ..TeamTaskEdit::default() },
+        );
+        assert!(new_with_rev.is_err());
+
+        // Move back to Review, assign reviewer, then reviewer marks Done: historical reviewer stays
+        // read-only on Done and reviewer can NO LONGER edit the completed task.
+        edit(&mut store, &root, Some(&impl_s), now(1, TeamTaskStatus::Review)).unwrap();
+        edit(
+            &mut store,
+            &root,
+            Some(&root),
+            TeamTaskEdit { task: Some(1), reviewer: Some(rev_s.clone()), ..TeamTaskEdit::default() },
+        )
+        .unwrap();
+        let completed = edit(&mut store, &root, Some(&rev_s), now(1, TeamTaskStatus::Done)).unwrap();
+        assert_eq!(
+            (completed.task.status, completed.task.owner.as_ref(), completed.task.reviewer.as_ref()),
+            (TeamTaskStatus::Done, Some(&impl_s), Some(&rev_s))
+        );
+        assert!(
+            edit(&mut store, &root, Some(&rev_s), now(1, TeamTaskStatus::Doing)).is_err(),
+            "historical reviewer must not edit task after Done"
+        );
+        assert!(
+            edit(
+                &mut store,
+                &root,
+                Some(&root),
+                TeamTaskEdit { task: Some(1), reviewer: Some(other_s.clone()), ..TeamTaskEdit::default() }
+            )
+            .is_err(),
+            "cannot assign a new reviewer while task is Done"
+        );
+
+        // Transitioning to Todo clears both owner and reviewer.
+        let reset = edit(&mut store, &root, Some(&root), now(1, TeamTaskStatus::Todo)).unwrap();
+        assert_eq!((reset.task.owner, reset.task.reviewer), (None, None));
+        assert_eq!(snap(&store).reviewer, None);
+    }
+
+    #[test]
+    fn reserving_review_task_atomically_rejects_active_reviewer_even_with_matching_seen_ms() {
+        let mut store = temp_store();
+        let root = open_test_session(&mut store, "Lead", "Working");
+        let impl_s = open_test_session(&mut store, "Implementer", "Working");
+        let rev_s = open_test_session(&mut store, "Reviewer", "Working");
+        for member in [&impl_s, &rev_s] {
+            store.team_mutate(TeamOp::RegisterLocal { root: &root, parent: &root, member }).unwrap();
+        }
+        edit(&mut store, &root, Some(&root), new("Verify auth", &[])).unwrap();
+        edit(
+            &mut store,
+            &root,
+            Some(&root),
+            TeamTaskEdit { owner: Some(impl_s.clone()), ..now(1, TeamTaskStatus::Doing) },
+        )
+        .unwrap();
+        edit(&mut store, &root, Some(&impl_s), now(1, TeamTaskStatus::Review)).unwrap();
+        let assigned = edit(
+            &mut store,
+            &root,
+            Some(&root),
+            TeamTaskEdit { task: Some(1), reviewer: Some(rev_s.clone()), ..TeamTaskEdit::default() },
+        )
+        .unwrap();
+        let seen_ms = assigned.task.updated_ms;
+
+        // While rev_s is Running (active), self-reservation with matching seen_ms is rejected atomically.
+        let reserve = TeamTaskEdit {
+            task: Some(1),
+            reviewer: Some(root.clone()),
+            seen_ms: Some(seen_ms),
+            ..TeamTaskEdit::default()
+        };
+        let err = edit(&mut store, &root, Some(&root), reserve.clone()).unwrap_err().to_string();
+        assert!(err.contains("is reviewing task 1 now"), "{err}");
+
+        // Once rev_s settles (Done -> Waiting), the exact same reservation succeeds.
+        store.settle(&rev_s, icebow_proto::SessionState::Done, "Finished round 1").unwrap();
+        let reserved = edit(&mut store, &root, Some(&root), reserve).unwrap();
+        assert_eq!(reserved.task.reviewer, Some(root));
+    }
+
+    #[test]
+    fn reviewer_moving_unowned_task_to_doing_does_not_acquire_ownership() {
+        let mut store = temp_store();
+        let root = open_test_session(&mut store, "Lead", "Working");
+        let rev_s = open_test_session(&mut store, "Reviewer", "Working");
+        store.team_mutate(TeamOp::RegisterLocal { root: &root, parent: &root, member: &rev_s }).unwrap();
+
+        // Lead adds an unowned task, moves it directly to Review (owner = None), and assigns rev_s.
+        edit(&mut store, &root, Some(&root), new("Unowned audit", &[])).unwrap();
+        edit(
+            &mut store,
+            &root,
+            Some(&root),
+            TeamTaskEdit { reviewer: Some(rev_s.clone()), ..now(1, TeamTaskStatus::Review) },
+        )
+        .unwrap();
+
+        // Reviewer sends it back to Doing: must NOT auto-assign owner = Some(rev_s)!
+        let returned = edit(&mut store, &root, Some(&rev_s), now(1, TeamTaskStatus::Doing)).unwrap();
+        assert_eq!(
+            (returned.task.status, returned.task.owner, returned.task.reviewer),
+            (TeamTaskStatus::Doing, None, None)
+        );
+
+        // Because rev_s did not become owner, it MUST NOT have full edit rights afterwards.
+        assert!(
+            edit(
+                &mut store,
+                &root,
+                Some(&rev_s),
+                TeamTaskEdit { task: Some(1), title: Some("Hijacked".into()), ..TeamTaskEdit::default() }
+            )
+            .is_err()
+        );
+        assert!(edit(&mut store, &root, Some(&rev_s), now(1, TeamTaskStatus::Done)).is_err());
     }
 }

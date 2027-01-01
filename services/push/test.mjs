@@ -613,3 +613,317 @@ test("unsealed APNs and FCM payloads strip routing targets and still set mutable
     },
   });
 });
+
+test("B10: APNs 403 ExpiredProviderToken clears cached JWT, mints a fresh one, and resends once", async () => {
+  const tokRetry = "88".repeat(32);
+  const ipHeaders = { "cf-connecting-ip": "198.51.100.91" };
+
+  // Seed a cached APNs JWT for `env`.
+  const seeded = apns(200);
+  await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: ipHeaders,
+      body: JSON.stringify({ token: tokRetry, sandbox: true, payload }),
+    }),
+    env,
+  );
+  const staleAuth = seeded[0].init.headers.authorization;
+
+  // First APNs attempt returns 403 ExpiredProviderToken; retry with fresh JWT succeeds (200).
+  const attempts = [];
+  globalThis.fetch = async (url, init) => {
+    attempts.push({ url, auth: init.headers.authorization });
+    if (attempts.length === 1) {
+      return Response.json({ reason: "ExpiredProviderToken" }, { status: 403 });
+    }
+    return new Response(null, { status: 200 });
+  };
+
+  const res = await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: ipHeaders,
+      body: JSON.stringify({ token: tokRetry, sandbox: true, payload }),
+    }),
+    env,
+  );
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { status: 200, gone: false });
+  assert.equal(attempts.length, 2, "must resend once after ExpiredProviderToken");
+  assert.equal(attempts[0].auth, staleAuth);
+  assert.notEqual(attempts[1].auth, staleAuth, "retry must use a freshly signed JWT");
+
+  // If the retry ALSO returns 403 ExpiredProviderToken, stop after one retry and keep {status, reason, gone}.
+  const persistentAttempts = [];
+  globalThis.fetch = async (_url, init) => {
+    persistentAttempts.push(init.headers.authorization);
+    return Response.json({ reason: "ExpiredProviderToken" }, { status: 403 });
+  };
+  const persistentRes = await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: ipHeaders,
+      body: JSON.stringify({ token: tokRetry, sandbox: true, payload }),
+    }),
+    env,
+  );
+  assert.equal(persistentAttempts.length, 2, "must retry at most once");
+  assert.deepEqual(await persistentRes.json(), { status: 403, reason: "ExpiredProviderToken", gone: false });
+});
+
+test("B10: FCM 401 expired access token clears cache, mints a fresh OAuth2 token, and resends once", async () => {
+  const rsa = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const rsaPkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", rsa.privateKey)).toString("base64");
+  const fcmEnv = {
+    ...env,
+    FCM_SERVICE_ACCOUNT: JSON.stringify({
+      project_id: "icebow-fcm-retry-test",
+      client_email: "retry-test@icebow-fcm-retry-test.iam.gserviceaccount.com",
+      private_key: `-----BEGIN PRIVATE KEY-----\n${rsaPkcs8}\n-----END PRIVATE KEY-----\n`,
+    }),
+  };
+  const fcmToken = `cRetryToken1234567890_-:APA91b${"aB1_c-2".repeat(16)}`;
+  const fcmPayload = { opens: "session", host: "h1", session: "w9", sealed: "c2VhbGVk" };
+  const ipHeaders = { "cf-connecting-ip": "198.51.100.92" };
+
+  let oauthCount = 0;
+  const fcmAuths = [];
+  globalThis.fetch = async (url, init) => {
+    if (url === "https://oauth2.googleapis.com/token") {
+      oauthCount += 1;
+      return Response.json({ access_token: `ya29.retry-${oauthCount}`, expires_in: 3600 });
+    }
+    fcmAuths.push(init.headers.authorization);
+    // First call succeeds to seed cache; second call gets 401; third (retry) succeeds!
+    if (fcmAuths.length === 2) {
+      return Response.json({ error: { code: 401, status: "UNAUTHENTICATED" } }, { status: 401 });
+    }
+    return Response.json({ name: `projects/icebow-fcm-retry-test/messages/${fcmAuths.length}` }, { status: 200 });
+  };
+
+  // Seed cache with ya29.retry-1.
+  const seedRes = await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: ipHeaders,
+      body: JSON.stringify({ kind: "fcm", token: fcmToken, payload: fcmPayload }),
+    }),
+    fcmEnv,
+  );
+  assert.deepEqual(await seedRes.json(), { status: 200, gone: false });
+  assert.equal(oauthCount, 1);
+
+  // Next send hits 401 with ya29.retry-1, refreshes to ya29.retry-2, and succeeds on the same request.
+  const retryRes = await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: ipHeaders,
+      body: JSON.stringify({ kind: "fcm", token: fcmToken, payload: fcmPayload }),
+    }),
+    fcmEnv,
+  );
+  assert.deepEqual(await retryRes.json(), { status: 200, gone: false });
+  assert.equal(oauthCount, 2);
+  assert.deepEqual(fcmAuths, ["Bearer ya29.retry-1", "Bearer ya29.retry-1", "Bearer ya29.retry-2"]);
+});
+
+test("B10 concurrent: second APNs 403 / FCM 401 arriving while refresh mint is inflight also retries and succeeds", async () => {
+  // Part A: Concurrent FCM 401s while OAuth2 token exchange is inflight.
+  const rsa = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const rsaPkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", rsa.privateKey)).toString("base64");
+  const fcmEnv = {
+    ...env,
+    FCM_SERVICE_ACCOUNT: JSON.stringify({
+      project_id: "icebow-fcm-concurrent-test",
+      client_email: "concurrent@icebow-fcm-concurrent-test.iam.gserviceaccount.com",
+      private_key: `-----BEGIN PRIVATE KEY-----\n${rsaPkcs8}\n-----END PRIVATE KEY-----\n`,
+    }),
+  };
+  const fcmToken = `cConcToken1234567890_-:APA91b${"zY9_x-8".repeat(16)}`;
+  const fcmPayload = { opens: "session", host: "h1", session: "w10", sealed: "c2VhbGVk" };
+  const ipHeaders = { "cf-connecting-ip": "198.51.100.93" };
+
+  let oauthCount = 0;
+  let releaseSecondOauth;
+  const secondOauthGate = new Promise((r) => {
+    releaseSecondOauth = r;
+  });
+  let secondOauthStarted;
+  const secondOauthStartedPromise = new Promise((r) => {
+    secondOauthStarted = r;
+  });
+  let releaseSecondFcm401;
+  const secondFcm401Gate = new Promise((r) => {
+    releaseSecondFcm401 = r;
+  });
+  let fcmSendCount = 0;
+
+  globalThis.fetch = async (url, init) => {
+    if (url === "https://oauth2.googleapis.com/token") {
+      oauthCount += 1;
+      if (oauthCount === 2) {
+        secondOauthStarted();
+        await secondOauthGate;
+      }
+      return Response.json({ access_token: `ya29.conc-${oauthCount}`, expires_in: 3600 });
+    }
+    fcmSendCount += 1;
+    // Call 1 seeds cache with ya29.conc-1.
+    if (fcmSendCount === 1) {
+      return Response.json({ name: "projects/icebow-fcm-concurrent-test/messages/1" }, { status: 200 });
+    }
+    // Calls 2 & 3 are concurrent requests using expired ya29.conc-1:
+    // Request A returns 401 immediately (starts inflight OAuth #2); Request B returns 401 while OAuth #2 is inflight.
+    if (init.headers.authorization === "Bearer ya29.conc-1") {
+      if (fcmSendCount === 3) {
+        await secondFcm401Gate;
+      }
+      return Response.json({ error: { code: 401, status: "UNAUTHENTICATED" } }, { status: 401 });
+    }
+    return Response.json({ name: `projects/icebow-fcm-concurrent-test/messages/${fcmSendCount}` }, { status: 200 });
+  };
+
+  // Seed cache.
+  const seedFcm = await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: ipHeaders,
+      body: JSON.stringify({ kind: "fcm", token: fcmToken, payload: fcmPayload }),
+    }),
+    fcmEnv,
+  );
+  assert.deepEqual(await seedFcm.json(), { status: 200, gone: false });
+
+  // Launch concurrent A and B with the same cached token.
+  const fcmReqA = service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: ipHeaders,
+      body: JSON.stringify({ kind: "fcm", token: fcmToken, payload: fcmPayload }),
+    }),
+    fcmEnv,
+  );
+  const fcmReqB = service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: ipHeaders,
+      body: JSON.stringify({ kind: "fcm", token: fcmToken, payload: fcmPayload }),
+    }),
+    fcmEnv,
+  );
+  await secondOauthStartedPromise;
+  // Let B observe 401 while A's OAuth refresh is inflight (`fcmSigned.token === ""`).
+  releaseSecondFcm401();
+  await new Promise((r) => setTimeout(r, 15));
+  releaseSecondOauth();
+
+  const [resA, resB] = await Promise.all([fcmReqA, fcmReqB]);
+  assert.deepEqual(await resA.json(), { status: 200, gone: false });
+  assert.deepEqual(await resB.json(), { status: 200, gone: false }, "concurrent FCM 401 during inflight mint must retry");
+  assert.equal(oauthCount, 2, "must share single inflight OAuth refresh");
+
+  // Part B: Concurrent APNs 403 ExpiredProviderToken while ECDSA signing mint is inflight.
+  const apnsTok = "99".repeat(32);
+  const origSign = crypto.subtle.sign.bind(crypto.subtle);
+  let apnsSignCalls = 0;
+  let releaseSecondSign;
+  const secondSignGate = new Promise((r) => {
+    releaseSecondSign = r;
+  });
+  let secondSignStarted;
+  const secondSignStartedPromise = new Promise((r) => {
+    secondSignStarted = r;
+  });
+  let releaseSecondApns403;
+  const secondApns403Gate = new Promise((r) => {
+    releaseSecondApns403 = r;
+  });
+  let seededAuth = "";
+  let apnsCalls = 0;
+
+  crypto.subtle.sign = async (...args) => {
+    apnsSignCalls += 1;
+    if (apnsSignCalls === 2) {
+      secondSignStarted();
+      await secondSignGate;
+    }
+    return origSign(...args);
+  };
+
+  try {
+    const freshPair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const freshPkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", freshPair.privateKey)).toString("base64");
+    const concEnv = {
+      APNS_KEY: `-----BEGIN PRIVATE KEY-----\n${freshPkcs8}\n-----END PRIVATE KEY-----\n`,
+      APNS_KEY_ID: "KEYCONC123",
+      APNS_TEAM_ID: "TEAMCONC12",
+    };
+
+    globalThis.fetch = async (_url, init) => {
+      apnsCalls += 1;
+      if (apnsCalls === 1) {
+        seededAuth = init.headers.authorization;
+        return new Response(null, { status: 200 });
+      }
+      if (init.headers.authorization === seededAuth) {
+        if (apnsCalls === 3) {
+          await secondApns403Gate;
+        }
+        return Response.json({ reason: "ExpiredProviderToken" }, { status: 403 });
+      }
+      return new Response(null, { status: 200 });
+    };
+
+    // Seed cache.
+    const seedApns = await service.fetch(
+      new Request("https://push.test/v1/push", {
+        method: "POST",
+        headers: ipHeaders,
+        body: JSON.stringify({ token: apnsTok, sandbox: true, payload }),
+      }),
+      concEnv,
+    );
+    assert.deepEqual(await seedApns.json(), { status: 200, gone: false });
+
+    const apnsReqA = service.fetch(
+      new Request("https://push.test/v1/push", {
+        method: "POST",
+        headers: ipHeaders,
+        body: JSON.stringify({ token: apnsTok, sandbox: true, payload }),
+      }),
+      concEnv,
+    );
+    const apnsReqB = service.fetch(
+      new Request("https://push.test/v1/push", {
+        method: "POST",
+        headers: ipHeaders,
+        body: JSON.stringify({ token: apnsTok, sandbox: true, payload }),
+      }),
+      concEnv,
+    );
+    await secondSignStartedPromise;
+    releaseSecondApns403();
+    await new Promise((r) => setTimeout(r, 15));
+    releaseSecondSign();
+
+    const [apnsResA, apnsResB] = await Promise.all([apnsReqA, apnsReqB]);
+    assert.deepEqual(await apnsResA.json(), { status: 200, gone: false });
+    assert.deepEqual(
+      await apnsResB.json(),
+      { status: 200, gone: false },
+      "concurrent APNs 403 during inflight mint must retry",
+    );
+    assert.equal(apnsSignCalls, 2, "must share single inflight APNs JWT mint");
+  } finally {
+    crypto.subtle.sign = origSign;
+  }
+});

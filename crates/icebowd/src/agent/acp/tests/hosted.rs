@@ -17,9 +17,9 @@ use crate::agent::{
 const WORKSPACE: &str = "/tmp/icebow-hosted";
 
 /// All a runner has told of what it did.
-type Told = Arc<Mutex<Vec<Did>>>;
+pub(super) type Told = Arc<Mutex<Vec<Did>>>;
 
-fn runner(guardian: bool) -> (Runner<impl Fn(u64, Did)>, Told) {
+pub(super) fn runner(guardian: bool) -> (Runner<impl Fn(u64, Did)>, Told) {
     let emitted = Told::default();
     let record = {
         let emitted = emitted.clone();
@@ -29,6 +29,7 @@ fn runner(guardian: bool) -> (Runner<impl Fn(u64, Did)>, Told) {
         step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
+            session: None,
             folders: vec![PathBuf::from(WORKSPACE)],
             agent_session: None,
             outbox: PathBuf::from("/tmp/icebow-hosted-handed"),
@@ -80,6 +81,7 @@ fn runner(guardian: bool) -> (Runner<impl Fn(u64, Did)>, Told) {
         stopping: None,
         allowed_while_planning: false,
         read_only_denied: None,
+        acts_unasked: None,
         read_only_continuations: 0,
         plan_answered: false,
         confirm_model: false,
@@ -99,7 +101,7 @@ fn watch(line: &str) -> HostCommand {
     HostCommand { line: line.into(), folder: PathBuf::from(WORKSPACE), serves: false }
 }
 
-fn mode(current: &str) -> Vec<AgentOption> {
+pub(super) fn mode(current: &str) -> Vec<AgentOption> {
     let choice = |value: &str| OptionChoice { value: value.into(), name: value.into(), about: String::new() };
     vec![AgentOption {
         id: "mode".into(),

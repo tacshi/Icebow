@@ -1108,7 +1108,10 @@ pub(super) fn bar(
                                 draft.set(merged.clone());
                                 merged
                             };
-                            let _ = pre_voice_draft.replace(None);
+                            let keeping_remote_review = from_remote && !merged.trim().is_empty();
+                            if !keeping_remote_review {
+                                let _ = pre_voice_draft.replace(None);
+                            }
                             listening.set(false);
                             starting.set(false);
                             finishing.set(false);
@@ -1116,7 +1119,7 @@ pub(super) fn bar(
                             voice_level.set(0.0);
                             remote_source.set(None);
                             got_final = true;
-                            if from_remote && !merged.trim().is_empty() {
+                            if keeping_remote_review {
                                 if kb.external_mic_auto_send() {
                                     let next_seq = auto_send_seq.get_untracked().wrapping_add(1);
                                     auto_send_seq.set(next_seq);
@@ -1132,6 +1135,7 @@ pub(super) fn bar(
                                             auto_send_pending.set(false);
                                             let to_send = desk.drafts().draft().get_untracked().trim().to_owned();
                                             if !to_send.is_empty() && untracked(|| host().can_send()) {
+                                                let _ = pre_voice_draft.replace(None);
                                                 desk.drafts().draft().set(String::new());
                                                 desk.send(to_send);
                                             }

@@ -14,7 +14,13 @@
 
 mod claude_resets;
 
-use std::{collections::HashSet, path::Path, process::Stdio, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+    process::Stdio,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use icebow_proto::{AgentQuota, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets};
 use serde_json::{Value, json};
@@ -32,6 +38,8 @@ const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const CODEX_CREDIT_USD: f64 = 0.04;
 /// Matches OpenUsage's Claude CLI user agent so Anthropic's OAuth usage fallback isn't rejected.
 const CLAUDE_FALLBACK_USER_AGENT: &str = "claude-cli/2.1.294 (external, cli)";
+/// How long Codex has to tell the quota after a reset, which it is not needed for.
+const READ_AFTER: Duration = Duration::from_secs(3);
 /// Headless `agy` can unpack its runtime on a cold launch, so allow extra headroom.
 const AGY_ASKED_FOR: Duration = Duration::from_secs(30);
 /// Earliest `agy` release where `-p /usage --output-format json` is answered locally instead of
@@ -221,6 +229,59 @@ async fn codex_use_reset_ticket(
     let mut argv = codex_cli(server, prefer_global, cli_override)
         .ok_or_else(|| anyhow::anyhow!("Codex CLI was not found on this computer."))?;
     argv.push("app-server".to_owned());
+    redeem(&argv, ticket_id, ASKED_FOR).await
+}
+
+/// What Codex is asked to use and has not said what came of, by the ticket. It may have been used, so asking
+/// again is asking for the same.
+#[derive(Default)]
+struct Unanswered(BTreeMap<Option<String>, Use>);
+
+struct Use {
+    key: String,
+    /// When it was asked for last.
+    at: Instant,
+    /// Whether Codex was told of it.
+    told: bool,
+}
+
+/// Who asks for a ticket long after that means another one.
+const MEANS_THE_SAME: Duration = Duration::from_secs(10 * 60);
+
+static UNANSWERED: Mutex<Unanswered> = Mutex::new(Unanswered(BTreeMap::new()));
+
+impl Unanswered {
+    /// The key to ask for `ticket` with, which all who ask for it have until Codex answers one of them.
+    fn key_for(&mut self, ticket: &Option<String>, now: Instant) -> anyhow::Result<String> {
+        self.0.retain(|_, one| now.duration_since(one.at) < MEANS_THE_SAME);
+        if let Some(one) = self.0.get_mut(ticket) {
+            one.at = now;
+            return Ok(one.key.clone());
+        }
+        let key = uuid_v4()?;
+        self.0.insert(ticket.clone(), Use { key: key.clone(), at: now, told: false });
+        Ok(key)
+    }
+
+    /// Codex is told of `key` now. Gives whether it was before.
+    fn tells(&mut self, ticket: &Option<String>, key: &str) -> bool {
+        match self.0.get_mut(ticket) {
+            Some(one) if one.key == key => std::mem::replace(&mut one.told, true),
+            // Another that asked with it has its answer already.
+            _ => true,
+        }
+    }
+
+    fn answered(&mut self, ticket: &Option<String>, key: &str) {
+        if self.0.get(ticket).is_some_and(|one| one.key == key) {
+            self.0.remove(ticket);
+        }
+    }
+}
+
+/// Has the Codex of `argv` use a ticket, for which it has `within`, and gives the quota after it if it
+/// tells that as well.
+async fn redeem(argv: &[String], ticket_id: Option<&str>, within: Duration) -> anyhow::Result<Option<AgentQuota>> {
     let (program, args) = argv.split_first().ok_or_else(|| anyhow::anyhow!("Missing Codex CLI command."))?;
     let mut cmd = Command::new(program);
     crate::http::apply_proxy_env(&mut cmd);
@@ -237,10 +298,11 @@ async fn codex_use_reset_ticket(
         BufReader::new(child.stdout.take().ok_or_else(|| anyhow::anyhow!("Codex app-server stdout unavailable."))?)
             .lines();
 
-    let idempotency_key = uuid_v4()?;
     let credit_id = ticket_id.map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned);
+    let unanswered = || UNANSWERED.lock().unwrap_or_else(|e| e.into_inner());
+    let key = unanswered().key_for(&credit_id, Instant::now())?;
 
-    let outcome = tokio::time::timeout(ASKED_FOR, async {
+    let uses = async {
         let init = json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -257,10 +319,11 @@ async fn codex_use_reset_ticket(
             .await
             .ok_or_else(|| anyhow::anyhow!("Could not initialize Codex app-server."))?;
 
+        let again = unanswered().tells(&credit_id, &key);
         let mut params = serde_json::Map::new();
-        params.insert("idempotencyKey".to_owned(), Value::String(idempotency_key));
-        if let Some(credit_id) = credit_id {
-            params.insert("creditId".to_owned(), Value::String(credit_id));
+        params.insert("idempotencyKey".to_owned(), json!(key));
+        if let Some(credit_id) = &credit_id {
+            params.insert("creditId".to_owned(), json!(credit_id));
         }
         let consume = json!({
             "jsonrpc": "2.0",
@@ -272,29 +335,30 @@ async fn codex_use_reset_ticket(
             .await
             .ok_or_else(|| anyhow::anyhow!("Could not send reset ticket request to Codex."))?;
         let consumed = read_rpc_reply(&mut lines, 2).await?;
-        let outcome = parse_codex_consume_outcome(&consumed)?;
-
-        let read = json!({ "jsonrpc": "2.0", "id": 3, "method": "account/rateLimits/read", "params": {} });
-        let refreshed = if write_line(&mut stdin, &read).await.is_some() {
-            read_rpc_reply(&mut lines, 3).await.ok().and_then(|val| parse_codex(&val, now_ms()))
-        } else {
-            None
-        };
-        Ok::<_, anyhow::Error>((outcome, refreshed))
-    })
-    .await
-    .map_err(|_| anyhow::anyhow!("Timed out waiting for Codex to use the reset ticket."))?;
-
-    let _ = child.kill().await;
-    let (outcome, refreshed) = outcome?;
+        anyhow::Ok((parse_codex_consume_outcome(&consumed)?, again))
+    };
+    let (outcome, again) = tokio::time::timeout(within, uses)
+        .await
+        .map_err(|_| anyhow::anyhow!("Timed out waiting for Codex to use the reset ticket."))??;
+    unanswered().answered(&credit_id, &key);
     match outcome {
-        CodexConsumeOutcome::Reset => Ok(refreshed),
+        CodexConsumeOutcome::Reset => {}
+        CodexConsumeOutcome::AlreadyRedeemed if again => {}
+        CodexConsumeOutcome::AlreadyRedeemed => anyhow::bail!("That reset ticket was already used."),
         CodexConsumeOutcome::NothingToReset => {
             anyhow::bail!("Nothing to reset right now \u{2014} Codex quota is not used yet.")
         }
         CodexConsumeOutcome::NoCredit => anyhow::bail!("No Codex reset tickets are available."),
-        CodexConsumeOutcome::AlreadyRedeemed => anyhow::bail!("That reset ticket was already used."),
     }
+
+    let reads = async {
+        let read = json!({ "jsonrpc": "2.0", "id": 3, "method": "account/rateLimits/read", "params": {} });
+        write_line(&mut stdin, &read).await?;
+        read_rpc_reply(&mut lines, 3).await.ok().and_then(|told| parse_codex(&told, now_ms()))
+    };
+    let refreshed = tokio::time::timeout(READ_AFTER, reads).await.unwrap_or_default();
+    let _ = child.kill().await;
+    Ok(refreshed)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1148,6 +1212,97 @@ mod tests {
     #[test]
     fn http_client_builds_with_preconfigured_rustls_ring() {
         assert!(http_client().is_some());
+    }
+
+    /// This very program as Codex's app-server, which writes what it is asked to use into `notes`.
+    fn codex_that(does: &str, notes: &Path) -> Vec<String> {
+        let own = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let part = format!("agent::catalog::quota::tests::{does}");
+        let notes = notes.to_string_lossy().into_owned();
+        vec![own, "--exact".into(), "--ignored".into(), "--nocapture".into(), part, notes]
+    }
+
+    fn plays_codex(outcome: Option<&str>) {
+        use std::io::{BufRead, Write};
+
+        let notes = std::env::args().next_back().unwrap();
+        println!();
+        for line in std::io::stdin().lock().lines() {
+            let asked: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            match (asked["id"].as_u64(), outcome) {
+                (Some(1), _) => println!("{}", json!({ "id": 1, "result": {} })),
+                (Some(2), outcome) => {
+                    let mut notes = std::fs::OpenOptions::new().create(true).append(true).open(&notes).unwrap();
+                    let line = format!("{}\n", asked["params"]["idempotencyKey"].as_str().unwrap());
+                    notes.write_all(line.as_bytes()).unwrap();
+                    if let Some(outcome) = outcome {
+                        println!("{}", json!({ "id": 2, "result": { "outcome": outcome } }));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "not a test: a Codex that uses a ticket and then falls silent"]
+    fn resets() {
+        plays_codex(Some("reset"));
+    }
+
+    #[test]
+    #[ignore = "not a test: a Codex that never says what came of a ticket"]
+    fn never_says() {
+        plays_codex(None);
+    }
+
+    #[tokio::test]
+    async fn a_ticket_that_was_used_counts_though_the_quota_is_not_told_after_it() {
+        let notes = std::env::temp_dir().join(format!("icebow-ticket-used-{}", std::process::id()));
+        let used = redeem(&codex_that("resets", &notes), None, Duration::from_secs(10)).await;
+        assert!(matches!(used, Ok(None)), "{used:?}");
+        let _ = std::fs::remove_file(&notes);
+    }
+
+    #[tokio::test]
+    async fn a_ticket_asked_for_again_with_no_answer_yet_is_used_once() {
+        let notes = std::env::temp_dir().join(format!("icebow-ticket-again-{}", std::process::id()));
+        for codex in ["never_says", "never_says", "resets", "resets"] {
+            let _ = redeem(&codex_that(codex, &notes), Some("ticket-1"), Duration::from_secs(4)).await;
+        }
+        let keys = std::fs::read_to_string(&notes).unwrap();
+        let keys: Vec<_> = keys.lines().collect();
+        assert_eq!(keys.len(), 4, "{keys:?}");
+        assert!(keys[0] == keys[1] && keys[1] == keys[2], "it may have been used: {keys:?}");
+        assert_ne!(keys[2], keys[3], "it was, so the next is another");
+        let _ = std::fs::remove_file(&notes);
+    }
+
+    #[test]
+    fn a_ticket_nobody_heard_of_is_another_one_after_a_while() {
+        let (mut asked, ticket, now) = (Unanswered::default(), None, Instant::now());
+        let first = asked.key_for(&ticket, now).unwrap();
+        assert!(!asked.tells(&ticket, &first));
+        let soon = now + MEANS_THE_SAME / 2;
+        assert_eq!(asked.key_for(&ticket, soon).unwrap(), first);
+        assert!(asked.tells(&ticket, &first), "it may have been used already");
+        let later = asked.key_for(&ticket, soon + MEANS_THE_SAME).unwrap();
+        assert_ne!(later, first);
+        asked.answered(&ticket, &first);
+        assert_eq!(asked.key_for(&ticket, soon + MEANS_THE_SAME).unwrap(), later, "a late answer is not about it");
+    }
+
+    #[tokio::test]
+    async fn a_ticket_asked_for_twice_at_once_is_used_once() {
+        let notes = std::env::temp_dir().join(format!("icebow-ticket-twice-{}", std::process::id()));
+        let codex = codex_that("resets", &notes);
+        let uses = || redeem(&codex, Some("ticket-twice"), Duration::from_secs(10));
+        let (one, other) = tokio::join!(uses(), uses());
+        assert!(one.is_ok() && other.is_ok(), "{one:?} {other:?}");
+        let keys = std::fs::read_to_string(&notes).unwrap();
+        let keys: Vec<_> = keys.lines().collect();
+        assert!(keys.len() == 2 && keys[0] == keys[1], "{keys:?}");
+        let _ = std::fs::remove_file(&notes);
     }
 
     #[test]

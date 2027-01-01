@@ -84,6 +84,9 @@ impl Standing {
             TeamTaskStatus::Doing | TeamTaskStatus::Review => {}
         }
         let review = task.status == TeamTaskStatus::Review;
+        if review && status::reviewer_state(task, team, lead) == Some(TeamMemberState::NeedsYou) {
+            return Self::NeedsYou;
+        }
         match status::owner_state(task, team, lead) {
             Some(TeamMemberState::NeedsYou) => Self::NeedsYou,
             Some(TeamMemberState::Stopped | TeamMemberState::Failed) if !review => Self::Left,
@@ -250,6 +253,126 @@ fn owner_name(task: &TeamTask, team: &TeamSnapshot) -> String {
         (None, Some(owner)) => format!("@{}", owner.0),
         (None, None) => String::new(),
     }
+}
+
+fn reviewer_of<'a>(task: &TeamTask, team: &'a TeamSnapshot) -> Option<&'a TeamMember> {
+    let reviewer = task.reviewer.as_ref()?;
+    team.members.iter().find(|member| member.session == *reviewer)
+}
+
+/// Who reviews `task`: the session's title and its agent.
+fn reviewer_name(task: &TeamTask, team: &TeamSnapshot) -> String {
+    match (reviewer_of(task, team), &task.reviewer) {
+        (Some(member), _) => dotted([&member_display_name(member), member.agent_name.as_str()]),
+        (None, Some(reviewer)) if *reviewer == team.root => tr_string("app.sessions_team.lead"),
+        (None, Some(reviewer)) => format!("@{}", reviewer.0),
+        (None, None) => String::new(),
+    }
+}
+
+fn member_visit_card(
+    panel: Panel,
+    member: TeamMember,
+    role_badge: Option<SharedString>,
+    test_id: &'static str,
+    a11y_key: &'static str,
+    nav: u16,
+    touch: bool,
+) -> AnyElement {
+    if panel.member_in_main(&member) == InMain::Beside {
+        return view().into_element();
+    }
+    let target = FocusedMember::of(&member);
+    let title = member_display_name(&member);
+    let sub = dotted([&member_subtitle(&member), &format!("@{}", member.session.0)]);
+    let glyph = Icon::of_agent(&member.agent_name);
+    let visit_press = move || panel.open(target.clone());
+    let visit_nav = visit_press.clone();
+    pressable()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px_2p5()
+        .py_1p5()
+        .min_h(px(if touch { touch_target() } else { 38.0 }))
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::CARD)
+        .border(px(0.5))
+        .border_color(crate::ui::paint::BORDER)
+        .transition_colors()
+        .duration(INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(crate::ui::paint::SELECTION).border_color(|| ink(Ink::Live).opacity(0.3)))
+        .test_id(test_id)
+        .accessibility_label(move || Some(tr(a11y_key)))
+        .on_press(visit_press)
+        .nav_focus_scoped(NavZone::Stage, 3, nav, false, move || {
+            visit_nav();
+            true
+        })
+        .child(
+            view()
+                .flex_row()
+                .flex_1()
+                .min_w(px(0.0))
+                .items_center()
+                .gap_2()
+                .child(
+                    view()
+                        .size(px(22.0))
+                        .rounded(px(6.0))
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .bg(crate::ui::paint::CARD)
+                        .border(px(0.5))
+                        .border_color(crate::ui::paint::BORDER)
+                        .text_color(crate::ui::paint::FOREGROUND)
+                        .accessibility_elements_hidden(true)
+                        .child(icon(glyph, 12.5)),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w(px(0.0))
+                                .child(role_badge.map(|badge| {
+                                    status_pill(
+                                        badge.to_string(),
+                                        crate::ui::paint::ATTENTION_WASH,
+                                        crate::ui::paint::ATTENTION_TEXT,
+                                    )
+                                }))
+                                .child(
+                                    label(title, Type::Meta)
+                                        .font_weight(STRONG)
+                                        .number_of_lines(1)
+                                        .flex_shrink(1.0)
+                                        .min_w(px(0.0))
+                                        .text_color(crate::ui::paint::FOREGROUND),
+                                ),
+                        )
+                        .child(label(sub, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap_0p5()
+                .text_color(crate::ui::paint::LIVE)
+                .child(label(Tr("app.sessions_team.inspect"), Type::Micro).font_weight(STRONG))
+                .child(icon(Icon::ChevronRight, 12.0)),
+        )
+        .into_element()
 }
 
 fn status_dot_color(status: TeamTaskStatus) -> AdaptiveColor {
@@ -456,13 +579,19 @@ impl Tasks {
         let has_tasks = computed(move || count() > 0);
         let is_active_group = matches!(status, TeamTaskStatus::Doing | TeamTaskStatus::Review);
         let has_live = move || {
-            status == TeamTaskStatus::Doing
-                && tasks.with(|list| {
-                    let team = snap();
-                    let lead = status::lead_member(self.panel.root_host, &team);
-                    list.iter()
-                        .any(|task| matches!(Standing::of(task, &team, lead.as_ref()), Standing::Doing { works: true }))
-                })
+            tasks.with(|list| {
+                let team = snap();
+                let lead = status::lead_member(self.panel.root_host, &team);
+                match status {
+                    TeamTaskStatus::Doing => list.iter().any(|task| {
+                        matches!(Standing::of(task, &team, lead.as_ref()), Standing::Doing { works: true })
+                    }),
+                    TeamTaskStatus::Review => list
+                        .iter()
+                        .any(|task| status::reviewer_state(task, &team, lead.as_ref()).is_some_and(member_is_active)),
+                    _ => false,
+                }
+            })
         };
         let heading = view()
             .flex_row()
@@ -567,7 +696,17 @@ impl Tasks {
         let under_spoken = computed(move || {
             task.with(|task| {
                 let team = snap();
-                dotted([&standing.get().says(task, &team), &owner_name(task, &team)])
+                let reviewer_spoken = if task.status == TeamTaskStatus::Review {
+                    let rev = reviewer_name(task, &team);
+                    if rev.is_empty() {
+                        String::new()
+                    } else {
+                        tr_args_string("app.sessions_team.task_reviewer", &[("name", &rev)])
+                    }
+                } else {
+                    String::new()
+                };
+                dotted([&standing.get().says(task, &team), &owner_name(task, &team), &reviewer_spoken])
             })
         });
         let mark = dynamic(move || {
@@ -643,6 +782,44 @@ impl Tasks {
                         )
                         .into_element(),
                 );
+            }
+
+            if t.status == TeamTaskStatus::Review {
+                let rev_text = reviewer_name(&t, &team);
+                if !rev_text.is_empty() {
+                    parts.push(sep());
+                    let rev_glyph = reviewer_of(&t, &team).map(|m| {
+                        view()
+                            .flex_shrink_0()
+                            .text_color(crate::ui::paint::ATTENTION_TEXT)
+                            .accessibility_elements_hidden(true)
+                            .child(icon(Icon::of_agent(&m.agent_name), 11.0))
+                    });
+                    let rev_label = tr_args("app.sessions_team.task_reviewer", &[("name", &rev_text)]);
+                    parts.push(
+                        view()
+                            .flex_row()
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .items_center()
+                            .gap_1()
+                            .px_1p5()
+                            .py(px(1.5))
+                            .rounded(px(5.0))
+                            .bg(crate::ui::paint::ATTENTION_WASH)
+                            .test_id(&format!("team-task-{id}-reviewer"))
+                            .child(rev_glyph)
+                            .child(
+                                label(rev_label, Type::Micro)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .number_of_lines(1)
+                                    .flex_shrink(1.0)
+                                    .min_w(px(0.0))
+                                    .text_color(crate::ui::paint::ATTENTION_TEXT),
+                            )
+                            .into_element(),
+                    );
+                }
             }
 
             view().flex_row().flex_wrap().items_center().gap_1p5().children(parts).into_element()
@@ -729,6 +906,21 @@ impl Tasks {
                 None
             })
         });
+        let reviewer = computed(move || {
+            task.with(|task| {
+                let team = snap();
+                if task.reviewer.is_some() && task.reviewer == task.owner {
+                    return None;
+                }
+                if let Some(member) = reviewer_of(task, &team) {
+                    return Some(member.clone());
+                }
+                if task.reviewer.as_ref() == Some(&team.root) {
+                    return status::lead_member(self.panel.root_host, &team);
+                }
+                None
+            })
+        });
         let (id, at) = task.with_untracked(|task| (task.id, place(task)));
         let touch = fingers();
 
@@ -736,86 +928,30 @@ impl Tasks {
             let Some(member) = owner.get() else {
                 return view().into_element();
             };
-            if self.panel.member_in_main(&member) == InMain::Beside {
+            member_visit_card(
+                self.panel,
+                member,
+                None,
+                "team-task-owner",
+                "app.sessions_team.open_its_session",
+                nav_order(at, id, 1),
+                touch,
+            )
+        });
+
+        let visit_reviewer = dynamic(move || {
+            let Some(member) = reviewer.get() else {
                 return view().into_element();
-            }
-            let target = FocusedMember::of(&member);
-            let title = member_display_name(&member);
-            let sub = dotted([&member_subtitle(&member), &format!("@{}", member.session.0)]);
-            let glyph = Icon::of_agent(&member.agent_name);
-            let visit_press = move || self.panel.open(target.clone());
-            let visit_nav = visit_press.clone();
-            pressable()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .px_2p5()
-                .py_1p5()
-                .min_h(px(if touch { touch_target() } else { 38.0 }))
-                .rounded(crate::ui::paint::CORNER_SM)
-                .bg(crate::ui::paint::CARD)
-                .border(px(0.5))
-                .border_color(crate::ui::paint::BORDER)
-                .transition_colors()
-                .duration(INSTANT)
-                .ease_out()
-                .hover(|s| s.bg(crate::ui::paint::SELECTION).border_color(|| ink(Ink::Live).opacity(0.3)))
-                .test_id("team-task-owner")
-                .accessibility_label(|| Some(tr("app.sessions_team.open_its_session")))
-                .on_press(visit_press)
-                .nav_focus_scoped(NavZone::Stage, 3, nav_order(at, id, 1), false, move || {
-                    visit_nav();
-                    true
-                })
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            view()
-                                .size(px(22.0))
-                                .rounded(px(6.0))
-                                .flex_shrink_0()
-                                .items_center()
-                                .justify_center()
-                                .bg(crate::ui::paint::CARD)
-                                .border(px(0.5))
-                                .border_color(crate::ui::paint::BORDER)
-                                .text_color(crate::ui::paint::FOREGROUND)
-                                .accessibility_elements_hidden(true)
-                                .child(icon(glyph, 12.5)),
-                        )
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .child(
-                                    label(title, Type::Meta)
-                                        .font_weight(STRONG)
-                                        .number_of_lines(1)
-                                        .text_color(crate::ui::paint::FOREGROUND),
-                                )
-                                .child(
-                                    label(sub, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG),
-                                ),
-                        ),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap_0p5()
-                        .text_color(crate::ui::paint::LIVE)
-                        .child(label(Tr("app.sessions_team.inspect"), Type::Micro).font_weight(STRONG))
-                        .child(icon(Icon::ChevronRight, 12.0)),
-                )
-                .into_element()
+            };
+            member_visit_card(
+                self.panel,
+                member,
+                Some(tr("app.sessions_team.reviewer")),
+                "team-task-reviewer",
+                "app.sessions_team.open_reviewer_session",
+                nav_order(at, id, 2),
+                touch,
+            )
         });
 
         let deps_list = dynamic(move || {
@@ -884,7 +1020,7 @@ impl Tasks {
             let now = task.with(place);
             let scale = press_scale(false);
             let seg_h = if touch { 28.0 } else { 22.0 };
-            let mut nav_idx = 2u16;
+            let mut nav_idx = 3u16;
             let segments: Vec<AnyElement> =
                 COURSE
                     .into_iter()
@@ -977,6 +1113,7 @@ impl Tasks {
             .test_id("team-task-details")
             .child(when(move || !words().is_empty(), move || brief_text(words, Type::Meta)))
             .child(visit)
+            .child(visit_reviewer)
             .child(deps_list)
             .child(moves)
     }
@@ -1057,6 +1194,17 @@ mod tests {
         assert_eq!(owner_name(&team.tasks[0], &team), "Frontend panel \u{b7} Codex");
         assert_eq!(owner_name(&team.tasks[3], &team), "Lead");
         assert_eq!((status::left_to_do(&team), status::done_line(&team).to_string()), (6, "1 of 7 done".to_owned()));
+
+        // An In-review task with a blocked reviewer surfaces NeedsYou, and reviewer_name formats
+        // members, Lead, and fallback session IDs cleanly.
+        let mut reviewed = task(8, TeamTaskStatus::Review, Some("w-gpu"), &[]);
+        reviewed.reviewer = Some(SessionId("w-fe".into()));
+        assert_eq!(Standing::of(&reviewed, &team, None), Standing::NeedsYou);
+        assert_eq!(reviewer_name(&reviewed, &team), "Frontend panel \u{b7} Codex");
+        reviewed.reviewer = Some(SessionId("w-root".into()));
+        assert_eq!(reviewer_name(&reviewed, &team), "Lead");
+        assert_eq!(Standing::of(&reviewed, &team, Some(&running_lead)), Standing::Review);
+        assert_eq!(Standing::of(&reviewed, &team, Some(&blocked_lead)), Standing::NeedsYou);
     }
 
     #[test]

@@ -311,7 +311,6 @@ fn stall_warning_copy_and_sidebar_when_line_reflect_quiet_tool_and_unresponsive_
     let now = 1_000_000.0;
     let tool_warn = StallWarning {
         since_ms: (now - 5.0 * 60_000.0) as u64,
-        retry_at_ms: 0,
         step: "Upload universal Mac archive on updated proxy".into(),
         steered: false,
         checked_in: false,
@@ -328,7 +327,6 @@ fn stall_warning_copy_and_sidebar_when_line_reflect_quiet_tool_and_unresponsive_
 
     let checked_in_idle = StallWarning {
         since_ms: (now - 7.0 * 60_000.0) as u64,
-        retry_at_ms: 0,
         step: String::new(),
         steered: false,
         checked_in: true,
@@ -341,7 +339,6 @@ fn stall_warning_copy_and_sidebar_when_line_reflect_quiet_tool_and_unresponsive_
 
     let steer_warn = StallWarning {
         since_ms: (now - 45_000.0) as u64,
-        retry_at_ms: 0,
         step: "Upload universal Mac archive on updated proxy".into(),
         steered: true,
         checked_in: false,
@@ -1379,6 +1376,9 @@ fn the_card_of_a_started_session_opens_it_in_main_on_whichever_computer_it_is() 
         let (mac, pc) = (hosts[0], hosts[1]);
         let listed = |id: &str| SessionSummary { state: SessionState::Done, turns: 1, ..gone(&SessionId(id.into())) };
         mac.hear_for_test(Update::Link(Link::Connected));
+        // Even if the local machine shares the remote computer's name, a remote spawned card must
+        // resolve to the remote host rather than looping back to `host`.
+        mac.hear_for_test(Update::Host("ROCKYPC".into()));
         let role = SessionSidecar {
             parent: SessionId("w-alone".into()),
             parent_host: None,

@@ -35,6 +35,12 @@ impl Answering {
         }
     }
 
+    /// Drops both in-flight answers and unwritten question drafts (e.g. when unpairing from a host).
+    pub(super) fn forget(&self) {
+        self.let_go();
+        self.written.with(HashMap::clear);
+    }
+
     /// Keeps only what answers a request one of `sessions` still asks.
     pub(super) fn keep_asked(&self, sessions: &[SessionSummary]) {
         let asks = |session: &SessionId, request: &str| {

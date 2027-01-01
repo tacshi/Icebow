@@ -18,15 +18,16 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
 use super::{
-    branch::{succeeds, trunk},
+    branch::trunk,
     forge::auth::normalize_host,
-    git, out, word,
+    git::{from_afar, git, out, refs::commit_at, word},
     worktree::listed,
 };
 
 static TMP_CLONE_SEQ: AtomicU64 = AtomicU64::new(1);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const CLONE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const DRAINS_FOR: Duration = Duration::from_secs(2);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_STDERR_TAIL: usize = 16 * 1024;
 
@@ -234,10 +235,11 @@ pub(crate) fn write_managed_config(repo_dir: &Path, origin: &str, exe: &Path, ho
 /// commit without checking out files, and deletes any local branch `HEAD` was pointing at so the
 /// origin directory never holds a locked local default branch or dirty working tree.
 pub(crate) fn detach_managed_head(repo_dir: &Path) -> Result<(), ManagedCloneError> {
-    if !succeeds(git(repo_dir).args(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"])) {
-        let _ = git(repo_dir).env("GIT_TERMINAL_PROMPT", "0").args(["remote", "set-head", "origin", "--auto"]).output();
+    let is_named = || commit_at(repo_dir, "refs/remotes/origin/HEAD").is_some();
+    if !is_named() {
+        let _ = from_afar(git(repo_dir).args(["remote", "set-head", "origin", "--auto"]), FETCH_TIMEOUT);
     }
-    if !succeeds(git(repo_dir).args(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"])) {
+    if !is_named() {
         let refs = out(git(repo_dir).args(["for-each-ref", "--format=%(refname)", "refs/remotes/origin"]))
             .map_err(|why| ManagedCloneError::Other(format!("Could not inspect remote branches: {why:#}")))?;
         let first_remote = String::from_utf8_lossy(&refs)
@@ -427,8 +429,11 @@ async fn run_child_with_progress(
 
     match kind {
         WaitKind::Exited(Ok(status)) => {
-            let stderr = stderr_task.await.unwrap_or_default();
-            ProcessOutcome::Exited(status, stderr)
+            // A program git left running may hold on to where it prints long after.
+            let reading = stderr_task.abort_handle();
+            let stderr = tokio::time::timeout(DRAINS_FOR, stderr_task).await;
+            reading.abort();
+            ProcessOutcome::Exited(status, stderr.ok().and_then(Result::ok).unwrap_or_default())
         }
         WaitKind::Exited(Err(why)) => {
             kill_child_tree(&mut child).await;
@@ -521,7 +526,8 @@ pub(crate) async fn ensure_cloned(
             {
                 ProcessOutcome::Exited(status, _) if status.success() => {}
                 ProcessOutcome::Exited(_, stderr) => {
-                    if !succeeds(git(&target).args(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"])) {
+                    if out(git(&target).args(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"])).is_err()
+                    {
                         return Err(classify_git_error(remote, &stderr));
                     }
                     crate::host_log!("managed repo fetch warning for {}: {}", remote.repo, stderr.trim());
@@ -888,7 +894,7 @@ mod tests {
 
         assert!(is_managed_origin(&repo_dir));
         assert!(branch::has_commits(&repo_dir));
-        assert!(!branch::is_dirty(&repo_dir), "managed --no-checkout origin must not report dirty");
+        assert!(branch::is_clean(&repo_dir), "managed --no-checkout origin must not report dirty");
         assert_eq!(managed_default_branch(&repo_dir).as_deref(), Some("develop"));
         assert_eq!(branch::on_branch(&repo_dir), None, "HEAD must be detached after managed clone");
 
@@ -1171,7 +1177,7 @@ mod tests {
         out(git(&wt.at).env("GIT_TERMINAL_PROMPT", "0").args(["push", "-u", "origin", "w9"])).unwrap();
 
         // Verify the pushed branch landed in the bare upstream repo.
-        assert!(succeeds(git(&bare).args(["rev-parse", "--verify", "--quiet", "refs/heads/w9"])));
+        assert!(out(git(&bare).args(["rev-parse", "--verify", "--quiet", "refs/heads/w9"])).is_ok());
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);

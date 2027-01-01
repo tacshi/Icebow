@@ -1,4 +1,7 @@
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use anyhow::{Context, Result, bail};
 use hmac::{Hmac, Mac};
@@ -181,9 +184,24 @@ pub(crate) fn kept_or_env(home: &Path, env_token: Option<&str>) -> Result<String
     kept(home)
 }
 
+/// What the file at `path` says, or none where there is no such file.
+fn text_of(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        // Some editors on Windows put a mark before UTF-8.
+        Ok(text) => Ok(Some(text.trim_start_matches('\u{feff}').to_owned())),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(why) => Err(why),
+    }
+}
+
+/// The token in the relay's folder, made there the first time. One that is there but cannot be read
+/// is an error: every host holds the old token, and a new one in its place would lock them all out.
 pub(crate) fn kept(home: &Path) -> Result<String> {
     let path = home.join("token");
-    if let Ok(kept) = std::fs::read_to_string(&path) {
+    let kept = text_of(&path).with_context(|| {
+        format!("could not read the relay token in {} (it must be plain UTF-8 text)", path.display())
+    })?;
+    if let Some(kept) = kept {
         let kept = kept.trim();
         if !kept.is_empty() {
             validate_token(kept, &format!("relay token in {}", path.display()))?;
@@ -246,16 +264,18 @@ pub(crate) fn kept(home: &Path) -> Result<String> {
 pub(crate) struct Asked {
     token: String,
     revoked_path: Option<std::path::PathBuf>,
+    /// Whether it was told that the list of revoked devices cannot be read, as is the case since.
+    warned: AtomicBool,
 }
 
 impl Asked {
     #[cfg(test)]
     pub(crate) fn of(token: String) -> Self {
-        Self { token, revoked_path: None }
+        Self { token, revoked_path: None, warned: AtomicBool::new(false) }
     }
 
     pub(crate) fn in_home(token: String, home: &Path) -> Self {
-        Self { token, revoked_path: Some(home.join("revoked")) }
+        Self { token, revoked_path: Some(home.join("revoked")), warned: AtomicBool::new(false) }
     }
 
     fn is(&self, brought: &str) -> bool {
@@ -266,10 +286,26 @@ impl Asked {
         self.is_valid_invite(brought, now_secs) || self.is_valid_device(brought)
     }
 
+    /// A list that is there but cannot be read revokes every device: nobody can tell who is on it.
     fn is_revoked(&self, device: &str) -> bool {
         let Some(path) = &self.revoked_path else { return false };
-        let Ok(raw) = std::fs::read_to_string(path) else { return false };
-        raw.lines().map(str::trim).any(|line| !line.is_empty() && !line.starts_with('#') && line == device)
+        let list = text_of(path);
+        let warned = self.warned.swap(list.is_err(), Ordering::Relaxed);
+        match list {
+            Ok(list) => list.is_some_and(|list| {
+                list.lines().map(str::trim).any(|line| !line.is_empty() && !line.starts_with('#') && line == device)
+            }),
+            Err(why) => {
+                if !warned {
+                    eprintln!(
+                        "icebow-relay: warning: no device gets in with a token of its own, as the list of revoked ones \
+                         in {} could not be read (it must be plain UTF-8 text): {why}",
+                        path.display()
+                    );
+                }
+                true
+            }
+        }
     }
 
     fn is_valid_device(&self, brought: &str) -> bool {
@@ -278,11 +314,8 @@ impl Asked {
         if device.is_empty() || !device.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.')) {
             return false;
         }
-        if self.is_revoked(device) {
-            return false;
-        }
         let Some(expected) = device_tag(&self.token, device) else { return false };
-        ct_eq(expected.as_bytes(), given_tag.as_bytes())
+        ct_eq(expected.as_bytes(), given_tag.as_bytes()) && !self.is_revoked(device)
     }
 
     fn is_valid_invite(&self, brought: &str, now_secs: u64) -> bool {
@@ -316,11 +349,11 @@ impl AccessControl for Asked {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_home::TestHome;
 
     #[test]
     fn a_relay_makes_its_token_once_and_keeps_it() {
-        let home = std::env::temp_dir().join(format!("mf-relay-token-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
+        let home = TestHome::new("token");
         let made = kept(&home).unwrap();
         assert_eq!(made.len(), 32);
         assert!(made.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -332,7 +365,51 @@ mod tests {
         }
         std::fs::remove_file(home.join("token")).unwrap();
         assert_ne!(kept(&home).unwrap(), made);
-        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// PowerShell 5 writes UTF-16 with `>`. To make a new token over that would lock out every host
+    /// that holds the old one.
+    #[test]
+    fn a_token_file_that_cannot_be_read_is_left_alone() {
+        let home = TestHome::new("unreadable");
+        let path = home.join("token");
+        let utf16: Vec<u8> = "\u{feff}my-relay-token\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        std::fs::write(&path, &utf16).unwrap();
+        let why = kept(&home).expect_err("a token that cannot be read must not be replaced").to_string();
+        assert!(why.contains(&path.display().to_string()), "the error must name the file: {why}");
+        assert_eq!(std::fs::read(&path).unwrap(), utf16);
+
+        // A folder in its place cannot be read either, and says something else is wrong.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(kept(&home).is_err());
+        assert!(path.is_dir());
+        std::fs::remove_dir(&path).unwrap();
+
+        // An empty file holds no token yet, and the mark some editors put before UTF-8 is no part of one.
+        std::fs::write(&path, " \n").unwrap();
+        assert_eq!(kept(&home).unwrap().len(), 32);
+        std::fs::write(&path, "\u{feff}my-relay-token\r\n").unwrap();
+        assert_eq!(kept(&home).unwrap(), "my-relay-token");
+    }
+
+    #[test]
+    fn a_list_of_revoked_devices_that_cannot_be_read_revokes_them_all() {
+        let home = TestHome::new("revoked-unreadable");
+        let token = "00112233445566778899aabbccddeeff";
+        let asked = Asked::in_home(token.to_owned(), &home);
+        let brought = format!("dev_phone-1_{}", device_tag(token, "phone-1").unwrap());
+        assert!(asked.is(&brought), "no list revokes nobody");
+
+        let utf16: Vec<u8> = "\u{feff}phone-1\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        std::fs::write(home.join("revoked"), utf16).unwrap();
+        assert!(!asked.is(&brought), "a list that cannot be read must let no device in");
+        assert!(asked.is(token), "the token itself is never revoked");
+        assert!(asked.warned.load(Ordering::Relaxed), "whoever runs it must hear why nobody gets in");
+
+        std::fs::write(home.join("revoked"), "\u{feff}phone-1\r\n").unwrap();
+        assert!(!asked.is(&brought), "a mark before the first line must not hide it");
+        assert!(!asked.warned.load(Ordering::Relaxed), "it hears so again if that happens again");
     }
 
     #[test]
@@ -351,9 +428,7 @@ mod tests {
         assert!(!asked.is_valid_invite(&invite, 12 * 300), "expired invite bucket must be rejected");
         assert!(!asked.is_valid_invite("invite_10_00000000000000000000000000000000", 10 * 300));
 
-        let dev_home = std::env::temp_dir().join(format!("mf-relay-revoked-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dev_home);
-        std::fs::create_dir_all(&dev_home).unwrap();
+        let dev_home = TestHome::new("revoked");
         let asked_home = Asked::in_home("00112233445566778899aabbccddeeff".to_owned(), &dev_home);
         let dtag = device_tag("00112233445566778899aabbccddeeff", "phone-1").unwrap();
         let dtok = format!("dev_phone-1_{dtag}");
@@ -361,13 +436,11 @@ mod tests {
         assert!(!asked_home.is("dev_phone-2_00000000000000000000000000000000"));
         std::fs::write(dev_home.join("revoked"), "phone-1\n").unwrap();
         assert!(!asked_home.is(&dtok), "revoked device token must be rejected");
-        let _ = std::fs::remove_dir_all(&dev_home);
     }
 
     #[test]
     fn env_token_overrides_disk_and_rejects_invalid_values() {
-        let home = std::env::temp_dir().join(format!("mf-relay-env-token-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
+        let home = TestHome::new("env-token");
         assert_eq!(kept_or_env(&home, Some("  my-fixed-token-123  ")).unwrap(), "my-fixed-token-123");
         assert!(!home.join("token").exists(), "env token should not need to write to disk");
 
@@ -391,7 +464,6 @@ mod tests {
         }
         std::fs::write(home.join("token"), "mounted-secret_token.1\n").unwrap();
         assert_eq!(kept(&home).unwrap(), "mounted-secret_token.1");
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[cfg(windows)]
@@ -445,8 +517,7 @@ mod tests {
             sddl
         }
 
-        let home = std::env::temp_dir().join(format!("icebow-relay-acl-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
+        let home = TestHome::new("acl");
         let nested = home.join("nested");
         std::fs::create_dir_all(&nested).unwrap();
         let existing = nested.join("keep.txt");
@@ -458,6 +529,5 @@ mod tests {
         assert!(dacl_sddl(&home).starts_with("D:P("));
         assert!(dacl_sddl(&home.join("token")).starts_with("D:P("));
         assert_eq!(dacl_sddl(&existing), before_sddl);
-        let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -7,7 +7,7 @@ use icebow_proto::{
     session_error::{AgentError, AgentErrorKind, parse_executor_error},
 };
 use nsh_base::{
-    ButtonElement, TextViewElement, TextViewPart, TextViewParts, TextViewStyles, text_view,
+    ButtonElement, TextViewCodeAction, TextViewElement, TextViewPart, TextViewParts, TextViewStyles, text_view,
     text_view::{CustomNode, MarkdownOptions},
     theme,
 };
@@ -159,13 +159,18 @@ fn every(tick: Duration) -> Signal<f64> {
 }
 
 fn copy_act(words: impl Fn() -> SharedString + 'static) -> ButtonElement {
+    let owner = Owner::current();
     let copied = signal(false);
     message_act(move || if copied.get() { Icon::Check } else { Icon::Copy }, "common.copy", None).on_press(move || {
         drop(set_clipboard_text(words().to_string()));
-        copied.set(true);
-        spawn(async move {
-            timer(COPIED).await;
-            copied.set(false);
+        if !copied.try_set(true) {
+            return;
+        }
+        owner.run(|| {
+            drop(spawn(async move {
+                timer(COPIED).await;
+                let _ = copied.try_set(false);
+            }));
         });
     })
 }
@@ -320,19 +325,47 @@ fn reply_acts(
 
 fn note(
     words: impl Fn() -> SharedString + 'static,
+    live: Memo<bool>,
     on_ask: impl Fn(Quote) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
 ) -> View {
     let words = Rc::new(words);
-    let shown = told(
-        {
-            let words = words.clone();
-            move || words()
-        },
-        on_run,
+    let words_stream = Rc::clone(&words);
+    let words_stream_q = Rc::clone(&words);
+    let words_done = Rc::clone(&words);
+    let words_done_q = Rc::clone(&words);
+    view().child(
+        when(
+            move || live.get(),
+            move || {
+                let words = Rc::clone(&words_stream);
+                let words_q = Rc::clone(&words_stream_q);
+                quotable(told_streaming(move || words(), on_run).gap_1p5(), move || words_q(), on_ask)
+            },
+        )
+        .otherwise(move || {
+            let words = Rc::clone(&words_done);
+            let words_q = Rc::clone(&words_done_q);
+            quotable(told(move || words(), on_run).gap_1p5(), move || words_q(), on_ask)
+        }),
     )
-    .gap_1p5();
-    quotable(shown, move || words(), on_ask)
+}
+
+/// Live streaming agent prose: uses `MarkdownOptions { streaming: true }` + native `CodeParts`
+/// incremental syntax highlighting and native line numbers so streaming tokens avoid full re-parse
+/// and re-highlighting of completed paragraphs and settled code lines instead of tearing down
+/// nested `TextView` + `syntect` blocks on every token.
+fn told_streaming(
+    words: impl Fn() -> SharedString + 'static,
+    on_run: impl Fn(SharedString) + Copy + 'static,
+) -> TextViewElement {
+    let written = move |fenced: SharedString| runnable(prose(move || fenced.clone()), on_run).into_element();
+    let options = MarkdownOptions { streaming: true, ..MarkdownOptions::default() };
+    let shown = words::reading(styled(text_view()), words, options, vec![flowcharts()], Fill::Page);
+    shown
+        .code_line_numbers(true)
+        .code_block_actions(vec![TextViewCodeAction::new("copy").with_label(tr("common.copy"))])
+        .render_custom(move |node: &CustomNode| flowchart(node, written))
 }
 
 /// The agent's words: prose, its shell commands runnable, its flowcharts drawn, the sessions and
@@ -557,6 +590,7 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
     let target_limit = signal(DEFAULT_WINDOW);
     let rendered_limit = signal(INITIAL_WINDOW);
     let pane_active = crate::keybindings::PaneActive::current();
+    let hydrate_owner = Owner::current();
     let hydrating = Rc::new(std::cell::Cell::new(false));
     let total_blocks = computed(move || blocks().len());
     let initial_total = Rc::new(std::cell::Cell::new(untracked(|| total_blocks.get())));
@@ -582,27 +616,37 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
         }
         hydrating.set(true);
         let flag = Rc::clone(&hydrating);
-        spawn(async move {
-            timer(HYDRATE_FIRST_DELAY).await;
-            loop {
-                if pane_active.is_some_and(|gate| !gate.get_untracked()) {
-                    break;
-                }
-                let goal = target_limit.get_untracked().min(total_blocks.get_untracked());
-                let cur = rendered_limit.get_untracked();
-                if cur >= goal {
-                    break;
-                }
-                let next = (cur + HYDRATE_STEP).min(goal);
-                if !rendered_limit.try_set(next) {
-                    break;
-                }
-                if next >= goal {
-                    break;
-                }
-                timer(HYDRATE_STEP_DELAY).await;
+        struct ResetHydrating(Rc<std::cell::Cell<bool>>);
+        impl Drop for ResetHydrating {
+            fn drop(&mut self) {
+                self.0.set(false);
             }
-            flag.set(false);
+        }
+        hydrate_owner.run(|| {
+            drop(spawn(async move {
+                let _reset = ResetHydrating(flag);
+                timer(HYDRATE_FIRST_DELAY).await;
+                loop {
+                    if pane_active.is_some_and(|gate| untracked(|| gate.try_get()) != Some(true)) {
+                        break;
+                    }
+                    let Some(target_now) = untracked(|| target_limit.try_get()) else { break };
+                    let Some(total_now) = untracked(|| total_blocks.try_get()) else { break };
+                    let Some(cur) = untracked(|| rendered_limit.try_get()) else { break };
+                    let goal = target_now.min(total_now);
+                    if cur >= goal {
+                        break;
+                    }
+                    let next = (cur + HYDRATE_STEP).min(goal);
+                    if !rendered_limit.try_set(next) {
+                        break;
+                    }
+                    if next >= goal {
+                        break;
+                    }
+                    timer(HYDRATE_STEP_DELAY).await;
+                }
+            }));
         });
     });
 
@@ -1137,6 +1181,18 @@ pub fn reading_document(
     reading(words, on_ask, on_run)
 }
 
+/// An untrusted Markdown document (such as a GitHub issue or pull request) to read on its own:
+/// enforces an HTTP(S) allowlist on every parsed Markdown/HTML image node before rendering.
+pub fn reading_http_document(
+    words: impl Fn() -> SharedString + 'static,
+    on_ask: impl Fn(Quote) + Copy + 'static,
+    on_run: impl Fn(SharedString) + Copy + 'static,
+    on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + 'static,
+) -> View {
+    words::provide_http_images_only(Rc::new(on_look));
+    reading(words, on_ask, on_run)
+}
+
 fn answer(
     words: impl Fn() -> SharedString + 'static,
     on_ask: impl Fn(Quote) + Copy + 'static,
@@ -1260,13 +1316,13 @@ mod tests {
             group.entries.push(Entry::Step {
                 text: "Run sed -n '12,30p' src/settings.rs".into(),
                 times: 1,
-                detail: Some(icebow_proto::StepDetail {
+                detail: Some(std::sync::Arc::new(icebow_proto::StepDetail {
                     command: Some("sed -n '12,30p' src/settings.rs".into()),
                     output: Some("missing file".into()),
                     status: StepStatus::Failed,
                     exit_code: Some(2),
                     ..Default::default()
-                }),
+                })),
             });
             group.entries.push(Entry::Note("Checking the settings path.".into()));
             let blocks = signal(Rc::new(vec![Block::Work(group)]));
@@ -1307,7 +1363,7 @@ mod tests {
             let sub_entry = |id: &str, role: &str| Entry::Step {
                 text: SharedString::from(format!("Subagent \u{00b7} {role}")),
                 times: 1,
-                detail: Some(StepDetail {
+                detail: Some(std::sync::Arc::new(StepDetail {
                     id: id.into(),
                     status,
                     subagent: Some(Box::new(icebow_proto::StepSubagent {
@@ -1316,7 +1372,7 @@ mod tests {
                         ..icebow_proto::StepSubagent::default()
                     })),
                     ..StepDetail::default()
-                }),
+                })),
             };
             Rc::new(vec![
                 Block::Said(Said { text: "Fix icebowd crash".into(), ..Said::default() }),
@@ -1324,7 +1380,14 @@ mod tests {
                     entries: vec![
                         sub_entry("sub_1", "Icebowd Deadlock Auditor"),
                         sub_entry("sub_2", "Startup Recovery Auditor"),
-                        Entry::Step { text: "Read store/mod.rs".into(), times: 1, detail: None },
+                        Entry::Step {
+                            text: "Read store/mod.rs".into(),
+                            times: 1,
+                            detail: Some(std::sync::Arc::new(StepDetail {
+                                file: Some(icebow_proto::StepFile { path: "store/mod.rs".into(), lines: None }),
+                                ..StepDetail::default()
+                            })),
+                        },
                         Entry::Note("I'll report the root cause once the audit completes.".into()),
                     ],
                     from_ms: 1_000,
@@ -1397,13 +1460,13 @@ mod tests {
             Entry::Step {
                 text: "Run settings UI headless tests".into(),
                 times: 1,
-                detail: Some(StepDetail {
+                detail: Some(std::sync::Arc::new(StepDetail {
                     id: "call_339".into(),
                     kind: Some(StepKind::Command),
                     status: StepStatus::Running,
                     command: Some("cargo test --lib ui::settings::tests".into()),
                     ..StepDetail::default()
-                }),
+                })),
             }
         }
 
@@ -1411,11 +1474,11 @@ mod tests {
             Entry::Step {
                 text: "Check iOS library build".into(),
                 times: 1,
-                detail: Some(StepDetail {
+                detail: Some(std::sync::Arc::new(StepDetail {
                     started_ms: Some(1_000),
                     finished_ms: Some(63_000),
                     ..StepDetail::default()
-                }),
+                })),
             }
         }
 

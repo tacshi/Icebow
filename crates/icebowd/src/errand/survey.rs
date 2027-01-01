@@ -14,7 +14,7 @@ use icebow_proto::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::{Place, door_of, place};
+use super::{Place, door_of, is_copy, place};
 use crate::{agent::routing, host::Host};
 
 const REACHING: Duration = Duration::from_secs(20);
@@ -156,7 +156,7 @@ fn described(
         projects,
         sessions: sessions
             .into_iter()
-            .filter(|session| !session.archived)
+            .filter(|session| !session.archived && !is_copy(session))
             .enumerate()
             .filter(|(at, session)| *at < MOST_SESSIONS || is_active_session(session) || !session.claims.is_empty())
             .map(|(_, session)| session)

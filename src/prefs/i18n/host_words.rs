@@ -239,6 +239,32 @@ mod tests {
     }
 
     #[test]
+    fn all_that_a_move_asks_for_is_said_in_every_language() {
+        fn found(text: &str) -> Option<(&'static str, Vec<&str>)> {
+            let of = |known: &'static Pattern| Some((known.key.strip_prefix("host.")?, known.filled(text)?));
+            patterns().iter().find_map(of)
+        }
+        let agent = " It goes on there with Codex in place of Claude Code.";
+        let secrets = " The files git leaves out come along too, such as .env files with passwords and keys.";
+        for (when, usual) in [
+            ("It moves once its turn ends.", "it_moves_from_computer_once_its_turn_ends"),
+            ("Its turn is stopped for that, and goes on there.", "it_moves_from_computer_now"),
+        ] {
+            let is_on = format!("It is on ROCKYPC now, and stays in its team. {when}");
+            assert_eq!(found(&is_on), Some((usual, vec!["ROCKYPC"])));
+            let with_agent = format!("{is_on}{agent}");
+            let filled = vec![is_on.as_str(), "Codex", "Claude Code"];
+            assert_eq!(found(&with_agent), Some(("it_goes_on_there_with_agent", filled)));
+            for before in [&is_on, &with_agent] {
+                let with_secrets = format!("{before}{secrets}");
+                let filled = vec![before.as_str()];
+                assert_eq!(found(&with_secrets), Some(("files_git_leaves_out_come_along", filled)));
+            }
+        }
+        assert_eq!(found("Could not go on by itself"), Some(("could_not_go_on_by_itself", Vec::new())));
+    }
+
+    #[test]
     fn changes_of_settings_are_read_back_as_they_were_written() {
         for text in [
             "So that work goes on.\n\nGuardian: on \u{2192} off\nDefault agent: Codex \u{2192} the first that is ready",

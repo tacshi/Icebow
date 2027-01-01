@@ -58,23 +58,17 @@ use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 use tokio::net::windows::named_pipe::NamedPipeServer;
 use windows_sys::Win32::{
-    Foundation::{
-        CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE,
-        INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
-    },
+    Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0},
     Security::{
         ACL,
         Authorization::{
-            ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
-            ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, GetNamedSecurityInfoW,
-            SE_FILE_OBJECT, SetNamedSecurityInfoW,
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
         },
-        CreateRestrictedToken, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, FreeSid, GetLengthSid,
-        GetSecurityDescriptorDacl, GetTokenInformation, LUA_TOKEN, PROTECTED_DACL_SECURITY_INFORMATION,
-        PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
-        TOKEN_ADJUST_GROUPS, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS,
-        TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl, TokenGroups, TokenIntegrityLevel, TokenUser,
-        UNPROTECTED_DACL_SECURITY_INFORMATION,
+        CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, FreeSid, GetLengthSid, GetSecurityDescriptorDacl,
+        GetTokenInformation, LUA_TOKEN, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES,
+        SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_GROUPS, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL,
+        TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl, TokenGroups,
+        TokenIntegrityLevel, TokenUser,
     },
     Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
@@ -129,11 +123,13 @@ const SDDL_LOW_WRITABLE_DIR: &str = "S:(ML;OICI;NW;;;LW)";
 const SDDL_LOW_TRAVERSE_PARENT_DIR: &str = "S:(ML;;NW;;;LW)";
 
 const PRIVATE_ICEBOW_SUBDIRS: &[&str] =
-    &["hosts", "tsnet", "forges", "connectors", "plugins\\secrets", "attached", "handed", "received"];
+    &["hosts", "tsnet", "forges", "connectors", "plugins\\secrets", "plugin-staging", "attached", "handed", "received"];
 const NODE_NO_NET_FILENAME: &str = ".icebow-no-net.cjs";
 
 static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
-static ACL_SEAL_LOCK: Mutex<()> = Mutex::new(());
+/// The AppContainer each plugin last started in, by the [`name_of`] its data folder, for those that did.
+/// Held while access to the folders of plugins is set, as what is set for one is set for all.
+static CONTAINERS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -294,10 +290,15 @@ fn clean_canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).map(|p| strip_verbatim_prefix(&p)).unwrap_or_else(|_| strip_verbatim_prefix(path))
 }
 
-/// Whether `target` is `base` or somewhere under it, once links and aliases are resolved.
+/// What `path` is compared by, as Windows finds one file by more than one way to write it: once links and
+/// aliases are resolved, and whatever its case.
+fn name_of(path: &Path) -> String {
+    clean_canonical(path).to_string_lossy().to_ascii_lowercase()
+}
+
+/// Whether `target` is `base` or somewhere under it.
 fn is_within(base: &Path, target: &Path) -> bool {
-    let base = clean_canonical(base).to_string_lossy().to_ascii_lowercase();
-    let target = clean_canonical(target).to_string_lossy().to_ascii_lowercase();
+    let (base, target) = (name_of(base), name_of(target));
     let base = base.trim_end_matches(['\\', '/']);
     target.strip_prefix(base).is_some_and(|rest| rest.is_empty() || rest.starts_with(['\\', '/']))
 }
@@ -450,107 +451,6 @@ fn set_protected_dacl_and_sacl_in_home(icebow_home: &Path, path: &Path, sddl: &s
     apply_sddl_security(path, sddl, true)
 }
 
-/// Removes explicit ACEs naming a specific AppContainer SID (`S-1-15-2-…`) from `dir`'s DACL.
-///
-/// Windows denies the per-plugin Restricted-SID Low-IL token on any directory whose DACL carries
-/// such an ACE, even when the user SID is granted full access. Earlier sandbox builds granted
-/// AppContainer profiles traverse ACEs on `<ICEBOW_HOME>` and `<ICEBOW_HOME>\plugins`; with those
-/// ACEs left behind, Node's startup `realpathSync` fails with `EPERM` on `lstat` and every Node
-/// plugin exits before its handshake. Inherited ACEs and the DACL's protection state are kept.
-fn strip_appcontainer_aces_in_home(icebow_home: &Path, dir: &Path) -> Result<()> {
-    ensure_inside_icebow_home(icebow_home, dir)?;
-    let clean = strip_verbatim_prefix(dir);
-    let mut wide_path = to_wide_os(clean.as_os_str());
-    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
-    let rc = unsafe {
-        GetNamedSecurityInfoW(
-            wide_path.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            &mut sd,
-        )
-    };
-    if rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND {
-        return Ok(());
-    }
-    if rc != ERROR_SUCCESS || sd.is_null() {
-        bail!("GetNamedSecurityInfoW failed on {}: {}", clean.display(), std::io::Error::from_raw_os_error(rc as i32));
-    }
-    let _sd_guard = LocalSidGuard(sd);
-
-    let mut sddl_ptr: *mut u16 = ptr::null_mut();
-    let ok = unsafe {
-        ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            sd,
-            SDDL_REVISION_1,
-            DACL_SECURITY_INFORMATION,
-            &mut sddl_ptr,
-            ptr::null_mut(),
-        )
-    };
-    if ok == 0 || sddl_ptr.is_null() {
-        bail!("ConvertSecurityDescriptorToStringSecurityDescriptorW failed: {}", std::io::Error::last_os_error());
-    }
-    let _str_guard = LocalSidGuard(sddl_ptr.cast());
-    let len = (0..).take_while(|&i| unsafe { *sddl_ptr.add(i) } != 0).count();
-    let sddl = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(sddl_ptr, len) });
-
-    let Some(stripped) = without_appcontainer_aces(&sddl) else {
-        return Ok(());
-    };
-    let protected = dacl_is_protected(&stripped);
-    let rebuilt = Dacl::parse(&stripped)?;
-    let protection =
-        if protected { PROTECTED_DACL_SECURITY_INFORMATION } else { UNPROTECTED_DACL_SECURITY_INFORMATION };
-    let rc = unsafe {
-        SetNamedSecurityInfoW(
-            wide_path.as_mut_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | protection,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            rebuilt.dacl,
-            ptr::null_mut(),
-        )
-    };
-    if rc != ERROR_SUCCESS {
-        bail!("SetNamedSecurityInfoW failed on {}: {}", clean.display(), std::io::Error::from_raw_os_error(rc as i32));
-    }
-    Ok(())
-}
-
-/// Returns `sddl` with every non-inherited ACE for an AppContainer SID removed, or `None` when it
-/// has none.
-fn without_appcontainer_aces(sddl: &str) -> Option<String> {
-    let mut out = String::with_capacity(sddl.len());
-    let mut changed = false;
-    let mut rest = sddl;
-    while let Some(start) = rest.find('(') {
-        let Some(len) = rest[start..].find(')') else { break };
-        let ace = &rest[start..=start + len];
-        out.push_str(&rest[..start]);
-        let fields: Vec<&str> = ace[1..ace.len() - 1].split(';').collect();
-        let inherited = fields.get(1).is_some_and(|flags| flags.contains("ID"));
-        let appcontainer = fields.last().is_some_and(|sid| sid.starts_with("S-1-15-2-"));
-        if appcontainer && !inherited {
-            changed = true;
-        } else {
-            out.push_str(ace);
-        }
-        rest = &rest[start + len + 1..];
-    }
-    out.push_str(rest);
-    changed.then_some(out)
-}
-
-fn dacl_is_protected(sddl: &str) -> bool {
-    sddl.split_once("D:").is_some_and(|(_, dacl)| dacl.chars().take_while(|c| *c != '(').any(|c| c == 'P'))
-}
-
 fn build_host_full_access_aces(host_sids: &HostTokenSids) -> String {
     let mut aces = String::from("(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
     let mut granted: Vec<&str> = vec!["S-1-5-4", "S-1-5-6", "S-1-5-3", "S-1-5-2"];
@@ -565,22 +465,27 @@ fn build_host_full_access_aces(host_sids: &HostTokenSids) -> String {
     aces
 }
 
+/// Who may open the folders of the plugin `id`: the host, and the plugin itself with `rights`.
+fn plugin_dacl(id: &str, rights: &str, host_sids: &HostTokenSids, container: Option<&str>) -> String {
+    let host = build_host_full_access_aces(host_sids);
+    let mut sddl = format!("D:P{host}(A;OICI;{rights};;;{})", derive_plugin_restricted_sid_string(id));
+    if let Some(container) = container {
+        sddl.push_str(&format!("(A;OICI;{rights};;;{container})"));
+    }
+    sddl
+}
+
 fn isolate_plugin_data_dir(
     icebow_home: &Path,
     data_dir: &Path,
     plugin_id: &str,
     host_sids: &HostTokenSids,
-    extra_appcontainer_sid: Option<&str>,
+    container: Option<&str>,
 ) -> Result<()> {
     if host_sids.host_session_sids.is_empty() {
         return set_mandatory_label_in_home(icebow_home, data_dir, SDDL_LOW_WRITABLE_DIR);
     }
-    let plugin_sid = derive_plugin_restricted_sid_string(plugin_id);
-    let mut sddl = format!("D:P{}(A;OICI;0x1301bf;;;{plugin_sid})", build_host_full_access_aces(host_sids));
-    if let Some(ac_sid) = extra_appcontainer_sid {
-        sddl.push_str(&format!("(A;OICI;0x1301bf;;;{ac_sid})"));
-    }
-    sddl.push_str(SDDL_LOW_WRITABLE_DIR);
+    let sddl = plugin_dacl(plugin_id, "0x1301bf", host_sids, container) + SDDL_LOW_WRITABLE_DIR;
     set_protected_dacl_and_sacl_in_home(icebow_home, data_dir, &sddl)?;
     if let Err(why) = leave_only_inherited(data_dir) {
         crate::host_log!("some data of the plugin {plugin_id} may be open to other plugins: {why:#}");
@@ -593,7 +498,7 @@ fn isolate_plugin_code_dir(
     plugin_dir: &Path,
     plugin_id: &str,
     host_sids: &HostTokenSids,
-    extra_appcontainer_sid: Option<&str>,
+    container: Option<&str>,
 ) -> Result<()> {
     if !plugin_dir.is_dir() || ensure_inside_icebow_home(icebow_home, plugin_dir).is_err() {
         return Ok(());
@@ -601,19 +506,21 @@ fn isolate_plugin_code_dir(
     if host_sids.host_session_sids.is_empty() {
         return set_mandatory_label_in_home(icebow_home, plugin_dir, SDDL_MEDIUM_NO_WRITE_DIR);
     }
-    let plugin_sid = derive_plugin_restricted_sid_string(plugin_id);
-    let mut sddl = format!("D:P{}(A;OICI;0x1200a9;;;{plugin_sid})", build_host_full_access_aces(host_sids));
-    if let Some(ac_sid) = extra_appcontainer_sid {
-        sddl.push_str(&format!("(A;OICI;0x1200a9;;;{ac_sid})"));
-    }
-    sddl.push_str(SDDL_MEDIUM_NO_WRITE_DIR);
+    let sddl = plugin_dacl(plugin_id, "0x1200a9", host_sids, container) + SDDL_MEDIUM_NO_WRITE_DIR;
     set_protected_dacl_and_sacl_in_home(icebow_home, plugin_dir, &sddl)
 }
 
 /// Seals sensitive `<ICEBOW_HOME>` files (`icebowd.local`, `state.sqlite*`, `roles.json`, etc.),
-/// private subdirectories (`PRIVATE_ICEBOW_SUBDIRS`), staging dot-directories, and
-/// sibling `plugins\<other>` / `plugins\data\<other>` directories.
-fn seal_icebow_home(icebow_home: &Path, host_sids: &HostTokenSids, active_ac_sid: Option<&str>) -> Result<()> {
+/// private subdirectories (`PRIVATE_ICEBOW_SUBDIRS`), and the `plugins\<id>` and `plugins\data\<id>`
+/// directories, which are open to the plugin `<id>` alone: to one that runs in an AppContainer as that,
+/// by `containers`.
+fn seal_icebow_home(
+    icebow_home: &Path,
+    host_sids: &HostTokenSids,
+    containers: &BTreeMap<String, String>,
+) -> Result<()> {
+    let data_root = icebow_home.join("plugins").join("data");
+    let container_of = |id: &str| containers.get(&name_of(&data_root.join(id))).map(String::as_str);
     if let Ok(entries) = std::fs::read_dir(icebow_home) {
         for entry in entries.flatten() {
             if entry.file_type().is_ok_and(|t| t.is_file()) {
@@ -629,9 +536,6 @@ fn seal_icebow_home(icebow_home: &Path, host_sids: &HostTokenSids, active_ac_sid
     }
 
     let plugins_dir = icebow_home.join("plugins");
-    // Node's `realpathSync` stats every ancestor of the plugin code and data dirs.
-    strip_appcontainer_aces_in_home(icebow_home, icebow_home)?;
-    strip_appcontainer_aces_in_home(icebow_home, &plugins_dir)?;
     if let Ok(entries) = std::fs::read_dir(&plugins_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -648,13 +552,12 @@ fn seal_icebow_home(icebow_home: &Path, host_sids: &HostTokenSids, active_ac_sid
                 if name == "secrets" || name.starts_with('.') {
                     set_mandatory_label_in_home(icebow_home, &path, SDDL_MEDIUM_NO_READ_WRITE_DIR)?;
                 } else if name != "data" {
-                    let _ = isolate_plugin_code_dir(icebow_home, &path, &name, host_sids, None);
+                    let _ = isolate_plugin_code_dir(icebow_home, &path, &name, host_sids, container_of(&name));
                 }
             }
         }
     }
 
-    let data_root = plugins_dir.join("data");
     if data_root.is_dir() {
         if !host_sids.host_session_sids.is_empty() {
             // Allow restricted tokens to traverse and stat `plugins\data` (`0x001000a0` =
@@ -663,7 +566,7 @@ fn seal_icebow_home(icebow_home: &Path, host_sids: &HostTokenSids, active_ac_sid
             // AppContainer children get the same via ALL APPLICATION PACKAGES (`AC`): an ACE naming
             // one AppContainer SID would deny every Restricted-SID plugin token on this shared dir.
             let mut parent_sddl = format!("D:P{}(A;;0x001000a0;;;WD)", build_host_full_access_aces(host_sids));
-            if active_ac_sid.is_some() {
+            if !containers.is_empty() {
                 parent_sddl.push_str("(A;;0x001000a0;;;AC)");
             }
             parent_sddl.push_str(SDDL_LOW_TRAVERSE_PARENT_DIR);
@@ -675,7 +578,8 @@ fn seal_icebow_home(icebow_home: &Path, host_sids: &HostTokenSids, active_ac_sid
             for entry in entries.flatten() {
                 if entry.file_type().is_ok_and(|t| t.is_dir()) {
                     let sib_id = entry.file_name().to_string_lossy().into_owned();
-                    let _ = isolate_plugin_data_dir(icebow_home, &entry.path(), &sib_id, host_sids, None);
+                    let _ =
+                        isolate_plugin_data_dir(icebow_home, &entry.path(), &sib_id, host_sids, container_of(&sib_id));
                 }
             }
         }
@@ -683,25 +587,27 @@ fn seal_icebow_home(icebow_home: &Path, host_sids: &HostTokenSids, active_ac_sid
     Ok(())
 }
 
-fn prepare_sandbox_writable_dirs(
-    plugin_id: &str,
-    paths: &SandboxPaths<'_>,
-    host_sids: &HostTokenSids,
-    ac_sid: Option<&str>,
-) -> Result<PathBuf> {
-    let clean_data = strip_verbatim_prefix(paths.data_dir);
-    let sandbox_tmp = clean_data.join(".tmp");
-    std::fs::create_dir_all(&sandbox_tmp)
-        .with_context(|| format!("could not create plugin sandbox temp dir {}", sandbox_tmp.display()))?;
-    isolate_plugin_data_dir(paths.icebow_home, &clean_data, plugin_id, host_sids, ac_sid)?;
-    isolate_plugin_code_dir(paths.icebow_home, paths.plugin_dir, plugin_id, host_sids, ac_sid)?;
-    Ok(sandbox_tmp)
+/// Gives the plugin that is about to start, in the AppContainer `container` or in none, access to its
+/// own folders, and to no other's.
+fn open_own_folders(cfg: &SpawnConfig<'_>, host_sids: &HostTokenSids, container: Option<&str>) -> Result<()> {
+    let SandboxPaths { icebow_home, plugin_dir, data_dir, .. } = cfg.paths;
+    let data_dir = strip_verbatim_prefix(data_dir);
+    let mut containers = CONTAINERS.lock().unwrap_or_else(|e| e.into_inner());
+    match container {
+        Some(sid) => containers.insert(name_of(&data_dir), sid.to_owned()),
+        None => containers.remove(&name_of(&data_dir)),
+    };
+    seal_icebow_home(icebow_home, host_sids, &containers)?;
+    isolate_plugin_data_dir(icebow_home, &data_dir, cfg.plugin_id, host_sids, container)?;
+    isolate_plugin_code_dir(icebow_home, plugin_dir, cfg.plugin_id, host_sids, container)
 }
 
 fn ensure_node_no_net_preload(icebow_home: &Path) -> Result<PathBuf> {
     let plugins_dir = icebow_home.join("plugins");
     std::fs::create_dir_all(&plugins_dir)?;
     let preload_path = plugins_dir.join(NODE_NO_NET_FILENAME);
+    // Two plugins that start at once would both write it.
+    let _starting = CONTAINERS.lock().unwrap_or_else(|e| e.into_inner());
     let needs_write = std::fs::read_to_string(&preload_path).map(|s| s != NODE_NO_NET_PRELOAD).unwrap_or(true);
     if needs_write {
         std::fs::write(&preload_path, NODE_NO_NET_PRELOAD)
@@ -838,7 +744,7 @@ fn ensure_appcontainer_sid(plugin_id: &str, icebow_home: &Path) -> Option<(FreeS
         .as_ref()?;
 
     let mut hasher = Sha256::new();
-    hasher.update(clean_canonical(icebow_home).to_string_lossy().to_ascii_lowercase().as_bytes());
+    hasher.update(name_of(icebow_home).as_bytes());
     let home_tag = &format!("{:x}", hasher.finalize())[..10];
     let safe_id: String = plugin_id
         .chars()
@@ -875,12 +781,15 @@ fn is_node_exe(path: &Path) -> bool {
     path.file_stem().and_then(|s| s.to_str()).is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
 }
 
-/// What turns the Permission Model on in this version of Node.js, which has it since 20.
-fn node_permission_flag((major, minor, _): NodeVersion) -> Option<&'static str> {
-    if major >= 23 || (major == 22 && minor >= 13) {
-        Some("--permission")
+/// What turns the Permission Model on in this version of Node.js, which has it since 20. Since 25 it
+/// closes the network too, which a plugin that is `online` needs, if only to reach its proxy.
+fn node_permission_flags((major, minor, _): NodeVersion, online: bool) -> Option<&'static [&'static str]> {
+    if major >= 25 && online {
+        Some(&["--permission", "--allow-net"])
+    } else if major >= 23 || (major == 22 && minor >= 13) {
+        Some(&["--permission"])
     } else if major >= 20 {
-        Some("--experimental-permission")
+        Some(&["--experimental-permission"])
     } else {
         None
     }
@@ -935,26 +844,53 @@ fn loosening_node_option(args: &[String]) -> Option<&str> {
     None
 }
 
-/// Whether `program` is in a folder of this plugin or another, or in a worktree, so that a plugin may
-/// have put it there. Such a one must run in the sandbox only.
-fn is_of_a_plugin(program: &Path, paths: &SandboxPaths<'_>) -> bool {
+/// Whether `program` is in a folder of this plugin or another, or in a project, so that somebody may have
+/// put it there who was never trusted with this computer. Such a one must run in the sandbox only.
+fn is_brought(program: &Path, paths: &SandboxPaths<'_>, fs_mode: FsMode) -> bool {
+    let home = std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()).map(PathBuf::from);
+    // A Node.js installed for this user is in their home folder. Where that is the project as a whole,
+    // only what the plugin itself may write there is not trusted.
+    let is_of_project = |root: &PathBuf| match home.as_deref().filter(|home| is_within(root, home)) {
+        None => is_within(root, program),
+        Some(home) => fs_mode == FsMode::WorktreeWrite && is_open_in_home(home, program),
+    };
     let of_icebow = is_within(paths.icebow_home, program) && !is_within(&paths.icebow_home.join(RUNTIMES), program);
-    of_icebow || is_within(paths.plugin_dir, program) || is_within(paths.data_dir, program)
+    of_icebow
+        || is_within(paths.plugin_dir, program)
+        || is_within(paths.data_dir, program)
+        || paths.workspace_roots.iter().any(is_of_project)
 }
 
-/// The Permission Model flag `resolved` must run with, or `None` when it takes none: native
+/// Whether `path` is in `home`, and in none of what stays closed there to a plugin that works in all of it.
+fn is_open_in_home(home: &Path, path: &Path) -> bool {
+    let (home, path) = (PathBuf::from(name_of(home)), PathBuf::from(name_of(path)));
+    path.strip_prefix(&home).is_ok_and(|rest| {
+        let entry = rest.components().next();
+        entry.is_some_and(|entry| !is_sensitive_windows_user_entry(&entry.as_os_str().to_string_lossy()))
+    })
+}
+
+/// The Permission Model flags `resolved` must run with, or `None` when it takes none: native
 /// programs, and plugins declaring `filesystem: "host"`. Fails when `resolved` would run Node.js
-/// without the file restrictions the plugin was approved with.
-fn required_node_permission_flag(
+/// without the restrictions the plugin was approved with.
+fn required_node_permission_flags(
     resolved: &Path,
     cfg: &SpawnConfig<'_>,
     fs_mode: FsMode,
-) -> Result<Option<&'static str>> {
-    if fs_mode == FsMode::Host {
-        return Ok(None);
-    }
+) -> Result<Option<&'static [&'static str]>> {
     let id = cfg.plugin_id;
     let shown = resolved.display();
+    let reads_all_files = fs_mode == FsMode::Host;
+    // Both what it reads and what it reaches are limited by asking Node.js to do so.
+    let is_limited = !reads_all_files || !cfg.permissions.network.is_unrestricted();
+    if is_limited && is_node_exe(resolved) && is_brought(resolved, cfg.paths, fs_mode) {
+        bail!(
+            "Plugin `{id}` brings its own Node.js, or a project does (`{shown}`), which Icebow cannot trust to limit what the plugin reads and reaches. Set the plugin's command to a plain `node`, so that Icebow's own or the one installed on this computer is used."
+        );
+    }
+    if reads_all_files {
+        return Ok(None);
+    }
     if is_batch_script(resolved) {
         bail!(
             "Plugin `{id}` starts through the batch script `{shown}`, and Windows cannot limit which files such a script reads. For an npm package, install it and set the plugin's command to `node` followed by the full path of the package's script. Icebow runs it as it is only if `{SANDBOX_ENV}=off` is set explicitly."
@@ -963,17 +899,13 @@ fn required_node_permission_flag(
     if !is_node_exe(resolved) {
         return Ok(None);
     }
-    if is_of_a_plugin(resolved, cfg.paths) {
-        bail!(
-            "Plugin `{id}` brings its own Node.js (`{shown}`), which Icebow cannot trust to limit which files it reads. Set the plugin's command to a plain `node`, so that Icebow's own or the one installed on this computer is used."
-        );
-    }
-    let Some(flag) = node_version(resolved).and_then(node_permission_flag) else {
+    let online = cfg.permissions.network.can_use_network();
+    let Some(flags) = node_version(resolved).and_then(|version| node_permission_flags(version, online)) else {
         bail!(
             "Plugin `{id}` needs Node.js 20 or later to limit which files it reads, and `{shown}` is older or did not report its version. Update Node.js, then try again. Icebow runs it as it is only if `{SANDBOX_ENV}=off` is set explicitly."
         );
     };
-    Ok(Some(flag))
+    Ok(Some(flags))
 }
 
 /// Whether `spawn_sandboxed` would start `program` with nothing to keep it from the user's files,
@@ -1124,14 +1056,13 @@ fn push_unique_clean_path(out: &mut Vec<PathBuf>, candidate: &Path) {
 /// or `child_process` to escape preload restrictions.
 fn build_node_permission_args(
     node_exe: &Path,
-    perm_flag: &str,
+    perm_flags: &[&str],
     cfg: &SpawnConfig<'_>,
     fs_mode: FsMode,
     net_blocked: bool,
     preload: Option<&Path>,
 ) -> Vec<String> {
     let icebow_home_clean = clean_canonical(cfg.paths.icebow_home);
-    let icebow_home_lower = icebow_home_clean.to_string_lossy().to_ascii_lowercase();
     let user_home_clean =
         std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()).map(|v| clean_canonical(Path::new(&v)));
 
@@ -1157,9 +1088,7 @@ fn build_node_permission_args(
             continue;
         }
         let canon = clean_canonical(&candidate);
-        let canon_lower = canon.to_string_lossy().to_ascii_lowercase();
-        let inside_icebow_home = canon_lower.starts_with(icebow_home_lower.trim_end_matches(['\\', '/']));
-        if inside_icebow_home {
+        if is_within(&icebow_home_clean, &canon) {
             // `plugin_dir` and `data_dir` are already granted above; never grant other `<ICEBOW_HOME>` files.
             continue;
         }
@@ -1196,9 +1125,8 @@ fn build_node_permission_args(
         let can_write_wt = fs_mode == FsMode::WorktreeWrite;
         for root in cfg.paths.workspace_roots {
             let canon_root = clean_canonical(root);
-            let root_lower = canon_root.to_string_lossy().to_ascii_lowercase();
             // Never open `<ICEBOW_HOME>` as a whole; allow only `<ICEBOW_HOME>\worktrees` underneath it.
-            if root_lower == icebow_home_lower.trim_end_matches(['\\', '/']) {
+            if is_within(&canon_root, &icebow_home_clean) && is_within(&icebow_home_clean, &canon_root) {
                 let wt = cfg.paths.icebow_home.join("worktrees");
                 let _ = std::fs::create_dir_all(&wt);
                 push_unique_clean_path(&mut read_paths, &wt);
@@ -1227,9 +1155,8 @@ fn build_node_permission_args(
                 }
                 continue;
             }
-            if root_lower.starts_with(icebow_home_lower.trim_end_matches(['\\', '/'])) {
-                let wt_prefix = icebow_home_clean.join("worktrees").to_string_lossy().to_ascii_lowercase();
-                if !root_lower.starts_with(wt_prefix.trim_end_matches(['\\', '/'])) {
+            if is_within(&icebow_home_clean, &canon_root) {
+                if !is_within(&icebow_home_clean.join("worktrees"), &canon_root) {
                     continue;
                 }
                 let _ = std::fs::create_dir_all(&canon_root);
@@ -1243,12 +1170,11 @@ fn build_node_permission_args(
         }
     }
 
-    let mut flags = Vec::with_capacity(2 + read_paths.len() + write_paths.len());
-    flags.push(perm_flag.to_owned());
+    let mut flags: Vec<String> = perm_flags.iter().map(|&flag| flag.to_owned()).collect();
     // Built-in tunnel/OTA helpers (`network: ["*"]`) invoke `cloudflared` / `tailscale` CLIs.
     if !net_blocked && matches!(cfg.plugin_id, "preview-tunnel" | "mobile-ota") {
         flags.push("--allow-child-process".to_owned());
-        if perm_flag == "--permission" {
+        if perm_flags.contains(&"--permission") {
             flags.push("--disable-warning=PERM0002".to_owned());
         }
     }
@@ -1261,38 +1187,17 @@ fn build_node_permission_args(
     flags
 }
 
+/// Whether a plugin in an AppContainer may start `app_path`: one of its own, or one installed for all
+/// users.
 fn is_system_accessible_exe(app_path: &Path, plugin_dir: &Path) -> bool {
-    let cand = clean_canonical(app_path).to_string_lossy().to_ascii_lowercase();
-    let pdir = clean_canonical(plugin_dir).to_string_lossy().to_ascii_lowercase();
-    if cand.starts_with(pdir.trim_end_matches(['\\', '/'])) {
-        return true;
-    }
-    for env_key in ["ProgramFiles", "ProgramFiles(x86)", "SystemRoot"] {
-        if let Some(val) = std::env::var_os(env_key) {
-            let prefix = clean_canonical(&PathBuf::from(val)).to_string_lossy().to_ascii_lowercase();
-            let trimmed = prefix.trim_end_matches(['\\', '/']);
-            if !trimmed.is_empty() && cand.starts_with(trimmed) {
-                return true;
-            }
-        }
-    }
-    false
+    let for_all_users = ["ProgramFiles", "ProgramFiles(x86)", "SystemRoot"].into_iter();
+    let for_all_users = for_all_users.filter_map(std::env::var_os).filter(|folder| !folder.is_empty());
+    is_within(plugin_dir, app_path) || for_all_users.into_iter().any(|folder| is_within(Path::new(&folder), app_path))
 }
 
 fn args_stay_within_plugin(args: &[String], plugin_dir: &Path, data_dir: &Path) -> bool {
-    let pdir = clean_canonical(plugin_dir).to_string_lossy().to_ascii_lowercase();
-    let ddir = clean_canonical(data_dir).to_string_lossy().to_ascii_lowercase();
-    for arg in args {
-        let p = Path::new(arg);
-        if p.is_absolute() {
-            let c = clean_canonical(p).to_string_lossy().to_ascii_lowercase();
-            if !c.starts_with(pdir.trim_end_matches(['\\', '/'])) && !c.starts_with(ddir.trim_end_matches(['\\', '/']))
-            {
-                return false;
-            }
-        }
-    }
-    true
+    let paths = args.iter().map(Path::new).filter(|arg| arg.is_absolute());
+    paths.into_iter().all(|path| is_within(plugin_dir, path) || is_within(data_dir, path))
 }
 
 fn create_hardened_job() -> Result<OwnedHandle> {
@@ -1734,9 +1639,9 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
             resolved.display()
         );
     }
-    let node_perm_flag = required_node_permission_flag(&resolved, cfg, fs_mode)?;
+    let node_perm_flags = required_node_permission_flags(&resolved, cfg, fs_mode)?;
     if is_node_exe(&resolved)
-        && (node_perm_flag.is_some() || net_restricted)
+        && (node_perm_flags.is_some() || net_restricted)
         && let Some(option) = loosening_node_option(cfg.args)
     {
         bail!(
@@ -1780,11 +1685,7 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
     let mut spawned_opt = None;
     let mut ac_failure = None;
     if can_ac && let Some((ac_guard, ac_sid_str)) = ensure_appcontainer_sid(cfg.plugin_id, cfg.paths.icebow_home) {
-        {
-            let _acl_guard = ACL_SEAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            seal_icebow_home(cfg.paths.icebow_home, &host_sids, Some(&ac_sid_str))?;
-            prepare_sandbox_writable_dirs(cfg.plugin_id, cfg.paths, &host_sids, Some(&ac_sid_str))?;
-        }
+        open_own_folders(cfg, &host_sids, Some(&ac_sid_str))?;
         let (app_path, cmdline) = build_windows_cmdline(&resolved, cfg.args, &child_env);
         let granted: &[&str] = if net_restricted { &[] } else { &NETWORK_CAPABILITIES };
         let capability_sids = granted.iter().map(|sid| convert_sid(sid)).collect::<Result<Vec<_>>>()?;
@@ -1817,43 +1718,32 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
         Some(ok) => ok,
         None => {
             let mut effective_args: Vec<String> = cfg.args.to_vec();
-            {
-                let _acl_guard = ACL_SEAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                let mut preload_path = None;
-                if net_restricted {
-                    if is_node_exe(&resolved) {
-                        preload_path = Some(ensure_node_no_net_preload(cfg.paths.icebow_home)?);
-                    } else {
-                        bail!(
-                            "Plugin `{}` requests `permissions.network: false` with native executable `{}` in a configuration where Windows AppContainer network isolation cannot launch it; refusing to run with open WinSock unless `{SANDBOX_ENV}=off` is set explicitly.",
-                            cfg.plugin_id,
-                            resolved.display()
-                        );
-                    }
-                }
+            let mut preload_path = None;
+            if net_restricted {
                 if is_node_exe(&resolved) {
-                    let mut prefix = node_perm_flag.map_or_else(Vec::new, |flag| {
-                        build_node_permission_args(
-                            &resolved,
-                            flag,
-                            cfg,
-                            fs_mode,
-                            net_restricted,
-                            preload_path.as_deref(),
-                        )
-                    });
-                    if let Some(ref preload) = preload_path {
-                        prefix.push("--require".to_owned());
-                        prefix.push(preload.to_string_lossy().into_owned());
-                    }
-                    if !prefix.is_empty() {
-                        prefix.extend(effective_args);
-                        effective_args = prefix;
-                    }
+                    preload_path = Some(ensure_node_no_net_preload(cfg.paths.icebow_home)?);
+                } else {
+                    bail!(
+                        "Plugin `{}` requests `permissions.network: false` with native executable `{}` in a configuration where Windows AppContainer network isolation cannot launch it; refusing to run with open WinSock unless `{SANDBOX_ENV}=off` is set explicitly.",
+                        cfg.plugin_id,
+                        resolved.display()
+                    );
                 }
-                seal_icebow_home(cfg.paths.icebow_home, &host_sids, None)?;
-                prepare_sandbox_writable_dirs(cfg.plugin_id, cfg.paths, &host_sids, None)?;
             }
+            if is_node_exe(&resolved) {
+                let mut prefix = node_perm_flags.map_or_else(Vec::new, |flags| {
+                    build_node_permission_args(&resolved, flags, cfg, fs_mode, net_restricted, preload_path.as_deref())
+                });
+                if let Some(ref preload) = preload_path {
+                    prefix.push("--require".to_owned());
+                    prefix.push(preload.to_string_lossy().into_owned());
+                }
+                if !prefix.is_empty() {
+                    prefix.extend(effective_args);
+                    effective_args = prefix;
+                }
+            }
+            open_own_folders(cfg, &host_sids, None)?;
             let token = create_low_integrity_token(Some(cfg.plugin_id), Some(&host_sids))?;
             let (app_path, cmdline) = build_windows_cmdline(&resolved, &effective_args, &child_env);
             spawn_with_attributes(Some(token.raw()), None, &app_path, &cmdline, &clean_cwd, &child_env)?

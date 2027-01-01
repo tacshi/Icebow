@@ -47,43 +47,6 @@ pub(super) fn repo_named(repo: &ForgeRepo, query: &str) -> bool {
     repo.full_name.to_lowercase().contains(&query.trim().to_lowercase())
 }
 
-/// Splits an HTTPS or SSH git remote URL into `(lowercase_host, clean_repo_path)`.
-pub(super) fn split_git_remote(url: &str) -> Option<(String, String)> {
-    let trimmed = url.trim();
-    if trimmed.contains('?') || trimmed.contains('#') {
-        return None;
-    }
-    let (authority, path, web) =
-        if let Some(rest) = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://")) {
-            let (authority, path) = rest.split_once('/')?;
-            (authority, path, true)
-        } else if let Some(rest) = trimmed.strip_prefix("ssh://") {
-            let (authority, path) = rest.split_once('/')?;
-            (authority, path, false)
-        } else {
-            // SCP-style SSH URL: `git@gitlab.com:group/sub/repo.git`
-            let (authority, path) = trimmed.split_once(':').filter(|(left, _)| !left.contains('/'))?;
-            (authority, path, false)
-        };
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-    // An SSH port says nothing about the web host; an HTTPS one is part of it.
-    let host = if web { host_port } else { host_port.split(':').next().unwrap_or(host_port) };
-    if host.is_empty() || host.contains("..") {
-        return None;
-    }
-    Some((host.to_ascii_lowercase(), clean_repo_path(path)?))
-}
-
-pub(super) fn clean_repo_path(raw: &str) -> Option<String> {
-    let trimmed = raw.trim_matches('/');
-    let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
-    let segs: Vec<&str> = trimmed.split('/').collect();
-    if segs.len() < 2 || segs.iter().any(|s| s.is_empty() || *s == "." || *s == "..") {
-        return None;
-    }
-    Some(segs.join("/"))
-}
-
 pub(super) fn encode_path_segment(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for byte in raw.bytes() {
@@ -272,17 +235,6 @@ fn unquote(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn remotes_split_their_authority_before_anything_in_the_path() {
-        let split = |url: &str| split_git_remote(url).unwrap();
-        assert_eq!(split("https://ada:tok@Git.Corp:8443/org/app.git"), ("git.corp:8443".into(), "org/app".into()));
-        assert_eq!(split("ssh://git@git.corp:2222/org/app.git"), ("git.corp".into(), "org/app".into()));
-        assert_eq!(split("git@gitlab.com:org/sub/app.git"), ("gitlab.com".into(), "org/sub/app".into()));
-        // An `@` in the path must not turn what follows it into the host a token is sent to.
-        assert_eq!(split("https://evil.example/x@gitlab.com/org/app").0, "evil.example");
-        assert_eq!(split_git_remote("/srv/git/app.git"), None);
-    }
 
     #[test]
     fn a_merged_branch_is_deletable_only_while_it_points_at_what_merged() {

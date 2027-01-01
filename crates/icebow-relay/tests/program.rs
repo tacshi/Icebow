@@ -1,18 +1,22 @@
 #![cfg(unix)]
 
+#[path = "../src/test_home.rs"]
+mod test_home;
+
 use std::{
     io::{BufRead, BufReader},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
+use test_home::TestHome;
+
 #[test]
 fn the_program_says_what_a_host_is_to_be_told_and_ends_well_when_asked() {
-    let home = std::env::temp_dir().join(format!("mf-relay-program-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+    let home = TestHome::new("program");
     let mut relay = Command::new(env!("CARGO_BIN_EXE_icebow-relay"))
         .args(["--plain", "127.0.0.1:0"])
-        .env("ICEBOW_RELAY_HOME", &home)
+        .env("ICEBOW_RELAY_HOME", &*home)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -39,17 +43,15 @@ fn the_program_says_what_a_host_is_to_be_told_and_ends_well_when_asked() {
         std::thread::sleep(Duration::from_millis(10));
     };
     assert!(ended.success(), "{ended}");
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]
 fn print_address_prints_url_and_honors_env_token() {
-    let home = std::env::temp_dir().join(format!("mf-relay-print-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+    let home = TestHome::new("print");
 
     let env_out = Command::new(env!("CARGO_BIN_EXE_icebow-relay"))
         .args(["--print-address", "relay.example.com"])
-        .env("ICEBOW_RELAY_HOME", &home)
+        .env("ICEBOW_RELAY_HOME", &*home)
         .env("ICEBOW_RELAY_TOKEN", "fixedtoken123456")
         .output()
         .unwrap();
@@ -59,7 +61,7 @@ fn print_address_prints_url_and_honors_env_token() {
 
     let disk_out = Command::new(env!("CARGO_BIN_EXE_icebow-relay"))
         .args(["--print-address", "relay.example.com"])
-        .env("ICEBOW_RELAY_HOME", &home)
+        .env("ICEBOW_RELAY_HOME", &*home)
         .env_remove("ICEBOW_RELAY_TOKEN")
         .output()
         .unwrap();
@@ -67,6 +69,4 @@ fn print_address_prints_url_and_honors_env_token() {
     let printed = String::from_utf8_lossy(&disk_out.stdout).trim().to_owned();
     let kept = std::fs::read_to_string(home.join("token")).unwrap();
     assert_eq!(printed, format!("https://{kept}@relay.example.com"));
-
-    let _ = std::fs::remove_dir_all(&home);
 }

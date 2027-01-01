@@ -1,7 +1,5 @@
 //! Translating incoming MCP `tools/call` payloads into Icebow host calls and formatting replies.
 
-use std::{path::Path, time::Duration};
-
 use icebow_proto::{
     Base, Branching, CANVAS_PRODUCER_AGENT, Call, CanvasDisplay, CanvasFocus, CanvasPatch, Chosen, ConsultSidecar,
     Described, Errand, GitHubApproval, GitHubKind, GitHubLink, JobShell, MergeMethod, PreviewActKind, PreviewCommand,
@@ -13,21 +11,19 @@ use serde_json::{Value, json};
 use super::{
     ALLOW, BOARD, BROWSE_MAIN_FILES, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW, FORGE,
     GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SCHEDULES, LIST_SIDECARS, LIST_TERMINALS,
-    MANAGE_SCHEDULE, MESSAGE, MESSAGE_REX, PAST_SESSIONS, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN,
-    PROPOSE_PLUGIN, READ_MAIN, READ_MAIN_DIFF, READ_MAIN_FILE, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR,
+    MANAGE_SCHEDULE, MESSAGE, MESSAGE_REX, MOVE_SESSION, PAST_SESSIONS, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT,
+    PREVIEW_OPEN, PROPOSE_PLUGIN, READ_MAIN, READ_MAIN_DIFF, READ_MAIN_FILE, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR,
     READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, SCHEDULE_STATUS, SETTINGS, START, START_DEV_SERVER, START_REX,
-    STOP_DEV_SERVER, Telling, UNLOCK, WAIT, WATCH_BACKGROUND, WATCH_PR, call_id, forge,
+    STOP_DEV_SERVER, Telling, UNLOCK, WAIT, WATCH_BACKGROUND, WATCH_PR, call_id,
+    calls::{ToolCall, seconds},
+    forge,
     format::{
         listed_terminals, listed_with_options, now_ms, told_dev_server_started, told_dev_server_stopped,
         told_job_with_steer, told_with_steer, words,
     },
-    past, plugin_mcp, schedules, settings,
+    moving, past, plugin_mcp, schedules, settings,
 };
 use crate::store::posts_at_once;
-
-fn client_timeout_for_wait(wait_secs: u64) -> Duration {
-    Duration::from_secs(wait_secs.saturating_add(30).max(120))
-}
 
 /// Leaves as many posts in `answer`, a board that was read, as an agent may be told of at once: the
 /// first ones after `since_post`, else the newest.
@@ -39,7 +35,7 @@ pub(super) fn leave_posts_at_once(answer: &mut Value, since_post: Option<u64>) {
     }
 }
 
-pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Option<Errand>), String> {
+pub(super) fn call(host: &ToolCall, session: &SessionId, params: &Value) -> Result<(String, Option<Errand>), String> {
     let (name, given) = (params["name"].as_str().unwrap_or_default(), &params["arguments"]);
     let maybe = |key: &str| given[key].as_str().map(str::to_owned).filter(|value| !value.trim().is_empty());
     let initial_busy = (name == RUN_ON_COMPUTER)
@@ -47,8 +43,8 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
         .flatten()
         .map(|computer| format!("Connecting to {computer}\u{2026}"));
     let _telling = match initial_busy.as_deref() {
-        Some(text) => Telling::busy_text(home, session, text, call_id(&params["_meta"])),
-        None => Telling::busy(home, session, name, call_id(&params["_meta"])),
+        Some(text) => Telling::busy_text(host.home(), session, text, call_id(&params["_meta"])),
+        None => Telling::busy(host.home(), session, name, call_id(&params["_meta"])),
     };
     let text =
         |key: &str| given[key].as_str().map(str::to_owned).ok_or_else(|| format!("{name} needs `{key}`, as text."));
@@ -59,7 +55,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             None => Err(format!("{name}: `{key}` must be a number.")),
         },
     };
-    let wait = given["seconds"].as_u64().unwrap_or(0);
+    let wait = seconds(given);
     let errand = |answer: Value| {
         let interrupted = answer["interrupted_by_user"].as_bool() == Some(true);
         let errand: Errand = serde_json::from_value(answer["errand"].clone()).map_err(|why| why.to_string())?;
@@ -102,7 +98,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             let project = maybe("project");
             let filtered_single = computer.is_some();
             let running_only = given["running_only"].as_bool().unwrap_or(false);
-            let answer = icebow_client::ask_once(home, Call::Survey { computer })?;
+            let answer = host.ask(Call::Survey { computer })?;
             let mut computers: Vec<Described> = serde_json::from_value(answer["computers"].clone()).unwrap_or_default();
             if let Some(cap) = capability.as_deref() {
                 computers.retain(|c| crate::agent::routing::computer_matches_capability(c, cap));
@@ -124,7 +120,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 agent: maybe("agent"),
                 refresh: given["refresh"].as_bool().unwrap_or(false),
             };
-            let answer = icebow_client::ask_once(home, call)?;
+            let answer = host.ask(call)?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         START => {
@@ -182,8 +178,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 return Err(format!("{name}: `task` belongs to this team and cannot be handed to a separate session."));
             }
             let report = if mode.is_detached() { false } else { given["report"].as_bool().unwrap_or(true) };
-            errand(icebow_client::ask_once_with_timeout(
-                home,
+            errand(host.ask_waiting(
                 asked(
                     text("request")?,
                     maybe("capability"),
@@ -199,7 +194,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     task,
                     mode,
                 ),
-                client_timeout_for_wait(wait),
+                wait,
             )?)
         }
         MESSAGE => {
@@ -208,8 +203,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             if target_here && to == *session {
                 return Err("message_session cannot target its own session; reply directly instead.".to_owned());
             }
-            errand(icebow_client::ask_once_with_timeout(
-                home,
+            errand(host.ask_waiting(
                 asked(
                     text("message")?,
                     None,
@@ -225,14 +219,10 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     None,
                     StartMode::Teammate,
                 ),
-                client_timeout_for_wait(wait),
+                wait,
             )?)
         }
-        WAIT => errand(icebow_client::ask_once_with_timeout(
-            home,
-            Call::AwaitErrand { errand: text("errand")?, wait },
-            client_timeout_for_wait(wait),
-        )?),
+        WAIT => errand(host.ask_waiting(Call::AwaitErrand { errand: text("errand")?, wait }, wait)?),
         CLAIM => {
             let claim = Call::Claim {
                 session: session.clone(),
@@ -240,11 +230,11 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 why: maybe("why").unwrap_or_default(),
                 wait,
             };
-            Ok((words(icebow_client::ask_once_with_timeout(home, claim, client_timeout_for_wait(wait))?), None))
+            Ok((words(host.ask_waiting(claim, wait)?), None))
         }
         RELEASE => {
             let release = Call::ReleaseClaim { session: session.clone(), what: maybe("what") };
-            Ok((words(icebow_client::ask_once(home, release)?), None))
+            Ok((words(host.ask(release)?), None))
         }
         ALLOW => {
             let need = Call::Need {
@@ -253,15 +243,15 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 why: maybe("why").unwrap_or_default(),
                 wait,
             };
-            Ok((words(icebow_client::ask_once_with_timeout(home, need, client_timeout_for_wait(wait))?), None))
+            Ok((words(host.ask_waiting(need, wait)?), None))
         }
         UNLOCK => {
             let need = Call::NeedUnlocked { session: session.clone(), why: text("why")?, wait };
-            Ok((words(icebow_client::ask_once_with_timeout(home, need, client_timeout_for_wait(wait))?), None))
+            Ok((words(host.ask_waiting(need, wait)?), None))
         }
         DRAW => {
             let draw = Call::Draw { session: session.clone(), title: text("title")?, svg: text("svg")? };
-            Ok((words(icebow_client::ask_once(home, draw)?), None))
+            Ok((words(host.ask(draw)?), None))
         }
         CANVAS_OPEN => {
             let display = match maybe("display").as_deref() {
@@ -297,7 +287,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 display,
                 height,
             };
-            Ok((words(icebow_client::ask_once(home, open)?), None))
+            Ok((words(host.ask(open)?), None))
         }
         CANVAS_UPDATE => {
             let patches = match given.get("patches").and_then(Value::as_array) {
@@ -326,7 +316,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 patches,
                 state: given.get("state").cloned(),
             };
-            Ok((words(icebow_client::ask_once(home, update)?), None))
+            Ok((words(host.ask(update)?), None))
         }
         CANVAS_READ => {
             let include_html = given["include_html"].as_bool().unwrap_or(false);
@@ -336,7 +326,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 id: text("id")?,
                 include_html,
             };
-            let answer = icebow_client::ask_once(home, read)?;
+            let answer = host.ask(read)?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         PREVIEW_OPEN => {
@@ -351,23 +341,18 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 Some("auto") | None => PreviewFocus::Auto,
                 Some(other) => return Err(format!("{name}: unknown focus `{other}` (use auto or passive).")),
             };
-            let answer = icebow_client::ask_once(
-                home,
-                Call::PreviewCommand { session: session.clone(), command: PreviewCommand::Open { url, focus } },
-            )?;
+            let answer = host
+                .ask(Call::PreviewCommand { session: session.clone(), command: PreviewCommand::Open { url, focus } })?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         PREVIEW_INSPECT => {
             let selector = maybe("selector");
             let max_depth = given["max_depth"].as_u64().and_then(|n| u8::try_from(n).ok()).map(|n| n.clamp(1, 12));
             let include_styles = given["include_styles"].as_bool().unwrap_or(selector.is_some());
-            let answer = icebow_client::ask_once(
-                home,
-                Call::PreviewCommand {
-                    session: session.clone(),
-                    command: PreviewCommand::Inspect { selector, max_depth, include_styles },
-                },
-            )?;
+            let answer = host.ask(Call::PreviewCommand {
+                session: session.clone(),
+                command: PreviewCommand::Inspect { selector, max_depth, include_styles },
+            })?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         PREVIEW_CONSOLE => {
@@ -378,10 +363,10 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 return Err(format!("{name}: unknown level `{lvl}` (use all, error, warn, log, or network)."));
             }
             let clear = given["clear"].as_bool().unwrap_or(false);
-            let answer = icebow_client::ask_once(
-                home,
-                Call::PreviewCommand { session: session.clone(), command: PreviewCommand::Console { level, clear } },
-            )?;
+            let answer = host.ask(Call::PreviewCommand {
+                session: session.clone(),
+                command: PreviewCommand::Console { level, clear },
+            })?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         PREVIEW_ACT => {
@@ -409,13 +394,10 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             if kind == PreviewActKind::Eval && script.is_none() {
                 return Err(format!("{name}: `script` is required when `action` is `eval`."));
             }
-            let answer = icebow_client::ask_once(
-                home,
-                Call::PreviewCommand {
-                    session: session.clone(),
-                    command: PreviewCommand::Act { kind, target, value, script },
-                },
-            )?;
+            let answer = host.ask(Call::PreviewCommand {
+                session: session.clone(),
+                command: PreviewCommand::Act { kind, target, value, script },
+            })?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         CONSULT => {
@@ -438,11 +420,10 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             };
             let reset = given["reset"].as_bool().unwrap_or(false);
             let report = given["report"].as_bool().unwrap_or(true);
-            let wait_secs = given["seconds"].as_u64().unwrap_or(50).clamp(0, 600);
+            let wait_secs = if given["seconds"] == 0 { 0 } else { wait };
             let wait_seconds = Some(wait_secs);
             let target_host = maybe("computer").map(icebow_proto::HostId);
-            let answer = icebow_client::ask_once_with_timeout(
-                home,
+            let answer = host.ask_waiting(
                 Call::Consult(ConsultSidecar {
                     session: Some(session.clone()),
                     agent,
@@ -458,68 +439,56 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     report,
                     ..ConsultSidecar::default()
                 }),
-                client_timeout_for_wait(wait_secs),
+                wait_secs,
             )?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         LIST_SIDECARS => {
-            let answer = icebow_client::ask_once(home, Call::ListSidecars { session: session.clone() })?;
+            let answer = host.ask(Call::ListSidecars { session: session.clone() })?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         READ_SIDECAR => {
             let agent = text("agent")?.trim().to_owned();
             let include_history = given["include_history"].as_bool().unwrap_or(false);
-            let answer = icebow_client::ask_once(
-                home,
-                Call::ReadSidecar { session: session.clone(), agent, include_history, child: None },
-            )?;
+            let answer =
+                host.ask(Call::ReadSidecar { session: session.clone(), agent, include_history, child: None })?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         READ_MAIN => {
             let include_history = given["include_history"].as_bool().unwrap_or(false);
-            let answer = icebow_client::ask_once(
-                home,
-                Call::ReadMain {
-                    session: session.clone(),
-                    include_history,
-                    direct: false,
-                    from_child: None,
-                    from_handle: None,
-                },
-            )?;
+            let answer = host.ask(Call::ReadMain {
+                session: session.clone(),
+                include_history,
+                direct: false,
+                from_child: None,
+                from_handle: None,
+            })?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         READ_MAIN_DIFF => {
             let file = maybe("file");
             let project = given["project"].as_u64().and_then(|n| u32::try_from(n).ok());
             let turn = given["turn"].as_u64();
-            let answer = icebow_client::ask_once(
-                home,
-                Call::ReadMainDiff { session: session.clone(), file, project, turn, direct: false },
-            )?;
+            let answer =
+                host.ask(Call::ReadMainDiff { session: session.clone(), file, project, turn, direct: false })?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         READ_MAIN_FILE => {
             let path = text("path")?;
             let start_line = given["start_line"].as_u64().and_then(|n| u32::try_from(n).ok());
             let end_line = given["end_line"].as_u64().and_then(|n| u32::try_from(n).ok());
-            let answer = icebow_client::ask_once(
-                home,
-                Call::ReadMainFile { session: session.clone(), path, start_line, end_line, direct: false },
-            )?;
+            let answer =
+                host.ask(Call::ReadMainFile { session: session.clone(), path, start_line, end_line, direct: false })?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         BROWSE_MAIN_FILES => {
             let path = maybe("path");
             let query = maybe("query");
-            let answer = icebow_client::ask_once(
-                home,
-                Call::BrowseMainFiles { session: session.clone(), path, query, direct: false },
-            )?;
+            let answer = host.ask(Call::BrowseMainFiles { session: session.clone(), path, query, direct: false })?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
-        PROPOSE_PLUGIN => plugin_mcp::invoke_propose_plugin(home, session, given),
-        READ_PLUGIN_SKILL => plugin_mcp::invoke_read_plugin_skill(home, given),
+        PROPOSE_PLUGIN => plugin_mcp::invoke_propose_plugin(host, session, given),
+        READ_PLUGIN_SKILL => plugin_mcp::invoke_read_plugin_skill(host, given),
         LINK_GITHUB => {
             let kind = match text("kind")?.as_str() {
                 "pull_request" => GitHubKind::PullRequest,
@@ -538,7 +507,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 draft: false,
                 ..GitHubLink::default()
             };
-            let answer = icebow_client::ask_once(home, Call::GitHubLink { session: session.clone(), link })?;
+            let answer = host.ask(Call::GitHubLink { session: session.clone(), link })?;
             let title = answer["link"]["title"].as_str().unwrap_or_default();
             let label = if kind == GitHubKind::PullRequest { "PR" } else { "Issue" };
             let detail = if title.is_empty() {
@@ -552,13 +521,13 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             if given["stop"].as_bool().unwrap_or(false) {
                 let call =
                     Call::GitHubWatchPr { session: session.clone(), number: None, auto_wake: None, watch: false };
-                icebow_client::ask_once(home, call)?;
+                host.ask(call)?;
                 Ok(("Stopped watching pull request; it stays linked.".to_owned(), None))
             } else {
                 let number = given["number"].as_u64();
                 let auto_wake = given["auto_wake"].as_bool();
                 let call = Call::GitHubWatchPr { session: session.clone(), number, auto_wake, watch: true };
-                icebow_client::ask_once(home, call)?;
+                host.ask(call)?;
                 let mode = if auto_wake == Some(true) { " (auto-wake on)" } else { "" };
                 Ok((format!("Watching pull request{mode}."), None))
             }
@@ -581,7 +550,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 stop: given["stop"].as_bool().unwrap_or(false),
                 task: maybe("task"),
             };
-            Ok((words(icebow_client::ask_once(home, call)?), None))
+            Ok((words(host.ask(call)?), None))
         }
         CI_LOGS => {
             let call = Call::GitHubCiLogs {
@@ -589,7 +558,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 check: maybe("check"),
                 tail_lines: given["tail_lines"].as_u64().map(|n| n as u32),
             };
-            Ok((words(icebow_client::ask_once(home, call)?), None))
+            Ok((words(host.ask(call)?), None))
         }
         GH_APPROVAL => {
             let number = given["number"].as_u64().ok_or_else(|| format!("{name} needs `number`, as an integer."))?;
@@ -628,11 +597,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 other => return Err(format!("{name}: unknown action `{other}`.")),
             };
             let call = Call::GitHubRequestApproval { session: session.clone(), approval, wait };
-            let effective_wait = if wait == 0 { 50 } else { wait.min(600) };
-            Ok((
-                words(icebow_client::ask_once_with_timeout(home, call, client_timeout_for_wait(effective_wait))?),
-                None,
-            ))
+            Ok((words(host.ask_waiting(call, wait)?), None))
         }
         RUN_ON_COMPUTER => {
             let shell = match maybe("shell").as_deref() {
@@ -661,7 +626,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 timeout_secs,
                 wait,
             };
-            let answer = icebow_client::ask_once_with_timeout(home, call, client_timeout_for_wait(wait))?;
+            let answer = host.ask_waiting(call, wait)?;
             let interrupted = answer["interrupted_by_user"].as_bool() == Some(true);
             let job: RemoteJob = serde_json::from_value(answer["remote_job"].clone()).map_err(|e| e.to_string())?;
             Ok((told_job_with_steer(&job, interrupted), None))
@@ -673,13 +638,13 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 Some("stop") => Call::StopRemoteJob { job: job_id, session: Some(session.clone()) },
                 Some(other) => return Err(format!("{name}: unknown action `{other}`.")),
             };
-            let answer = icebow_client::ask_once_with_timeout(home, call, client_timeout_for_wait(wait))?;
+            let answer = host.ask_waiting(call, wait)?;
             let interrupted = answer["interrupted_by_user"].as_bool() == Some(true);
             let job: RemoteJob = serde_json::from_value(answer["remote_job"].clone()).map_err(|e| e.to_string())?;
             Ok((told_job_with_steer(&job, interrupted), None))
         }
         LIST_TERMINALS => {
-            let answer = icebow_client::ask_once(home, Call::Terminals {})?;
+            let answer = host.ask(Call::Terminals {})?;
             let mut shells: Vec<Shell> = serde_json::from_value(answer["terminals"].clone()).unwrap_or_default();
             shells.retain(|shell| crate::machine::terminals::visible_to_session(shell, session));
             Ok((listed_terminals(&shells), None))
@@ -690,7 +655,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 terminal: maybe("terminal").map(TerminalId),
                 tail_lines: given["tail_lines"].as_u64().map(|n| n as u32),
             };
-            Ok((words(icebow_client::ask_once(home, call)?), None))
+            Ok((words(host.ask(call)?), None))
         }
         START_DEV_SERVER => {
             let command = text("command")?;
@@ -714,22 +679,20 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 ready_pattern: maybe("ready_pattern"),
                 wait: wait_secs,
             };
-            // The person may have to allow it first.
-            let within = client_timeout_for_wait(wait_secs + 90);
-            Ok((told_dev_server_started(&icebow_client::ask_once_with_timeout(home, call, within)?), None))
+            Ok((told_dev_server_started(&host.ask_waiting(call, wait_secs)?), None))
         }
         STOP_DEV_SERVER => {
             let call = Call::StopDevServer { session: session.clone(), target: maybe("target") };
-            let answer = icebow_client::ask_once(home, call)?;
+            let answer = host.ask(call)?;
             Ok((told_dev_server_stopped(&answer), None))
         }
         LIST_REX => {
             let call = Call::RexList { host: maybe("host") };
-            let answer = icebow_client::ask_once(home, call)?;
+            let answer = host.ask(call)?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         MESSAGE_REX => {
-            let wait_seconds = wait.min(90);
+            let wait_seconds = given["seconds"].as_u64().unwrap_or(0).min(90);
             let call = Call::RexSend {
                 host: maybe("host").unwrap_or_default(),
                 session: text("session")?,
@@ -741,7 +704,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 from_session: Some(session.clone()),
                 wait_seconds,
             };
-            let answer = icebow_client::ask_once_with_timeout(home, call, client_timeout_for_wait(wait_seconds))?;
+            let answer = host.ask_waiting(call, wait_seconds)?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         READ_REX => {
@@ -751,11 +714,11 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 block: maybe("block"),
                 lines: given["lines"].as_u64().map(|n| n as usize),
             };
-            let answer = icebow_client::ask_once(home, call)?;
+            let answer = host.ask(call)?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         START_REX => {
-            let wait_seconds = wait.min(90);
+            let wait_seconds = given["seconds"].as_u64().unwrap_or(0).min(90);
             let call = Call::RexStart {
                 host: maybe("host").unwrap_or_default(),
                 label: maybe("label"),
@@ -766,7 +729,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 from_session: Some(session.clone()),
                 wait_seconds,
             };
-            let answer = icebow_client::ask_once_with_timeout(home, call, client_timeout_for_wait(wait_seconds))?;
+            let answer = host.ask_waiting(call, wait_seconds)?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         BOARD => {
@@ -774,8 +737,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             match action.as_str() {
                 "read" => {
                     let since_post = given["since"].as_u64();
-                    let mut answer =
-                        icebow_client::ask_once(home, Call::TeamRead { session: session.clone(), since_post })?;
+                    let mut answer = host.ask(Call::TeamRead { session: session.clone(), since_post })?;
                     leave_posts_at_once(&mut answer, since_post);
                     Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
                 }
@@ -783,7 +745,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     let body = text("message")?;
                     let call =
                         Call::BoardPost { session: session.clone(), body, from_user: false, author_session: None };
-                    let answer = icebow_client::ask_once(home, call)?;
+                    let answer = host.ask(call)?;
                     Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
                 }
                 "task" => {
@@ -804,28 +766,31 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     // An empty one says something here: no details, or nobody to do it.
                     let worded = |key: &str| given[key].as_str().map(|value| value.trim().to_owned());
                     let owner = worded("owner").map(|id| SessionId(id.trim_start_matches('@').to_owned()));
+                    let reviewer = worded("reviewer").map(|id| SessionId(id.trim_start_matches('@').to_owned()));
                     let edit = TeamTaskEdit {
                         task: number("task")?,
                         title: maybe("title"),
                         details: worded("details"),
                         status,
                         owner,
+                        reviewer,
                         after,
                         seen_ms: None,
                     };
                     let call =
                         Call::BoardTask { session: session.clone(), edit, from_user: false, author_session: None };
-                    Ok((icebow_client::ask_once(home, call)?.to_string(), None))
+                    Ok((host.ask(call)?.to_string(), None))
                 }
                 other => Err(format!("{name}: unknown action `{other}` (use \"read\", \"post\" or \"task\").")),
             }
         }
-        FORGE => Ok((forge::invoke(home, session, given)?, None)),
-        LIST_SCHEDULES => Ok((schedules::list(home, given)?, None)),
-        MANAGE_SCHEDULE => Ok((schedules::manage(home, session, given)?, None)),
-        SCHEDULE_STATUS => Ok((schedules::status(home, session, given)?, None)),
-        PAST_SESSIONS => Ok((past::look(home, session, given)?, None)),
-        SETTINGS => Ok((settings::act(home, session, given)?, None)),
-        other => plugin_mcp::invoke(home, session, other, given),
+        FORGE => Ok((forge::invoke(host, session, given)?, None)),
+        LIST_SCHEDULES => Ok((schedules::list(host, given)?, None)),
+        MANAGE_SCHEDULE => Ok((schedules::manage(host, session, given)?, None)),
+        SCHEDULE_STATUS => Ok((schedules::status(host, session, given)?, None)),
+        MOVE_SESSION => Ok((moving::act(host, session, given)?, None)),
+        PAST_SESSIONS => Ok((past::look(host, session, given)?, None)),
+        SETTINGS => Ok((settings::act(host, session, given)?, None)),
+        other => plugin_mcp::invoke(host, session, other, given),
     }
 }

@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -11,24 +11,47 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use icebow_client::{Client, Link, SubscribeMode, Update};
 use icebow_proto::{
-    Call, Choice, ChoiceKind, ErrandState, Event, HostId, JobId, JobShell, JobState, JobStatus, JobSync, RemoteJob,
-    Request, SessionId, SessionState, StepDetail, StepStatus, THIS_COMPUTER,
+    Call, Choice, ChoiceKind, ErrandState, Event, HandedFile, HostId, JobId, JobShell, JobState, JobStatus, JobSync,
+    RemoteJob, Request, SessionId, SessionState, StepDetail, StepStatus, THIS_COMPUTER,
 };
-use tokio::sync::{
-    Notify,
-    broadcast::{self, error::RecvError},
-    mpsc, watch,
+use tokio::{
+    sync::{
+        Notify,
+        broadcast::{self, error::RecvError},
+        mpsc, watch,
+    },
+    time::Instant,
 };
 
-use super::{ALWAYS, LONGEST, NO, Place, REACH, USUAL, YES, door_of, over};
+use super::{ALWAYS, NO, Place, REACH, YES, door_of, over};
 use crate::{
-    agent::cap_step_output,
+    agent::{cap_step_output, waits_for},
     files::bundle,
-    host::{Change, Host, wait_user_steer},
+    host::{Change, Host, Reply, wait_user_steer},
     machine::time::now_ms,
 };
 
 const POLL_WAIT: u64 = 10;
+/// How long past [`POLL_WAIT`] a computer may take to answer before it is asked again.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(15);
+/// How soon a computer is asked again when there was no connection to ask it on.
+const ASKS_AGAIN: Duration = Duration::from_secs(5);
+/// How long after each time it is told to stop a job a computer is told again, while that runs on.
+const STOPS_AGAIN: [Duration; 6] = [
+    Duration::from_secs(7),
+    Duration::from_secs(10),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+];
+/// How long a computer may be out of reach before a job that runs on it is no longer followed.
+const SILENT_FOR: Duration = Duration::from_secs(900);
+/// How long the other computer may take to say that a job started. An older Icebow there checks
+/// the repository out first.
+const CONFIRMS_WITHIN: Duration = Duration::from_secs(600);
+/// How long the other computer may take to list the files of a job, a dropped connection included.
+const LISTS_WITHIN: Duration = Duration::from_secs(120);
 /// How much of the end of what a command printed its step shows, and a waiting agent reads, while
 /// it runs. Each change is kept in the timeline, so this stays small.
 const LIVE_TAIL: usize = 2 * 1024;
@@ -191,6 +214,16 @@ impl JobEntry {
         self.cancelled.load(Ordering::Acquire)
     }
 
+    /// Ends once the job is called off, also when it was before this was asked.
+    async fn when_cancelled(&self) {
+        let notified = self.cancel.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if !self.is_cancelled() {
+            notified.await;
+        }
+    }
+
     fn stands(&self, state: ErrandState, says: impl Into<String>) {
         let says = says.into();
         self.now.send_modify(|job| {
@@ -200,14 +233,14 @@ impl JobEntry {
     }
 }
 
-fn rule_of(place: &Place) -> HostId {
+pub(super) fn rule_of(place: &Place) -> HostId {
     match place {
         Place::Here => HostId(THIS_COMPUTER.to_owned()),
         Place::There(computer) => computer.id.clone(),
     }
 }
 
-fn door_for(host: &Host, place: &Place) -> icebow_client::Host {
+pub(super) fn door_for(host: &Host, place: &Place) -> icebow_client::Host {
     match place {
         Place::Here => icebow_client::Host::Here(host.home().to_path_buf()),
         Place::There(computer) => door_of(host, computer),
@@ -249,41 +282,31 @@ fn approval_request(id: &str, place: &Place, computer: &str, asked: &AskedJob) -
 }
 
 async fn allowed(host: &Host, entry: &JobEntry, place: &Place, computer: &str, asked: &AskedJob) -> Result<(), String> {
-    if entry.is_cancelled() {
-        return Err(format!("The job was stopped before asking to run on {computer}."));
-    }
     let rule = rule_of(place);
     if host.unasked(&rule) {
         return Ok(());
     }
     let id = entry.now.borrow().id.clone();
     let req = approval_request(&id, place, computer, asked);
-    let req_id = req.id.clone();
-    struct PendingJobApproval<'a>(&'a Host, &'a SessionId, String);
-    impl Drop for PendingJobApproval<'_> {
-        fn drop(&mut self) {
-            let _ = self.0.expire_approval(self.1, &self.2);
-        }
-    }
-    let _guard = PendingJobApproval(host, &entry.session, req_id);
-    let mut answered = host
-        .raise(&entry.session, req)
-        .map_err(|why| format!("The person could not be asked, so nothing was run on {computer}: {why}"))?;
-    let outcome = tokio::select! {
+    let reply = tokio::select! {
         biased;
-        () = entry.cancel.notified() => {
+        () = entry.when_cancelled() => {
             return Err(format!("The job was stopped before running on {computer}."));
         }
-        res = &mut answered => res,
+        // The person has as long as they need: the job is followed in the background.
+        reply = host.ask_person(&entry.session, req, Duration::MAX) => reply
+            .map_err(|why| format!("The person could not be asked, so nothing was run on {computer}: {why}"))?,
     };
-    match outcome.as_deref() {
-        Ok(YES) => Ok(()),
-        Ok(ALWAYS) => {
+    match reply {
+        Reply::Chose(choice) if choice == YES => Ok(()),
+        Reply::Chose(choice) if choice == ALWAYS => {
             let _ = host.set_unasked(&rule, true);
             Ok(())
         }
-        Ok(_) => Err(format!("The person said no: nothing was run on {computer}.")),
-        Err(_) => Err(format!("The session ended before the person answered: nothing was run on {computer}.")),
+        Reply::Chose(_) => Err(format!("The person said no: nothing was run on {computer}.")),
+        Reply::Expired | Reply::Ended => {
+            Err(format!("The session ended before the person answered: nothing was run on {computer}."))
+        }
     }
 }
 
@@ -293,14 +316,27 @@ fn stopped(change: &Change, session: &SessionId) -> bool {
 }
 
 async fn wait_session_stopped(here: &mut broadcast::Receiver<Change>, host: &Host, session: &SessionId) {
+    if host.was_stopped(session) {
+        return;
+    }
     loop {
-        if host.was_stopped(session) {
-            return;
-        }
         match here.recv().await {
             Ok(change) if stopped(&change, session) => return,
-            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            Ok(_) => {}
+            Err(RecvError::Lagged(_)) if host.was_stopped(session) => return,
+            Err(RecvError::Lagged(_)) => {}
             Err(RecvError::Closed) => std::future::pending::<()>().await,
+        }
+    }
+}
+
+/// Ends once the job is to stop, with why.
+async fn called_off(entry: &JobEntry, host: &Host, here: &mut broadcast::Receiver<Change>) -> anyhow::Error {
+    tokio::select! {
+        biased;
+        () = entry.when_cancelled() => anyhow!("The job was stopped."),
+        () = wait_session_stopped(here, host, &entry.session) => {
+            anyhow!("The job was stopped with the session that asked.")
         }
     }
 }
@@ -332,24 +368,66 @@ async fn prepare_sync(host: &Host, session: &SessionId, door: &icebow_client::Ho
         host.shell_folder(Some(session), &[]).context("Could not find the session's working folder to bundle.")?;
     let stage = host.home().join("jobs").join("stage").join(job_id);
     let door = door.clone();
-    tokio::task::spawn_blocking(move || -> Result<JobSync> {
-        let packed = bundle::pack(&repo, &stage)?;
-        let mut to_upload: Vec<PathBuf> = vec![packed.bundle.clone()];
-        if let Some(patch) = &packed.patch {
-            to_upload.push(patch.clone());
+    tokio::task::spawn_blocking(move || pack_and_upload(&repo, &stage, &door))
+        .await
+        .context("git bundle task failed")?
+}
+
+/// A folder the files of one upload are made in, which goes with them.
+struct Stage<'a>(&'a Path);
+
+impl Drop for Stage<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0);
+    }
+}
+
+fn pack_and_upload(repo: &Path, stage: &Path, door: &icebow_client::Host) -> Result<JobSync> {
+    let stage = Stage(stage);
+    let packed = bundle::pack(repo, stage.0)?;
+    let mut to_upload: Vec<PathBuf> = vec![packed.bundle.clone()];
+    if let Some(patch) = &packed.patch {
+        to_upload.push(patch.clone());
+    }
+    let uploaded = icebow_client::attach_ids(door, &to_upload)
+        .map_err(anyhow::Error::msg)
+        .context("Could not upload git bundle to the target computer.")?;
+    let (bundle_id, bundle_name) = uploaded[0].clone();
+    let (patch_id, patch_name) = match uploaded.get(1) {
+        Some((id, name)) => (Some(id.clone()), Some(name.clone())),
+        None => (None, None),
+    };
+    Ok(JobSync::GitBundle { bundle_id, bundle_name, patch_id, patch_name, head: packed.head })
+}
+
+/// Starts the job `call` describes on `computer`, and gives its id there. Once `is_asked` is set, it may
+/// run there even if this never says so.
+async fn start_there(
+    computer: &str,
+    there: &Client,
+    call: Call,
+    updates: &mut mpsc::UnboundedReceiver<Update>,
+    is_asked: &AtomicBool,
+) -> Result<JobId> {
+    loop {
+        // What became of the connection while the repository was sent says nothing of the job.
+        while updates.try_recv().is_ok() {}
+        if there.ask(call.clone()) {
+            is_asked.store(true, Ordering::Relaxed);
+            return wait_started(computer, updates).await;
         }
-        let uploaded = icebow_client::attach_ids(&door, &to_upload).map_err(anyhow::Error::msg);
-        let _ = std::fs::remove_dir_all(&stage);
-        let uploaded = uploaded.context("Could not upload git bundle to the target computer.")?;
-        let (bundle_id, bundle_name) = uploaded[0].clone();
-        let (patch_id, patch_name) = match uploaded.get(1) {
-            Some((id, name)) => (Some(id.clone()), Some(name.clone())),
-            None => (None, None),
+        let back = async {
+            while let Some(update) = updates.recv().await {
+                if matches!(update, Update::Link(Link::Connected)) {
+                    return true;
+                }
+            }
+            false
         };
-        Ok(JobSync::GitBundle { bundle_id, bundle_name, patch_id, patch_name, head: packed.head })
-    })
-    .await
-    .context("git bundle task failed")?
+        if !tokio::time::timeout(REACH, back).await.unwrap_or(false) {
+            bail!("The connection to {computer} went before the job could be started.");
+        }
+    }
 }
 
 async fn wait_started(computer: &str, updates: &mut mpsc::UnboundedReceiver<Update>) -> Result<JobId> {
@@ -361,19 +439,58 @@ async fn wait_started(computer: &str, updates: &mut mpsc::UnboundedReceiver<Upda
                 Update::Link(Link::Unpaired) => {
                     bail!("{computer} no longer shares its sessions with this computer.")
                 }
+                Update::Link(_) => {
+                    bail!("The connection to {computer} went before it said whether the job started. It may run there.")
+                }
                 _ => {}
             }
         }
     };
-    tokio::time::timeout(REACH, said)
+    tokio::time::timeout(CONFIRMS_WITHIN, said)
         .await
         .unwrap_or_else(|_| Err(anyhow!("{computer} did not confirm that the job started.")))
 }
 
-async fn deliver_stop_job(there: &Client, job: &JobId) {
-    let asker = there.asker();
-    let call = Call::StopJob { job: job.clone() };
-    let _ = tokio::task::spawn_blocking(move || asker.ask(call, Duration::from_secs(3))).await;
+/// Stops a job on the computer it was given to: now, once it says which job it started, or once it
+/// can be reached again.
+async fn stop_there(there: Client, job: Option<JobId>, updates: mpsc::UnboundedReceiver<Update>) {
+    let stop = |job: &JobId| {
+        there.ask(Call::StopJob { job: job.clone() });
+    };
+    let _ = tokio::time::timeout(SILENT_FOR, until_stopped(stop, job, updates)).await;
+}
+
+/// Says to `stop` the job until it ended. One that is named already was told to once.
+async fn until_stopped(stop: impl Fn(&JobId), mut job: Option<JobId>, mut updates: mpsc::UnboundedReceiver<Update>) {
+    let mut waits = STOPS_AGAIN.iter().chain(STOPS_AGAIN.last().into_iter().cycle());
+    let mut next = || Instant::now() + *waits.next().expect("the last one goes on");
+    let mut again = job.is_some().then(&mut next);
+    loop {
+        let runs_on = async {
+            match again {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            update = updates.recv() => match update {
+                Some(Update::JobStarted(id)) => job = Some(id),
+                Some(Update::Link(Link::Connected)) => {}
+                Some(Update::JobStatus(status)) if Some(&status.id) == job.as_ref() && ended(status.state) => return,
+                Some(Update::Refused(_) | Update::Link(Link::Unpaired)) | None => return,
+                _ => continue,
+            },
+            () = runs_on => {}
+        }
+        // Where the connection went before the job was named, nothing can name it now.
+        let Some(job) = &job else { return };
+        stop(job);
+        again = Some(next());
+    }
+}
+
+fn ended(state: JobState) -> bool {
+    matches!(state, JobState::Done | JobState::Failed | JobState::Stopped)
 }
 
 /// A job started on another computer, as this host reaches it: the computer's name, the
@@ -385,61 +502,82 @@ struct Reached<'a> {
     updates: &'a mut mpsc::UnboundedReceiver<Update>,
 }
 
-async fn poll_until_done(
-    host: &Host,
-    entry: &JobEntry,
-    reached: &mut Reached<'_>,
-    here: &mut broadcast::Receiver<Change>,
-    mut on_tail: impl FnMut(&str, bool),
-) -> Result<JobStatus> {
-    let Reached { computer, there, job, updates } = reached;
-    let (computer, there, job) = (*computer, *there, *job);
-    let mut last_tail = String::new();
-    loop {
-        if entry.is_cancelled() {
-            deliver_stop_job(there, job).await;
-            bail!("The job was stopped.");
-        }
-        if host.was_stopped(&entry.session) {
-            deliver_stop_job(there, job).await;
-            bail!("The job was stopped with the session that asked.");
-        }
-        if !there.ask(Call::JobStatus { job: job.clone(), wait: POLL_WAIT }) {
-            bail!("The connection to {computer} went.");
-        }
-        let poll_timeout = tokio::time::sleep(Duration::from_secs(POLL_WAIT + 15));
-        tokio::pin!(poll_timeout);
-        let status = loop {
-            tokio::select! {
-                biased;
-                () = entry.cancel.notified() => {
-                    deliver_stop_job(there, job).await;
-                    bail!("The job was stopped.");
-                }
-                change = here.recv() => {
-                    let called_off = match change {
-                        Ok(change) => stopped(&change, &entry.session),
-                        Err(RecvError::Lagged(_)) => host.was_stopped(&entry.session),
-                        Err(RecvError::Closed) => bail!("This computer\u{2019}s host is stopping."),
-                    };
-                    if called_off {
-                        deliver_stop_job(there, job).await;
-                        bail!("The job was stopped with the session that asked.");
-                    }
-                }
-                update = updates.recv() => match update.with_context(|| format!("The connection to {computer} went."))? {
-                    Update::JobStatus(status) if status.id == *job => break *status,
+impl Reached<'_> {
+    /// How the job stands, or nothing when the computer has to be asked again. `lost` is called when
+    /// the connection goes, which the client opens again by itself.
+    async fn status(&mut self, lost: impl Fn()) -> Result<Option<JobStatus>> {
+        let computer = self.computer;
+        let asked = self.there.ask(Call::JobStatus { job: self.job.clone(), wait: POLL_WAIT });
+        let patience = if asked { Duration::from_secs(POLL_WAIT) + ANSWERS_WITHIN } else { ASKS_AGAIN };
+        let said = async {
+            loop {
+                match self.updates.recv().await.with_context(|| format!("The connection to {computer} went."))? {
+                    Update::JobStatus(status) if status.id == *self.job => return Ok(Some(*status)),
                     Update::Refused(why) => bail!("{computer} refused status check: {why}"),
                     Update::Link(Link::Unpaired) => {
                         bail!("{computer} no longer shares its sessions with this computer.")
                     }
+                    // What was asked on the connection before this one gets no answer.
+                    Update::Link(Link::Connected) => return Ok(None),
+                    Update::Link(_) => lost(),
                     _ => {}
-                },
-                () = &mut poll_timeout => bail!("{computer} did not answer while running the job."),
+                }
             }
         };
-        if matches!(status.state, JobState::Done | JobState::Failed | JobState::Stopped) {
+        tokio::time::timeout(patience, said).await.unwrap_or(Ok(None))
+    }
+
+    async fn files(&mut self) -> Result<(String, Vec<HandedFile>)> {
+        let computer = self.computer;
+        let call = || Call::JobFiles { job: self.job.clone() };
+        self.there.ask(call());
+        let said = async {
+            loop {
+                match self.updates.recv().await.with_context(|| format!("The connection to {computer} went."))? {
+                    Update::JobFiles { job: of, from, files } if of == *self.job => return Ok((from, files)),
+                    Update::Refused(why) => bail!("{why}"),
+                    Update::Link(Link::Unpaired) => {
+                        bail!("{computer} no longer shares its sessions with this computer.")
+                    }
+                    Update::Link(Link::Connected) => drop(self.there.ask(call())),
+                    _ => {}
+                }
+            }
+        };
+        tokio::time::timeout(LISTS_WITHIN, said).await.context("It did not say which files the job produced.")?
+    }
+}
+
+async fn poll_until_done(
+    entry: &JobEntry,
+    reached: &mut Reached<'_>,
+    mut on_tail: impl FnMut(&str, bool),
+) -> Result<JobStatus> {
+    let computer = reached.computer;
+    let running = entry.now.borrow().says.clone();
+    let mut last_tail = String::new();
+    let mut heard = Instant::now();
+    loop {
+        let lost = || {
+            entry.stands(ErrandState::Working, format!("The connection to {computer} went. Trying to reach it again."))
+        };
+        let Some(status) = reached.status(lost).await? else {
+            if heard.elapsed() >= SILENT_FOR {
+                bail!(
+                    "{computer} has not answered for {} minutes, so the job is no longer followed. It may still run \
+                     there, as {}.",
+                    SILENT_FOR.as_secs() / 60,
+                    reached.job.0
+                );
+            }
+            continue;
+        };
+        heard = Instant::now();
+        if ended(status.state) {
             return Ok(status);
+        }
+        if entry.now.borrow().says != running {
+            entry.stands(ErrandState::Working, running.clone());
         }
         let (tail, cut) = latest(&status.tail);
         let cut = cut || status.cut;
@@ -455,23 +593,7 @@ async fn poll_until_done(
 }
 
 async fn fetch_job_files(host: &Host, session: &SessionId, reached: &mut Reached<'_>) -> Result<Vec<String>> {
-    let Reached { computer, there, job, updates } = reached;
-    let (computer, there, job) = (*computer, *there, *job);
-    if !there.ask(Call::JobFiles { job: job.clone() }) {
-        bail!("The connection to {computer} went.");
-    }
-    let said = async {
-        loop {
-            match updates.recv().await {
-                Some(Update::JobFiles { job: of, from, files }) if of == *job => return Ok((from, files)),
-                Some(Update::Refused(why)) => bail!("{why}"),
-                Some(_) => {}
-                None => bail!("The connection to {computer} went."),
-            }
-        }
-    };
-    let (from, files) =
-        tokio::time::timeout(REACH, said).await.context("It did not say which files the job produced.")??;
+    let (from, files) = reached.files().await?;
     let inbox = host.inbox(session)?;
     let mut kept = Vec::new();
     for file in files {
@@ -504,7 +626,6 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
         started_ms: Some(started_ms.load(Ordering::Relaxed)).filter(|ms| *ms > 0),
         finished_ms: (status != StepStatus::Running).then(now_ms),
     };
-    let mut step_emitted = false;
     let fail = |why: anyhow::Error, emitted: bool| {
         let why = format!("{why:#}");
         let (capped, was_cut) = cap_step_output(&why);
@@ -520,9 +641,6 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
     }
 
     let mut here = host.listen();
-    if entry.is_cancelled() {
-        return fail(anyhow!("The job was stopped."), step_emitted);
-    }
     if host.was_stopped(&entry.session) {
         return entry.stands(
             ErrandState::Refused,
@@ -535,47 +653,27 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
     let door = door_for(&host, &place);
     let (heard, mut updates) = mpsc::unbounded_channel();
     let there = Client::connect_with(door.clone(), SubscribeMode::None, move |update| drop(heard.send(update)));
-    let connect_outcome = tokio::select! {
-        biased;
-        () = entry.cancel.notified() => Err(anyhow!("The job was stopped.")),
-        () = wait_session_stopped(&mut here, &host, &entry.session) => {
-            Err(anyhow!("The job was stopped with the session that asked."))
+    let prepared = async {
+        connect_and_check(&computer, &mut updates).await?;
+        if !asked.sync {
+            return Ok(JobSync::None);
         }
-        res = connect_and_check(&computer, &mut updates) => res,
-    };
-    if let Err(why) = connect_outcome {
-        return fail(why, step_emitted);
-    }
-    if entry.is_cancelled() || host.was_stopped(&entry.session) {
-        return fail(anyhow!("The job was stopped."), step_emitted);
-    }
-
-    let sync = if asked.sync {
         entry.stands(ErrandState::Working, format!("Syncing repository to {computer}."));
         host.set_job_busy(&entry.session, Some(format!("Syncing repository to {computer}\u{2026}")));
-        let sync_outcome = tokio::select! {
-            biased;
-            () = entry.cancel.notified() => Err(anyhow!("The job was stopped.")),
-            () = wait_session_stopped(&mut here, &host, &entry.session) => {
-                Err(anyhow!("The job was stopped with the session that asked."))
-            }
-            res = prepare_sync(&host, &entry.session, &door, &job_errand_id) => res,
-        };
-        match sync_outcome {
-            Ok(sync) => sync,
-            Err(why) => return fail(why, step_emitted),
-        }
-    } else {
-        JobSync::None
+        prepare_sync(&host, &entry.session, &door, &job_errand_id).await
     };
-
-    if entry.is_cancelled() || host.was_stopped(&entry.session) {
-        return fail(anyhow!("The job was stopped."), step_emitted);
-    }
+    let prepared = tokio::select! {
+        biased;
+        why = called_off(&entry, &host, &mut here) => Err(why),
+        prepared = prepared => prepared,
+    };
+    let sync = match prepared {
+        Ok(sync) => sync,
+        Err(why) => return fail(why, false),
+    };
 
     started_ms.store(now_ms(), Ordering::Relaxed);
     host.step_detail(&entry.session, &label, Some(make_detail(StepStatus::Running, None, false, None)), false);
-    step_emitted = true;
     host.set_job_busy(&entry.session, None);
     entry.stands(ErrandState::Working, format!("Running on {computer}: {label}"));
 
@@ -588,31 +686,40 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
         artifacts: asked.artifacts.clone(),
         timeout_secs: asked.timeout_secs,
     };
-    if !there.ask(start_call) {
-        return fail(anyhow!("The connection to {computer} went."), step_emitted);
-    }
-
-    let remote_job = match wait_started(&computer, &mut updates).await {
-        Ok(id) => id,
-        Err(why) => return fail(why, step_emitted),
+    let is_asked = AtomicBool::new(false);
+    let followed = async {
+        let job = start_there(&computer, &there, start_call, &mut updates, &is_asked).await?;
+        entry.now.send_modify(|r| r.job = Some(job.clone()));
+        let mut reached = Reached { computer: &computer, there: &there, job: &job, updates: &mut updates };
+        let status = poll_until_done(&entry, &mut reached, |tail, cut| {
+            let detail = make_detail(StepStatus::Running, Some(tail.to_owned()), cut, None);
+            host.step_detail(&entry.session, &label, Some(detail), true);
+        })
+        .await?;
+        anyhow::Ok((job, status))
     };
-    entry.now.send_modify(|r| r.job = Some(remote_job.clone()));
-    if entry.is_cancelled() || host.was_stopped(&entry.session) {
-        deliver_stop_job(&there, &remote_job).await;
-        return fail(anyhow!("The job was stopped."), step_emitted);
-    }
+    let (remote_job, status) = tokio::select! {
+        biased;
+        why = called_off(&entry, &host, &mut here) => {
+            let job = entry.now.borrow().job.clone();
+            let told = job.as_ref().is_none_or(|job| there.ask(Call::StopJob { job: job.clone() }));
+            if job.is_some() || is_asked.load(Ordering::Relaxed) {
+                tokio::spawn(stop_there(there, job, updates));
+            }
+            let why = if told {
+                why
+            } else {
+                anyhow!("{why} {computer} cannot be reached now, so it stops the job once it can be.")
+            };
+            return fail(why, true);
+        }
+        followed = followed => match followed {
+            Ok(followed) => followed,
+            Err(why) => return fail(why, true),
+        },
+    };
 
     let mut reached = Reached { computer: &computer, there: &there, job: &remote_job, updates: &mut updates };
-    let status = match poll_until_done(&host, &entry, &mut reached, &mut here, |tail, cut| {
-        let detail = make_detail(StepStatus::Running, Some(tail.to_owned()), cut, None);
-        host.step_detail(&entry.session, &label, Some(detail), true);
-    })
-    .await
-    {
-        Ok(status) => status,
-        Err(why) => return fail(why, step_emitted),
-    };
-
     let need_fetch = !status.files.is_empty() && (!asked.artifacts.is_empty() || status.cut);
     let mut fetch_error: Option<String> = None;
     let files = if need_fetch {
@@ -705,7 +812,7 @@ pub(super) async fn wait_for(
     mut changes: Option<broadcast::Receiver<Change>>,
     pending_steer: bool,
 ) -> (RemoteJob, bool) {
-    let wait = Duration::from_secs(if wait == 0 { USUAL } else { wait.min(LONGEST) });
+    let wait = waits_for(wait);
     let mut now = entry.now.subscribe();
     {
         let job = entry.now.borrow().clone();
@@ -789,6 +896,182 @@ mod tests {
         let (tail, cut) = latest(&long);
         assert!(cut && tail.len() <= LIVE_TAIL, "{} bytes", tail.len());
         assert!(tail.starts_with("Compiling crate-") && tail.ends_with("Compiling crate-0999"), "{tail}");
+    }
+
+    /// A job that runs on "Studio PC" for a session here, with a client that has no connection: what
+    /// that computer says is put into `updates` by the test.
+    struct Played {
+        home: PathBuf,
+        entry: JobEntry,
+        there: Client,
+        says: mpsc::UnboundedSender<Update>,
+        updates: mpsc::UnboundedReceiver<Update>,
+    }
+
+    fn played(name: &str) -> Played {
+        let home = std::env::temp_dir().join(format!("icebow-far-job-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let unused = home.join("unused-client-home");
+        std::fs::create_dir_all(&unused).unwrap();
+        let first = RemoteJob {
+            id: "j1".into(),
+            computer: "Studio PC".into(),
+            job: None,
+            state: ErrandState::Working,
+            exit_code: None,
+            says: "Running on Studio PC.".into(),
+            tail: String::new(),
+            cut: false,
+            files: Vec::new(),
+        };
+        let entry = JobEntry {
+            label: "Run cargo test".into(),
+            session: SessionId("w-far-job".into()),
+            now: watch::channel(first).0,
+            cancel: Notify::new(),
+            cancelled: AtomicBool::new(false),
+        };
+        let there = Client::connect_with(icebow_client::Host::Here(unused), SubscribeMode::None, |_| {});
+        let (says, updates) = mpsc::unbounded_channel();
+        Played { home, entry, there, says, updates }
+    }
+
+    impl Played {
+        async fn polled(&mut self) -> Result<JobStatus> {
+            let job = JobId("j7-00000000".into());
+            let mut reached =
+                Reached { computer: "Studio PC", there: &self.there, job: &job, updates: &mut self.updates };
+            poll_until_done(&self.entry, &mut reached, |_, _| {}).await
+        }
+    }
+
+    impl Drop for Played {
+        fn drop(&mut self) {
+            self.there.close();
+            let _ = std::fs::remove_dir_all(&self.home);
+        }
+    }
+
+    fn stands(state: JobState) -> Update {
+        Update::JobStatus(Box::new(JobStatus {
+            id: JobId("j7-00000000".into()),
+            state,
+            exit_code: (state == JobState::Done).then_some(0),
+            tail: String::new(),
+            cut: false,
+            files: Vec::new(),
+            error: None,
+        }))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_link_that_drops_while_a_job_runs_is_waited_for() {
+        let mut played = played("drop");
+        let says = played.says.clone();
+        let mut now = played.entry.now.subscribe();
+        let plays = tokio::spawn(async move {
+            says.send(stands(JobState::Running)).unwrap();
+            says.send(Update::Link(Link::Lost("The network changed.".into()))).unwrap();
+            let told = now.wait_for(|job| job.says.contains("again")).await.unwrap().clone();
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            says.send(Update::Link(Link::Connecting)).unwrap();
+            says.send(Update::Link(Link::Connected)).unwrap();
+            says.send(stands(JobState::Done)).unwrap();
+            told
+        });
+        let status = played.polled().await.expect("the job went on there while the link was down");
+        assert_eq!((status.state, status.exit_code), (JobState::Done, Some(0)));
+        let told = plays.await.unwrap();
+        assert_eq!(told.state, ErrandState::Working);
+        assert!(told.says.contains("Studio PC"), "{}", told.says);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_job_on_a_computer_that_stays_silent_is_given_up_with_its_name() {
+        let mut played = played("silent");
+        let began = tokio::time::Instant::now();
+        let why = format!("{:#}", played.polled().await.unwrap_err());
+        assert!(began.elapsed() >= Duration::from_secs(600), "given up after {:?}: {why}", began.elapsed());
+        assert!(why.contains("Studio PC") && why.contains("j7-00000000"), "{why}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_files_of_a_job_are_not_waited_for_from_a_computer_that_is_no_longer_paired() {
+        let mut played = played("unpaired");
+        played.says.send(Update::Link(Link::Unpaired)).unwrap();
+        let job = JobId("j7-00000000".into());
+        let mut reached =
+            Reached { computer: "Studio PC", there: &played.there, job: &job, updates: &mut played.updates };
+        let why = format!("{:#}", reached.files().await.unwrap_err());
+        assert!(why.contains("Studio PC no longer shares"), "{why}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_job_that_runs_on_after_it_was_told_to_stop_is_told_again() {
+        let Played { says, updates, .. } = &mut played("stop");
+        let (told, mut tellings) = mpsc::unbounded_channel();
+        let (_, unused) = mpsc::unbounded_channel();
+        let job = JobId("j7-00000000".into());
+        let updates = std::mem::replace(updates, unused);
+        let stop = move |job: &JobId| told.send((job.clone(), Instant::now())).unwrap();
+        let stops = tokio::spawn(until_stopped(stop, Some(job.clone()), updates));
+        says.send(stands(JobState::Running)).unwrap();
+        let mut last = Instant::now();
+        for wait in STOPS_AGAIN {
+            let told = tokio::time::timeout(2 * wait, tellings.recv()).await;
+            let (of, at) = told.expect("it runs on, so it is told again").unwrap();
+            assert_eq!((of, at - last), (job.clone(), wait));
+            last = at;
+            says.send(stands(JobState::Running)).unwrap();
+        }
+        says.send(stands(JobState::Stopped)).unwrap();
+        stops.await.unwrap();
+        assert!(tellings.recv().await.is_none(), "it ended");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_job_that_was_never_asked_for_is_told_from_one_that_may_run() {
+        let mut played = played("unasked");
+        let is_asked = AtomicBool::new(false);
+        let call = Call::JobStatus { job: JobId("j7-00000000".into()), wait: 0 };
+        let started = start_there("Studio PC", &played.there, call, &mut played.updates, &is_asked).await;
+        assert!(started.is_err() && !is_asked.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_computer_that_checks_out_a_large_repository_first_may_take_its_time() {
+        let (says, mut updates) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(90)).await;
+            let _ = says.send(Update::JobStarted(JobId("j7-00000000".into())));
+            std::future::pending::<()>().await;
+        });
+        assert_eq!(wait_started("Studio PC", &mut updates).await.unwrap(), JobId("j7-00000000".into()));
+    }
+
+    #[tokio::test]
+    async fn a_repository_that_cannot_be_packed_leaves_nothing_behind() {
+        let home = std::env::temp_dir().join(format!("icebow-far-job-stage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let repo = home.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("a.txt"), "one").unwrap();
+        git(&["add", "."]);
+        git(&["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "one"]);
+        std::fs::write(repo.join("b.txt"), "two").unwrap();
+
+        let stage = home.join("stage").join("j1");
+        // The patch cannot be written where a folder stands, after the whole bundle was.
+        std::fs::create_dir_all(stage.join("changes.patch")).unwrap();
+        let nowhere = icebow_client::Host::Here(home.join("unused-client-home"));
+        pack_and_upload(&repo, &stage, &nowhere).unwrap_err();
+        assert!(!stage.exists(), "the bundle stays in {}", stage.display());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[tokio::test]

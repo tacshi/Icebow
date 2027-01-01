@@ -1388,6 +1388,7 @@ fn split_frame<B: IntoChild<T>, T, I, P, S, C>(
         });
     });
 
+    let hide_owner = Owner::current();
     let hide_gen = stored(0_u64);
     let was = std::cell::Cell::new(None::<(bool, bool)>);
     effect(move || {
@@ -1413,12 +1414,14 @@ fn split_frame<B: IntoChild<T>, T, I, P, S, C>(
             } else if at_once {
                 on_screen.set(false);
             } else {
-                drop(set_timeout(Duration::from_millis(motion::BASE as u64), move || {
-                    let current = hide_gen.try_with(|g| *g);
-                    if current == Some(epoch) && !side_shown.get_untracked() {
-                        let _ = on_screen.try_set(false);
-                    }
-                }));
+                hide_owner.run(|| {
+                    drop(set_timeout(Duration::from_millis(motion::BASE as u64), move || {
+                        let current = hide_gen.try_with(|g| *g);
+                        if current == Some(epoch) && untracked(|| side_shown.try_get()) == Some(false) {
+                            let _ = on_screen.try_set(false);
+                        }
+                    }));
+                });
             }
         });
     });
@@ -1885,41 +1888,61 @@ fn following_with<M>(
         .label(Tr("app.ui_layout.conversation"))
         .fading_edge_length(move || if under_line { touch_bottom_fade() } else { FadingEdge::default() });
     let scroll = reading.holds(scroll, body, hide_latest, on_moved);
-    let latest = when(
+    let over = scroll_to_latest_button(
         move || !reading.follows() && !hide_latest(),
-        move || {
-            let arrives = motion().entering(motion::line_arrives());
-            nsh_base::button()
-                .bind_motion(&arrives)
-                .size(px(32.0))
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .border_1()
-                .border_color(crate::ui::paint::BORDER)
-                .bg(crate::ui::paint::CARD)
-                .shadow_lg()
-                .hover(|s| s.bg(crate::ui::paint::MUTED))
-                .focus_visible(focus_ring)
-                .accessibility_label(|| Some(tr("app.ui_layout.scroll_to_the_latest")))
-                .on_press(move || reading.to_end())
-                .nav_focus_in_scope(15, 50, false, move || {
-                    reading.to_end();
-                    true
-                })
-                .child(hint_on(tr("app.ui_layout.scroll_to_the_latest"), Placement::Top))
-                .child(when(live, || to_the_end(true)))
-                .child(when(move || !live(), || to_the_end(false)))
-        },
+        live,
+        below,
+        move || reading.to_end(),
+        None,
     );
-    let over = view()
+    view().flex_1().min_h(px(0.0)).relative().child(scroll).child(over)
+}
+
+/// Floating circular double-chevron "Scroll to the latest" control positioned centered `10pt`
+/// above `below()`. Shared between the Session conversation feed and the Team Board.
+pub(crate) fn scroll_to_latest_button(
+    visible: impl Fn() -> bool + Copy + 'static,
+    flowing: impl Fn() -> bool + Copy + 'static,
+    below: impl Fn() -> f32 + Copy + 'static,
+    on_press: impl Fn() + Copy + 'static,
+    test_id: Option<&'static str>,
+) -> View {
+    let latest = when(visible, move || {
+        let arrives = motion().entering(motion::line_arrives());
+        let btn = nsh_base::button()
+            .bind_motion(&arrives)
+            .size(px(32.0))
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_1()
+            .border_color(crate::ui::paint::BORDER)
+            .bg(crate::ui::paint::CARD)
+            .shadow_lg()
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
+            .focus_visible(focus_ring)
+            .accessibility_label(|| Some(tr("app.ui_layout.scroll_to_the_latest")))
+            .on_press(on_press)
+            .nav_focus_in_scope(15, 50, false, move || {
+                on_press();
+                true
+            })
+            .child(hint_on(tr("app.ui_layout.scroll_to_the_latest"), Placement::Top))
+            .child(when(flowing, || to_the_end(true)))
+            .child(when(move || !flowing(), || to_the_end(false)));
+        match test_id {
+            Some(id) => btn.test_id(id),
+            None => btn,
+        }
+    });
+    view()
         .absolute()
         .left_0()
         .right_0()
         .style_with(move |s| s.bottom(px(10.0 + below())))
         .items_center()
-        .pointer_events(PointerEvents::BoxNone);
-    view().flex_1().min_h(px(0.0)).relative().child(scroll).child(over.child(latest))
+        .pointer_events(PointerEvents::BoxNone)
+        .child(latest)
 }
 
 /// Latest's glyph: a faint chevron over a solid one, the way on down. While the agent works the

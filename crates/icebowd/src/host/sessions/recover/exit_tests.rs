@@ -604,7 +604,6 @@ async fn recover_now_and_host_sweep_rescue_hung_and_orphaned_running_sessions() 
         &quiet,
         Some(&icebow_proto::StallWarning {
             since_ms: 1_000,
-            retry_at_ms: 0,
             step: "Run single hung CI test".into(),
             steered: false,
             checked_in: false,
@@ -624,7 +623,6 @@ async fn recover_now_and_host_sweep_rescue_hung_and_orphaned_running_sessions() 
         &quiet,
         Some(&icebow_proto::StallWarning {
             since_ms: 1_000,
-            retry_at_ms: 0,
             step: "Run single hung CI test".into(),
             steered: false,
             checked_in: false,
@@ -646,7 +644,6 @@ async fn recover_now_and_host_sweep_rescue_hung_and_orphaned_running_sessions() 
         &quiet,
         Some(&icebow_proto::StallWarning {
             since_ms: 1_000,
-            retry_at_ms: 0,
             step: "Run single hung CI test".into(),
             steered: false,
             checked_in: false,
@@ -675,7 +672,6 @@ async fn recover_now_and_host_sweep_rescue_hung_and_orphaned_running_sessions() 
         &quiet,
         Some(&icebow_proto::StallWarning {
             since_ms: 1_000,
-            retry_at_ms: 0,
             step: "Run single hung CI test".into(),
             steered: true,
             checked_in: false,

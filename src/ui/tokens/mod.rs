@@ -63,16 +63,29 @@ const IOS: [(&str, u32, u32); 41] = [
 ];
 
 fn base_theme_for(is_ios: bool) -> Theme {
-    let mut theme = Theme::from_json(include_str!("../../../theme.json")).expect("theme.json is a valid theme");
+    use std::sync::OnceLock;
+    static DESKTOP: OnceLock<Theme> = OnceLock::new();
+    static IOS_BASE: OnceLock<Theme> = OnceLock::new();
+    let base = || {
+        DESKTOP
+            .get_or_init(|| Theme::from_json(include_str!("../../../theme.json")).expect("theme.json is a valid theme"))
+    };
     if is_ios {
-        for (name, light, dark) in IOS {
-            theme.set_color(name, AdaptiveColor::new(rgb(light), rgb(dark)));
-        }
-        theme.set_font("font-sans", "system-ui");
-        // Headings on iOS draw in Archivo unless the person picks another font.
-        theme.set_font("font-display", "Archivo, system-ui");
+        IOS_BASE
+            .get_or_init(|| {
+                let mut theme = base().clone();
+                for (name, light, dark) in IOS {
+                    theme.set_color(name, AdaptiveColor::new(rgb(light), rgb(dark)));
+                }
+                theme.set_font("font-sans", "system-ui");
+                // Headings on iOS draw in Archivo unless the person picks another font.
+                theme.set_font("font-display", "Archivo, system-ui");
+                theme
+            })
+            .clone()
+    } else {
+        base().clone()
     }
-    theme
 }
 
 /// The contrast words need against what is behind them (WCAG AA).

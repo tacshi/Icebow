@@ -1160,13 +1160,16 @@ pub fn rex_tab_row(
         })
         .on_pan_end(move |event: &PanEvent| {
             dragging.set(false);
-            let dx = event.value_x.unwrap_or(event.translation.x.0);
+            let was_open = is_swiped();
+            let pos = event.value_x.unwrap_or(event.translation.x.0);
+            let delta = event.translation.x.0;
             let vx = event.velocity_x;
             let trailing_acts = trailing_for_end();
             let trailing_w = (trailing_acts.len() as f32) * SWIPE_ACT_W;
-            if dx > 0.0
+            if !was_open
+                && pos > 0.0
                 && let Some(lead_act) = leading_for_end()
-                && motion::swipe_committed(event.cancelled, dx, vx, LEADING_MAX, motion::SwipeRule::HORIZONTAL_ROW)
+                && motion::swipe_committed(event.cancelled, pos, vx, LEADING_MAX, motion::SwipeRule::HORIZONTAL_ROW)
             {
                 haptic(Haptic::Impact(HapticImpact::Light));
                 open_row.set(None);
@@ -1178,19 +1181,38 @@ pub fn rex_tab_row(
                 (lead_act.on_press)();
                 return;
             }
-            if dx < 0.0
-                && trailing_w > 0.0
-                && motion::swipe_committed(event.cancelled, -dx, -vx, trailing_w, motion::SwipeRule::HORIZONTAL_ROW)
-            {
-                open_row.set(Some(row_id.get()));
-                if reduce_motion() {
-                    drag_x.set(-trailing_w);
+            if trailing_w > 0.0 {
+                let should_open = if was_open {
+                    let closing = delta > 0.0
+                        && motion::swipe_committed(
+                            event.cancelled,
+                            delta,
+                            vx,
+                            trailing_w.max(120.0),
+                            motion::SwipeRule::HORIZONTAL_ROW,
+                        );
+                    !closing && pos < -trailing_w * 0.45
                 } else {
-                    let _ = drag_x.spring(-trailing_w, motion::swipe_spring(vx));
+                    pos < 0.0
+                        && motion::swipe_committed(
+                            event.cancelled,
+                            -pos,
+                            -vx,
+                            trailing_w,
+                            motion::SwipeRule::HORIZONTAL_ROW,
+                        )
+                };
+                if should_open {
+                    open_row.set(Some(row_id.get()));
+                    if reduce_motion() {
+                        drag_x.set(-trailing_w);
+                    } else {
+                        let _ = drag_x.spring(-trailing_w, motion::swipe_spring(vx));
+                    }
+                    return;
                 }
-                return;
             }
-            if is_swiped() {
+            if was_open {
                 open_row.set(None);
             }
             if reduce_motion() {

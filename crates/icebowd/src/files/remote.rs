@@ -1,15 +1,28 @@
+//! What was pushed from a folder since it was last looked at.
+
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
 };
 
-use super::{branch::trunk, git, word, worktree::listed};
+use super::{
+    branch::trunk,
+    git::{
+        git,
+        moves::{Mark, last_move, mark, moves_since},
+        refs::{beside, commit_at, under},
+        settings::Settings,
+        word,
+    },
+    worktree::listed,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Remotes {
-    refs: Vec<(String, String)>,
+    refs: BTreeMap<String, String>,
     head: Option<String>,
-    head_log_len: usize,
+    /// How far the log of what was checked out went.
+    head_moves: Mark,
 }
 
 /// A commit pushed to a branch on a remote, and whether that branch is the repository's trunk.
@@ -22,17 +35,16 @@ pub(crate) struct Pushed {
 
 impl Remotes {
     pub(crate) fn of(folder: &Path) -> Remotes {
-        let listed = word(git(folder).args(["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"]));
-        let pair = |line: &str| line.split_once(' ').map(|(name, commit)| (name.to_owned(), commit.to_owned()));
-        let refs = listed.unwrap_or_default().lines().filter_map(pair).collect();
-        let head = head_commit(folder);
-        let head_log_len = head_reflog_commits(folder).len();
-        Remotes { refs, head, head_log_len }
+        Remotes {
+            refs: under(folder, "refs/remotes"),
+            head: commit_at(folder, "HEAD"),
+            head_moves: mark(folder, "HEAD"),
+        }
     }
 
     /// Whether `HEAD` points to a different commit than when `self` was captured before the turn.
     pub(crate) fn head_moved(&self, folder: &Path) -> bool {
-        let now = head_commit(folder);
+        let now = commit_at(folder, "HEAD");
         now.is_some() && now != self.head
     }
 
@@ -52,17 +64,19 @@ impl Remotes {
     /// excluded. Pushes matching `HEAD` come first; branches pushed before switching away in this
     /// worktree are still included.
     pub(crate) fn pushed_all_since(&self, folder: &Path) -> Vec<Pushed> {
-        let head = head_commit(folder);
+        let head = commit_at(folder, "HEAD");
         let visited = self.visited_heads(folder, head.as_deref());
+        let now = under(folder, "refs/remotes");
+        let moved: Vec<_> =
+            now.iter().filter(|(name, at)| self.refs.get(*name) != Some(at) && by_push(folder, name)).collect();
+        if moved.is_empty() {
+            return Vec::new();
+        }
         let other_worktrees = other_worktree_branch_heads(folder);
-        let now = Remotes::of(folder);
         let repo_trunk = trunk(folder);
         let mut at_head = Vec::new();
         let mut other = Vec::new();
-        for (name, at) in &now.refs {
-            if self.refs.contains(&(name.clone(), at.clone())) || !by_push(folder, name) {
-                continue;
-            }
+        for (name, at) in moved {
             let branch = branch_on_remote(name);
             if branch.is_empty() {
                 continue;
@@ -98,22 +112,9 @@ impl Remotes {
         if let Some(cur) = current_head {
             visited.insert(cur.to_owned());
         }
-        let log = head_reflog_commits(folder);
-        let added = log.len().saturating_sub(self.head_log_len);
-        for sha in log.into_iter().take(added) {
-            visited.insert(sha);
-        }
+        visited.extend(moves_since(folder, "HEAD", &self.head_moves).into_iter().map(|moved| moved.to));
         visited
     }
-}
-
-fn head_commit(folder: &Path) -> Option<String> {
-    word(git(folder).args(["rev-parse", "--verify", "HEAD"])).ok().filter(|s| !s.is_empty())
-}
-
-fn head_reflog_commits(folder: &Path) -> Vec<String> {
-    let out = word(git(folder).args(["reflog", "show", "--format=%H", "HEAD"])).unwrap_or_default();
-    out.lines().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect()
 }
 
 fn canonical_path(path: &Path) -> PathBuf {
@@ -129,6 +130,9 @@ pub(crate) fn other_worktree_branches(folder: &Path) -> HashSet<String> {
 /// than `folder`, so an unmoved sibling branch pushed from another worktree is never misattributed
 /// to `folder`.
 fn other_worktree_branch_heads(folder: &Path) -> HashSet<(String, String)> {
+    if let Some(others) = beside(folder, Settings::of(folder).is_bare()) {
+        return others.into_iter().collect();
+    }
     let here = word(git(folder).args(["rev-parse", "--show-toplevel"]))
         .ok()
         .filter(|p| !p.is_empty())
@@ -139,8 +143,7 @@ fn other_worktree_branch_heads(folder: &Path) -> HashSet<(String, String)> {
 }
 
 fn by_push(folder: &Path, name: &str) -> bool {
-    let last = word(git(folder).args(["reflog", "show", "-n1", "--format=%gs", name, "--"]));
-    last.is_ok_and(|last| last == "update by push")
+    last_move(folder, name).is_some_and(|last| last.by == "update by push")
 }
 
 fn branch_on_remote(name: &str) -> String {
@@ -225,6 +228,26 @@ mod tests {
         assert_eq!(after_switch[0].branch, "feat/other");
         assert!(!after_switch[0].trunk);
         let _ = std::fs::remove_dir_all(&place);
+    }
+
+    #[test]
+    fn a_commit_pushed_during_a_turn_is_told_though_git_forgot_earlier_moves_meanwhile() {
+        let (home, folder) = crate::files::tests::repository("remotes-forgot");
+        let remote = home.join("remote.git");
+        run(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
+        run(&folder, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        for earlier in ["second", "third", "fourth"] {
+            run(&folder, &["commit", "--quiet", "--allow-empty", "-m", earlier]);
+        }
+        run(&folder, &["switch", "--quiet", "-c", "tides"]);
+        let before = Remotes::of(&folder);
+        run(&folder, &["reflog", "expire", "--expire=now", "--expire-unreachable=now", "HEAD"]);
+        run(&folder, &["commit", "--quiet", "--allow-empty", "-m", "during the turn"]);
+        run(&folder, &["push", "--quiet", "origin", "tides"]);
+        run(&folder, &["switch", "--quiet", "main"]);
+        let pushed = before.pushed_all_since(&folder);
+        assert_eq!(pushed.iter().map(|one| one.branch.as_str()).collect::<Vec<_>>(), ["tides"]);
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

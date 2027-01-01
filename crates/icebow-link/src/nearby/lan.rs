@@ -25,6 +25,7 @@ use tokio::{
 use crate::{
     Transport,
     carrier::{self, ALPN, classify_connection, is_local_ip},
+    reach,
 };
 
 /// How long a dial waits for the local network once it began, with a connection through Tailscale
@@ -58,7 +59,7 @@ pub(crate) async fn head_start(began: Instant, reach: &[String]) {
 /// to dial from, and the reach.
 async fn connect(host: &HostId, place: impl Future<Output = Option<(Endpoint, Vec<String>)>>) -> Option<Connection> {
     let (endpoint, reach) = place.await?;
-    let to = carrier::address(host, &nearby(&reach)).ok().filter(|to| !to.addrs.is_empty())?;
+    let to = reach::address(host, &nearby(&reach)).ok().filter(|to| !to.addrs.is_empty())?;
     tokio::time::timeout(DIAL, endpoint.connect(to, ALPN)).await.ok()?.ok()
 }
 
@@ -106,6 +107,7 @@ impl Beside {
                 loop {
                     let moved = MOVED.notified();
                     tokio::pin!(moved);
+                    moved.as_mut().enable();
                     if let Some(lan) = connect(&host, place()).await {
                         made.retain(|made| made.upgrade().is_some());
                         made.push(lan.weak_handle());
@@ -165,6 +167,7 @@ impl Beside {
             }
         };
         tokio::select! {
+            biased;
             () = ended(ends) => {}
             () = goes => {}
         }
@@ -173,6 +176,14 @@ impl Beside {
 
 async fn ended(mut ends: Ends) {
     let _ = ends.wait_for(Option::is_some).await;
+}
+
+/// Has the tests take turns that have links look for the local network again, or that count on none
+/// doing so: it concerns every link of the process.
+#[cfg(test)]
+pub(crate) async fn network() -> tokio::sync::MutexGuard<'static, ()> {
+    static TURNS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    TURNS.lock().await
 }
 
 #[cfg(test)]
@@ -186,7 +197,7 @@ mod tests {
     use crate::{
         conn::{LinkConn, LinkSend},
         relays::Relays,
-        tailscale::wire::{accept_mtls_yamux, connect_mtls_yamux},
+        tailscale::wire::TsnetPair,
     };
 
     const SOON: Duration = Duration::from_secs(5);
@@ -197,14 +208,10 @@ mod tests {
 
     #[tokio::test]
     async fn what_is_opened_goes_over_the_local_network_for_as_long_as_there_is_a_way() {
+        let _stays = network().await;
         let (here, there) = (SecretKey::generate(), SecretKey::generate());
-        let (near, far) = tokio::io::duplex(64 * 1024);
-        let (conn, _far) = tokio::try_join!(
-            connect_mtls_yamux(near, &here, there.public(), None),
-            accept_mtls_yamux(far, &there, None)
-        )
-        .unwrap();
-        let conn = LinkConn::from(conn);
+        let pair = TsnetPair::of(&here, &there).await;
+        let conn = LinkConn::from(pair.device.clone());
         let (tell, mut ways) = mpsc::unbounded_channel();
         tokio::spawn(conn.clone().watch_transport(move |way| tell.send(way).unwrap()));
         assert_eq!(told(&mut ways).await, Some(Transport::Tailscale));
@@ -252,6 +259,37 @@ mod tests {
         let both = async { tokio::join!(first.closed(), third.closed()) };
         tokio::time::timeout(SOON, both).await.expect("all beside it end with it, also where something is open");
         drop(device);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_that_moves_while_it_looks_looks_again_at_once() {
+        let _moves = network().await;
+        let (look, mut looks) = mpsc::unbounded_channel();
+        let (_over, ends) = watch::channel(None);
+        let mut moves = true;
+        Beside::default().seek(ends, HostId("a".repeat(64)), move || {
+            look.send(()).unwrap();
+            let moves = std::mem::take(&mut moves);
+            async move {
+                if moves {
+                    look_again();
+                }
+                None
+            }
+        });
+        for _ in 0..2 {
+            tokio::time::timeout(Duration::from_secs(1), looks.recv()).await.expect("it looks at once").unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_is_told_of_a_link_that_ended() {
+        for _ in 0..32 {
+            let (_over, ends) = watch::channel(Some("closed".to_owned()));
+            let mut ways = Vec::new();
+            Beside::default().watch(ends, |way| ways.push(way)).await;
+            assert_eq!(ways, [], "it goes nowhere any more");
+        }
     }
 
     #[tokio::test]

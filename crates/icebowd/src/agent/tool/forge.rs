@@ -1,8 +1,6 @@
 //! The `forge` tool: reading the code hosts connected on this computer, their repositories, pull
 //! requests and issues, whether or not the session has a checkout of any.
 
-use std::{path::Path, time::Duration};
-
 use icebow_proto::{
     Call, CheckRollup, ForgeAnswer, ForgeConnectionSummary, ForgeQuery, ForgeRemote, ForgeRepo, ForgeRepos,
     GitHubComment, GitHubDetail, GitHubKind, IssueDetail, IssueSummary, PullDetail, PullSummary, ReviewDecision,
@@ -10,15 +8,16 @@ use icebow_proto::{
 };
 use serde_json::{Value, json};
 
-use super::format::{format_elapsed, now_ms, one_line};
+use super::{
+    calls::ToolCall,
+    format::{format_elapsed, now_ms, one_line},
+};
 
 pub(super) const FORGE: &str = "forge";
 pub(super) const FORGE_BUSY: &str = "Reading connected forges\u{2026}";
 
 const DEFAULT_LIMIT: u64 = 50;
 const MAX_LIMIT: u64 = 100;
-/// A filter may take a few pages of a slow server.
-const ANSWERS_WITHIN: Duration = Duration::from_secs(120);
 /// How much of a description, and of each comment, is told, in characters.
 const MOST_BODY: usize = 12_000;
 const MOST_COMMENT: usize = 2_000;
@@ -93,14 +92,14 @@ pub(super) fn asked(given: &Value) -> Result<ForgeQuery, String> {
     }
 }
 
-pub(super) fn invoke(home: &Path, session: &SessionId, given: &Value) -> Result<String, String> {
+pub(super) fn invoke(host: &ToolCall, session: &SessionId, given: &Value) -> Result<String, String> {
     let query = asked(given)?;
     let limit = match &query {
         ForgeQuery::Repos { limit, .. } | ForgeQuery::Items { limit, .. } => *limit as usize,
         ForgeQuery::Hosts | ForgeQuery::Item { .. } => 0,
     };
     let call = Call::ForgeQuery { session: session.clone(), query };
-    let answer = icebow_client::ask_once_with_timeout(home, call, ANSWERS_WITHIN)?;
+    let answer = host.ask(call)?;
     let answer: ForgeAnswer = serde_json::from_value(answer["forge"].clone()).map_err(|why| why.to_string())?;
     Ok(told(&answer, limit, now_ms()))
 }

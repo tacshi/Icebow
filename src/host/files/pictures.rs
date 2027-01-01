@@ -39,39 +39,10 @@ pub(crate) fn is_image_path(raw: &str) -> bool {
     is_image_name(&linked_file_name(raw))
 }
 
-fn legacy_kept_image_url(loaded: &ShownFile, from: &str) -> Option<String> {
-    if !loaded.markdown || loaded.text.is_empty() {
-        return None;
-    }
-    let mut found = None;
-    let _ = icebow_proto::change_pictures(&loaded.text, |address| {
-        if found.is_none()
-            && let Some(kept) = HandedFile::from_words(address)
-        {
-            found = Some(icebow_client::address(from, &kept));
-        }
-        None
-    });
-    found
-}
-
-pub(crate) fn image_preview_url_with(
-    open: &OpenedFile,
-    attached_from: impl FnOnce() -> Option<String>,
-) -> Option<String> {
-    let loaded = open.loaded.as_ref()?;
-    if !is_image_name(&loaded.name) {
-        return None;
-    }
-    if let Some(from) = open.from.as_deref()
-        && !loaded.download.is_empty()
-        && let Some(url) = icebow_client::file_url(from, &loaded.download)
-    {
-        return Some(url);
-    }
-    let attached = if open.from.is_some() { None } else { attached_from() };
-    let from = open.from.as_deref().or(attached.as_deref())?;
-    legacy_kept_image_url(loaded, from)
+/// The address the picture `open` is shown from, when it is one.
+pub(crate) fn image_preview_url(open: &OpenedFile) -> Option<String> {
+    let loaded = open.loaded.as_ref().filter(|loaded| is_image_name(&loaded.name) && !loaded.download.is_empty())?;
+    icebow_client::file_url(open.from.as_deref()?, &loaded.download)
 }
 
 pub(in crate::host) fn linked_file_name(raw: &str) -> String {
@@ -448,10 +419,6 @@ impl Host {
         });
     }
 
-    pub(crate) fn image_preview_url(&self, open: &OpenedFile) -> Option<String> {
-        image_preview_url_with(open, || self.attached_from(&open.session))
-    }
-
     /// Reads `path`, a linked file of `session` (such as an Antigravity artifact or handed-over
     /// file), to display, open, or download in Icebow. Image files stay off `opened_file` while
     /// loading so they can open directly in the preview layer without disturbing the Stage.
@@ -464,7 +431,7 @@ impl Host {
             }
             self.pending_picture_file.replace(Some((session.clone(), path.to_owned())));
             if self.ask(Call::ReadFile { session: session.clone(), path: path.to_owned() }) {
-                self.read_file_in_flight.with(|n| *n = n.saturating_add(1));
+                self.read_file_target.replace(Some((session.clone(), path.to_owned())));
             } else {
                 self.pending_picture_file.replace(None);
                 self.say(tr("common.host_did_not_hear"));
@@ -481,7 +448,7 @@ impl Host {
             from: None,
         }));
         if self.ask(Call::ReadFile { session: session.clone(), path: path.to_owned() }) {
-            self.read_file_in_flight.with(|n| *n = n.saturating_add(1));
+            self.read_file_target.replace(Some((session.clone(), path.to_owned())));
         } else {
             self.opened_file.set(None);
             self.say(tr("common.host_did_not_hear"));

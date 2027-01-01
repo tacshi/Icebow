@@ -24,7 +24,7 @@ pub(super) fn agent_picks(offers: &[AgentOffer], saved_agent: &str) -> Vec<Pick>
         about: SharedString::default(),
     });
     for offer in offers {
-        out.push(Pick { key: offer.id.clone().into(), name: said(offer.called()), about: SharedString::default() });
+        out.push(Pick { key: offer.id.clone().into(), name: said(&offer.name), about: SharedString::default() });
     }
     let saved = saved_agent.trim();
     if !saved.is_empty() && !offers.iter().any(|o| o.id == saved) {

@@ -269,20 +269,47 @@ fn unbracketed(address: &str) -> &str {
 /// spans.
 fn addresses(text: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
-    let mut fence: Option<&str> = None;
+    let mut inside: Option<Fence> = None;
     let mut start = 0;
     for line in text.split_inclusive('\n') {
-        let opening = line.trim_start();
-        let marker = ["```", "~~~"].into_iter().find(|marker| opening.starts_with(marker));
-        match (fence, marker) {
-            (Some(open), Some(marker)) if marker == open => fence = None,
-            (None, Some(marker)) => fence = Some(marker),
-            (None, None) => found.extend(in_line(line).into_iter().map(|at| start + at.start..start + at.end)),
+        match (&inside, Fence::of(line)) {
+            (Some(open), Some(fence)) if fence.closes(open) => inside = None,
+            (None, Some(fence)) if fence.opens() => inside = Some(fence),
+            (None, _) => found.extend(in_line(line).into_iter().map(|at| start + at.start..start + at.end)),
             (Some(_), _) => {}
         }
         start += line.len();
     }
     found
+}
+
+/// A line that could begin or end a block of code.
+struct Fence<'a> {
+    /// In columns: a tab goes to the next that four divide.
+    indent: usize,
+    mark: u8,
+    length: usize,
+    /// What follows the marks: a language, where it opens a block.
+    info: &'a str,
+}
+
+impl<'a> Fence<'a> {
+    fn of(line: &'a str) -> Option<Self> {
+        let marks = line.trim_start();
+        let mark = marks.bytes().next().filter(|mark| matches!(mark, b'`' | b'~'))?;
+        let length = marks.bytes().take_while(|byte| *byte == mark).count();
+        let before = line[..line.len() - marks.len()].chars();
+        let indent = before.fold(0, |column, space| if space == '\t' { (column / 4 + 1) * 4 } else { column + 1 });
+        (length >= 3).then(|| Self { indent, mark, length, info: marks[length..].trim() })
+    }
+
+    fn opens(&self) -> bool {
+        self.mark == b'~' || !self.info.contains('`')
+    }
+
+    fn closes(&self, open: &Self) -> bool {
+        self.mark == open.mark && self.length >= open.length && self.info.is_empty() && self.indent < open.indent + 4
+    }
 }
 
 fn in_line(line: &str) -> Vec<Range<usize>> {
@@ -402,6 +429,30 @@ mod tests {
              `![not this](/a.png)` nor\n```md\n![nor this](/b.png)\n```\n![last](icebow:shown/3)"
         );
         assert_eq!(change_pictures(text, |_| None), text, "nothing said, nothing changed");
+    }
+
+    #[test]
+    fn a_fence_ends_only_at_a_bare_one_at_least_as_long_of_the_same_kind() {
+        let inside = [
+            "````md\n```\n![no](/a.png)\n```\n![no](/b.png)\n````\n",
+            "```md\n```rust\n![no](/a.png)\n```\n",
+            "~~~\n```\n![no](/a.png)\n~~~\n",
+            "```\n    ```\n![no](/a.png)\n```\n",
+            "```\n\t```\n![no](/a.png)\n```\n",
+            "  ```\n  \t  ```\n![no](/a.png)\n```\n",
+        ];
+        for text in inside {
+            assert_eq!(addresses(text), [], "{text:?}");
+            let after = format!("{text}![yes](/c.png)");
+            let shown: Vec<_> = addresses(&after).into_iter().map(|at| &after[at]).collect();
+            assert_eq!(shown, ["/c.png"], "{after:?}");
+        }
+        for text in
+            ["```\n`````  \n![yes](/c.png)", "``` not `a` fence\n![yes](/c.png)", "\t```\n\t  ```\n![yes](/c.png)"]
+        {
+            let shown: Vec<_> = addresses(text).into_iter().map(|at| &text[at]).collect();
+            assert_eq!(shown, ["/c.png"], "{text:?}");
+        }
     }
 
     #[test]

@@ -488,6 +488,7 @@ mod tests {
                     default_effort: "high".into(),
                     default_effort_name: "High".into(),
                     quota_note: SharedString::default(),
+                    manual_only: false,
                 },
                 TeamProviderHost {
                     computer: Some("ROCKYPC".into()),
@@ -499,6 +500,7 @@ mod tests {
                     default_effort: SharedString::default(),
                     default_effort_name: SharedString::default(),
                     quota_note: SharedString::default(),
+                    manual_only: false,
                 },
             ],
         }];

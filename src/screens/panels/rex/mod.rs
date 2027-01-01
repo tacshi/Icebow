@@ -119,6 +119,33 @@ impl RexTarget {
     }
 }
 
+pub(in crate::screens::panels::rex) fn cwd_for_target(host: Host, target: &RexTarget) -> Option<String> {
+    let key = target.key();
+    host.rex_cache()
+        .with_untracked(|c| {
+            c.panes
+                .get(&key)
+                .or_else(|| {
+                    c.pane.as_ref().filter(|s| {
+                        s.host_id == target.host_id
+                            && s.session_id == target.session_id
+                            && s.block_id == target.block_id
+                    })
+                })
+                .and_then(|s| s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()))
+        })
+        .or_else(|| {
+            host.rex_list().with_untracked(|list| {
+                list.as_ref().and_then(|list| {
+                    session_panes(list, &target.host_id, &target.host_label, &target.session_id)
+                        .into_iter()
+                        .find(|p| p.target.block_id == target.block_id)
+                        .and_then(|p| p.pwd)
+                })
+            })
+        })
+}
+
 /// One flattened terminal pane row rendered in the sidebar, Glance, or Command Palette.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::screens) struct RexPaneRow {
@@ -976,25 +1003,7 @@ impl Open {
         let Some((host, target)) = untracked(|| self.picked()) else {
             return false;
         };
-        let cwd = host
-            .rex_cache()
-            .with_untracked(|c| {
-                let key = target.key();
-                c.panes
-                    .get(&key)
-                    .or(c.pane.as_ref())
-                    .and_then(|s| s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()))
-            })
-            .or_else(|| {
-                host.rex_list().with_untracked(|list| {
-                    list.as_ref().and_then(|list| {
-                        session_panes(list, &target.host_id, &target.host_label, &target.session_id)
-                            .into_iter()
-                            .find(|p| p.target.block_id == target.block_id)
-                            .and_then(|p| p.pwd)
-                    })
-                })
-            });
+        let cwd = cwd_for_target(host, &target);
         host.rex_add_pane(target.host_id, target.session_id, Some(target.block_id), cwd, mode);
         true
     }

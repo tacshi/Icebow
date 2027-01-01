@@ -32,7 +32,7 @@ impl Quote {
         Self::from(format!("![{}](<{address}>)", name.trim()).as_str())
     }
 
-    /// A quote of a `@provider` (or legacy `@role`) sidecar's reply, attributed to `handle` so
+    /// A quote of a `@provider` sidecar's reply, attributed to `handle` so
     /// Main's composer and sent bubble show where it came from without changing the wire format.
     pub fn sidecar(handle: &str, body: &str) -> Self {
         let handle = handle.trim().trim_start_matches('@');
@@ -147,7 +147,7 @@ pub struct Saying {
     pub mentions: Vec<SessionId>,
     /// `@provider` agent IDs/handles referenced mid-sentence in this message (injects latest
     /// sidecar reply when present, or hints Main to call `consult`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty", alias = "roles")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub brought: Vec<Brought>,

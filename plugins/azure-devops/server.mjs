@@ -1,8 +1,10 @@
-import { hostCall, serve } from './sdk.mjs';
+import { hostCall, isNotConnectedError, serve } from './sdk.mjs';
 
 const API_ORIGIN = (process.env.AZURE_DEVOPS_API_URL || 'https://dev.azure.com').replace(/\/+$/, '');
 const VSSPS_ORIGIN = (process.env.AZURE_DEVOPS_VSSPS_URL || 'https://app.vssps.visualstudio.com').replace(/\/+$/, '');
 const API_VERSION = '7.1';
+const REQUEST_TIMEOUT_MS = Math.max(50, Number(process.env.AZURE_DEVOPS_TIMEOUT_MS ?? 10000) || 10000);
+const MAX_PR_PAGES = 10;
 const NOT_CONNECTED_MSG =
   'Azure DevOps is not connected. Paste an Azure DevOps personal access token in Settings → Connectors.';
 const NO_ORGANIZATION_MSG =
@@ -14,8 +16,11 @@ async function getAuthHeader() {
   let issued;
   try {
     issued = await hostCall('auth.get_token', { auth_id: 'azure-devops' });
-  } catch {
-    throw new Error(NOT_CONNECTED_MSG);
+  } catch (err) {
+    if (isNotConnectedError(err, NOT_CONNECTED_MSG)) {
+      throw new Error(NOT_CONNECTED_MSG);
+    }
+    throw err instanceof Error ? err : new Error(String(err));
   }
   const token = String(issued?.access_token || '').trim();
   if (!token) {
@@ -48,6 +53,7 @@ async function adoFetch(url, { method = 'GET', body } = {}) {
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
     redirect: 'manual',
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (resp.status >= 300 && resp.status < 400) {
     resp.body?.cancel().catch(() => {});
@@ -173,14 +179,27 @@ function mapPullSummary(pr, host, org, project, repoName) {
   };
 }
 
+function isNewerStatus(candidate, current) {
+  const candMs = parseIsoMs(candidate?.updatedDate || candidate?.creationDate);
+  const currMs = parseIsoMs(current?.updatedDate || current?.creationDate);
+  if (candMs !== currMs) return candMs > currMs;
+  const candId = Number(candidate?.id);
+  const currId = Number(current?.id);
+  if (Number.isFinite(candId) && Number.isFinite(currId) && candId !== currId) {
+    return candId > currId;
+  }
+  return true;
+}
+
 function mapStatuses(statuses) {
   const list = Array.isArray(statuses) ? statuses : [];
-  // Keep latest status per genre/name context.
+  // Keep latest status per genre/name context by timestamp / id.
   const latest = new Map();
   for (const s of list) {
     const genre = s?.context?.genre ? `${s.context.genre}/` : '';
     const name = `${genre}${s?.context?.name || s?.description || 'status'}`;
-    if (!latest.has(name)) {
+    const prev = latest.get(name);
+    if (!prev || isNewerStatus(s, prev)) {
       latest.set(name, s);
     }
   }
@@ -293,27 +312,45 @@ async function listPulls(host, repo, params) {
   const query = String(params?.query || '').trim().toLowerCase();
   const branch = String(params?.branch || '').trim();
 
-  const qs = new URLSearchParams({
+  const baseParams = {
     'searchCriteria.status': status,
-    '$top': String(limit),
-    'api-version': API_VERSION,
-  });
+  };
   if (branch) {
-    qs.set('searchCriteria.sourceRefName', branch.startsWith('refs/heads/') ? branch : `refs/heads/${branch}`);
+    baseParams['searchCriteria.sourceRefName'] = branch.startsWith('refs/heads/') ? branch : `refs/heads/${branch}`;
   }
   const mine = params?.author === '@me';
   if (mine) {
     const { id } = await fetchViewer(org);
     if (!id) throw new Error('Could not tell who is signed in to Azure DevOps.');
-    qs.set('searchCriteria.creatorId', id);
+    baseParams['searchCriteria.creatorId'] = id;
   }
-  const url = `${API_ORIGIN}/${enc(org)}/${enc(project)}/_apis/git/repositories/${enc(repoName)}/pullrequests?${qs}`;
-  const resp = await adoFetch(url);
-  let pulls = (resp?.value || []).map((pr) => mapPullSummary(pr, host, org, project, repoName));
-  if (query) {
-    pulls = pulls.filter((p) => p.title.toLowerCase().includes(query));
+
+  const endpoint = `${API_ORIGIN}/${enc(org)}/${enc(project)}/_apis/git/repositories/${enc(repoName)}/pullrequests`;
+  if (!query) {
+    const qs = new URLSearchParams({ ...baseParams, '$top': String(limit), 'api-version': API_VERSION });
+    const resp = await adoFetch(`${endpoint}?${qs}`);
+    const pulls = (resp?.value || []).map((pr) => mapPullSummary(pr, host, org, project, repoName));
+    return { pulls: pulls.slice(0, limit), author: mine ? params.author : undefined };
   }
-  return { pulls: pulls.slice(0, limit), author: mine ? params.author : undefined };
+
+  const pageSize = 100;
+  const matched = [];
+  for (let page = 0; page < MAX_PR_PAGES && matched.length < limit; page += 1) {
+    const qs = new URLSearchParams({ ...baseParams, '$top': String(pageSize) });
+    if (page > 0) qs.set('$skip', String(page * pageSize));
+    qs.set('api-version', API_VERSION);
+    const resp = await adoFetch(`${endpoint}?${qs}`);
+    const rawPage = Array.isArray(resp?.value) ? resp.value : [];
+    for (const pr of rawPage) {
+      const mapped = mapPullSummary(pr, host, org, project, repoName);
+      if (mapped.title.toLowerCase().includes(query)) {
+        matched.push(mapped);
+        if (matched.length >= limit) break;
+      }
+    }
+    if (rawPage.length < pageSize) break;
+  }
+  return { pulls: matched.slice(0, limit), author: mine ? params.author : undefined };
 }
 
 async function fetchBranchTip(org, project, repoName, branch) {
@@ -507,7 +544,7 @@ async function deleteBranch(repo, params) {
     return {};
   }
   const url = `${API_ORIGIN}/${enc(org)}/${enc(project)}/_apis/git/repositories/${enc(repoName)}/refs?api-version=${API_VERSION}`;
-  await adoFetch(url, {
+  const resp = await adoFetch(url, {
     method: 'POST',
     body: [
       {
@@ -517,6 +554,11 @@ async function deleteBranch(repo, params) {
       },
     ],
   });
+  const outcome = Array.isArray(resp?.value) ? resp.value[0] : null;
+  if (!outcome || outcome.success !== true) {
+    const detail = String(outcome?.customMessage || outcome?.updateStatus || 'ref update rejected').trim();
+    throw new Error(`Azure DevOps refused to delete branch \`${branch}\`: ${detail}`);
+  }
   return {};
 }
 

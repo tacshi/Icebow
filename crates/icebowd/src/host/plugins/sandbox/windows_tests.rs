@@ -3,12 +3,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::{super::network::NetworkPermission, *};
 
 #[test]
-fn node_has_the_permission_model_since_20() {
-    assert_eq!(node_permission_flag((24, 22, 3)), Some("--permission"));
-    assert_eq!(node_permission_flag((22, 13, 0)), Some("--permission"));
-    assert_eq!(node_permission_flag((22, 12, 0)), Some("--experimental-permission"));
-    assert_eq!(node_permission_flag((20, 11, 1)), Some("--experimental-permission"));
-    assert_eq!(node_permission_flag((18, 19, 0)), None);
+fn node_has_the_permission_model_since_20_and_limits_the_network_with_it_since_25() {
+    for online in [true, false] {
+        assert_eq!(node_permission_flags((24, 22, 3), online), Some(["--permission"].as_slice()));
+        assert_eq!(node_permission_flags((22, 13, 0), online), Some(["--permission"].as_slice()));
+        assert_eq!(node_permission_flags((22, 12, 0), online), Some(["--experimental-permission"].as_slice()));
+        assert_eq!(node_permission_flags((20, 11, 1), online), Some(["--experimental-permission"].as_slice()));
+        assert_eq!(node_permission_flags((18, 19, 0), online), None);
+    }
+    assert_eq!(node_permission_flags((25, 0, 0), true), Some(["--permission", "--allow-net"].as_slice()));
+    assert_eq!(node_permission_flags((25, 0, 0), false), Some(["--permission"].as_slice()));
 }
 
 #[test]
@@ -409,6 +413,15 @@ async fn concurrent_spawns_do_not_race_or_stall_with_worktrees_present() {
 /// Asks `spawn_sandboxed` to start `program` for a plugin whose folder holds `files`, with open
 /// network, and returns why it was refused (`None` when it started).
 async fn refusal(name: &str, program: &str, filesystem: &str, files: &[(&str, &str)]) -> Option<String> {
+    refusal_with(SandboxPolicy { network: &NetworkPermission::Unrestricted, filesystem }, name, program, files).await
+}
+
+async fn refusal_with(
+    permissions: SandboxPolicy<'_>,
+    name: &str,
+    program: &str,
+    files: &[(&str, &str)],
+) -> Option<String> {
     let tmp = std::env::temp_dir().join(format!("icebow-win-refusal-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let icebow_home = tmp.join("icebow-home");
@@ -419,7 +432,6 @@ async fn refusal(name: &str, program: &str, filesystem: &str, files: &[(&str, &s
     for (rel, content) in files {
         std::fs::write(plugin_dir.join(rel), content).unwrap();
     }
-    let perms = SandboxPolicy { network: &NetworkPermission::Unrestricted, filesystem };
     let paths =
         SandboxPaths { icebow_home: &icebow_home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
     let env = BTreeMap::new();
@@ -430,7 +442,7 @@ async fn refusal(name: &str, program: &str, filesystem: &str, files: &[(&str, &s
         current_dir: &plugin_dir,
         env: &env,
         extra_env: &[],
-        permissions: perms,
+        permissions,
         paths: &paths,
         proxy: None,
     };
@@ -463,6 +475,16 @@ async fn node_brought_by_the_plugin_is_refused_without_being_run() {
     assert!(why.contains("brings its own Node.js"), "{why}");
 }
 
+/// What keeps Node.js from the network is a script it loads, which any other program of that name leaves
+/// alone.
+#[tokio::test]
+async fn node_brought_by_a_plugin_kept_from_the_network_is_refused_though_it_may_read_all_files() {
+    let blocked = SandboxPolicy { network: &NetworkPermission::Blocked, filesystem: "host" };
+    let files = [("node.exe", "not a program")];
+    let why = refusal_with(blocked, "own-node-net-sim", "node", &files).await.expect("must be refused");
+    assert!(why.contains("brings its own Node.js"), "{why}");
+}
+
 #[test]
 fn node_that_cannot_limit_file_reads_is_refused_until_it_is_updated() {
     let tmp = std::env::temp_dir().join(format!("icebow-win-old-node-{}", std::process::id()));
@@ -479,8 +501,16 @@ fn node_that_cannot_limit_file_reads_is_refused_until_it_is_updated() {
 
     let perms = SandboxPolicy { network: &NetworkPermission::Unrestricted, filesystem: "none" };
     let icebow_home = tmp.join("icebow-home");
-    let paths =
-        SandboxPaths { icebow_home: &icebow_home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
+    let project = tmp.join("project");
+    // `bin` is in the home folder too, among what is installed there for this user.
+    let home = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+    let roots = [project.clone(), home.clone()];
+    let paths = SandboxPaths {
+        icebow_home: &icebow_home,
+        plugin_dir: &plugin_dir,
+        data_dir: &data_dir,
+        workspace_roots: &roots,
+    };
     let env = BTreeMap::new();
     let cfg = SpawnConfig {
         plugin_id: "old-node-sim",
@@ -493,24 +523,29 @@ fn node_that_cannot_limit_file_reads_is_refused_until_it_is_updated() {
         paths: &paths,
         proxy: None,
     };
-    let why = required_node_permission_flag(&node, &cfg, FsMode::None).unwrap_err().to_string();
+    let why = required_node_permission_flags(&node, &cfg, FsMode::None).unwrap_err().to_string();
     assert!(why.contains("needs Node.js 20 or later"), "{why}");
-    assert_eq!(required_node_permission_flag(&node, &cfg, FsMode::Host).unwrap(), None);
+    assert_eq!(required_node_permission_flags(&node, &cfg, FsMode::Host).unwrap(), None);
 
     let installed = resolve_program("node", &plugin_dir, &env).unwrap();
     std::fs::copy(&installed, &node).unwrap();
-    let flag = required_node_permission_flag(&node, &cfg, FsMode::None).unwrap();
+    let flag = required_node_permission_flags(&node, &cfg, FsMode::None).unwrap();
     assert!(flag.is_some(), "an updated Node.js must be accepted without restarting icebowd");
 
     // One that a plugin may have put there is not even asked for its version.
     let worktree = icebow_home.join("worktrees").join("w-1");
-    std::fs::create_dir_all(&worktree).unwrap();
-    for dir in [&plugin_dir, &data_dir, &worktree] {
+    let tools = project.join("tools");
+    for dir in [&plugin_dir, &data_dir, &worktree, &tools] {
+        std::fs::create_dir_all(dir).unwrap();
         let own = dir.join("node.exe");
         std::fs::copy(&installed, &own).unwrap();
-        let why = required_node_permission_flag(&own, &cfg, FsMode::None).unwrap_err().to_string();
+        let why = required_node_permission_flags(&own, &cfg, FsMode::None).unwrap_err().to_string();
         assert!(why.contains("brings its own Node.js"), "{why}");
     }
+    let in_home = home.join("no-such-tools").join("node.exe");
+    assert!(is_brought(&in_home, &paths, FsMode::WorktreeWrite));
+    assert!(!is_brought(&in_home, &paths, FsMode::WorktreeRead), "a plugin that only reads put nothing there");
+    assert!(!is_brought(&node, &paths, FsMode::WorktreeWrite));
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -715,80 +750,6 @@ fn only_a_program_windows_starts_unlimited_reads_user_files() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-const LEGACY_AC_SID: &str = "S-1-15-2-1732125029-1172485447-455639235-2602297491-614206955-1411567730-2610280474";
-
-#[test]
-fn strips_only_explicit_appcontainer_aces() {
-    let sddl = format!(
-        "D:PAI(A;OICI;FA;;;SY)(A;;0x100020;;;{LEGACY_AC_SID})(A;OICIID;FA;;;{LEGACY_AC_SID})(A;;0x100020;;;S-1-15-3-1024-1)(A;;0x100020;;;AC)"
-    );
-    let stripped = without_appcontainer_aces(&sddl).expect("explicit AppContainer ACE must be removed");
-    assert_eq!(
-        stripped,
-        format!(
-            "D:PAI(A;OICI;FA;;;SY)(A;OICIID;FA;;;{LEGACY_AC_SID})(A;;0x100020;;;S-1-15-3-1024-1)(A;;0x100020;;;AC)"
-        )
-    );
-    assert!(dacl_is_protected(&stripped));
-    assert!(!dacl_is_protected("D:AI(A;OICIID;FA;;;SY)"));
-    assert_eq!(without_appcontainer_aces("D:AI(A;OICIID;FA;;;SY)"), None);
-}
-
-/// Earlier builds left `(A;;0x100020;;;<AppContainer SID>)` on `<ICEBOW_HOME>` and
-/// `<ICEBOW_HOME>\plugins`, which made Node's startup `realpathSync` fail with `EPERM` under the
-/// Restricted-SID token.
-#[tokio::test]
-async fn node_plugin_starts_when_home_has_legacy_appcontainer_ace() {
-    let tmp = std::env::temp_dir().join(format!("icebow-win-legacy-ac-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let icebow_home = tmp.join("icebow-home");
-    let plugin_dir = icebow_home.join("plugins").join("legacy-sim");
-    let data_dir = icebow_home.join("plugins").join("data").join("legacy-sim");
-    std::fs::create_dir_all(&plugin_dir).unwrap();
-    std::fs::create_dir_all(&data_dir).unwrap();
-    std::fs::write(plugin_dir.join("server.mjs"), "process.stdout.write('ready\\n');\n").unwrap();
-
-    let host_sids = inspect_current_process_sids().unwrap();
-    let poisoned = format!(
-        "D:P{}(A;OICI;FA;;;{})(A;;0x100020;;;{LEGACY_AC_SID})",
-        build_host_full_access_aces(&host_sids),
-        host_sids.user_sid
-    );
-    for dir in [&icebow_home, &icebow_home.join("plugins")] {
-        set_protected_dacl_and_sacl_in_home(&icebow_home, dir, &poisoned).unwrap();
-    }
-
-    let perms = SandboxPolicy { network: &NetworkPermission::Blocked, filesystem: "none" };
-    let paths =
-        SandboxPaths { icebow_home: &icebow_home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
-    let env = BTreeMap::new();
-    let cfg = SpawnConfig {
-        plugin_id: "legacy-sim",
-        program: "node",
-        args: &["server.mjs".into()],
-        current_dir: &plugin_dir,
-        env: &env,
-        extra_env: &[],
-        permissions: perms,
-        paths: &paths,
-        proxy: None,
-    };
-    let mut child = spawn_sandboxed(&cfg).expect("spawn node plugin");
-    let mut stdout_text = String::new();
-    let mut stderr_text = String::new();
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        child.stdout.read_to_string(&mut stdout_text).await.unwrap();
-        child.stderr.read_to_string(&mut stderr_text).await.unwrap();
-    })
-    .await
-    .expect("node plugin must exit promptly");
-    child.handle.kill_and_wait().await;
-    drop(child.tree);
-    let _ = std::fs::remove_dir_all(&tmp);
-
-    assert_eq!(stdout_text.trim(), "ready", "node plugin failed to start (stderr: `{stderr_text}`)");
-}
-
 #[test]
 fn non_node_with_named_servers_neither_reads_files_nor_records_on_windows() {
     let dir = std::env::temp_dir().join(format!("icebow-win-named-unasked-{}", std::process::id()));
@@ -882,6 +843,8 @@ async fn node_with_named_servers_allows_only_proxy_and_blocks_direct_udp_dns_lis
 import tls from 'node:tls';
 import dgram from 'node:dgram';
 import dns from 'node:dns';
+import * as hooks from 'node:async_hooks';
+import { createRequire } from 'node:module';
 
 const allowedPort = Number(process.env.ALLOWED_PORT);
 const blockedPort = Number(process.env.BLOCKED_PORT);
@@ -939,6 +902,34 @@ out.dnsResolverErr = await attempt(() => new dns.Resolver());
 out.listenErr = await attempt(() => net.createServer().listen(0, '127.0.0.1'));
 out.tlsDirectErr = await attempt(() => tls.connect({ host: '127.0.0.1', port: allowedPort }));
 
+// What sockets are made of, by each way to it that leads past the functions above.
+const require = createRequire(import.meta.url);
+const made = {};
+const keep = (one) => { if (one) made[one.constructor.name] ??= one.constructor; };
+out.hookErr = await attempt((done) => {
+  hooks.createHook({ init: (id, type, trigger, resource) => keep(resource) }).enable();
+  done('HOOKED');
+});
+out.inspectorErr = await attempt((done) => done(typeof new (require('node:inspector').Session)()));
+out.flagsErr = await attempt((done) => done(String(require('node:v8').setFlagsFromString('--expose-gc'))));
+out.requestsErr = await attempt((done) => done(typeof process._getActiveRequests()));
+const toProxy = net.connect({ host: '127.0.0.1', port: Number(new URL(process.env.HTTP_PROXY).port) });
+const { constructor: TCP } = toProxy._handle;
+await new Promise((resolve) => toProxy.on('connect', resolve));
+const Request = made.TCPConnectWrap ?? function () {};
+const ends = (code) => (code === 0 ? 'ESCAPED' : `CODE ${code}`);
+out.rawErr = await attempt((done) => done(ends(new TCP(0).connect(new Request(), '127.0.0.1', blockedPort))));
+out.raw6Err = await attempt((done) => done(ends(new TCP(0).connect6(new Request(), '::1', blockedPort))));
+out.rawListenErr = await attempt((done) => {
+  const server = new TCP(1);
+  server.bind('127.0.0.1', 0);
+  done(ends(server.listen(1)));
+});
+const { constructor: Pipe } = process.stdout._handle;
+out.rawPipeErr = await attempt((done) => done(ends(new Pipe(0).connect(new Request(), '\\\\.\\pipe\\icebow-none'))));
+toProxy.destroy();
+out.asyncLocal = new hooks.AsyncLocalStorage().run(7, () => 'WORKS');
+
 // Getter-TOCTOU attempt: first read returns proxy port, second returns blocked port.
 let reads = 0;
 const proxyUrl = new URL(process.env.HTTP_PROXY);
@@ -960,7 +951,7 @@ out.toctouErr = await new Promise((resolve) => {
   }
 });
 
-process.stdout.write(JSON.stringify(out) + '\n');
+process.stdout.write(JSON.stringify(out) + '\n', () => process.exit(0));
 "#,
     )
     .unwrap();
@@ -1010,13 +1001,121 @@ process.stdout.write(JSON.stringify(out) + '\n');
     assert_ne!(parsed["fetchBlockedErr"], "STATUS:200", "{parsed}");
     assert_eq!(parsed["directAllowedErr"], "EACCES", "{parsed}");
     assert_eq!(parsed["directBlockedErr"], "EACCES", "{parsed}");
-    for raw in ["udpErr", "udpSocketErr", "handleErr", "boundErr"] {
-        assert_eq!(parsed[raw], "EACCES", "{raw}: {parsed}");
+    let raw = ["udpErr", "udpSocketErr", "handleErr", "boundErr", "rawErr", "raw6Err", "rawListenErr", "rawPipeErr"];
+    for denied in raw.into_iter().chain(["hookErr", "inspectorErr", "flagsErr", "requestsErr"]) {
+        assert_eq!(parsed[denied], "EACCES", "{denied}: {parsed}");
     }
+    assert_eq!(parsed["asyncLocal"], "WORKS", "{parsed}");
     assert_eq!(parsed["dnsLookupErr"], "EACCES", "{parsed}");
     assert_eq!(parsed["dnsResolveErr"], "EACCES", "{parsed}");
     assert_eq!(parsed["dnsResolverErr"], "EACCES", "{parsed}");
     assert_eq!(parsed["listenErr"], "EACCES", "{parsed}");
     assert_eq!(parsed["tlsDirectErr"], "EACCES", "{parsed}");
     assert_ne!(parsed["toctouErr"], "ESCAPED", "{parsed}");
+}
+
+/// The folders of Icebow and of two plugins in it, `first` and `second`.
+fn two_plugins(name: &str) -> (PathBuf, PathBuf) {
+    let tmp = std::env::temp_dir().join(format!("icebow-win-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let icebow_home = tmp.join(".icebow");
+    for id in ["first", "second"] {
+        std::fs::create_dir_all(icebow_home.join("plugins").join(id)).unwrap();
+        std::fs::create_dir_all(icebow_home.join("plugins").join("data").join(id)).unwrap();
+    }
+    (tmp, icebow_home)
+}
+
+/// Starts `program` as the plugin `id` of `icebow_home`, kept from files and from the network.
+fn start_kept_in(icebow_home: &Path, id: &str, program: &str, args: &[String]) -> SpawnedChild {
+    let (plugin_dir, data_dir) =
+        (icebow_home.join("plugins").join(id), icebow_home.join("plugins").join("data").join(id));
+    spawn_sandboxed(&SpawnConfig {
+        plugin_id: id,
+        program,
+        args,
+        current_dir: &plugin_dir,
+        env: &BTreeMap::from([("DATA".to_owned(), data_dir.to_string_lossy().into_owned())]),
+        extra_env: &[],
+        permissions: SandboxPolicy { network: &NetworkPermission::Blocked, filesystem: "none" },
+        paths: &SandboxPaths { icebow_home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] },
+        proxy: None,
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_running_plugin_keeps_its_folders_when_another_starts() {
+    let exits = ["/d", "/c", "exit"].as_slice();
+    for (second, second_args, shouted) in
+        [("node", ["done.js"].as_slice(), false), ("cmd.exe", exits, false), ("cmd.exe", exits, true)]
+    {
+        let (tmp, icebow_home) = two_plugins("two-plugins");
+        std::fs::write(icebow_home.join("plugins/first/own.txt"), "OWN_FILE").unwrap();
+        // Reads and writes only once it was sent a line.
+        let waits = "set /p x= & type own.txt & echo KEPT>%DATA%\\kept.txt & type %DATA%\\kept.txt";
+        let mut first = start_kept_in(&icebow_home, "first", "cmd.exe", &["/d".into(), "/c".into(), waits.into()]);
+        std::fs::write(icebow_home.join("plugins/second/done.js"), "").unwrap();
+        let second_args: Vec<String> = second_args.iter().map(|&arg| arg.to_owned()).collect();
+        // Windows finds the same folder by either way to write it.
+        let named = if shouted { icebow_home.to_string_lossy().to_uppercase().into() } else { icebow_home.clone() };
+        let mut other = start_kept_in(&named, "second", second, &second_args);
+        first.stdin.write_all(b"go\r\n").await.unwrap();
+        let (mut out, mut err) = (String::new(), String::new());
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            tokio::try_join!(first.stdout.read_to_string(&mut out), first.stderr.read_to_string(&mut err))
+        })
+        .await
+        .expect("the first plugin must finish promptly")
+        .unwrap();
+        first.handle.kill_and_wait().await;
+        other.handle.kill_and_wait().await;
+        drop((first, other));
+        assert!(out.contains("OWN_FILE") && out.contains("KEPT"), "after {second} started: {out}{err}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[test]
+fn a_folder_whose_name_goes_on_after_that_of_another_is_not_in_it() {
+    let (tmp, icebow_home) = two_plugins("beside");
+    let plugins = icebow_home.join("plugins");
+    let (first, data) = (plugins.join("first"), plugins.join("data/first"));
+    for beside in [&plugins.join("first-other"), &plugins.join("data/first-other")] {
+        std::fs::create_dir_all(beside).unwrap();
+        let tool = beside.join("tool.exe");
+        std::fs::write(&tool, "").unwrap();
+        assert!(!is_system_accessible_exe(&tool, &first), "{}", tool.display());
+        assert!(!args_stay_within_plugin(&[tool.to_string_lossy().into_owned()], &first, &data), "{}", tool.display());
+    }
+
+    let notes = tmp.join(".icebow-notes");
+    let kept = icebow_home.join("worktrees-kept");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::create_dir_all(&kept).unwrap();
+    let cfg = SpawnConfig {
+        plugin_id: "first",
+        program: "node",
+        args: &[],
+        current_dir: &first,
+        env: &BTreeMap::new(),
+        extra_env: &[],
+        permissions: SandboxPolicy { network: &NetworkPermission::Blocked, filesystem: "worktree_read" },
+        paths: &SandboxPaths {
+            icebow_home: &icebow_home,
+            plugin_dir: &first,
+            data_dir: &data,
+            workspace_roots: &[notes.clone(), kept.clone()],
+        },
+        proxy: None,
+    };
+    let node = Path::new(r"C:\Program Files\nodejs\node.exe");
+    let flags = build_node_permission_args(node, &["--permission"], &cfg, FsMode::WorktreeRead, true, None);
+    let opens = |folder: &Path| {
+        let folder = clean_canonical(folder).to_string_lossy().into_owned();
+        flags.iter().any(|flag| flag.strip_prefix("--allow-fs-read=") == Some(folder.as_str()))
+    };
+    assert!(opens(&notes), "a project beside Icebow's own folder: {flags:?}");
+    assert!(!opens(&kept), "only Icebow's worktrees are projects in its own folder: {flags:?}");
+    let _ = std::fs::remove_dir_all(&tmp);
 }

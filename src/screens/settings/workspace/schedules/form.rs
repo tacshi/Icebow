@@ -786,7 +786,7 @@ pub(super) fn form(host: Host, written: Signal<Option<Schedule>>) -> impl IntoEl
     };
     let ask = move |call: Call| {
         let asker = host.asker();
-        saving.set(true);
+        let _ = saving.try_set(true);
         drop(spawn(async move {
             let answer = asker.answer(call, SLOW).await;
             let _ = saving.try_set(false);
@@ -806,11 +806,12 @@ pub(super) fn form(host: Host, written: Signal<Option<Schedule>>) -> impl IntoEl
     let is_new = id.is_empty();
     let id = stored(id);
     let remove = move || {
+        let schedule_id = id.get();
         confirm_destructive(
             tr("settings.schedules.remove_title"),
             tr("settings.schedules.remove_about"),
             tr("common.remove"),
-            move || ask(Call::RemoveSchedule { id: id.get() }),
+            move || ask(Call::RemoveSchedule { id: schedule_id }),
         );
     };
     let remove = (!is_new).then(|| {

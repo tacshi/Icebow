@@ -14,14 +14,18 @@ use serde_json::{Value, json};
 
 use super::{Doing, Runner, compact::CompactKind, wire};
 use crate::agent::{
-    Did, HostCommand, Reviewed, Start,
-    always::{self, Allowed, Grant},
-    form, guardian, shape, tool,
+    Did, HostCommand, Reviewed, Start, form,
+    permits::{
+        Shell,
+        always::{self, Allowed, Grant},
+        guardian,
+    },
+    shape, tool,
 };
 
 const MAX_TRACKED_TOOL_CALLS: usize = 256;
 /// The shell the host runs commands in for an agent, as far as reading them goes.
-const HOST_SHELL: always::Shell = if cfg!(windows) { always::Shell::PowerShell } else { always::Shell::Posix };
+const HOST_SHELL: Shell = if cfg!(windows) { Shell::Pwsh } else { Shell::Posix };
 
 /// Remembers recent in-flight `tool_call` / `tool_call_update` payloads by `toolCallId`, which is a
 /// call's own only in the session it is made in (a subagent's, or none for the agent's), so that a
@@ -161,7 +165,7 @@ fn unasked<'a>(
     allowed: &Allowed,
     routine: bool,
     planning: bool,
-    shell: always::Shell,
+    shell: Shell,
     roots: &[PathBuf],
 ) -> Option<&'a Value> {
     if planning {
@@ -273,12 +277,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 None => json!({ "outcome": "cancelled" }),
             };
             let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
-            return wire(&mut self.session)?.send(reply).await;
+            return wire(&mut self.session)?.send(reply);
         }
         let asks_in = self.asks_in(self.subagent_of(params));
         let enriched = self.tool_calls.enrich(asks_in, params);
         let params = enriched.as_ref();
-        let shell = self.session.as_ref().map_or(always::Shell::Posix, |session| session.wire.dialect().shell());
+        let shell =
+            self.session.as_ref().map_or(Shell::Posix, |session| session.wire.dialect().shell_of(&params["toolCall"]));
         let roots = self.roots();
         if self.start.read_only {
             match guardian::review_read_only_for(params, &roots, shell) {
@@ -298,7 +303,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         );
                         let outcome = json!({ "outcome": "selected", "optionId": yes });
                         let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
-                        return wire(&mut self.session)?.send(reply).await;
+                        return wire(&mut self.session)?.send(reply);
                     }
                 }
                 guardian::Verdict::Deny(reason) => {
@@ -322,7 +327,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         None => json!({ "outcome": "cancelled" }),
                     };
                     let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
-                    return wire(&mut self.session)?.send(reply).await;
+                    return wire(&mut self.session)?.send(reply);
                 }
                 guardian::Verdict::Ask => {}
             }
@@ -342,7 +347,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if let Some(yes) = allowed {
             let outcome = json!({ "outcome": "selected", "optionId": yes });
             let allowed = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
-            return wire(&mut self.session)?.send(allowed).await;
+            return wire(&mut self.session)?.send(allowed);
         }
         if self.start.guardian && !planning && !shared_workspace_busy {
             let async_review =
@@ -371,7 +376,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         );
                         let outcome = json!({ "outcome": "selected", "optionId": yes });
                         let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
-                        return wire(&mut self.session)?.send(reply).await;
+                        return wire(&mut self.session)?.send(reply);
                     }
                 }
                 guardian::Verdict::Deny(reason) => {
@@ -390,7 +395,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         );
                         let outcome = json!({ "outcome": "selected", "optionId": no });
                         let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
-                        return wire(&mut self.session)?.send(reply).await;
+                        return wire(&mut self.session)?.send(reply);
                     }
                 }
                 guardian::Verdict::Ask => {}
@@ -402,7 +407,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         {
             let outcome = json!({ "outcome": "selected", "optionId": yes });
             let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
-            return wire(&mut self.session)?.send(reply).await;
+            return wire(&mut self.session)?.send(reply);
         }
         self.asked_for += 1;
         let mut request = shape::request(params, self.asked_for);
@@ -497,12 +502,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
     pub(super) async fn elicited(&mut self, id: Value, params: &Value, line: &str) -> Result<()> {
         if matches!(self.doing, Doing::Compacting { kind: CompactKind::FreshHandoff, .. }) {
             let declined = json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "decline" } });
-            return wire(&mut self.session)?.send(declined).await;
+            return wire(&mut self.session)?.send(declined);
         }
         self.asked_for += 1;
         let Some((mut request, form)) = form::asked(line, self.asked_for) else {
             let declined = json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "decline" } });
-            return wire(&mut self.session)?.send(declined).await;
+            return wire(&mut self.session)?.send(declined);
         };
         if let Some(call_id) = params["toolCallId"].as_str()
             && let Some(cached) = self.tool_calls.get(self.asks_in(self.subagent_of(params)), call_id)
@@ -542,7 +547,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let Some(result) = answer(&self.pending[at]) else { return Ok(()) };
         let pending = self.pending.remove(at);
         self.refresh_implicit_settle();
-        wire(&mut self.session)?.send(json!({ "jsonrpc": "2.0", "id": pending.asked, "result": result })).await
+        wire(&mut self.session)?.send(json!({ "jsonrpc": "2.0", "id": pending.asked, "result": result }))
     }
 }
 
@@ -640,7 +645,7 @@ mod tests {
                 "toolCall": { "name": "mcp__icebow__watch_background", "kind": "other", "rawInput": given },
                 "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }]
             });
-            unasked(&call, &allowed, false, true, always::Shell::Posix, &[]).is_some()
+            unasked(&call, &allowed, false, true, Shell::Posix, &[]).is_some()
         };
         assert!(planning(json!({ "kind": "process", "pid": 42 })));
         assert!(planning(json!({ "kind": "workflow", "branch": "main" })));
@@ -696,12 +701,12 @@ mod tests {
             "options": options
         });
         assert_eq!(
-            unasked(&icebow_perm, &allowed, false, false, always::Shell::Posix, &[]),
+            unasked(&icebow_perm, &allowed, false, false, Shell::Posix, &[]),
             None,
             "raw minimal payload lacks server proof"
         );
         let enriched = tracked.enrich(None, &icebow_perm);
-        assert_eq!(unasked(&enriched, &allowed, false, false, always::Shell::Posix, &[]), Some(&json!("allow")));
+        assert_eq!(unasked(&enriched, &allowed, false, false, Shell::Posix, &[]), Some(&json!("allow")));
 
         // Another MCP server's `claim` tool still prompts.
         let other_perm = json!({
@@ -709,7 +714,7 @@ mod tests {
             "options": options
         });
         let enriched_other = tracked.enrich(None, &other_perm);
-        assert_eq!(unasked(&enriched_other, &allowed, false, false, always::Shell::Posix, &[]), None);
+        assert_eq!(unasked(&enriched_other, &allowed, false, false, Shell::Posix, &[]), None);
 
         // Completing a tool call prunes it from the tracker.
         tracked.record(
@@ -721,7 +726,7 @@ mod tests {
             }),
         );
         let after_done = tracked.enrich(None, &icebow_perm);
-        assert_eq!(unasked(&after_done, &allowed, false, false, always::Shell::Posix, &[]), None);
+        assert_eq!(unasked(&after_done, &allowed, false, false, Shell::Posix, &[]), None);
 
         // ACP v2 permission request with `subject: { type: "tool_call", toolCall: ... }` normalizes into `toolCall`.
         tracked.record(
@@ -743,7 +748,7 @@ mod tests {
         });
         let enriched_v2 = tracked.enrich(None, &v2_perm);
         assert_eq!(enriched_v2["toolCall"]["name"], "mcp__icebow__claim");
-        assert_eq!(unasked(&enriched_v2, &allowed, false, false, always::Shell::Posix, &[]), Some(&json!("allow")));
+        assert_eq!(unasked(&enriched_v2, &allowed, false, false, Shell::Posix, &[]), Some(&json!("allow")));
     }
 
     #[test]
@@ -772,49 +777,40 @@ mod tests {
         let claude_pr =
             "gh pr create --title \"Fix blur\" --body \"$(cat <<'EOF'\n## Summary\n- Fixed `blur.rs`\nEOF\n)\"";
         assert_eq!(
-            unasked(&req(claude_commit), &allowed, true, false, always::Shell::Posix, &roots),
+            unasked(&req(claude_commit), &allowed, true, false, Shell::Posix, &roots),
             Some(&json!("allow-once"))
         );
-        assert_eq!(
-            unasked(&req(claude_pr), &allowed, true, false, always::Shell::Posix, &roots),
-            Some(&json!("allow-once"))
-        );
+        assert_eq!(unasked(&req(claude_pr), &allowed, true, false, Shell::Posix, &roots), Some(&json!("allow-once")));
         assert_eq!(
             unasked(
                 &req("gh pr create --title \"Fix\" --body-file pr_body.md"),
                 &allowed,
                 true,
                 false,
-                always::Shell::Posix,
+                Shell::Posix,
                 &roots
             ),
             Some(&json!("allow-once"))
         );
 
         let ps_pr = "$body = @'\n## Summary\n- Fixed `blur.rs`\n'@\ngh pr create --title \"Fix\" --body $body";
-        assert_eq!(
-            unasked(&req(ps_pr), &allowed, true, false, always::Shell::PowerShell, &roots),
-            Some(&json!("allow-once"))
-        );
+        assert_eq!(unasked(&req(ps_pr), &allowed, true, false, Shell::Pwsh, &roots), Some(&json!("allow-once")));
 
         // Hard-gated actions and planning mode must still prompt.
-        assert_eq!(unasked(&req("gh pr merge 12"), &allowed, true, false, always::Shell::Posix, &roots), None);
-        assert_eq!(
-            unasked(&req("git push --force origin main"), &allowed, true, false, always::Shell::Posix, &roots),
-            None
-        );
+        assert_eq!(unasked(&req("gh pr merge 12"), &allowed, true, false, Shell::Posix, &roots), None);
+        assert_eq!(unasked(&req("git push --force origin main"), &allowed, true, false, Shell::Posix, &roots), None);
         assert_eq!(
             unasked(
                 &req("gh pr create --title \"x\" --body-file /etc/passwd"),
                 &allowed,
                 true,
                 false,
-                always::Shell::Posix,
+                Shell::Posix,
                 &roots
             ),
             None
         );
-        assert_eq!(unasked(&req(claude_commit), &allowed, true, true, always::Shell::Posix, &roots), None);
+        assert_eq!(unasked(&req(claude_commit), &allowed, true, true, Shell::Posix, &roots), None);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -865,7 +861,7 @@ mod tests {
             "options": options
         });
         let allowed = Allowed::new(Vec::new());
-        assert_eq!(unasked(&post_params, &allowed, true, false, always::Shell::Posix, &[]), None);
+        assert_eq!(unasked(&post_params, &allowed, true, false, Shell::Posix, &[]), None);
 
         let mut req = shape::request(&post_params, 1);
         let offered = always::offer_plugin_always(&post_params, &mut req);
@@ -894,7 +890,7 @@ mod tests {
             approval: PluginToolApproval::Auto,
             untrusted_output: false,
         }]);
-        assert_eq!(unasked(&post_params, &allowed, true, false, always::Shell::Posix, &[]), Some(&json!("allow")));
+        assert_eq!(unasked(&post_params, &allowed, true, false, Shell::Posix, &[]), Some(&json!("allow")));
         tool::sync_plugin_tool_policies(&[]);
     }
 }

@@ -1,6 +1,10 @@
 //! Session-bound `@provider` sidecars and general session Teams & shared Boards.
 
+mod bindings;
+mod consent;
+mod consult;
 mod local;
+mod mirrors;
 mod remote;
 mod returns;
 mod team;
@@ -20,3 +24,6 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
         kept
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -53,13 +53,17 @@ var (
 )
 
 func deliverStatus(snap tsbridge.StatusSnapshot) {
-	raw, err := json.Marshal(snap)
-	if err != nil {
-		return
-	}
 	cbMu.Lock()
 	defer cbMu.Unlock()
+	deliverStatusLocked(snap)
+}
+
+func deliverStatusLocked(snap tsbridge.StatusSnapshot) {
 	if statusCB == nil {
+		return
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
 		return
 	}
 	cs := C.CString(string(raw))
@@ -85,20 +89,14 @@ func setErr(errOut **C.char, err error) C.int {
 func icebow_tsnet_set_status_callback(cb C.icebow_tsnet_status_cb, ctx unsafe.Pointer) C.int {
 	mu.Lock()
 	n := ensureNodeLocked()
-	snap := n.Status()
 	mu.Unlock()
 
 	cbMu.Lock()
+	defer cbMu.Unlock()
 	statusCB = cb
 	statusCx = ctx
-	if statusCB != nil {
-		if raw, err := json.Marshal(snap); err == nil {
-			cs := C.CString(string(raw))
-			C.invoke_status_cb(statusCB, cs, statusCx)
-			C.free(unsafe.Pointer(cs))
-		}
-	}
-	cbMu.Unlock()
+	// Read under cbMu, so that no newer status can be told before this one.
+	deliverStatusLocked(n.Status())
 	return 0
 }
 
@@ -144,18 +142,6 @@ func icebow_tsnet_logout(errOut **C.char) C.int {
 		return setErr(errOut, err)
 	}
 	return 0
-}
-
-//export icebow_tsnet_status_json
-func icebow_tsnet_status_json() *C.char {
-	mu.Lock()
-	n := ensureNodeLocked()
-	mu.Unlock()
-	raw, err := json.Marshal(n.Status())
-	if err != nil {
-		return C.CString(`{"state":"error","error":"marshal failed"}`)
-	}
-	return C.CString(string(raw))
 }
 
 //export icebow_tsnet_dial_fd

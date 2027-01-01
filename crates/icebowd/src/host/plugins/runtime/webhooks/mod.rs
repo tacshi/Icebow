@@ -247,7 +247,7 @@ impl Webhooks {
         let ids: Vec<&str> = declared.iter().map(|w| w.id.as_str()).collect();
         match self.refresh_key_state(plugin_id) {
             KeyState::Present(mut existing) => {
-                let changed = existing.reconcile_webhook_ids(&ids)?;
+                let changed = existing.add_webhook_ids(&ids)?;
                 if changed {
                     self.save_keys(plugin_id, &existing)?;
                 }
@@ -403,7 +403,7 @@ impl Webhooks {
         {
             let tokens_changed = {
                 let mut cfg = existing.config.write().unwrap_or_else(|p| p.into_inner());
-                let changed = cfg.keys.tokens != keys.tokens;
+                let changed = cfg.keys.tokens != keys.tokens || cfg.declared != declared;
                 cfg.keys = keys;
                 cfg.declared = declared.to_vec();
                 changed

@@ -304,8 +304,17 @@ impl Listener {
     }
 
     fn flush(&mut self) {
+        let mut paused_changed = None;
         for event in self.events.drain(..) {
+            if let RemoteEvent::PausedChanged(paused) = event {
+                paused_changed = Some(paused);
+            }
             let _ = self.tx.send(event);
+        }
+        if let Some(paused) = paused_changed {
+            self.paused = paused;
+            self.control.set_paused(paused);
+            self.sync_hooks();
         }
     }
 

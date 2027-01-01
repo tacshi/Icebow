@@ -26,7 +26,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use icebow_proto::{AgentCommand, AgentOption, CompactMode, CompactionStatus, CompactionTrigger};
+use icebow_proto::{AgentCommand, AgentOption, CompactMode, CompactionTrigger};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -43,13 +43,17 @@ use self::{
     wire::{HELLO, Heard, Refused, Wire, refusal, unable},
 };
 pub(crate) use self::{
-    process::is_agent_peer_pid,
+    process::{agent_peer_session, is_agent_peer_pid},
     session::{Probed, TerminalLogin, probe, works},
 };
 use super::{
     Ask, Before, CANCEL_GRACE, Did, Start,
-    always::{self, Allowed},
     dialect::Steering,
+    permits::{
+        Shell,
+        always::{self, Allowed},
+        sleep,
+    },
     ran::Ran,
     shape::{self, CallTokens, StepTimes, UsageReport},
     tasks::{Noticed, Tasks},
@@ -409,6 +413,8 @@ struct Runner<F> {
     /// Reason for the latest read-only permission denial in the active turn, used to recover when
     /// an agent (such as Antigravity) cancels the entire turn on permission rejection.
     read_only_denied: Option<String>,
+    /// Why the agent of a read-only role would not ask before it acts, so that it is told of no turn.
+    acts_unasked: Option<String>,
     /// Number of automatic read-only continuations already issued in the active turn.
     read_only_continuations: u8,
     /// Whether the person answered a plan approval card during the active turn (a rejected plan
@@ -525,6 +531,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                             choosing.option,
                             choosing.value
                         );
+                        self.did_not_choose(&choosing.option, "it did not answer in time");
                         self.choose().await;
                     }
                 }
@@ -572,7 +579,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
     /// Hears what is told of subagents alone.
     fn follow(&mut self, news: Vec<Told>) {
         for Told { of, update } in news {
-            for told in self.subagents.hear(of.as_deref(), &update, now_ms()) {
+            let own = self.session.as_ref().map(|session| session.id.as_str());
+            for told in self.subagents.hear(own, of.as_deref(), &update, now_ms()) {
                 self.show_subagent(&told);
             }
         }
@@ -671,16 +679,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     }
                 }
                 self.start.words.clear();
-                (self.did)(
-                    turn,
-                    Did::Compaction(super::CompactionEvent {
-                        id: compaction_id,
-                        status: CompactionStatus::Cancelled,
-                        trigger,
-                        summary: String::new(),
-                        error: None,
-                    }),
-                );
+                (self.did)(turn, compact::called_off(compaction_id, trigger));
                 if !continued {
                     (self.did)(turn, Did::Stopped);
                 }
@@ -903,6 +902,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
             self.waiting.push_front(said);
             return Ok(());
         }
+        if let Some(why) = self.would_act_unasked() {
+            (self.did)(said.turn, Did::Failed { why, retryable: false });
+            return Ok(());
+        }
         self.untold.go_before(&mut said, &self.did);
         let session = self.session.as_mut().context("an agent session was just opened")?;
         let is_v2 = session.wire.dialect().is_v2();
@@ -912,8 +915,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.active_said = Some(said.clone());
         let asked = session
             .wire
-            .say(&session.id, said.prompt(session.wire.dialect().images, &self.options, &self.start.instructions))
-            .await?;
+            .say(&session.id, said.prompt(session.wire.dialect().images, &self.options, &self.start.instructions))?;
         self.answering = said.of;
         self.stopping = None;
         self.read_only_denied = None;
@@ -943,10 +945,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
             self.untold.go_before(&mut said, &self.did);
             let session = self.session.as_mut().context("a turn goes on in an open agent")?;
             let is_v2 = session.wire.dialect().is_v2();
-            let asked = session
-                .wire
-                .say(&session.id, said.prompt(session.wire.dialect().images, &self.options, &self.start.instructions))
-                .await?;
+            let asked = session.wire.say(
+                &session.id,
+                said.prompt(session.wire.dialect().images, &self.options, &self.start.instructions),
+            )?;
             *wait = PromptWait::start(asked, is_v2);
             self.answering = said.of;
             return Ok(());
@@ -1011,8 +1013,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Heard::Asked { id, method, params, line } if method == "elicitation/create" => {
                 self.elicited(id, &params, &line).await
             }
-            Heard::Asked { id, method, .. } => wire(&mut self.session)?.refuse(id, &method).await,
+            Heard::Asked { id, method, .. } => wire(&mut self.session)?.refuse(id, &method),
             Heard::Answer { id, result } => self.answered(id, result).await,
+            Heard::TooLong => {
+                (self.did)(self.last, Did::Moment(format!("Left out what the agent said {}", wire::TOO_LONG)));
+                Ok(())
+            }
             Heard::Told { method, params } => {
                 let of = self.subagent_of(&params).map(str::to_owned);
                 let told = self.session.as_mut().map(|open| open.retelling.beside(&method, of.as_deref(), &params));
@@ -1046,7 +1052,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     /// Hears `update` in the session of `subagent`, or in the agent's own.
     async fn updated(&mut self, subagent: Option<&str>, update: &Value) -> Result<()> {
-        for told in self.subagents.hear(subagent, update, now_ms()) {
+        let own = self.session.as_ref().map(|session| session.id.as_str());
+        for told in self.subagents.hear(own, subagent, update, now_ms()) {
             self.show_subagent(&told);
         }
         self.tool_calls.record(self.asks_in(subagent), update);
@@ -1229,24 +1236,24 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if !self.sleep_guard.can_interrupt(tool_call_id) {
             return Ok(());
         }
-        let shell = self.session.as_ref().map_or(always::Shell::Posix, |s| s.wire.dialect().shell());
         let call = self.tool_calls.get(None, tool_call_id).unwrap_or(update);
-        let Some(detected) = always::sleep::detect_long_foreground_sleep(call, shell) else {
+        let shell = self.session.as_ref().map_or(Shell::Posix, |s| s.wire.dialect().shell_of(call));
+        let Some(detected) = sleep::detect_long_foreground_sleep(call, shell) else {
             return Ok(());
         };
         (self.did)(
             turn,
-            Did::Moment(format!("Interrupted foreground sleep ({})", always::sleep::format_duration(detected.secs))),
+            Did::Moment(format!("Interrupted foreground sleep ({})", sleep::format_duration(detected.secs))),
         );
         let followup =
-            Said { turn, of: None, text: always::sleep::interrupt_prompt(&detected), files: Vec::new(), wakes: false };
+            Said { turn, of: None, text: sleep::interrupt_prompt(&detected), files: Vec::new(), wakes: false };
         self.sleep_guard.record_interrupt(turn, tool_call_id.to_owned(), followup);
         if let Some(session) = self.session.as_mut() {
             for pending in std::mem::take(&mut self.pending) {
                 let called_off = pending.called_off();
-                session.wire.send(json!({ "jsonrpc": "2.0", "id": pending.asked, "result": called_off })).await?;
+                session.wire.send(json!({ "jsonrpc": "2.0", "id": pending.asked, "result": called_off }))?;
             }
-            session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await?;
+            session.wire.notify("session/cancel", json!({ "sessionId": session.id }))?;
         } else {
             self.pending.clear();
         }
@@ -1630,6 +1637,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Ask::Turn { turn, of, text, files, chosen, .. } => {
                 self.sleep_guard.cancel_followup();
                 self.abandon_implicit_on_its_own();
+                self.acts_unasked = None;
                 self.desired_model = chosen.iter().find(|(id, _)| shape::is_model_option(&self.options, id)).cloned();
                 self.last_chosen = chosen.clone();
                 self.chosen = chosen.into();
@@ -1658,6 +1666,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 Ok(())
             }
             Ask::Compact { turn, compaction_id, instructions, mode, chosen } => {
+                self.acts_unasked = None;
                 self.last_chosen = chosen.clone();
                 self.chosen = chosen.into();
                 self.deferred_chosen.clear();
@@ -1688,7 +1697,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                             "prompt": said.prompt(session.wire.dialect().images, &self.options, &self.start.instructions),
                             "_meta": { "steering": steering }
                         });
-                        let id = session.wire.request(STEER, params).await?;
+                        let id = session.wire.request(STEER, params)?;
                         self.steering.insert(id, said);
                         Ok(())
                     }
@@ -1700,13 +1709,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         self.untold.go_before(&mut said, &self.did);
                         let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         let is_v2 = session.wire.dialect().is_v2();
-                        let asked = session
-                            .wire
-                            .say(
-                                &session.id,
-                                said.prompt(session.wire.dialect().images, &self.options, &self.start.instructions),
-                            )
-                            .await?;
+                        let asked = session.wire.say(
+                            &session.id,
+                            said.prompt(session.wire.dialect().images, &self.options, &self.start.instructions),
+                        )?;
                         *wait = PromptWait::steer(asked, is_v2);
                         Ok(())
                     }
@@ -1763,6 +1769,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 if self.start.read_only != read_only {
                     self.start.read_only = read_only;
                     self.untold.access_changed(read_only);
+                    self.acts_unasked = None;
                     if !read_only {
                         self.read_only_denied = None;
                         self.read_only_continuations = 0;
@@ -1824,10 +1831,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
     async fn stop_task(&mut self, task: &str) -> Result<()> {
         let Some(session) = self.session.as_mut() else { return Ok(()) };
         if let Some(subagent) = self.subagents.session_of(task) {
-            return session.wire.notify("session/cancel", json!({ "sessionId": subagent })).await;
+            return session.wire.notify("session/cancel", json!({ "sessionId": subagent }));
         }
         let (method, params) = self.tasks.stop(&session.id, task);
-        session.wire.request(method, params).await.map(drop)
+        session.wire.request(method, params).map(drop)
     }
 
     async fn steer_on_its_own(&mut self, mut said: Said) -> Result<()> {
@@ -1840,8 +1847,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let is_v2 = session.wire.dialect().is_v2();
         let asked = session
             .wire
-            .say(&session.id, said.prompt(session.wire.dialect().images, &self.options, &self.start.instructions))
-            .await?;
+            .say(&session.id, said.prompt(session.wire.dialect().images, &self.options, &self.start.instructions))?;
         self.doing = Doing::Prompted { turn, wait: PromptWait::steer(asked, is_v2), speaking };
         Ok(())
     }
@@ -1856,6 +1862,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
         for said in std::mem::take(&mut self.waiting) {
             (self.did)(said.turn, Did::Stopped);
         }
+        if let Some((turn, compaction_id, _, mode)) = self.pending_compact.take() {
+            (self.did)(turn, compact::called_off(compaction_id, compact::trigger_of(mode)));
+            (self.did)(turn, Did::Stopped);
+        }
         let working = self.working();
         for task in self.tasks.stoppable() {
             self.stop_task(&task).await?;
@@ -1863,7 +1873,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let Some(session) = self.session.as_mut() else { return Ok(()) };
         for pending in std::mem::take(&mut self.pending) {
             let called_off = pending.called_off();
-            session.wire.send(json!({ "jsonrpc": "2.0", "id": pending.asked, "result": called_off })).await?;
+            session.wire.send(json!({ "jsonrpc": "2.0", "id": pending.asked, "result": called_off }))?;
         }
         if !working {
             for shown in self.running_subagents.finish_all() {
@@ -1871,7 +1881,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             return Ok(());
         }
-        session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await?;
+        session.wire.notify("session/cancel", json!({ "sessionId": session.id }))?;
         match &self.doing {
             Doing::OnItsOwn { .. } | Doing::Prompted { wait: PromptWait::Draining, .. } => self.finish_stop(false),
             _ => self.stopping = Some(tokio::time::Instant::now() + CANCEL_GRACE),
@@ -1929,6 +1939,7 @@ pub(super) async fn run(
         stopping: None,
         allowed_while_planning: false,
         read_only_denied: None,
+        acts_unasked: None,
         read_only_continuations: 0,
         plan_answered: false,
         confirm_model: false,

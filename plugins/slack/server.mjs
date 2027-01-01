@@ -1,14 +1,17 @@
+import diagnosticsChannel from 'node:diagnostics_channel';
+
 import {
   buildSessionCreateArgs,
-  chunkMessage,
   createBridgeStore,
   createKeyedQueue,
   createSerialLock,
+  fetchJsonWithRetry,
   formatApprovalNotice,
   formatQuestionNotice,
   formatThreadModelSwitch,
   getLiveSession,
   hostCall,
+  isNotConnectedError,
   isSessionLive,
   resolveChatFollowup,
   resolveChatNewSession,
@@ -16,6 +19,7 @@ import {
   resolveHookTarget,
   resolveTurnReplyText,
   serve,
+  sleep,
 } from './sdk.mjs';
 
 const SLACK_API_URL = (process.env.SLACK_API_URL || 'https://slack.com/api').replace(/\/+$/, '');
@@ -25,8 +29,14 @@ const MAX_BINDINGS = 200;
 const MAX_SEEN_EVENTS = 256;
 const MAX_HANDLED_SEQS = 256;
 const MAX_RATE_LIMIT_RETRIES = 6;
+const MAX_TRANSIENT_RETRIES = 3;
+const MAX_CHANNEL_PAGES = 20;
+const RETRY_BASE_MS = Math.max(10, Number(process.env.SLACK_RETRY_MS ?? 200) || 200);
 const DEBOUNCE_MS = Math.max(0, Number(process.env.SLACK_DEBOUNCE_MS ?? 750) || 0);
 const CHUNK_PACE_MS = Math.max(0, Number(process.env.SLACK_PACE_MS ?? 250) || 0);
+const IDLE_TIMEOUT_MS = Math.max(100, Number(process.env.SLACK_IDLE_TIMEOUT_MS ?? 60000) || 60000);
+const INITIAL_BACKOFF_MS = Math.max(20, Number(process.env.SLACK_BACKOFF_MS ?? 1000) || 1000);
+const ALLOWED_SUBTYPES = new Set(['file_share', 'thread_broadcast']);
 
 let ownsHost = true;
 let config = {
@@ -56,15 +66,13 @@ const sock = {
   epoch: 0,
   botUserId: '',
   reconnectTimer: null,
-  backoffMs: 1000,
+  idleTimer: null,
+  pingListener: null,
+  backoffMs: INITIAL_BACKOFF_MS,
   pausedForAuth: false,
   warnedConfig: false,
   warnedAuth: false,
 };
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function parseIdSet(raw) {
   const out = new Set();
@@ -75,8 +83,36 @@ function parseIdSet(raw) {
   return out;
 }
 
-function sanitizeMentions(text) {
-  return String(text || '').replace(/<!(channel|here|everyone)(?:\|[^>]*)?>/gi, (m) => `<\u200B${m.slice(1)}`);
+function unescapeSlackText(text) {
+  return String(text || '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function escapeSlackSegment(str) {
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/**
+ * Escapes `&`, `<`, and `>` for Slack mrkdwn (neutralizing `<!subteam^...>`, `<@U...>`,
+ * `<!channel>`, etc.) while preserving intended `<https://...|label>` / `<mailto:...>` links.
+ */
+function escapeSlackOutbound(text) {
+  const input = String(text || '');
+  const linkRe = /<((?:https?:\/\/|mailto:)[^<>\s|]+)(?:\|([^<>]+))?>/gi;
+  let out = '';
+  let last = 0;
+  for (const match of input.matchAll(linkRe)) {
+    const idx = match.index ?? 0;
+    out += escapeSlackSegment(input.slice(last, idx));
+    const href = escapeSlackSegment(match[1]);
+    const label = match[2] !== undefined ? `|${escapeSlackSegment(match[2])}` : '';
+    out += `<${href}${label}>`;
+    last = idx + match[0].length;
+  }
+  out += escapeSlackSegment(input.slice(last));
+  return out;
 }
 
 async function requireAuth() {
@@ -86,53 +122,115 @@ async function requireAuth() {
     if (!token) throw new Error(NOT_CONNECTED_MSG);
     return `Bearer ${token}`;
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg === NOT_CONNECTED_MSG || msg.includes('No connected ')) throw new Error(NOT_CONNECTED_MSG);
-    throw err instanceof Error ? err : new Error(msg);
+    if (isNotConnectedError(err, NOT_CONNECTED_MSG)) throw new Error(NOT_CONNECTED_MSG);
+    throw err instanceof Error ? err : new Error(String(err));
   }
 }
 
 async function getAppToken() {
-  try {
-    const res = await hostCall('secrets.get', { key: 'SLACK_APP_TOKEN' });
-    return typeof res?.value === 'string' ? res.value.trim() : '';
-  } catch {
-    return '';
-  }
+  const res = await hostCall('secrets.get', { key: 'SLACK_APP_TOKEN' });
+  return typeof res?.value === 'string' ? res.value.trim() : '';
 }
 
-async function slackRequest(auth, method, path, body, { retryRateLimit = false } = {}) {
-  for (let attempt = 0; attempt <= (retryRateLimit ? MAX_RATE_LIMIT_RETRIES : 0); attempt += 1) {
-    const headers = { authorization: auth };
-    const init = { method, headers, signal: AbortSignal.timeout(10000) };
-    if (body !== undefined) {
-      headers['content-type'] = 'application/json; charset=utf-8';
-      init.body = JSON.stringify(body);
-    }
-    const resp = await fetch(`${SLACK_API_URL}${path}`, init);
-    let data = null;
-    try {
-      data = await resp.json();
-    } catch {
-      // Handled below.
-    }
-    if (resp.status === 429 && retryRateLimit && attempt < MAX_RATE_LIMIT_RETRIES) {
-      const headerRetry = Number(resp.headers.get('retry-after') || 0);
-      const bodyRetry = Number(data?.retry_after || 0);
-      const retrySecs = Math.max(0.05, bodyRetry || headerRetry || 1);
-      await sleep(Math.min(60000, Math.ceil(retrySecs * 1000) + 100));
-      continue;
-    }
-    if (!resp.ok) {
-      throw new Error(`Slack API HTTP ${resp.status}`);
-    }
-    if (data?.ok !== true) {
-      const needed = data?.needed ? ` (needed: ${data.needed})` : '';
-      throw new Error(`Slack API error: ${data?.error || 'unknown_error'}${needed}`);
-    }
-    return data;
+async function slackRequest(
+  auth,
+  method,
+  path,
+  body,
+  { retryRateLimit = false, retryTransient = false, retryNetwork = retryTransient } = {},
+) {
+  const headers = { authorization: auth };
+  const init = { method, headers };
+  if (body !== undefined) {
+    headers['content-type'] = 'application/json; charset=utf-8';
+    init.body = JSON.stringify(body);
   }
-  throw new Error('Slack API rate limit retries exhausted.');
+  const { resp, data } = await fetchJsonWithRetry(`${SLACK_API_URL}${path}`, init, {
+    timeoutMs: 10000,
+    retryRateLimit,
+    retryTransient,
+    retryNetwork,
+    maxRateLimitRetries: MAX_RATE_LIMIT_RETRIES,
+    maxTransientRetries: MAX_TRANSIENT_RETRIES,
+    baseDelayMs: RETRY_BASE_MS,
+  });
+  if (!resp.ok) {
+    throw new Error(`Slack API HTTP ${resp.status}`);
+  }
+  if (data?.ok !== true) {
+    const needed = data?.needed ? ` (needed: ${data.needed})` : '';
+    throw new Error(`Slack API error: ${data?.error || 'unknown_error'}${needed}`);
+  }
+  return data;
+}
+
+function adjustSlackBoundary(rest, splitAt) {
+  if (splitAt <= 0 || splitAt >= rest.length) return splitAt;
+  const lastOpen = rest.lastIndexOf('<', splitAt - 1);
+  const lastClose = rest.lastIndexOf('>', splitAt - 1);
+  if (lastOpen > lastClose && lastOpen > 0) {
+    splitAt = lastOpen;
+  }
+  const lastAmp = rest.lastIndexOf('&', splitAt - 1);
+  if (lastAmp >= Math.max(0, splitAt - 4) && lastAmp > 0 && /^&(?:amp|lt|gt);/.test(rest.slice(lastAmp))) {
+    splitAt = lastAmp;
+  }
+  return splitAt;
+}
+
+function chunkSlackOutbound(text, maxLen = 3800, hardMax = 3950) {
+  const escaped = escapeSlackOutbound(text).trim();
+  if (!escaped) return [];
+  const limit = Math.max(8, maxLen);
+  const hardLimit = Math.max(limit + 4, hardMax);
+  if (escaped.length <= limit) return [escaped];
+  const chunks = [];
+  let rest = escaped;
+  while (rest.length > limit) {
+    let splitMode = 'hard';
+    let splitAt = rest.lastIndexOf('\n\n', limit);
+    if (splitAt >= limit * 0.4) {
+      splitMode = 'paragraph';
+    } else {
+      splitAt = rest.lastIndexOf('\n', limit);
+      if (splitAt >= limit * 0.4) {
+        splitMode = 'line';
+      } else {
+        splitAt = rest.lastIndexOf(' ', limit);
+        if (splitAt >= limit * 0.2) {
+          splitMode = 'space';
+        } else {
+          splitAt = limit;
+          splitMode = 'hard';
+        }
+      }
+    }
+    const adjusted = adjustSlackBoundary(rest, splitAt);
+    if (adjusted !== splitAt) {
+      splitAt = adjusted;
+      splitMode = 'hard';
+    }
+    if (splitAt > 0 && splitAt < rest.length) {
+      const prev = rest.charCodeAt(splitAt - 1);
+      const next = rest.charCodeAt(splitAt);
+      if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+        splitAt = splitAt > 1 ? splitAt - 1 : 2;
+      }
+    }
+    let piece = splitMode === 'hard' ? rest.slice(0, splitAt) : rest.slice(0, splitAt).trimEnd();
+    if (splitMode === 'paragraph') rest = rest.slice(splitAt).replace(/^(?:\r?\n)+/, '');
+    else if (splitMode === 'line') rest = rest.slice(splitAt + 1);
+    else if (splitMode === 'space') rest = rest.slice(splitAt).replace(/^ +/, '');
+    else rest = rest.slice(splitAt);
+    const fenceCount = (piece.match(/```/g) || []).length;
+    if (fenceCount % 2 === 1 && piece.length + 4 <= hardLimit) {
+      piece += '\n```';
+      rest = '```\n' + rest;
+    }
+    if (piece) chunks.push(piece);
+  }
+  if (rest) chunks.push(rest);
+  return chunks;
 }
 
 function cleanChannel(raw) {
@@ -159,12 +257,16 @@ function markSeenEvent(key) {
 
 async function postReplyNow(channel, threadTs, text) {
   const auth = await requireAuth();
-  const chunks = chunkMessage(sanitizeMentions(text), 3800, 3950);
+  const chunks = chunkSlackOutbound(text, 3800, 3950);
   for (let i = 0; i < chunks.length; i += 1) {
     if (i > 0 && CHUNK_PACE_MS > 0) await sleep(CHUNK_PACE_MS);
     const body = { channel, text: chunks[i] };
     if (threadTs) body.thread_ts = threadTs;
-    await slackRequest(auth, 'POST', '/chat.postMessage', body, { retryRateLimit: true });
+    await slackRequest(auth, 'POST', '/chat.postMessage', body, {
+      retryRateLimit: true,
+      retryTransient: true,
+      retryNetwork: false,
+    });
   }
 }
 
@@ -319,7 +421,7 @@ async function flushQueuedMessages(key) {
 async function handleSlackEvent(ev) {
   if (!config.listen_enabled || !ownsHost) return;
   if (!ev || (ev.type !== 'app_mention' && ev.type !== 'message')) return;
-  if (ev.bot_id || ev.subtype) return;
+  if (ev.bot_id || (ev.subtype && !ALLOWED_SUBTYPES.has(ev.subtype))) return;
   const userId = String(ev.user || '').trim();
   if (!userId || userId === sock.botUserId) return;
 
@@ -329,8 +431,6 @@ async function handleSlackEvent(ev) {
   const channel = String(ev.channel || '').trim();
   const ts = String(ev.ts || '').trim();
   if (!channel || !ts) return;
-
-  if (!markSeenEvent(`${channel}:${ts}`)) return;
 
   await bridge.ensureLoaded();
   const threadTs = String(ev.thread_ts || ts);
@@ -349,8 +449,23 @@ async function handleSlackEvent(ev) {
 
   if (!isDm && !existingBinding && !mentioned) return;
 
-  const cleaned = (sock.botUserId ? rawText.replace(new RegExp(`<@${sock.botUserId}>`, 'g'), '') : rawText).trim();
-  if (!cleaned) return;
+  const withoutMention = sock.botUserId ? rawText.replace(new RegExp(`<@${sock.botUserId}>`, 'g'), '') : rawText;
+  const cleaned = unescapeSlackText(withoutMention).trim();
+  const files = Array.isArray(ev.files)
+    ? ev.files
+        .map((f) => {
+          const label = f?.name || f?.title || 'file';
+          const link = f?.permalink || f?.url_private || '';
+          return link ? `[Attachment: ${label}](${link})` : `[Attachment: ${label}]`;
+        })
+        .filter(Boolean)
+    : [];
+  const combined = [cleaned, ...files].filter(Boolean).join('\n').trim();
+  if (!combined) return;
+
+  // Mark as seen only after accepting so an ignored `message` (e.g. when auth.test failed) never
+  // suppresses the matching `app_mention` event with the same timestamp.
+  if (!markSeenEvent(`${channel}:${ts}`)) return;
 
   // Best-effort 👀 reaction so the person sees immediate confirmation.
   try {
@@ -363,15 +478,30 @@ async function handleSlackEvent(ev) {
   const existingQueue = debounceQueues.get(key);
   if (existingQueue) {
     clearTimeout(existingQueue.timer);
-    existingQueue.parts.push(cleaned);
+    existingQueue.parts.push(combined);
     existingQueue.timer = setTimeout(() => scheduleFlush(key), DEBOUNCE_MS);
   } else {
     debounceQueues.set(key, {
       channel,
       threadTs,
-      parts: [cleaned],
+      parts: [combined],
       timer: setTimeout(() => scheduleFlush(key), DEBOUNCE_MS),
     });
+  }
+}
+
+function clearLivenessWatchdog() {
+  if (sock.idleTimer) {
+    clearTimeout(sock.idleTimer);
+    sock.idleTimer = null;
+  }
+  if (sock.pingListener) {
+    try {
+      diagnosticsChannel.unsubscribe('undici:websocket:ping', sock.pingListener);
+    } catch {
+      // Ignore if diagnostics channel unsubscribe fails.
+    }
+    sock.pingListener = null;
   }
 }
 
@@ -381,6 +511,7 @@ function closeSocket() {
     clearTimeout(sock.reconnectTimer);
     sock.reconnectTimer = null;
   }
+  clearLivenessWatchdog();
   if (sock.ws) {
     const ws = sock.ws;
     sock.ws = null;
@@ -396,7 +527,7 @@ function closeSocket() {
 function scheduleReconnect(delayMs) {
   if (sock.reconnectTimer || sock.pausedForAuth || !config.listen_enabled || !ownsHost) return;
   const wait = delayMs ?? sock.backoffMs;
-  sock.backoffMs = Math.min(30000, Math.max(1000, sock.backoffMs * 2));
+  sock.backoffMs = Math.min(30000, Math.max(INITIAL_BACKOFF_MS, sock.backoffMs * 2));
   sock.reconnectTimer = setTimeout(() => {
     sock.reconnectTimer = null;
     void connectSocketMode();
@@ -427,15 +558,31 @@ async function connectSocketMode() {
       auth = await requireAuth();
       sock.warnedAuth = false;
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       if (!sock.warnedAuth) {
         sock.warnedAuth = true;
-        process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+        process.stderr.write(`${msg}\n`);
+      }
+      if (!isNotConnectedError(err, NOT_CONNECTED_MSG)) {
+        scheduleReconnect();
       }
       return;
     }
     if (epoch !== sock.epoch || !config.listen_enabled || !ownsHost) return;
 
-    const appToken = await getAppToken();
+    let appToken = '';
+    if (!wsUrl) {
+      try {
+        appToken = await getAppToken();
+      } catch (err) {
+        if (!sock.warnedAuth) {
+          sock.warnedAuth = true;
+          process.stderr.write(`Could not read SLACK_APP_TOKEN: ${err instanceof Error ? err.message : String(err)}\n`);
+        }
+        scheduleReconnect();
+        return;
+      }
+    }
     if (epoch !== sock.epoch || !config.listen_enabled || !ownsHost) return;
 
     if (!wsUrl && !appToken) {
@@ -459,7 +606,9 @@ async function connectSocketMode() {
 
     if (!wsUrl) {
       try {
-        const opened = await slackRequest(`Bearer ${appToken}`, 'POST', '/apps.connections.open');
+        const opened = await slackRequest(`Bearer ${appToken}`, 'POST', '/apps.connections.open', undefined, {
+          retryTransient: true,
+        });
         wsUrl = String(opened?.url || '').trim();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -478,20 +627,51 @@ async function connectSocketMode() {
       return;
     }
   } finally {
-    if (!sock.ws) sock.connecting = false;
+    if (epoch === sock.epoch && !sock.ws) sock.connecting = false;
   }
 
   let ws;
   try {
     ws = new WebSocket(wsUrl);
   } catch (err) {
-    sock.connecting = false;
+    if (epoch === sock.epoch) sock.connecting = false;
     process.stderr.write(`Slack Socket Mode connect failed: ${err?.message || err}\n`);
     scheduleReconnect();
     return;
   }
   sock.ws = ws;
   sock.connecting = true;
+
+  const armIdleWatchdog = () => {
+    if (sock.ws !== ws || epoch !== sock.epoch) return;
+    if (sock.idleTimer) clearTimeout(sock.idleTimer);
+    sock.idleTimer = setTimeout(() => {
+      if (sock.ws !== ws || epoch !== sock.epoch) return;
+      // Abandon silent half-open socket immediately without waiting for its close handshake.
+      sock.ws = null;
+      sock.connecting = false;
+      clearLivenessWatchdog();
+      scheduleReconnect();
+      try {
+        ws.close(4000, 'idle_timeout');
+      } catch {
+        // Ignore close error on dead socket.
+      }
+    }, IDLE_TIMEOUT_MS);
+  };
+
+  clearLivenessWatchdog();
+  sock.pingListener = (msg) => {
+    if (!msg || !msg.websocket || msg.websocket === ws) {
+      armIdleWatchdog();
+    }
+  };
+  try {
+    diagnosticsChannel.subscribe('undici:websocket:ping', sock.pingListener);
+  } catch {
+    sock.pingListener = null;
+  }
+  armIdleWatchdog();
 
   ws.addEventListener('open', () => {
     if (sock.ws !== ws || epoch !== sock.epoch || !config.listen_enabled || !ownsHost) {
@@ -503,10 +683,12 @@ async function connectSocketMode() {
       return;
     }
     sock.connecting = false;
+    armIdleWatchdog();
   });
 
   ws.addEventListener('message', (event) => {
     if (sock.ws !== ws || epoch !== sock.epoch) return;
+    armIdleWatchdog();
     let frame;
     try {
       frame = JSON.parse(typeof event.data === 'string' ? event.data : String(event.data));
@@ -517,7 +699,7 @@ async function connectSocketMode() {
       ws.send(JSON.stringify({ envelope_id: frame.envelope_id }));
     }
     if (frame?.type === 'hello') {
-      sock.backoffMs = 1000;
+      sock.backoffMs = INITIAL_BACKOFF_MS;
       return;
     }
     if (frame?.type === 'disconnect') {
@@ -537,6 +719,7 @@ async function connectSocketMode() {
     if (sock.ws !== ws) return;
     sock.ws = null;
     sock.connecting = false;
+    clearLivenessWatchdog();
     scheduleReconnect();
   });
 
@@ -601,33 +784,50 @@ async function handleTool(tool, args = {}) {
   const auth = await requireAuth();
   if (tool === 'list_channels') {
     const limit = Math.min(200, Math.max(1, Number.parseInt(args.limit ?? 100, 10) || 100));
-    let data;
-    try {
-      data = await slackRequest(
-        auth,
-        'GET',
-        `/conversations.list?types=public_channel,private_channel&exclude_archived=true&limit=${limit}`,
-      );
-    } catch (err) {
-      if (String(err?.message || '').includes('missing_scope')) {
-        data = await slackRequest(
-          auth,
-          'GET',
-          `/conversations.list?types=public_channel&exclude_archived=true&limit=${limit}`,
-        );
-      } else {
+    const q = String(args.query || '').trim().toLowerCase();
+    let types = 'public_channel,private_channel';
+    const matched = [];
+    let cursor = '';
+    for (let page = 0; page < MAX_CHANNEL_PAGES; page += 1) {
+      const qs = new URLSearchParams({
+        types,
+        exclude_archived: 'true',
+        limit: String(q ? 200 : limit),
+      });
+      if (cursor) qs.set('cursor', cursor);
+      let data;
+      try {
+        data = await slackRequest(auth, 'GET', `/conversations.list?${qs}`, undefined, {
+          retryRateLimit: true,
+          retryTransient: true,
+        });
+      } catch (err) {
+        if (types !== 'public_channel' && String(err?.message || '').includes('missing_scope')) {
+          types = 'public_channel';
+          cursor = '';
+          matched.length = 0;
+          page -= 1;
+          continue;
+        }
         throw err;
       }
+      const list = Array.isArray(data.channels) ? data.channels : [];
+      for (const c of list) {
+        if (q) {
+          const name = String(c?.name || '').toLowerCase();
+          const topic = String(c?.topic?.value || '').toLowerCase();
+          if (!name.includes(q) && !topic.includes(q)) continue;
+        }
+        matched.push(c);
+        if (matched.length >= limit) break;
+      }
+      if (matched.length >= limit) break;
+      const nextCursor = String(data?.response_metadata?.next_cursor || '').trim();
+      if (!nextCursor || nextCursor === cursor) break;
+      cursor = nextCursor;
     }
-    const q = String(args.query || '').trim().toLowerCase();
-    const channels = (Array.isArray(data.channels) ? data.channels : []).filter((c) => {
-      if (!q) return true;
-      const name = String(c?.name || '').toLowerCase();
-      const topic = String(c?.topic?.value || '').toLowerCase();
-      return name.includes(q) || topic.includes(q);
-    });
-    if (channels.length === 0) return { text: 'No matching Slack channels found.' };
-    const lines = channels.map((c) => {
+    if (matched.length === 0) return { text: 'No matching Slack channels found.' };
+    const lines = matched.map((c) => {
       const prefix = c.is_private ? '[private] #' : '#';
       const topic = c?.topic?.value ? ` — ${c.topic.value}` : '';
       return `- ${prefix}${c.name} (${c.id})${topic}`;
@@ -658,9 +858,13 @@ async function handleTool(tool, args = {}) {
     }
     const text = String(args.text || '').trim();
     if (!text) throw new Error('`text` is required.');
-    const body = { channel, text: sanitizeMentions(text) };
+    const body = { channel, text: escapeSlackOutbound(text) };
     if (args.thread_ts) body.thread_ts = String(args.thread_ts).trim();
-    const data = await slackRequest(auth, 'POST', '/chat.postMessage', body, { retryRateLimit: true });
+    const data = await slackRequest(auth, 'POST', '/chat.postMessage', body, {
+      retryRateLimit: true,
+      retryTransient: true,
+      retryNetwork: false,
+    });
     return { text: `Posted message to ${channel} (ts=${data.ts || ''}).` };
   }
   if (tool === 'search_messages') {

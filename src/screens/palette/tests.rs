@@ -1081,3 +1081,125 @@ fn palette_marks_and_searches_scheduled_and_plugin_scheduled_sessions() {
         "Icebow \u{00b7} Linear \u{00b7} Scheduled \u{00b7} w-3m9x1a \u{00b7} RockyMac"
     );
 }
+
+#[test]
+#[ignore]
+fn bench_palette_search_500_sessions() {
+    let none = SessionResults::default();
+    let desktop = PalettePlatform::desktop_default();
+    let projects: Vec<ProjectEntry> = (0..100)
+        .map(|i| ProjectEntry {
+            host_idx: i % 3,
+            id: ProjectId(format!("p-{i}")),
+            name: format!("ProjectRepo{i}"),
+            path: format!("~/Code/org/ProjectRepo{i}"),
+            computer: if i % 2 == 0 { "RockyMac".into() } else { "ROCKYPC".into() },
+            alternates: Vec::new(),
+        })
+        .collect();
+    let sessions: Vec<SessionRow> = (0..500)
+        .map(|i| SessionRow {
+            host_idx: i % 3,
+            id: SessionId(format!("w-{i:06x}")),
+            title: format!("Refactor authentication flow and fix streaming bug #{i}"),
+            folder: Some(format!("ProjectRepo{}", i % 100)),
+            plugin: None,
+            scheduled: i % 10 == 0,
+            schedule_title: if i % 10 == 0 { format!("Nightly digest {i}") } else { String::new() },
+            computer: if i % 2 == 0 { "RockyMac".into() } else { "ROCKYPC".into() },
+            state: match i % 5 {
+                0 => SessionState::Waiting,
+                1 => SessionState::Running,
+                _ => SessionState::Done,
+            },
+            archived: i >= 450,
+            updated_ms: 1_000_000 + i as u64,
+            pinned: i % 25 == 0,
+            muted: false,
+        })
+        .collect();
+    let queries = ["", "r", "re", "ref", "refactor", "refactor auth", "projectrepo42", "rockypc bug", "zznomatch"];
+    let index =
+        PaletteIndex::build(projects, Vec::new(), sessions, Vec::new(), Vec::new(), Vec::new(), none, Vec::new());
+    let start = std::time::Instant::now();
+    let mut hits = 0_usize;
+    for i in 0..200 {
+        let q = queries[i % queries.len()];
+        let view = index.search(Mode::All, q, false);
+        hits += view.entries.len();
+    }
+    let elapsed = start.elapsed();
+    let _ = desktop;
+    eprintln!(
+        "BENCH palette_search_500_sessions: 200 queries x 500 sessions + 100 repos = {:?} (hits={hits})",
+        elapsed
+    );
+}
+
+#[test]
+fn palette_index_search_matches_build_entries_results() {
+    let none = SessionResults::default();
+    let desktop = PalettePlatform::desktop_default();
+    let projects = vec![ProjectEntry {
+        host_idx: 0,
+        id: ProjectId("p1".into()),
+        name: "Icebow".into(),
+        path: "~/Code/Icebow".into(),
+        computer: "RockyMac".into(),
+        alternates: vec![ProjectAlternate {
+            host_idx: 1,
+            id: ProjectId("p1-pc".into()),
+            name: "Icebow".into(),
+            path: "C:/Code/Icebow".into(),
+            computer: "ROCKYPC".into(),
+        }],
+    }];
+    let sessions = vec![
+        SessionRow {
+            host_idx: 0,
+            id: SessionId("w1".into()),
+            title: "Fix streaming markdown".into(),
+            folder: Some("Icebow".into()),
+            plugin: None,
+            scheduled: false,
+            schedule_title: String::new(),
+            computer: "RockyMac".into(),
+            state: SessionState::Running,
+            archived: false,
+            pinned: false,
+            updated_ms: 200,
+            muted: false,
+        },
+        SessionRow {
+            host_idx: 1,
+            id: SessionId("w2".into()),
+            title: "Audit auth".into(),
+            folder: None,
+            plugin: None,
+            scheduled: true,
+            schedule_title: "Daily".into(),
+            computer: "ROCKYPC".into(),
+            state: SessionState::Waiting,
+            archived: false,
+            pinned: false,
+            updated_ms: 100,
+            muted: false,
+        },
+    ];
+    let index = PaletteIndex::build(
+        projects.clone(),
+        Vec::new(),
+        sessions.clone(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        none.clone(),
+        Vec::new(),
+    );
+    for q in ["", "icebow", "rockypc", "streaming", "scheduled", "auth"] {
+        let expected =
+            build_entries(Mode::All, q, &projects, &sessions, &[], false, None, false, false, false, &none, desktop);
+        let actual = index.search(Mode::All, q, false);
+        assert_eq!(actual, expected, "PaletteIndex::search diverged for query {q:?}");
+    }
+}

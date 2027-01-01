@@ -14,7 +14,6 @@ use super::escaped;
 
 const ANSWERS: Duration = Duration::from_secs(20);
 const TRANSFERS: Duration = Duration::from_secs(60);
-const MAX_TRANSFER_WALL: Duration = Duration::from_secs(300);
 const MAX_HEADER_LINE: usize = 8192;
 const MAX_HEADERS: usize = 100;
 const MAX_DOWNLOAD: u64 = 4 * 1024 * 1024 * 1024;
@@ -203,15 +202,22 @@ pub fn fetch_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::with_capacity((length as usize).min(64 * 1024));
     let mut limited = reply.take(length);
     let mut chunk = [0u8; 16 * 1024];
-    let deadline = Instant::now() + MAX_TRANSFER_WALL;
+    let mut last_progress = Instant::now();
     loop {
-        if Instant::now() > deadline {
-            return Err("That picture took too long to read.".to_owned());
-        }
-        let n = limited.read(&mut chunk).map_err(|why| format!("That picture could not be read: {why}."))?;
+        let n = match limited.read(&mut chunk) {
+            Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {
+                if last_progress.elapsed() >= TRANSFERS {
+                    return Err("That picture took too long to read.".to_owned());
+                }
+                continue;
+            }
+            Err(why) => return Err(format!("That picture could not be read: {why}.")),
+        };
         if n == 0 {
             break;
         }
+        last_progress = Instant::now();
         bytes.extend_from_slice(&chunk[..n]);
     }
     if bytes.len() as u64 != length {
@@ -252,20 +258,34 @@ fn length_of(reply: &mut impl BufRead) -> io::Result<u64> {
 }
 
 fn keep(body: impl Read, length: u64, folder: &Path, name: &str) -> io::Result<PathBuf> {
+    keep_within(body, length, folder, name, TRANSFERS)
+}
+
+fn keep_within(body: impl Read, length: u64, folder: &Path, name: &str, idle_timeout: Duration) -> io::Result<PathBuf> {
     std::fs::create_dir_all(folder)?;
     let mut part = tempfile::NamedTempFile::new_in(folder)?;
     let mut limited = body.take(length);
     let mut copied: u64 = 0;
     let mut chunk = [0u8; 32 * 1024];
-    let deadline = Instant::now() + MAX_TRANSFER_WALL;
+    let mut last_progress = Instant::now();
     loop {
-        if Instant::now() > deadline {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "the transfer timed out"));
-        }
-        let n = limited.read(&mut chunk)?;
+        let n = match limited.read(&mut chunk) {
+            Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {
+                if last_progress.elapsed() >= idle_timeout {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "the transfer timed out"));
+                }
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
         if n == 0 {
             break;
         }
+        if last_progress.elapsed() >= idle_timeout {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the transfer timed out"));
+        }
+        last_progress = Instant::now();
         part.write_all(&chunk[..n])?;
         copied += n as u64;
     }
@@ -391,5 +411,36 @@ mod tests {
         let err = save_body(b"content-length: 8\r\n\r\nabc", folder.path(), "result.bin").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
         assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn slow_steady_download_longer_than_idle_timeout_succeeds_and_stalled_download_times_out() {
+        struct Trickle {
+            chunks: Vec<&'static [u8]>,
+            delay: Duration,
+        }
+        impl Read for Trickle {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.chunks.is_empty() {
+                    return Ok(0);
+                }
+                std::thread::sleep(self.delay);
+                let next = self.chunks.remove(0);
+                let n = next.len().min(buf.len());
+                buf[..n].copy_from_slice(&next[..n]);
+                Ok(n)
+            }
+        }
+
+        let folder = tempfile::tempdir().unwrap();
+        // 5 chunks * 25ms = 125ms total wall time > 60ms idle_timeout, but each chunk < 60ms -> succeeds!
+        let steady = Trickle { chunks: vec![b"aa", b"bb", b"cc", b"dd", b"ee"], delay: Duration::from_millis(25) };
+        let path = keep_within(steady, 10, folder.path(), "big.bin", Duration::from_millis(60)).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"aabbccddee");
+
+        // A single chunk taking 80ms > 40ms idle_timeout -> fails with TimedOut!
+        let stalled = Trickle { chunks: vec![b"aa"], delay: Duration::from_millis(80) };
+        let err = keep_within(stalled, 2, folder.path(), "stalled.bin", Duration::from_millis(40)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 }

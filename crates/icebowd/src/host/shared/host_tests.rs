@@ -1,3 +1,5 @@
+use icebow_proto::Call;
+
 use super::*;
 
 /// How often a test looks for what a session comes to, 50 ms apart, before it gives up: a minute, as
@@ -827,6 +829,7 @@ async fn scheduled_background_tasks_time_limits_stops_quota_pauses_and_restart_r
     let s_restart = only().session.unwrap();
     assert!(host.shared.store().schedule_run_for_session(&s_restart).unwrap().unwrap().ended_ms.is_none());
     let _rx = host
+        .sessions
         .raise(
             &s_restart,
             icebow_proto::Request {

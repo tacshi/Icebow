@@ -6,10 +6,10 @@ use icebow_proto::{Call, Event, Feature, Frame, Hello, Item, PluginAudioCommand,
 
 use super::{
     Asking, BestEffortSend, Keeper, SubscribeMode, emit,
-    steps::{apply_step, compaction_label},
+    steps::{StepChange, apply_step, compaction_label},
 };
 use crate::{
-    link::{By, CanvasRef, CompactionRef, Link, PluginCardRef, RoleRef, SpawnedRef, Step, Update},
+    link::{By, CanvasRef, CompactionRef, Link, PluginCardRef, RoleRef, SpawnedRef, Step, StepDelta, Update},
     sessions::Heard,
 };
 
@@ -124,6 +124,10 @@ impl Keeper {
         self.shared.heard.fetch_add(1, Ordering::Relaxed);
         match frame {
             Frame::Event(event) => {
+                let updated_id = match &event {
+                    Event::Session { session, .. } => Some(session.id.clone()),
+                    _ => None,
+                };
                 let gone_id = match &event {
                     Event::Gone { id, .. } => Some(id.clone()),
                     _ => None,
@@ -132,12 +136,24 @@ impl Keeper {
                 *self.shared.shell_cursor.lock().unwrap_or_else(|p| p.into_inner()) = self.sessions.cursor();
                 match heard {
                     Heard::Sessions => {
+                        let incremental = self.shared.incremental.load(Ordering::Relaxed);
                         if let Some(gone) = gone_id {
                             self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| *s != gone);
                             self.timelines.remove(&gone);
                             self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).remove(&gone);
+                            if incremental {
+                                emit(&self.hear, Update::SessionGone(gone));
+                            } else {
+                                emit(&self.hear, Update::Sessions(self.sessions.list().to_vec()));
+                            }
+                        } else if incremental
+                            && let Some(id) = updated_id
+                            && let Some(summary) = self.sessions.get(&id).cloned()
+                        {
+                            emit(&self.hear, Update::SessionUpdated(Box::new(summary)));
+                        } else {
+                            emit(&self.hear, Update::Sessions(self.sessions.list().to_vec()));
                         }
-                        emit(&self.hear, Update::Sessions(self.sessions.list().to_vec()));
                     }
                     Heard::Projects => emit(&self.hear, Update::Projects(self.sessions.projects().to_vec())),
                     Heard::Devices(devices) => emit(&self.hear, Update::Devices(devices)),
@@ -180,6 +196,7 @@ impl Keeper {
             Frame::Replay { session, finished } => {
                 if !self.shared.is_watched(&session) {
                     self.timelines.remove(&session);
+                    self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).remove(&session);
                     return Ok(());
                 }
                 let timeline = self.timelines.entry(session.clone()).or_default();
@@ -192,6 +209,7 @@ impl Keeper {
             Frame::Item { session, seq, at, item } => {
                 if !self.shared.is_watched(&session) {
                     self.timelines.remove(&session);
+                    self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).remove(&session);
                     return Ok(());
                 }
                 let timeline = self.timelines.entry(session.clone()).or_default();
@@ -218,9 +236,9 @@ impl Keeper {
                         point: None,
                         turn: None,
                     };
-                    match item {
+                    let change = match item {
                         Item::Step { text, moment, detail } => {
-                            apply_step(&mut timeline.steps, text, moment, detail, at, seq.0);
+                            apply_step(&mut timeline.steps, text, moment, detail, at, seq.0)
                         }
                         Item::Withdrawn { held } => {
                             emit(&self.hear, Update::Delivery { session, held, turn: None });
@@ -238,27 +256,36 @@ impl Keeper {
                                 );
                             }
                             timeline.steps.push(Step { about, from, files, ..step(text, By::Person) });
+                            StepChange::Pushed
                         }
                         Item::Mentions { sessions } => {
                             timeline.steps.push(Step { mentions: sessions, ..step(String::new(), By::Mentions) });
+                            StepChange::Pushed
                         }
-                        Item::Note { text } => timeline.steps.push(step(text, By::AgentSaid)),
+                        Item::Note { text } => {
+                            timeline.steps.push(step(text, By::AgentSaid));
+                            StepChange::Pushed
+                        }
                         Item::Visual { title, svg } => {
                             timeline.steps.push(Step { drawn: Some(svg), ..step(title, By::Visual) });
+                            StepChange::Pushed
                         }
                         Item::Canvas { producer, id, title, rev } => {
                             timeline.steps.push(Step {
                                 canvas: Some(CanvasRef { producer, id, rev }),
                                 ..step(title, By::Canvas)
                             });
+                            StepChange::Pushed
                         }
                         Item::PluginCard { plugin, card_id, title, subtitle, body, blocks, tone, actions } => {
-                            if let Some(existing) = timeline.steps.iter_mut().find(|s| {
+                            if let Some(idx) = timeline.steps.iter().position(|s| {
                                 s.plugin_card.as_ref().is_some_and(|c| c.plugin == plugin && c.card_id == card_id)
                             }) {
+                                let existing = &mut timeline.steps[idx];
                                 existing.text = title;
                                 existing.plugin_card =
                                     Some(PluginCardRef { plugin, card_id, subtitle, body, blocks, tone, actions });
+                                StepChange::Replaced(idx)
                             } else {
                                 timeline.steps.push(Step {
                                     plugin_card: Some(PluginCardRef {
@@ -272,6 +299,7 @@ impl Keeper {
                                     }),
                                     ..step(title, By::PluginCard)
                                 });
+                                StepChange::Pushed
                             }
                         }
                         Item::Role { handle, label, agent, child, asked, host, computer } => {
@@ -279,34 +307,49 @@ impl Keeper {
                                 role: Some(RoleRef { handle, label, agent, child, host, computer }),
                                 ..step(asked, By::Role)
                             });
+                            StepChange::Pushed
                         }
                         Item::Spawned { child, computer, here, agent, model, effort, swapped_from, asked } => {
                             timeline.steps.push(Step {
                                 spawned: Some(SpawnedRef { child, computer, here, agent, model, effort, swapped_from }),
                                 ..step(asked, By::Spawned)
                             });
+                            StepChange::Pushed
                         }
                         Item::Todos { items } => {
                             timeline.steps.push(Step { todos: items, ..step(String::new(), By::Todos) });
+                            StepChange::Pushed
                         }
-                        Item::Proposal { text } => timeline.steps.push(step(text, By::Proposal)),
+                        Item::Proposal { text } => {
+                            timeline.steps.push(step(text, By::Proposal));
+                            StepChange::Pushed
+                        }
                         Item::Picture { file, step: of } => {
                             timeline.steps.push(Step {
                                 files: vec![file.clone()],
                                 detail: of.map(|id| icebow_proto::StepDetail { id, ..Default::default() }),
                                 ..step(file.name, By::Picture)
                             });
+                            StepChange::Pushed
                         }
                         Item::Message { text, turn } => {
                             timeline.steps.push(Step { turn: Some(turn), ..step(text.clone(), By::Answer) });
                             emit(&self.hear, Update::Message { session: session.clone(), text, turn });
+                            StepChange::Pushed
                         }
                         Item::Point { of, point } => {
-                            let said = timeline.steps.iter_mut().find(|step| step.seq == of && step.by == By::Person);
-                            let Some(said) = said else { return Ok(()) };
-                            said.point = Some(point);
+                            let Some(idx) =
+                                timeline.steps.iter().position(|step| step.seq == of && step.by == By::Person)
+                            else {
+                                return Ok(());
+                            };
+                            timeline.steps[idx].point = Some(point);
+                            StepChange::Replaced(idx)
                         }
-                        Item::Rewound { to } => timeline.steps.retain(|step| step.seq < to),
+                        Item::Rewound { to } => {
+                            timeline.steps.retain(|step| step.seq < to);
+                            StepChange::Rewound(to)
+                        }
                         Item::Compacted { id, status, trigger, before_tokens, after_tokens, summary, error } => {
                             let label = compaction_label(status, before_tokens, after_tokens, error.as_deref());
                             let info = CompactionRef {
@@ -318,24 +361,41 @@ impl Keeper {
                                 summary,
                                 error,
                             };
-                            if let Some(existing) =
-                                timeline.steps.iter_mut().find(|s| s.compacted.as_ref().is_some_and(|c| c.id == id))
+                            if let Some(idx) =
+                                timeline.steps.iter().position(|s| s.compacted.as_ref().is_some_and(|c| c.id == id))
                             {
+                                let existing = &mut timeline.steps[idx];
                                 existing.text = label;
                                 existing.compacted = Some(info);
                                 existing.at = at;
+                                StepChange::Replaced(idx)
                             } else {
                                 timeline.steps.push(Step { compacted: Some(info), ..step(label, By::Compacted) });
+                                StepChange::Pushed
                             }
                         }
                         Item::CompletionReview { answer, accepted } => {
                             timeline.steps.push(step(String::new(), By::CompletionReview { answer, accepted }));
+                            StepChange::Pushed
                         }
                         Item::Unknown => return Ok(()),
-                    }
+                    };
                     if !timeline.replaying {
                         timeline.synced = true;
-                        emit(&self.hear, Update::Steps { session, steps: timeline.steps.clone() });
+                        if self.shared.incremental.load(Ordering::Relaxed) {
+                            let delta = match change {
+                                StepChange::Pushed => {
+                                    StepDelta::Push(Box::new(timeline.steps.last().expect("pushed step").clone()))
+                                }
+                                StepChange::Replaced(index) => {
+                                    StepDelta::Replace { index, step: Box::new(timeline.steps[index].clone()) }
+                                }
+                                StepChange::Rewound(before_seq) => StepDelta::Rewind { before_seq },
+                            };
+                            emit(&self.hear, Update::StepDelta { session, delta });
+                        } else {
+                            emit(&self.hear, Update::Steps { session, steps: timeline.steps.clone() });
+                        }
                     }
                 }
             }

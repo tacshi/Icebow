@@ -209,6 +209,14 @@ async fn plugin_manager_refuses_host_conflicts_and_resolves_git_credential_witho
     );
     assert_eq!(enabled_plugin_forge_for_host(&home, "other.example"), None);
 
+    // Nor does it write anything: it runs beside the host, whose file this is.
+    let state = home.join("plugins/state.json");
+    let kept = std::fs::read(&state).unwrap();
+    std::fs::write(&state, "{").unwrap();
+    assert_eq!(enabled_plugin_forge_for_host(&home, "own.example"), None, "nobody can say that it is on");
+    assert_eq!(std::fs::read(&state).unwrap(), b"{");
+    std::fs::write(&state, kept).unwrap();
+
     // Disabling the plugin removes it from git credential lookup and frees the host.
     mgr.set_enabled("forge-two", false).await.unwrap();
     assert_eq!(enabled_plugin_forge_for_host(&home, "own.example"), None);
@@ -1021,5 +1029,26 @@ async fn azure_devops_stops_following_sign_in_redirect_and_reports_missing_organ
     mgr.shutdown().await;
     vssps_srv.abort();
     trap_srv.abort();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_plugin_still_waiting_for_approval_is_given_no_git_sign_in() {
+    let home = std::env::temp_dir().join(format!("icebow-forge-staged-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let plugins = home.join("plugins");
+    let proposal = PluginProposal {
+        action: PluginProposalAction::Save,
+        id: "forge-new".into(),
+        source_dir: None,
+        files: BTreeMap::from([
+            (MANIFEST_FILE.into(), minimal_forge_manifest("forge-new", "new.example", "custom-b", "")),
+            ("server.mjs".into(), "process.exit(0);".into()),
+        ]),
+        summary: "Add a forge".into(),
+    };
+    let staged = extensions::stage_plugin_proposal(&proposal, &[], &plugins, false).unwrap();
+    assert!(staged.dir.join(MANIFEST_FILE).is_file());
+    assert_eq!(enabled_plugin_forge_for_host(&home, "new.example"), None);
     let _ = std::fs::remove_dir_all(&home);
 }

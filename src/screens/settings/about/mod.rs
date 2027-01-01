@@ -58,7 +58,7 @@ fn format_debug_info(app: &str, host: Host, hosts: &[Host]) -> String {
                 }
             };
             lines.push(format!("Proxy: {proxy_desc}"));
-            let found: Vec<&str> = settings.agents.iter().filter(|a| a.found).map(|a| a.called()).collect();
+            let found: Vec<&str> = settings.agents.iter().filter(|a| a.found).map(|a| a.name.as_str()).collect();
             if !found.is_empty() {
                 lines.push(format!("Agents: {}", found.join(", ")));
             }
@@ -104,13 +104,17 @@ pub(in crate::screens::settings) fn about(desk: Desk) -> impl IntoElement {
                 let info = untracked(|| format_debug_info(&app_for_copy, host, &desk.hosts()));
                 drop(set_clipboard_text(info));
                 copied_info.set(true);
-                set_timeout(COPIED_FOR, move || copied_info.set(false));
+                set_timeout(COPIED_FOR, move || {
+                    let _ = copied_info.try_set(false);
+                });
             })
             .nav_focus_in_trap(2, 10, false, move || {
                 let info = untracked(|| format_debug_info(&app_for_copy_nav, host, &desk.hosts()));
                 drop(set_clipboard_text(info));
                 copied_info.set(true);
-                set_timeout(COPIED_FOR, move || copied_info.set(false));
+                set_timeout(COPIED_FOR, move || {
+                    let _ = copied_info.try_set(false);
+                });
                 true
             });
     let host_says = move || match host.settings() {
@@ -172,7 +176,7 @@ pub(in crate::screens::settings) fn about(desk: Desk) -> impl IntoElement {
                         let next = icebow_ground::off_thread(move || read_log_tail(&path, LOG_TAIL_LINES)).await;
                         let _ = in_flight.try_with(|v| *v = false);
                         if let Some(next) = next
-                            && log_text.get_untracked() != next
+                            && untracked(|| log_text.try_get()).is_some_and(|prev| prev != next)
                         {
                             let _ = log_text.try_set(next);
                         }
@@ -216,14 +220,18 @@ pub(in crate::screens::settings) fn about(desk: Desk) -> impl IntoElement {
                             if let Some(text) = log_text.get_untracked() {
                                 drop(set_clipboard_text(text));
                                 copied_log.set(true);
-                                set_timeout(COPIED_FOR, move || copied_log.set(false));
+                                set_timeout(COPIED_FOR, move || {
+                                    let _ = copied_log.try_set(false);
+                                });
                             }
                         })
                         .nav_focus_in_trap(2, 31, false, move || {
                             if let Some(text) = log_text.get_untracked() {
                                 drop(set_clipboard_text(text));
                                 copied_log.set(true);
-                                set_timeout(COPIED_FOR, move || copied_log.set(false));
+                                set_timeout(COPIED_FOR, move || {
+                                    let _ = copied_log.try_set(false);
+                                });
                             }
                             true
                         }),

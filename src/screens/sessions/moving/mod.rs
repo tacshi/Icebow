@@ -218,6 +218,10 @@ enum Under {
     },
     /// What is here is the copy it left.
     Left,
+    /// It came, or for `left` went on elsewhere, which the computer with its team's board has not heard.
+    Unheard {
+        left: bool,
+    },
 }
 
 /// What stands under the conversation of a session that moves, did not get there, or just did.
@@ -231,6 +235,9 @@ pub(super) fn under(desk: Desk, host: Host, of: impl Fn() -> SessionSummary + Co
             Some(moved) if moved.under_way() => Under::OnItsWay,
             Some(moved) => match moved.stage {
                 MoveStage::Stayed => Under::Stayed,
+                stage @ (MoveStage::Left | MoveStage::Came) if desk.is_unheard_by_its_team(&session.id) => {
+                    Under::Unheard { left: stage == MoveStage::Left }
+                }
                 MoveStage::Left => Under::Left,
                 MoveStage::Came if host.just_came(&session) => {
                     Under::Came { back: desk.can_move_back(&session.id, moved) }
@@ -275,6 +282,13 @@ pub(super) fn under(desk: Desk, host: Host, of: impl Fn() -> SessionSummary + Co
             Under::Left => {
                 let says = move || tr_args("app.moving.goes_on_at_name", &[("name", &name())]);
                 moved_line(says, move || tr("app.moving.what_is_here_is_a_copy"), None::<fn()>).into_element()
+            }
+            Under::Unheard { left } => {
+                let says = move || match left {
+                    true => tr_args("app.moving.goes_on_at_name", &[("name", &name())]),
+                    false => tr_args("app.moving.moved_to_name", &[("name", &host.computer_name())]),
+                };
+                moved_line(says, move || tr("app.moving.its_board_has_not_heard_yet"), None::<fn()>).into_element()
             }
         })
     })

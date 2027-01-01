@@ -92,6 +92,8 @@ enum Heard {
     Rex {
         of: Of,
     },
+    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+    LocalNotice(String),
     Reveal,
 }
 
@@ -192,10 +194,60 @@ fn ask(notice: Notification, answers: &Answers) -> Option<Notification> {
     }
 }
 
+fn show_plain(notice: Notification) -> Option<Notification> {
+    #[cfg(target_os = "android")]
+    return (!android::show(&notice)).then_some(notice);
+    #[cfg(not(target_os = "android"))]
+    Some(notice)
+}
+
+fn close_local_now(id: String) {
+    #[cfg(target_os = "android")]
+    android::close(&id);
+    close_notification(id);
+}
+
 /// The picture `notice` shows beside its words, a PNG ([`shown`]).
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 fn picture(notice: &Notification) -> Option<&[u8]> {
     notice.icon.as_ref()?.data.as_ref().map(|picture| picture.bytes())
+}
+
+#[cfg(any(target_os = "android", test))]
+fn android_pressed_heard(extras: &serde_json::Value) -> Option<Heard> {
+    match icebow_proto::notice::Opens::read(extras) {
+        Some(icebow_proto::notice::Opens::Session { host, session, .. }) => {
+            return Some(Heard::Open { of: Of::Host(host), session });
+        }
+        Some(icebow_proto::notice::Opens::Screen { host }) => return Some(Heard::Look { of: Of::Host(host) }),
+        Some(icebow_proto::notice::Opens::Rex { host }) => return Some(Heard::Rex { of: Of::Host(host) }),
+        Some(icebow_proto::notice::Opens::App { .. }) => return Some(Heard::Reveal),
+        None => {}
+    }
+    match extras.get("icebow_local_open").and_then(|v| v.as_str()) {
+        Some("session") => {
+            let home = extras.get("home").and_then(|v| v.as_str())?;
+            let session = extras.get("session").and_then(|v| v.as_str())?;
+            if !home.is_empty() && !session.is_empty() {
+                return Some(Heard::Open { of: Of::Home(PathBuf::from(home)), session: SessionId(session.to_owned()) });
+            }
+        }
+        Some("notice") => {
+            let id = extras.get("icebow_local_id").and_then(|v| v.as_str())?;
+            if !id.is_empty() {
+                return Some(Heard::LocalNotice(id.to_owned()));
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+fn resolve_heard(heard: Heard, plugin_targets: &Mutex<PluginNoticeTargets>) -> Option<Heard> {
+    match heard {
+        Heard::LocalNotice(id) => pressed(&NotificationPress::new(id, None), plugin_targets),
+        other => Some(other),
+    }
 }
 
 /// What the person did by pressing a notice NSH showed, or one of its buttons.
@@ -258,6 +310,7 @@ fn act(desk: Desk, heard: Heard, reveal: impl Fn()) {
                 reveal();
             }
         }
+        Heard::LocalNotice(_) => {}
         Heard::Reveal => reveal(),
     }
 }
@@ -507,13 +560,13 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
                     let notice = *notice;
                     let left = match answers {
                         Some(answers) => ask(notice, &answers),
-                        None => Some(notice),
+                        None => show_plain(notice),
                     };
                     if let Some(notice) = left {
                         show_notification(notice).await;
                     }
                 }
-                LocalNotice::Close(id) => close_notification(id),
+                LocalNotice::Close(id) => close_local_now(id),
             }
         }
     });
@@ -522,6 +575,7 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
     let seen = stored(Seen::<(u32, SessionId)>::default());
     let missed = stored(0_u32);
     let last_badge = stored(Cell::new(None::<u32>));
+    let watch_owner = Owner::current();
     let held_done = stored(HashMap::<(PathBuf, SessionId), u64>::new());
     let next_hold = stored(0_u64);
     let prefs = desk.prefs();
@@ -631,40 +685,48 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
                     let notification = shown(news, notice, &host, &home, session);
                     let session_id = session.id.clone();
                     let show_held = show_sessions.clone();
-                    spawn(async move {
-                        timer(notice::DONE_HOLD).await;
-                        let still_held = held_done.with(|held| {
-                            if held.get(&key).copied() == Some(token) {
-                                held.remove(&key);
-                                true
-                            } else {
-                                false
+                    watch_owner.run(|| {
+                        drop(spawn(async move {
+                            timer(notice::DONE_HOLD).await;
+                            let still_held = held_done
+                                .try_with(|held| {
+                                    if held.get(&key).copied() == Some(token) {
+                                        held.remove(&key);
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                })
+                                .unwrap_or(false);
+                            if !still_held || untracked(|| lifecycle() == Lifecycle::Active) {
+                                return;
                             }
-                        });
-                        if !still_held || untracked(|| lifecycle() == Lifecycle::Active) {
-                            return;
-                        }
-                        if untracked(|| desk.is_muted(&host, &session_id)) {
-                            return;
-                        }
-                        missed.with(|m| *m += 1);
-                        let needing = untracked(|| {
-                            let hosts = desk.hosts();
-                            crate::host::with_all_sessions_structural(&hosts, |slices| {
-                                slices
-                                    .iter()
-                                    .map(|(h, list)| {
-                                        list.iter()
-                                            .filter(|s| s.state == SessionState::Waiting && !desk.is_muted(h, &s.id))
-                                            .count() as u32
-                                    })
-                                    .sum::<u32>()
-                            })
-                        });
-                        publish_badge(needing + missed.get());
-                        if untracked(|| prefs.notifications() && !host.pushes()) {
-                            show(notification, None, &show_held);
-                        }
+                            if untracked(|| desk.is_muted(&host, &session_id)) {
+                                return;
+                            }
+                            let _ = missed.try_with(|m| *m += 1);
+                            let needing = untracked(|| {
+                                let hosts = desk.hosts();
+                                crate::host::with_all_sessions_structural(&hosts, |slices| {
+                                    slices
+                                        .iter()
+                                        .map(|(h, list)| {
+                                            list.iter()
+                                                .filter(|s| {
+                                                    s.state == SessionState::Waiting && !desk.is_muted(h, &s.id)
+                                                })
+                                                .count() as u32
+                                        })
+                                        .sum::<u32>()
+                                })
+                            });
+                            if let Some(missed_now) = missed.try_with(|m| *m) {
+                                publish_badge(needing + missed_now);
+                            }
+                            if untracked(|| prefs.notifications() && !host.pushes()) {
+                                show(notification, None, &show_held);
+                            }
+                        }));
                     });
                     continue;
                 }
@@ -680,16 +742,22 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
             publish_badge(needing + missed.get());
         });
     });
-    let asked = stored(HashMap::<PathBuf, bool>::new());
+    let asked = stored(HashMap::<PathBuf, RemoteAskingKey>::new());
     let show_asking = show_tx.clone();
     effect(move || {
         let away = lifecycle() != Lifecycle::Active;
         for host in desk.hosts().into_iter().filter(|host| host.elsewhere()) {
-            let (home, asking) = (host.place().home().clone(), host.asking());
-            let before = asked.with(|asked| asked.insert(home.clone(), asking)).unwrap_or(false);
-            if asking && !before && away && !untracked(|| host.pushes() || !prefs.notifications()) {
+            let home = host.place().home().clone();
+            let asking = host.asking_state();
+            let unpaired = matches!(host.link(), icebow_client::Link::Unpaired);
+            let at_computer = host.asking_at_computer();
+            let password = host.password_ask().map(|p| (p.window, p.says));
+            let key = asking.filter(|&a| a).map(|_| RemoteAskingKey { at_computer, password });
+            let can_notify = !untracked(|| host.pushes() || !prefs.notifications());
+            let notify = asked
+                .with(|notified| should_notify_remote_asking(notified, &home, asking, key, unpaired, away, can_notify));
+            if notify {
                 let name = untracked(|| host.host_name()).unwrap_or_else(|| "A computer".into());
-                let at_computer = untracked(|| host.asking_at_computer());
                 show(asking_notice(&name, &home, at_computer), None, &show_asking);
             }
         }
@@ -727,9 +795,12 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
         }
     });
     let (tell, mut heard) = heard();
+    let targets_heard = Arc::clone(&plugin_targets);
     spawn(async move {
         while let Some(heard) = heard.recv().await {
-            act(desk, heard, reveal);
+            if let Some(resolved) = resolve_heard(heard, &targets_heard) {
+                act(desk, resolved, reveal);
+            }
         }
     });
     let targets_press = Arc::clone(&plugin_targets);
@@ -740,6 +811,50 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
             }
         }
     });
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RemoteAskingKey {
+    at_computer: bool,
+    password: Option<(u64, String)>,
+}
+
+/// Decides whether a remote host's system prompt should emit a local notification now.
+///
+/// - Only marks the prompt notified once a notification is actually delivered, so a prompt that
+///   starts in the foreground still notifies when switching away while it waits.
+/// - Preserves the last notified prompt across transient disconnects (`asking == None`), clearing
+///   only on authoritative dismissal (`Some(false)`) or unpair (`unpaired == true`), so reconnecting
+///   while the same prompt is still active does not send a duplicate notification.
+fn should_notify_remote_asking(
+    notified: &mut HashMap<PathBuf, RemoteAskingKey>,
+    home: &std::path::Path,
+    asking: Option<bool>,
+    key: Option<RemoteAskingKey>,
+    unpaired: bool,
+    away: bool,
+    can_notify_locally: bool,
+) -> bool {
+    if unpaired {
+        notified.remove(home);
+        return false;
+    }
+    match asking {
+        None => false,
+        Some(false) => {
+            notified.remove(home);
+            false
+        }
+        Some(true) => {
+            let key = key.unwrap_or(RemoteAskingKey { at_computer: false, password: None });
+            if away && can_notify_locally && notified.get(home) != Some(&key) {
+                notified.insert(home.to_path_buf(), key);
+                true
+            } else {
+                false
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -830,5 +945,131 @@ mod tests {
         let home = "/Users/ada/.icebow/hosts/the studio: PC";
         assert_eq!(naming(&format!("session:w12:{home}")), Some((PathBuf::from(home), SessionId("w12".into()))));
         assert_eq!(naming("something else"), None);
+    }
+
+    #[test]
+    fn remote_system_prompt_notifies_when_switching_away_after_starting_in_foreground() {
+        let home = PathBuf::from("/Users/ada/.icebow/hosts/ROCKYPC");
+        let mut notified = HashMap::new();
+        let prompt = Some(RemoteAskingKey { at_computer: true, password: None });
+
+        // Prompt arrives while Icebow is active in the foreground: no local notification yet,
+        // and must NOT latch `notified`.
+        assert!(!should_notify_remote_asking(&mut notified, &home, Some(true), prompt.clone(), false, false, true));
+
+        // User switches away while the remote system prompt is still waiting: notify once.
+        assert!(should_notify_remote_asking(&mut notified, &home, Some(true), prompt.clone(), false, true, true));
+
+        // Re-evaluating while still asking & away must not duplicate the notification.
+        assert!(!should_notify_remote_asking(&mut notified, &home, Some(true), prompt.clone(), false, true, true));
+
+        // Authoritative dismissal clears the latch, so a new prompt notifies once again.
+        assert!(!should_notify_remote_asking(&mut notified, &home, Some(false), None, false, true, true));
+        assert!(should_notify_remote_asking(&mut notified, &home, Some(true), prompt, false, true, true));
+    }
+
+    #[test]
+    fn remote_system_prompt_does_not_repeat_across_transient_disconnect_reconnect() {
+        let home = PathBuf::from("/Users/ada/.icebow/hosts/ROCKYPC");
+        let mut notified = HashMap::new();
+        let prompt = Some(RemoteAskingKey { at_computer: true, password: None });
+
+        // Initial prompt while away notifies once.
+        assert!(should_notify_remote_asking(&mut notified, &home, Some(true), prompt.clone(), false, true, true));
+
+        // Transient disconnect clears `host.asking` to `None` (unknown) — must preserve latch.
+        assert!(!should_notify_remote_asking(&mut notified, &home, None, None, false, true, true));
+
+        // Reconnect reports the SAME active prompt again: must NOT duplicate the notification!
+        assert!(!should_notify_remote_asking(&mut notified, &home, Some(true), prompt.clone(), false, true, true));
+
+        // A distinct password prompt window on the host DOES notify once.
+        let other = Some(RemoteAskingKey { at_computer: false, password: Some((42, "Touch ID".into())) });
+        assert!(should_notify_remote_asking(&mut notified, &home, Some(true), other, false, true, true));
+
+        // Unpairing always clears the latch.
+        assert!(!should_notify_remote_asking(&mut notified, &home, None, None, true, true, true));
+        assert!(should_notify_remote_asking(&mut notified, &home, Some(true), prompt, false, true, true));
+    }
+
+    #[test]
+    fn android_plain_local_notices_route_session_screen_and_plugin_presses() {
+        use serde_json::json;
+
+        let home = PathBuf::from("/Users/ada/.icebow/hosts/studio");
+        let targets = Mutex::new(PluginNoticeTargets::new());
+        let plugin_session_id = plugin_named(&home, "linear", "eng-41");
+        let plugin_app_id = plugin_named(&home, "linear", "eng-42");
+        targets.lock().unwrap().insert(plugin_session_id.clone(), Some((home.clone(), SessionId("w7".into()))));
+        targets.lock().unwrap().insert(plugin_app_id.clone(), None);
+
+        let session_id = named(&home, &SessionId("w12".into()));
+        let resolved_session = android_pressed_heard(&json!({
+            "icebow_local_open": "notice",
+            "icebow_local_id": session_id,
+        }))
+        .and_then(|h| resolve_heard(h, &targets));
+        assert_eq!(
+            resolved_session,
+            Some(Heard::Open { of: Of::Home(home.clone()), session: SessionId("w12".into()) })
+        );
+
+        let screen_id = asking_named(&home);
+        let resolved_screen = android_pressed_heard(&json!({
+            "icebow_local_open": "notice",
+            "icebow_local_id": screen_id,
+        }))
+        .and_then(|h| resolve_heard(h, &targets));
+        assert_eq!(resolved_screen, Some(Heard::Look { of: Of::Home(home.clone()) }));
+
+        let resolved_plugin_session = android_pressed_heard(&json!({
+            "icebow_local_open": "notice",
+            "icebow_local_id": plugin_session_id,
+        }))
+        .and_then(|h| resolve_heard(h, &targets));
+        assert_eq!(
+            resolved_plugin_session,
+            Some(Heard::Open { of: Of::Home(home.clone()), session: SessionId("w7".into()) })
+        );
+
+        let resolved_plugin_app = android_pressed_heard(&json!({
+            "icebow_local_open": "notice",
+            "icebow_local_id": plugin_app_id,
+        }))
+        .and_then(|h| resolve_heard(h, &targets));
+        assert_eq!(resolved_plugin_app, Some(Heard::Reveal));
+
+        let resolved_unregistered = android_pressed_heard(&json!({
+            "icebow_local_open": "notice",
+            "icebow_local_id": plugin_named(&home, "linear", "eng-99"),
+        }))
+        .and_then(|h| resolve_heard(h, &targets));
+        assert_eq!(resolved_unregistered, Some(Heard::Reveal));
+
+        let resolved_local_ask = android_pressed_heard(&json!({
+            "icebow_local_open": "session",
+            "home": home.to_string_lossy(),
+            "session": "w12",
+        }))
+        .and_then(|h| resolve_heard(h, &targets));
+        assert_eq!(
+            resolved_local_ask,
+            Some(Heard::Open { of: Of::Home(home.clone()), session: SessionId("w12".into()) })
+        );
+
+        let host = HostId("h1".into());
+        assert_eq!(
+            android_pressed_heard(&json!({ "opens": "session", "host": "h1", "session": "w8" })),
+            Some(Heard::Open { of: Of::Host(host.clone()), session: SessionId("w8".into()) })
+        );
+        assert_eq!(
+            android_pressed_heard(&json!({ "opens": "screen", "host": "h1" })),
+            Some(Heard::Look { of: Of::Host(host.clone()) })
+        );
+        assert_eq!(
+            android_pressed_heard(&json!({ "opens": "rex", "host": "h1" })),
+            Some(Heard::Rex { of: Of::Host(host) })
+        );
+        assert_eq!(android_pressed_heard(&json!({ "opens": "app", "host": "h1" })), Some(Heard::Reveal));
     }
 }

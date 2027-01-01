@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use icebow_proto::{Event, HostId, Item, MoveInAct, MoveMet, MoveStage, MovedRepo, SessionId, SessionMove};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,7 +25,7 @@ use crate::{
         sessions::{Sessions, recover::now_ms},
         shared::Change,
     },
-    store::{GoesOnWith, PackedSession, Placed},
+    store::{GoesOnWith, MemberGoesOn, PackedSession, Placed},
 };
 
 /// The file that says a session is set up, and how it goes on.
@@ -96,7 +96,8 @@ fn told_of_move(list: &List, here: &str, placed: &[Placed]) -> String {
 }
 
 impl Sessions {
-    /// Does what the computer `from` asks of a session that comes here from it.
+    /// Does what the computer `from` asks of a session that leaves it, to come here or as a member of a
+    /// team led from here.
     pub(in crate::host) async fn move_in(
         self: &Arc<Self>,
         session: &SessionId,
@@ -106,14 +107,33 @@ impl Sessions {
         if !attached::valid_session(session) {
             bail!("That is not a session.")
         }
-        if let MoveInAct::Meet { repos, fetch, agent, memory } = act {
-            let met = self.meet_session(session, repos, fetch, &agent, memory.as_deref()).await?;
+        if let MoveInAct::Meet { repos, fetch, agent, memory, team } = act {
+            self.may_come(session)?;
+            self.may_join(session, team.as_ref(), &from)?;
+            let mut met = self.meet_session(session, repos, fetch, &agent, memory.as_deref()).await?;
+            met.keeps_team = team.is_some();
             return Ok(serde_json::to_value(met)?);
         }
+        if let MoveInAct::TeamFollows { root, to, computer, agent_id, agent_name, gone } = act {
+            let goes_on = MemberGoesOn {
+                member: session,
+                from: Some(&from),
+                to: &to,
+                computer: &computer,
+                agent_id: &agent_id,
+                agent_name: &agent_name,
+            };
+            return self.has_team_follow(&root, &goes_on, gone);
+        }
         let _turn = self.moves.arriving.turn(session).await;
+        let goes_on = match &act {
+            MoveInAct::GoOn { parcel } => Some(parcel.clone()),
+            _ => None,
+        };
         let (host, session) = (Arc::clone(self), session.clone());
+        let of = session.clone();
         let done = tokio::task::spawn_blocking(move || match act {
-            MoveInAct::Meet { .. } => Ok(()),
+            MoveInAct::Meet { .. } | MoveInAct::TeamFollows { .. } => Ok(()),
             MoveInAct::TakeIn { parcel } => {
                 host.may_come(&session)?;
                 let taken = host.take_in(&session, &from, &parcel);
@@ -129,8 +149,16 @@ impl Sessions {
                 host.drop_arrival(&session, &from, &parcel)
             }
         });
-        // A call is refused with the outermost words alone, and the cause is what helps.
-        done.await?.map_err(|why| anyhow!("{why:#}"))?;
+        let done = done.await.unwrap_or_else(|why| Err(why.into()));
+        if let Err(why) = done {
+            // The computer it came from goes on with it itself when told that it cannot go on here, so
+            // that is never said of one that is here.
+            if goes_on.is_none() || self.store().came_in(&of)? != goes_on {
+                // A call is refused with the outermost words alone, and the cause is what helps.
+                bail!("{why:#}")
+            }
+            crate::host_log!("{} is here, and did not go on as it should: {why:#}", of.0);
+        }
         Ok(Value::Null)
     }
 
@@ -151,7 +179,6 @@ impl Sessions {
         agent: &str,
         memory: Option<&str>,
     ) -> Result<MoveMet> {
-        self.may_come(session)?;
         let choice = self.setup.pin(Some(agent))?;
         let Some((name, _)) = self.setup.taking_by(&choice) else {
             bail!("{agent} would not start on {}.", self.own_name())
@@ -177,7 +204,7 @@ impl Sessions {
         }
         let own = self.setup.memory_by(&choice);
         let remembers = memory.is_some() && memory == own.as_ref().map(Memory::kind);
-        Ok(MoveMet { have, agent: name, remembers })
+        Ok(MoveMet { have, agent: name, remembers, ..MoveMet::default() })
     }
 
     /// Where this computer has the repository `repo`: the person's own copy rather than one Icebow
@@ -222,6 +249,7 @@ impl Sessions {
         let _ = std::fs::remove_dir_all(into);
         std::fs::create_dir_all(into).with_context(|| format!("could not make {}", into.display()))?;
         let list: List = parcel::open(&came, into)?;
+        self.may_join(session, list.team.as_ref(), from)?;
         let choice = self.setup.pin(Some(&list.agent))?;
         let (name, _) = self.setup.taking_by(&choice).context("Its agent would not start here.")?;
 
@@ -259,11 +287,9 @@ impl Sessions {
         let computer = self.name_of(from).unwrap_or_else(|| list.computer.clone());
         let told = told_of_move(&list, &self.own_name(), &placed);
         let mut packed = list.session;
-        packed.repath(&places);
-        if list.remembered.is_none() {
-            packed.forget_agent(&name);
-        }
+        packed.place_here(&places, list.remembered.is_none().then_some(name.as_str()));
         self.point_at_others(&mut packed, from, &computer)?;
+        packed.join_team(list.team.as_ref(), icebow_link::own_host(home).as_ref(), &computer)?;
         let came = SessionMove {
             stage: MoveStage::Came,
             host: from.clone(),
@@ -377,21 +403,47 @@ impl Sessions {
             return if is_here { Ok(()) } else { bail!("It was not set up on {}.", self.own_name()) };
         };
         let put = if is_here { None } else { Some(self.put_in(session, &ready, &into)?) };
+        self.goes_on_here(session, &ready, &into, put);
+        Ok(())
+    }
+
+    /// Goes on with a session that is here from now on, and nowhere else, whatever fails of this: `put`
+    /// tells of it, when that is news.
+    fn goes_on_here(self: &Arc<Self>, session: &SessionId, ready: &Ready, into: &Path, put: Option<Event>) {
         let home = self.shared.home();
         for kept in KEPT {
-            parcel::settle(&into, kept, &home.join(kept).join(&session.0));
+            parcel::settle(into, kept, &home.join(kept).join(&session.0));
         }
-        parcel::settle(&into, ATTACHED, &attached::folder(home));
+        parcel::settle(into, ATTACHED, &attached::folder(home));
         if let Some(put) = put {
+            if let Event::Session { session: known, .. } = &put {
+                self.join_team_here(known);
+            }
             self.tell(Change::Shell(put));
         }
-        let _ = std::fs::remove_dir_all(&into);
-        // It is here from now on, whatever becomes of beginning it.
-        if let Err(why) = self.begin_again_here(session, &ready) {
-            crate::host_log!("{} did not go on by itself: {why:#}", session.0);
+        let _ = std::fs::remove_dir_all(into);
+        for link in self.store().summary(session).ok().flatten().map(|known| known.links).unwrap_or_default() {
+            self.ci.watch_linked(session, &link);
+        }
+        let moment = format!("Moved here from {}", ready.came.computer);
+        if ready.goes_on {
+            // What it was to be told of an earlier move is not so any more.
+            if let Err(why) = self.store().set_untold(session, "") {
+                crate::host_log!("{} may be told of an earlier move: {why:#}", session.0);
+            }
+            self.go_on_by_itself(session, &moment, Some(&ready.told));
+        } else if let Err(why) = self.rests_here(session, moment, &ready.told) {
+            crate::host_log!("{} did not go on with what waited: {why:#}", session.0);
             self.moment(session, &format!("Could not go on by itself: {why:#}"));
         }
-        Ok(())
+    }
+
+    /// Has a session that is not to go on by itself say that it moved, as `moment` does, have its agent
+    /// `told` of that with its next words, and begin with what waited to be sent, if anything did.
+    fn rests_here(self: &Arc<Self>, session: &SessionId, moment: String, told: &str) -> Result<()> {
+        self.record_any(session, Item::Step { text: moment, moment: true, detail: None })?;
+        self.store().set_untold(session, told)?;
+        self.release(session).map(drop)
     }
 
     /// Has the session, and with it what its agent remembers, be one of this computer's.
@@ -410,20 +462,6 @@ impl Sessions {
             memory.forget(remembered, &works_in);
         }
         done
-    }
-
-    fn begin_again_here(self: &Arc<Self>, session: &SessionId, ready: &Ready) -> Result<()> {
-        let moment = format!("Moved here from {}", ready.came.computer);
-        for link in self.store().summary(session)?.map(|known| known.links).unwrap_or_default() {
-            self.ci.watch_linked(session, &link);
-        }
-        if ready.goes_on {
-            return self.go_on_by_itself(session, &moment, Some(&ready.told));
-        }
-        let moment = Item::Step { text: moment, moment: true, detail: None };
-        self.record_any(session, moment)?;
-        self.store().set_untold(session, &ready.told)?;
-        self.release(session).map(drop)
     }
 
     /// Clears what was sent as `parcel`: it is unpacked by now, or not wanted any more.

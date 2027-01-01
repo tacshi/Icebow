@@ -54,7 +54,6 @@ public final class PushReceiver extends BroadcastReceiver {
         String opens = extras.getString("opens");
         String host = extras.getString("host");
         String session = extras.getString("session");
-        String thread = extras.getString("thread");
         String sealed = extras.getString("sealed");
         String collapse = extras.getString("collapse");
         if (collapse == null || collapse.isEmpty()) {
@@ -79,7 +78,6 @@ public final class PushReceiver extends BroadcastReceiver {
             NoticePoster.postPush(
                     context.getApplicationContext(),
                     collapse,
-                    stripRouting ? null : thread,
                     "Icebow",
                     "A session has news.",
                     stripRouting ? null : opens,
@@ -124,7 +122,6 @@ public final class PushReceiver extends BroadcastReceiver {
         NoticePoster.postPush(
                 context.getApplicationContext(),
                 collapse,
-                thread,
                 title,
                 body,
                 opens,

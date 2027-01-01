@@ -1,9 +1,11 @@
 //! Icebow's MCP tool server: tool naming, recognition and auto-allow rules for agents, and the
 //! stdio JSON-RPC `serve_tools` loop.
 
+mod calls;
 mod dispatch;
 mod forge;
 mod format;
+mod moving;
 pub(in crate::agent) mod own;
 mod past;
 pub(in crate::agent) mod payload;
@@ -23,6 +25,7 @@ use std::{
 use icebow_proto::{Call, Errand, SessionId};
 use serde_json::{Value, json};
 
+pub(crate) use calls::{LONGEST_WAIT, waits_for};
 pub(crate) use format::{format_elapsed, load_now, told_dev_server_started};
 pub(crate) use plugin_mcp::sync_plugin_tool_policies;
 pub(crate) use watching::WatchKind;
@@ -74,6 +77,7 @@ const FORGE: &str = forge::FORGE;
 const LIST_SCHEDULES: &str = schedules::LIST_SCHEDULES;
 const MANAGE_SCHEDULE: &str = schedules::MANAGE_SCHEDULE;
 const SCHEDULE_STATUS: &str = schedules::SCHEDULE_STATUS;
+const MOVE_SESSION: &str = moving::MOVE_SESSION;
 const PAST_SESSIONS: &str = past::PAST_SESSIONS;
 const SETTINGS: &str = settings::SETTINGS;
 const PROPOSE_PLUGIN: &str = plugin_mcp::PROPOSE_PLUGIN;
@@ -89,39 +93,6 @@ const MCP: &str = "2025-06-18";
 const MCP_INSTRUCTIONS: &str = "Hold `claim` on exclusive host resources (screen, a specific simulator, shared \
     pushes) only during use, never while preparing, then `release_claim` immediately.";
 const MAX_MCP_STDIN_LINE_BYTES: usize = 4 * 1024 * 1024;
-const MAX_CONCURRENT_TOOL_CALLS: usize = 32;
-
-struct ToolWorkerLimiter {
-    active: std::sync::Mutex<usize>,
-    cvar: std::sync::Condvar,
-}
-
-impl ToolWorkerLimiter {
-    fn new() -> std::sync::Arc<Self> {
-        std::sync::Arc::new(Self { active: std::sync::Mutex::new(0), cvar: std::sync::Condvar::new() })
-    }
-
-    fn acquire(self: &std::sync::Arc<Self>) -> ToolWorkerPermit {
-        let mut count = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        while *count >= MAX_CONCURRENT_TOOL_CALLS {
-            count = self.cvar.wait(count).unwrap_or_else(|e| e.into_inner());
-        }
-        *count += 1;
-        ToolWorkerPermit { limiter: self.clone() }
-    }
-}
-
-struct ToolWorkerPermit {
-    limiter: std::sync::Arc<ToolWorkerLimiter>,
-}
-
-impl Drop for ToolWorkerPermit {
-    fn drop(&mut self) {
-        let mut count = self.limiter.active.lock().unwrap_or_else(|e| e.into_inner());
-        *count = count.saturating_sub(1);
-        self.limiter.cvar.notify_one();
-    }
-}
 
 fn read_bounded_tool_line<R: BufRead>(
     reader: &mut R,
@@ -170,7 +141,7 @@ fn read_bounded_tool_line<R: BufRead>(
     }
 }
 
-const BUSY: [(&str, &str); 48] = [
+const BUSY: [(&str, &str); 49] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
@@ -215,6 +186,7 @@ const BUSY: [(&str, &str); 48] = [
     (LIST_SCHEDULES, "Looking at your schedules\u{2026}"),
     (MANAGE_SCHEDULE, "Asking you about a schedule\u{2026}"),
     (SCHEDULE_STATUS, "Recording schedule status\u{2026}"),
+    (MOVE_SESSION, "Moving a teammate\u{2026}"),
     (PAST_SESSIONS, "Looking through past sessions\u{2026}"),
     (SETTINGS, settings::SETTINGS_BUSY),
     (PROPOSE_PLUGIN, plugin_mcp::PROPOSE_PLUGIN_BUSY),
@@ -318,7 +290,12 @@ fn own_inner(call: &Value, strict: bool, lookup: fn(&str) -> Option<&'static str
     if has_explicit {
         return explicit.into_iter().flatten().find_map(|name| named_with(name, false, lookup));
     }
-    let require_mcp = strict || (call["kind"].as_str() == Some("execute") && !is_mcp);
+    let runs = call["kind"].as_str() == Some("execute") && !is_mcp;
+    // What a command is titled is the command, or words of the agent's own.
+    if runs && ["CommandLine", "command"].iter().any(|key| call["rawInput"][key].is_string()) {
+        return None;
+    }
+    let require_mcp = strict || runs;
     call["title"].as_str().and_then(|title| named_with(title, require_mcp, lookup))
 }
 
@@ -534,22 +511,26 @@ fn answer_with_plugins(
 }
 
 pub fn serve_tools(home: &Path, session: &str) {
+    serve_on(home, session, schema::disabled_from_env(), std::io::stdin().lock(), std::io::stdout());
+}
+
+fn serve_on(
+    home: &Path,
+    session: &str,
+    disabled: std::collections::HashSet<String>,
+    mut stdin: impl BufRead,
+    mut out: impl Write + Send + 'static,
+) {
     let session = SessionId(session.to_owned());
-    let disabled = std::sync::Arc::new(schema::disabled_from_env());
-    let home = home.to_path_buf();
-    let cancelled: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
     let (tx, rx) = std::sync::mpsc::channel::<Value>();
     let writer = std::thread::spawn(move || {
         for reply in rx {
-            let mut out = std::io::stdout().lock();
             if writeln!(out, "{reply}").and_then(|()| out.flush()).is_err() {
                 break;
             }
         }
     });
-    let limiter = ToolWorkerLimiter::new();
-    let mut stdin = std::io::stdin().lock();
+    let serves = std::sync::Arc::new((home.to_path_buf(), session, disabled, calls::ToolCalls::default()));
     let mut line_buf = Vec::with_capacity(4096);
     loop {
         match read_bounded_tool_line(&mut stdin, &mut line_buf, MAX_MCP_STDIN_LINE_BYTES) {
@@ -559,55 +540,46 @@ pub fn serve_tools(home: &Path, session: &str) {
         }
         let Ok(line) = std::str::from_utf8(&line_buf) else { continue };
         let Ok(message) = serde_json::from_str::<Value>(line) else { continue };
+        let (home, session, disabled, calls) = &*serves;
         let method = message["method"].as_str().unwrap_or_default();
         if method == "notifications/cancelled" {
-            if let Some(req_id) = message["params"].get("requestId").filter(|id| !id.is_null()) {
-                cancelled.lock().unwrap_or_else(|e| e.into_inner()).insert(req_id.to_string());
+            if let Some(id) = message["params"].get("requestId").filter(|id| !id.is_null()) {
+                calls.call_off(&id.to_string());
             }
             continue;
         }
+        let id = message.get("id").filter(|id| !id.is_null()).map(Value::to_string);
         if method == "tools/call" {
-            let permit = limiter.acquire();
-            let tx = tx.clone();
-            let home = home.clone();
-            let session = session.clone();
-            let disabled = disabled.clone();
-            let cancelled = cancelled.clone();
+            let call = calls.begun(home, id.as_deref());
+            let (tx, serves) = (tx.clone(), serves.clone());
             std::thread::spawn(move || {
-                let _permit = permit;
-                let req_key = message.get("id").filter(|id| !id.is_null()).map(Value::to_string);
-                if let Some(ref key) = req_key
-                    && cancelled.lock().unwrap_or_else(|e| e.into_inner()).remove(key)
-                {
-                    return;
+                let (home, session, disabled, calls) = &*serves;
+                if let Some(_turn) = calls.turn_of(&call) {
+                    let reply = answer_with_plugins(
+                        &message,
+                        disabled,
+                        || plugin_mcp::fetch_mcp_tools(home),
+                        |params| dispatch::call(&call, session, params),
+                    );
+                    if let Some(reply) = reply.filter(|_| !call.is_called_off()) {
+                        let _ = tx.send(reply);
+                    }
                 }
-                let reply = answer_with_plugins(
-                    &message,
-                    &disabled,
-                    || plugin_mcp::fetch_mcp_tools(&home),
-                    |params| dispatch::call(&home, &session, params),
-                );
-                if let Some(ref key) = req_key
-                    && cancelled.lock().unwrap_or_else(|e| e.into_inner()).remove(key)
-                {
-                    return;
-                }
-                if let Some(reply) = reply {
-                    let _ = tx.send(reply);
-                }
+                calls.over(&call);
             });
             continue;
         }
         if let Some(reply) = answer_with_plugins(
             &message,
-            &disabled,
-            || plugin_mcp::fetch_mcp_tools(&home),
-            |params| dispatch::call(&home, &session, params),
+            disabled,
+            || plugin_mcp::fetch_mcp_tools(home),
+            |params| dispatch::call(&calls::ToolCall::new(home), session, params),
         ) && tx.send(reply).is_err()
         {
             break;
         }
     }
+    serves.3.call_off_all();
     drop(tx);
     let _ = writer.join();
 }

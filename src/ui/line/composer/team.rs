@@ -63,6 +63,8 @@ pub struct TeamProviderHost {
     pub default_effort_name: SharedString,
     /// Compact quota note, if available.
     pub quota_note: SharedString,
+    /// Whether this provider is globally `ManualOnly` (explicitly picking it allows it for this team).
+    pub manual_only: bool,
 }
 
 impl TeamProviderHost {
@@ -103,17 +105,20 @@ impl TeamProviderHost {
     }
 
     fn subtitle(&self) -> SharedString {
-        let mut parts: Vec<&str> = Vec::new();
+        let mut parts: Vec<String> = Vec::new();
         if !self.default_model_name.is_empty() {
-            parts.push(&self.default_model_name);
+            parts.push(self.default_model_name.to_string());
         }
         if let Some(ref c) = self.computer
             && !c.is_empty()
         {
-            parts.push(c);
+            parts.push(c.to_string());
         }
         if !self.quota_note.is_empty() {
-            parts.push(&self.quota_note);
+            parts.push(self.quota_note.to_string());
+        }
+        if self.manual_only {
+            parts.push(tr_string("app.line_team.manual_only_allowed_if_added"));
         }
         SharedString::from(parts.join(" \u{00b7} "))
     }
@@ -179,6 +184,9 @@ impl TeamProviderChoice {
         }
         let names: Vec<&str> = self.hosts.iter().map(|h| h.computer_label.as_str()).collect();
         parts.push(names.join(", "));
+        if self.hosts.iter().any(|h| h.manual_only) {
+            parts.push(tr_string("app.line_team.manual_only_allowed_if_added"));
+        }
         SharedString::from(parts.join(" \u{00b7} "))
     }
 }
@@ -322,7 +330,18 @@ pub fn teammate_add_menu_items(providers: &[TeamProviderChoice], prefix: &str) -
             let sections: Vec<MenuButtonItem> = provider
                 .hosts
                 .iter()
-                .map(|host| MenuButtonItem::section(host.computer_label.clone(), build_host_models(host)))
+                .map(|host| {
+                    let heading = if host.manual_only {
+                        SharedString::from(format!(
+                            "{} \u{00b7} {}",
+                            host.computer_label,
+                            tr_string("app.line_team.manual_only_allowed_if_added")
+                        ))
+                    } else {
+                        host.computer_label.clone()
+                    };
+                    MenuButtonItem::section(heading, build_host_models(host))
+                })
                 .collect();
             let mut sub = MenuButtonItem::submenu(provider.agent_name.clone(), sections).svg(svg);
             if !subtitle.is_empty() {
@@ -1168,6 +1187,12 @@ fn teammate_picker_button(
                     .pt_1()
                     .child(label(quota_note, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG))
             });
+            let manual_only_note = host.manual_only.then(|| {
+                view().flex_row().items_center().px_2().pt_1().child(team_access_badge(
+                    "team-picker-manual-only-note",
+                    "app.line_team.manual_only_allowed_if_added",
+                ))
+            });
             view()
                 .gap_0p5()
                 .child(
@@ -1176,6 +1201,7 @@ fn teammate_picker_button(
                         .label(Tr("app.line_agent.models"))
                         .child(view().gap_0p5().children(rows)),
                 )
+                .child(manual_only_note)
                 .child(quota_footer)
                 .into_element()
         });
@@ -1247,6 +1273,27 @@ fn teammate_picker_button(
         Align::Start,
     )
     .into_element()
+}
+
+fn pick_is_manual_only(providers: &[TeamProviderChoice], pick: &TeamMemberPick) -> bool {
+    providers
+        .iter()
+        .find(|p| p.agent_id.eq_ignore_ascii_case(&pick.agent_id))
+        .and_then(|p| p.host_for(pick.computer.as_deref()))
+        .is_some_and(|h| h.manual_only)
+}
+
+fn team_access_badge(test_id: &str, key: &'static str) -> View {
+    view().flex_shrink_0().px_1p5().py(px(1.5)).rounded(px(5.0)).bg(crate::ui::paint::LIVE_WASH).test_id(test_id).child(
+        label(Tr(key), Type::Micro)
+            .font_weight(FontWeight::MEDIUM)
+            .number_of_lines(1)
+            .text_color(crate::ui::paint::LIVE),
+    )
+}
+
+fn allowed_for_team_badge(test_id: &str) -> View {
+    team_access_badge(test_id, "app.line_team.allowed_for_this_team")
 }
 
 fn use_for_spoken(model: &str) -> SharedString {
@@ -1358,6 +1405,10 @@ pub fn team_member_rows(
                 on_remove(uid);
                 true
             });
+        let is_manual_only = computed(move || {
+            let list = providers.get()();
+            row_sig.with(|r| pick_is_manual_only(&list, &r.pick))
+        });
 
         view()
             .flex_row()
@@ -1369,6 +1420,10 @@ pub fn team_member_rows(
             .rounded(crate::ui::paint::CORNER_SM)
             .bg(|| theme().muted.opacity(0.55))
             .child(agent_btn)
+            .child(when(
+                move || is_manual_only.get(),
+                move || allowed_for_team_badge(&format!("team-member-allowed-for-team-{uid}")),
+            ))
             .child(focus_field)
             .child(remove_btn)
     };
@@ -1682,6 +1737,11 @@ fn build_team_draft_bar(bar: TeamDraftBarInner) -> AnyElement {
                                     },
                                 );
 
+                                let is_manual_only = computed(move || {
+                                    let list = providers.get()();
+                                    r.with(|row| pick_is_manual_only(&list, &row.pick))
+                                });
+
                                 view()
                                     .gap_1()
                                     .child(
@@ -1693,6 +1753,14 @@ fn build_team_draft_bar(bar: TeamDraftBarInner) -> AnyElement {
                                             .child(focus_toggle)
                                             .child(remove_btn),
                                     )
+                                    .child(when(
+                                        move || is_manual_only.get(),
+                                        move || {
+                                            view().flex_row().items_center().child(allowed_for_team_badge(&format!(
+                                                "team-member-allowed-for-team-{uid}"
+                                            )))
+                                        },
+                                    ))
                                     .child(focus_input)
                             },
                         ))
@@ -1805,4 +1873,60 @@ pub fn promote_team_button(
             true
         })
         .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manual_only_provider_menus_use_prospective_wording_for_single_and_multi_host() {
+        let host = |label: &'static str, computer: Option<&'static str>, manual_only: bool| TeamProviderHost {
+            computer: computer.map(Into::into),
+            computer_label: label.into(),
+            models: vec![Pick { key: "m1".into(), name: "Model 1".into(), about: "".into() }],
+            default_model: "m1".into(),
+            default_model_name: "Model 1".into(),
+            efforts: Vec::new(),
+            default_effort: "".into(),
+            default_effort_name: "".into(),
+            quota_note: "".into(),
+            manual_only,
+        };
+
+        let single = TeamProviderChoice {
+            agent_id: "grok".into(),
+            agent_name: "Grok Build".into(),
+            hosts: vec![host("This computer", None, true)],
+        };
+        assert!(
+            single.about().contains("Manual only — allowed if added"),
+            "single-host menu must use prospective wording: {}",
+            single.about()
+        );
+        assert!(!single.about().contains("Allowed for this team"), "{}", single.about());
+
+        let multi = TeamProviderChoice {
+            agent_id: "codex-acp".into(),
+            agent_name: "Codex".into(),
+            hosts: vec![host("RockyMac", None, false), host("ROCKYPC", Some("ROCKYPC"), true)],
+        };
+        assert!(
+            multi.about().contains("Manual only — allowed if added"),
+            "multi-host provider summary must disclose manual-only host: {}",
+            multi.about()
+        );
+
+        let items = teammate_add_menu_items(&[single, multi], "add:");
+        assert_eq!(items.len(), 2);
+        let multi_sub = &items[1];
+        assert_eq!(multi_sub.items.len(), 2);
+        assert_eq!(multi_sub.items[0].label.as_str(), "RockyMac");
+        assert!(
+            multi_sub.items[1].label.contains("ROCKYPC")
+                && multi_sub.items[1].label.contains("Manual only — allowed if added"),
+            "multi-host manual-only section must disclose prospective access: {}",
+            multi_sub.items[1].label
+        );
+    }
 }

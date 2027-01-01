@@ -2,6 +2,7 @@ mod folders;
 mod follow;
 pub(crate) mod job;
 mod launch;
+pub(crate) mod moving;
 pub(crate) mod schedules;
 pub(crate) mod settings;
 mod survey;
@@ -19,8 +20,8 @@ use anyhow::{Context, Result, bail};
 use icebow_client::{Client, SubscribeMode};
 use icebow_proto::{
     AGENT_AUTO, AgentModelChoice, Asker, Branching, Choice, ChoiceKind, Chosen, Computer, Errand, ErrandOffer,
-    ErrandState, HostId, HostSettings, RemoteJob, Request, RequestDetail, Saying, SessionId, SessionSummary, StartMode,
-    THIS_COMPUTER, TeamStart, TeamTask,
+    ErrandState, HostId, HostSettings, RemoteJob, Request, RequestDetail, Saying, SessionId, SessionMove,
+    SessionSummary, StartMode, THIS_COMPUTER, TeamStart, TeamTask, TeamTaskStatus,
 };
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 
@@ -29,13 +30,13 @@ use launch::Launch;
 pub(crate) use survey::{here as here_described, list_agents, survey};
 
 use crate::{
-    agent::routing,
-    host::{Awaited, Change, Host, MOST_HOPS, wait_user_steer},
+    agent::{routing, waits_for},
+    host::{Awaited, Change, Host, MOST_HOPS, Reply, Tallied, wait_user_steer},
 };
 
 const REACH: Duration = Duration::from_secs(20);
-const USUAL: u64 = 50;
-const LONGEST: u64 = 600;
+/// How many moves of a session are followed to where it is now.
+const MOST_MOVES: usize = 4;
 const STEP: usize = 140;
 const PROMPT_PREVIEW_CHARS: usize = 220;
 const PROMPT_PREVIEW_LINES: usize = 3;
@@ -43,6 +44,11 @@ const PROMPT_PREVIEW_LINES: usize = 3;
 const YES: &str = "ask";
 const ALWAYS: &str = "always";
 const NO: &str = "no";
+
+/// Whether `session` went on at another computer, and what is left of it is a copy.
+fn is_copy(session: &SessionSummary) -> bool {
+    session.moving.as_ref().is_some_and(SessionMove::is_copy)
+}
 
 fn over(state: ErrandState) -> bool {
     matches!(state, ErrandState::Done | ErrandState::Refused | ErrandState::Failed)
@@ -192,6 +198,27 @@ impl Aim {
             Place::There(to) => door_of(host, to),
         }
     }
+
+    /// Aims at where its session went on, as the copy it left where this aimed at says.
+    fn goes_on(&mut self, host: &Host, entry: &Entry, moved: &SessionMove) -> Result<()> {
+        self.place = if icebow_link::own_host(host.home()).as_ref() == Some(&moved.host) {
+            self.computer = host.name().unwrap_or_else(|| "this computer".to_owned());
+            Place::Here
+        } else {
+            let there = host.computers().into_iter().find(|computer| computer.id == moved.host);
+            let there = there.with_context(|| {
+                format!(
+                    "That session went on at {}, which is not paired with this computer. Pair the two to reach it.",
+                    moved.computer
+                )
+            })?;
+            self.computer = there.name.clone();
+            Place::There(there)
+        };
+        entry.here.store(matches!(self.place, Place::Here), Ordering::Release);
+        entry.now.send_modify(|errand| errand.computer = self.computer.clone());
+        Ok(())
+    }
 }
 
 fn door_of(host: &Host, to: &Computer) -> icebow_client::Host {
@@ -271,6 +298,13 @@ impl Drop for HandingGuard {
     }
 }
 
+/// What is kept for an errand while it is on its way.
+struct Kept {
+    _handing: Option<HandingGuard>,
+    /// The place of a new session in the team, until it has joined that.
+    place: Option<Tallied>,
+}
+
 #[derive(Default)]
 pub(crate) struct Errands {
     all: Mutex<HashMap<String, Arc<Entry>>>,
@@ -322,27 +356,25 @@ async fn refused(
     wait: u64,
     nothing: &str,
 ) -> Result<Option<String>> {
-    struct Pending<'a>(&'a Host, &'a SessionId, String);
-    impl Drop for Pending<'_> {
-        fn drop(&mut self) {
-            let _ = self.0.expire_approval(self.1, &self.2);
-        }
-    }
-    let pending = Pending(host, session, request.id.clone());
-    let mut answered = host.raise(session, request)?;
-    let answer = match tokio::time::timeout(Duration::from_secs(wait), &mut answered).await {
-        Ok(answer) => answer,
-        Err(_) if host.expire_approval(session, &pending.2)? => {
-            return Ok(Some(format!("The person did not answer within {wait} seconds. {nothing}")));
-        }
-        // They answered just then.
-        Err(_) => answered.await,
-    };
-    Ok(match answer.as_deref() {
-        Ok(YES) if host.was_stopped(session) => Some(format!("The session that asked was stopped. {nothing}")),
-        Ok(YES) => None,
-        Ok(_) => Some(format!("The person said no. {nothing}")),
-        Err(_) => Some(format!("The session ended before the person answered. {nothing}")),
+    Ok(chosen(host, session, request, wait, nothing).await?.err())
+}
+
+/// As [`refused`], and with which of [`YES`] and [`ALWAYS`] the person chose where they allow it.
+async fn chosen(
+    host: &Host,
+    session: &SessionId,
+    request: Request,
+    wait: u64,
+    nothing: &str,
+) -> Result<std::result::Result<String, String>> {
+    Ok(match host.ask_person(session, request, Duration::from_secs(wait)).await? {
+        Reply::Chose(choice) if choice == YES || choice == ALWAYS => match host.was_stopped(session) {
+            true => Err(format!("The session that asked was stopped. {nothing}")),
+            false => Ok(choice),
+        },
+        Reply::Chose(_) => Err(format!("The person said no. {nothing}")),
+        Reply::Expired => Err(format!("The person did not answer within {wait} seconds. {nothing}")),
+        Reply::Ended => Err(format!("The session ended before the person answered. {nothing}")),
     })
 }
 
@@ -365,8 +397,22 @@ fn prompt_preview(text: &str) -> (String, Vec<RequestDetail>) {
 /// What a session started for `task` is asked, which is `text` with what it needs to know of the
 /// task. `marks` is whether it can change tasks itself, which an older Icebow has no way to.
 fn for_task(text: &str, task: &TeamTask, marks: bool) -> String {
-    let TeamTask { id, title, details, .. } = task;
+    let TeamTask { id, title, details, status, .. } = task;
     let details = if details.is_empty() { String::new() } else { format!("\n{details}") };
+    if *status == TeamTaskStatus::Review {
+        let end = if marks {
+            format!(
+                "post your review on the `board` and update task {id} with the `board` tool \
+                 (action \"task\", task {id}) if appropriate."
+            )
+        } else {
+            format!("post your review in your answer: the session that assigned task {id} updates the board.")
+        };
+        return format!(
+            "{text}\n\nThis is task {id} on your team's board (currently in review), and you are reviewing it: \
+             {title}{details}\nOnce your review is finished, {end}"
+        );
+    }
     let end = if marks {
         format!("mark it done with the `board` tool: action \"task\", task {id}, status \"done\".")
     } else {
@@ -398,6 +444,11 @@ fn request(errand: &str, aim: &Aim, text: &str, offer: Option<ErrandOffer>, incl
     }
 }
 
+struct ApprovalOutcome {
+    asked_person: bool,
+    overrode_agent: bool,
+}
+
 async fn allowed(
     host: &Host,
     entry: &Entry,
@@ -405,7 +456,7 @@ async fn allowed(
     text: &str,
     launch: Option<&Launch>,
     models: AgentModelChoice,
-) -> Result<(), String> {
+) -> Result<ApprovalOutcome, String> {
     let rule = aim.rule();
     let is_unasked = host.unasked(&rule);
     let reason = launch.and_then(|l| l.pause_reason(models));
@@ -417,7 +468,7 @@ async fn allowed(
     // - Trigger 4: guardrail is "Let me pick" and a new session is started.
     // - Trigger 5: target provider is set to "Ask" in Settings -> Teams.
     if is_unasked && !guarded {
-        return Ok(());
+        return Ok(ApprovalOutcome { asked_person: false, overrode_agent: false });
     }
     let id = entry.now.borrow().id.clone();
     let called = aim.called();
@@ -426,19 +477,60 @@ async fn allowed(
     let answered = host
         .raise_with_overrides(&entry.session, request(&id, aim, text, offer, include_always))
         .map_err(|why| format!("The person could not be asked, so nothing was passed to {called}: {why}"))?;
+    let changed_agent = |override_agent: Option<&str>| {
+        override_agent
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .is_some_and(|a| launch.is_none_or(|l| !l.agent_id().eq_ignore_ascii_case(a)))
+    };
     match answered.await {
         Ok(reply) if reply.choice == YES => {
+            let overrode_agent = changed_agent(reply.override_agent.as_deref());
             launch::apply_override(aim, launch, reply.override_agent, reply.override_chosen);
-            Ok(())
+            Ok(ApprovalOutcome { asked_person: true, overrode_agent })
         }
         Ok(reply) if reply.choice == ALWAYS => {
             let _ = host.set_unasked(&rule, true);
+            let overrode_agent = changed_agent(reply.override_agent.as_deref());
             launch::apply_override(aim, launch, reply.override_agent, reply.override_chosen);
-            Ok(())
+            Ok(ApprovalOutcome { asked_person: true, overrode_agent })
         }
         Ok(_) => Err(format!("The person said no: nothing was passed to {called}.")),
         Err(_) => Err(format!("The session ended before the person answered: nothing was passed to {called}.")),
     }
+}
+
+/// Revalidates team roster grants and global access policy immediately before starting a new
+/// session, fetching fresh target settings via `fetch_remote` for remote computers instead of
+/// reusing a stale pre-approval snapshot.
+#[allow(clippy::too_many_arguments)]
+async fn revalidate_before_launch<F, Fut>(
+    place: &Place,
+    launch: Option<&Launch>,
+    host: &Arc<Host>,
+    session: &SessionId,
+    detached: bool,
+    asked_person: bool,
+    fetch_remote: F,
+) -> Result<()>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<HostSettings>>,
+{
+    let Some(launch) = launch else { return Ok(()) };
+    let fresh_settings = match place {
+        Place::Here => host.settings(),
+        Place::There(_) => fetch_remote().await?,
+    };
+    let fresh_team_allowed = if !detached { host.team_allowed_agents(session).await } else { HashSet::new() };
+    let fresh_caller_access = host.team_access_map();
+    launch::revalidate_prelaunch_access(
+        Some(launch),
+        &fresh_settings,
+        &fresh_caller_access,
+        &fresh_team_allowed,
+        asked_person,
+    )
 }
 
 async fn run(
@@ -448,7 +540,7 @@ async fn run(
     mut aim: Aim,
     text: String,
     from: Asker,
-    _handing: Option<HandingGuard>,
+    mut kept: Kept,
 ) {
     let _tracking = host.track_errand(&entry.session);
     let failed = |why: anyhow::Error| {
@@ -456,9 +548,8 @@ async fn run(
         host.step(&entry.session, &brief(&why));
         entry.stands(ErrandState::Failed, why);
     };
-    if aim.to.is_none()
-        && !aim.mode.is_detached()
-        && let Err(why) = host.check_team_live_limit_async(&entry.session).await
+    if let Some(place) = &kept.place
+        && let Err(why) = host.check_team_place(&entry.session, place).await
     {
         return failed(why);
     }
@@ -469,6 +560,11 @@ async fn run(
         },
         None => None,
     };
+    let team_allowed = if aim.to.is_none() && !aim.mode.is_detached() {
+        host.team_allowed_agents(&entry.session).await
+    } else {
+        HashSet::new()
+    };
     let mut surveyed_load: Option<HashMap<String, usize>> = None;
     if aim.auto_computer {
         entry.stands(ErrandState::Reaching, "Selecting the best computer.".to_owned());
@@ -476,10 +572,12 @@ async fn run(
             Ok(projects) => projects,
             Err(why) => return failed(why),
         };
-        let computers = match survey::survey(&host, None).await {
+        let mut computers = match survey::survey(&host, None).await {
             Ok(all) => all,
             Err(why) => return failed(why),
         };
+        let caller_access = host.team_access_map();
+        launch::apply_survey_team_access(&mut computers, aim.agent.as_deref(), &caller_access, &team_allowed);
         let folders::FilteredComputers { eligible: computers, remote_folders, skipped } =
             match folders::filter_computers_for_projects(computers, &inherited) {
                 Ok(filtered) => filtered,
@@ -537,8 +635,10 @@ async fn run(
             Ok(all) => all,
             Err(why) => return failed(why),
         };
-        let matches: Vec<_> =
-            computers.iter().filter(|comp| comp.sessions.iter().any(|s| s.id == target_session)).collect();
+        let matches: Vec<_> = computers
+            .iter()
+            .filter(|comp| comp.sessions.iter().any(|s| s.id == target_session && !is_copy(s)))
+            .collect();
         match matches.as_slice() {
             [found] => {
                 let own = host.name();
@@ -573,19 +673,33 @@ async fn run(
         }
     }
     let mut from = from;
-    entry.stands(ErrandState::Reaching, format!("Reaching {}.", aim.computer));
-    let (heard, mut updates) = mpsc::unbounded_channel();
-    let there =
-        Client::connect_with(aim.door(&host), SubscribeMode::Light { session: aim.to.clone() }, move |update| {
-            drop(heard.send(update))
-        });
     let want_remote_settings = aim.to.is_none() && matches!(aim.place, Place::There(_));
     let need_remote_overview = want_remote_settings && surveyed_load.is_none();
-    let (latest, remote_settings, remote_overview) =
-        match follow::reached(&aim.computer, &there, want_remote_settings, need_remote_overview, &mut updates).await {
+    let mut moves = 0;
+    let (there, mut updates, latest, remote_settings, remote_overview) = loop {
+        entry.stands(ErrandState::Reaching, format!("Reaching {}.", aim.computer));
+        let (heard, mut updates) = mpsc::unbounded_channel();
+        let there =
+            Client::connect_with(aim.door(&host), SubscribeMode::Light { session: aim.to.clone() }, move |update| {
+                drop(heard.send(update))
+            });
+        let got =
+            follow::reached(&aim.computer, &there, want_remote_settings, need_remote_overview, &mut updates).await;
+        let (latest, settings, overview) = match got {
             Ok(got) => got,
             Err(why) => return failed(why),
         };
+        let known = aim.to.as_ref().and_then(|to| latest.iter().find(|session| session.id == *to));
+        match known.and_then(|session| session.moving.as_ref()).filter(|moving| moving.is_copy()) {
+            Some(moved) if moves < MOST_MOVES => {
+                moves += 1;
+                if let Err(why) = aim.goes_on(&host, &entry, moved) {
+                    return failed(why);
+                }
+            }
+            _ => break (there, updates, latest, settings, overview),
+        }
+    };
     if aim.mode.is_detached() && !there.supports_detached_start() {
         return failed(anyhow::anyhow!(
             "{} runs an older Icebow that cannot start separate sessions or new teams yet; update Icebow there first.",
@@ -648,7 +762,7 @@ async fn run(
                 }
             }
             let caller_access = host.team_access_map();
-            let resolved = match launch::resolve(&aim, settings, &active_load, &caller_access) {
+            let resolved = match launch::resolve(&aim, settings, &active_load, &caller_access, &team_allowed) {
                 Ok(resolved) => resolved,
                 Err(why) => {
                     drop(guard_map);
@@ -673,9 +787,10 @@ async fn run(
     let theirs = target_settings.as_ref().map(HostSettings::agent_model_choice).unwrap_or_default();
     let models = host.agent_model_choice().max(theirs);
     entry.stands(ErrandState::Asking, String::new());
-    if let Err(why) = allowed(&host, &entry, &mut aim, &text, launch.as_ref(), models).await {
-        return entry.stands(ErrandState::Refused, why);
-    }
+    let approval = match allowed(&host, &entry, &mut aim, &text, launch.as_ref(), models).await {
+        Ok(outcome) => outcome,
+        Err(why) => return entry.stands(ErrandState::Refused, why),
+    };
     if let Some(guard) = &route_guard {
         guard.update_agent(&aim.resolved_agent_name());
     }
@@ -686,6 +801,21 @@ async fn run(
             ErrandState::Refused,
             format!("The session that asked was stopped: nothing was passed to {called}."),
         );
+    }
+    if aim.to.is_none()
+        && !approval.overrode_agent
+        && let Err(why) = revalidate_before_launch(
+            &aim.place,
+            launch.as_ref(),
+            &host,
+            &entry.session,
+            aim.mode.is_detached(),
+            approval.asked_person,
+            || follow::fresh_settings(&aim.computer, &there),
+        )
+        .await
+    {
+        return failed(why);
     }
     if let Some(note) = launch.as_ref().and_then(Launch::routing_note)
         && aim.swapped_from.is_empty()
@@ -715,8 +845,14 @@ async fn run(
             started_by: Some(started_by),
             ..Saying::default()
         };
-        let mut following =
-            follow::Following { host: &host, entry: &entry, aim: &aim, there: &there, updates: &mut updates };
+        let mut following = follow::Following {
+            host: &host,
+            entry: &entry,
+            aim: &aim,
+            there: &there,
+            updates: &mut updates,
+            place: kept.place.take(),
+        };
         match following.started_detached(said, &mut here, route_guard).await {
             Ok(session) => {
                 let says = if aim.mode.is_new_team() {
@@ -757,8 +893,14 @@ async fn run(
         from: Some(from),
         ..Saying::default()
     };
-    let mut following =
-        follow::Following { host: &host, entry: &entry, aim: &aim, there: &there, updates: &mut updates };
+    let mut following = follow::Following {
+        host: &host,
+        entry: &entry,
+        aim: &aim,
+        there: &there,
+        updates: &mut updates,
+        place: kept.place.take(),
+    };
     let went = async {
         let (done, answer) = following.carried(said, &mut here, latest, route_guard).await?;
         let files = match done.handed {
@@ -825,9 +967,8 @@ impl Errands {
         {
             bail!("worktree \"{kind}\" requires a git repository folder and cannot be combined with `folders: []`.")
         }
-        if asked.to.is_none() && !asked.mode.is_detached() {
-            host.check_team_live_limit(session)?;
-        }
+        let joins = asked.to.is_none() && !asked.mode.is_detached();
+        let place_kept = joins.then(|| host.take_team_place(session)).transpose()?;
         let hops = host.hops(session)?;
         if hops >= MOST_HOPS {
             bail!(
@@ -884,6 +1025,7 @@ impl Errands {
             report: asked.report,
         };
         let handing = asked.task.map(|task| HandingGuard::new(&self.handing, session, task)).transpose()?;
+        let kept = Kept { _handing: handing, place: place_kept };
         let id = format!("e{}", self.made.fetch_add(1, Ordering::Relaxed) + 1);
         let first = Errand {
             id: id.clone(),
@@ -935,7 +1077,7 @@ impl Errands {
             mode: asked.mode,
             no_folders: asked.no_folders,
         };
-        tokio::spawn(run(host.clone(), entry, self.in_flight.clone(), aim, text.to_owned(), from, handing));
+        tokio::spawn(run(host.clone(), entry, self.in_flight.clone(), aim, text.to_owned(), from, kept));
         Ok(id)
     }
 
@@ -971,7 +1113,7 @@ impl Errands {
     ) -> Result<(Errand, bool)> {
         let entry = self.lock().get(id).cloned();
         let entry = entry.with_context(|| format!("There is no errand {id} on this host."))?;
-        let wait = Duration::from_secs(if wait == 0 { USUAL } else { wait.min(LONGEST) });
+        let wait = waits_for(wait);
         let mut now = entry.now.subscribe();
         {
             let errand = entry.now.borrow().clone();
@@ -1166,7 +1308,13 @@ mod tests {
     use super::*;
 
     fn computer(id: &str, name: &str) -> Computer {
-        Computer { id: HostId(id.to_owned()), name: name.to_owned(), unasked: false, reach: Vec::new() }
+        Computer {
+            id: HostId(id.to_owned()),
+            name: name.to_owned(),
+            unasked: false,
+            moves_unasked: false,
+            reach: Vec::new(),
+        }
     }
 
     pub(super) fn aim(place: Place, to: Option<&str>) -> Aim {
@@ -1321,5 +1469,78 @@ mod tests {
         let mut remote_solo = aim(Place::There(computer("aa11", "Studio PC")), None);
         remote_solo.mode = StartMode::Standalone;
         assert_eq!(remote_solo.asked("Audit logs"), "Started a session on Studio PC: Audit logs");
+    }
+
+    #[tokio::test]
+    async fn remote_prelaunch_revalidation_refetches_settings_and_fails_closed_on_manual_only_or_vanished_provider() {
+        use std::sync::atomic::AtomicUsize;
+
+        use icebow_proto::{AgentOffer, AgentTeamAccess};
+
+        let home = std::env::temp_dir().join(format!("icebow-remote-reval-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let host = Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(crate::Terminals::default()))
+            .unwrap();
+        let session = SessionId("w-caller".into());
+        let remote_place = Place::There(computer("aa11", "Studio PC"));
+
+        let settings_with = |access: AgentTeamAccess| HostSettings {
+            agent: "codex-acp".into(),
+            agents: vec![AgentOffer {
+                id: "codex-acp".into(),
+                name: "Codex".into(),
+                found: true,
+                signed_in: Some(true),
+                team_access: access,
+                ..AgentOffer::default()
+            }],
+            ..HostSettings::default()
+        };
+
+        let mut req = aim(remote_place.clone(), None);
+        req.agent = Some("codex-acp".into());
+        let initial = settings_with(AgentTeamAccess::Allowed);
+        let resolved = launch::resolve(&req, &initial, &HashMap::new(), &HashMap::new(), &HashSet::new())
+            .unwrap()
+            .expect("initial remote launch resolves while Allowed");
+
+        // 1. Fresh remote settings tighten Codex to ManualOnly after approval -> fails closed!
+        let fetches = AtomicUsize::new(0);
+        let err_manual = revalidate_before_launch(&remote_place, Some(&resolved), &host, &session, false, true, || {
+            fetches.fetch_add(1, Ordering::SeqCst);
+            let updated = settings_with(AgentTeamAccess::ManualOnly);
+            async move { Ok(updated) }
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+        assert_eq!(fetches.load(Ordering::SeqCst), 1, "must re-fetch remote settings before launch");
+        assert!(err_manual.contains("manual-only"), "{err_manual}");
+
+        // 2. Fresh remote settings drop the provider offer completely -> fails closed!
+        let err_vanished =
+            revalidate_before_launch(&remote_place, Some(&resolved), &host, &session, false, true, || {
+                fetches.fetch_add(1, Ordering::SeqCst);
+                async { Ok(HostSettings::default()) }
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(fetches.load(Ordering::SeqCst), 2);
+        assert!(err_vanished.contains("no longer available"), "{err_vanished}");
+
+        // 3. Remote settings RPC failure -> fails closed!
+        let err_rpc =
+            revalidate_before_launch(&remote_place, Some(&resolved), &host, &session, false, true, || async {
+                bail!("Studio PC could not re-check settings before launch: disconnected")
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err_rpc.contains("could not re-check settings"), "{err_rpc}");
+
+        drop(host);
+        let _ = std::fs::remove_dir_all(home);
     }
 }

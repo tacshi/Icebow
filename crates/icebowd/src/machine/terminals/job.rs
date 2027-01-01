@@ -4,11 +4,11 @@ mod windows {
         Foundation::{CloseHandle, HANDLE},
         System::{
             JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
                 TerminateJobObject,
             },
-            Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE},
+            Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE},
         },
     };
 
@@ -53,6 +53,20 @@ mod windows {
             }
         }
 
+        /// Whether `process` is one of it.
+        pub(crate) fn has(&self, process: u32) -> bool {
+            unsafe {
+                let opened = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
+                if opened.is_null() {
+                    return false;
+                }
+                let mut is_inside = 0;
+                let told = IsProcessInJob(opened, self.0, &mut is_inside);
+                CloseHandle(opened);
+                told != 0 && is_inside != 0
+            }
+        }
+
         pub(crate) fn end(&self) {
             unsafe {
                 TerminateJobObject(self.0, 1);
@@ -79,6 +93,10 @@ pub(crate) use windows::Tree;
 #[cfg(unix)]
 pub(crate) struct Tree(std::sync::atomic::AtomicI32);
 
+/// How long what a terminal ran has to end by itself once the terminal is closed.
+#[cfg(unix)]
+const LEAVES: std::time::Duration = std::time::Duration::from_millis(500);
+
 #[cfg(unix)]
 impl Tree {
     pub(crate) fn of(process: Option<u32>) -> Option<Tree> {
@@ -88,19 +106,46 @@ impl Tree {
             .map(|p| Tree(std::sync::atomic::AtomicI32::new(p)))
     }
 
+    /// Whether `process` is one of it.
+    pub(crate) fn has(&self, process: u32) -> bool {
+        let leader = self.0.load(std::sync::atomic::Ordering::Acquire);
+        // Zero stands for a process the system does not name, and would be taken for this one.
+        let process = i32::try_from(process).ok().filter(|id| *id > 0);
+        leader > 1 && process.is_some_and(|id| unsafe { libc::getsid(id) } == leader)
+    }
+
     pub(crate) fn end(&self) {
         let pid = self.0.swap(0, std::sync::atomic::Ordering::AcqRel);
         if pid <= 1 {
             return;
         }
-        unsafe extern "C" {
-            fn kill(pid: i32, sig: i32) -> i32;
+        // A shell in a terminal gives each job a group of its own, but all are in the terminal's session.
+        let in_session = move || {
+            let mut all = crate::machine::processes::Process::all();
+            all.retain(|process| unsafe { libc::getsid(process.id) } == pid);
+            all
+        };
+        let hung_up = in_session();
+        if hung_up.is_empty() {
+            unsafe {
+                libc::kill(-pid, libc::SIGHUP);
+                libc::kill(-pid, libc::SIGKILL);
+            }
+            return;
         }
-        const SIGHUP: i32 = 1;
-        const SIGKILL: i32 = 9;
-        unsafe {
-            let _ = kill(-pid, SIGHUP);
-            let _ = kill(-pid, SIGKILL);
+        for process in &hung_up {
+            process.signal(libc::SIGHUP);
+        }
+        let ends = move || {
+            std::thread::sleep(LEAVES);
+            // What one of them started meanwhile is in the session as well.
+            for process in hung_up.into_iter().chain(in_session()) {
+                process.signal(libc::SIGKILL);
+            }
+        };
+        let named = std::thread::Builder::new().name("terminal end".to_owned());
+        if let Err(why) = named.spawn(ends) {
+            crate::host_log!("what a terminal ran may go on, as nothing could wait for it: {why}");
         }
     }
 
@@ -116,6 +161,10 @@ pub(crate) struct Tree;
 impl Tree {
     pub(crate) fn of(_process: Option<u32>) -> Option<Tree> {
         None
+    }
+
+    pub(crate) fn has(&self, _process: u32) -> bool {
+        false
     }
 
     pub(crate) fn end(&self) {}

@@ -15,12 +15,14 @@ use icebow_proto::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub(super) use super::assets::{hash_files, is_safe_relative, read_plugin_asset, sha256_bytes};
 pub(super) use super::sandbox::network::NetworkPermission;
 use super::{
     connectors::{describe_scope_warnings, is_builtin_provider},
+    folder::{
+        is_safe_relative, read_plugin_asset,
+        skills::{ResolvedSkill, load_plugin_skills},
+    },
     intercept::is_valid_manifest_env_key,
-    skills::{ResolvedSkill, load_plugin_skills},
     sources::{valid_plugin_command_name, valid_source_prefix},
     triggers::{DeclaredWebhook, ScheduleSpec, check_webhooks, min_interval_secs},
 };
@@ -31,7 +33,10 @@ use crate::{
         pattern::{ItemUrlPattern, RemotePattern},
     },
     host::shared::schedule_book::{ScheduledSession, shipped},
-    machine::vault::{SecretVault, valid_secret_key},
+    machine::{
+        may_write_over, read_json_or_set_aside,
+        vault::{SecretVault, valid_secret_key},
+    },
 };
 
 /// The `inject` capability to keep schedules among the person's own.
@@ -40,7 +45,6 @@ pub(super) const SCHEDULES: &str = "schedules";
 pub(super) const NOTICES: &str = "notices";
 /// The `inject` capability to turn what the person dictates into text.
 pub(super) const SPEECH: &str = "speech";
-const REMOVED_MESH: &str = "mesh";
 pub(super) const MANIFEST_FILE: &str = "icebow-plugin.json";
 const STATE_FILE: &str = "state.json";
 
@@ -264,15 +268,56 @@ pub(super) struct PluginsState {
     synced_desired: BTreeMap<String, icebow_proto::SyncedPlugin>,
 }
 
+/// The folders of the plugins installed in `plugins_root`, by name.
+pub(super) fn installed_plugins(plugins_root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(plugins_root) else { return Vec::new() };
+    let is_plugin = |path: &PathBuf| {
+        let hidden = path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
+        !hidden && path.join(MANIFEST_FILE).is_file()
+    };
+    let mut folders: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).filter(is_plugin).collect();
+    folders.sort();
+    folders
+}
+
 impl PluginsState {
     pub(super) fn load(plugins_root: &Path) -> Self {
         let path = plugins_root.join(STATE_FILE);
-        std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<Self>(&s).ok()).unwrap_or_default()
+        if !path.exists() {
+            return Self::default();
+        }
+        if let Some(state) = read_json_or_set_aside::<Option<Self>>(&path) {
+            return state;
+        }
+        let state = Self::all_off(plugins_root);
+        if let Err(why) = state.save(plugins_root) {
+            crate::host_log!("all plugins are off: {why:#}");
+        }
+        state
+    }
+
+    /// What is saved now, for who leaves the file as it is: another process, or before the host has it.
+    pub(super) fn saved(plugins_root: &Path) -> Result<Self> {
+        match std::fs::read(plugins_root.join(STATE_FILE)) {
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            read => Ok(serde_json::from_slice(&read?)?),
+        }
+    }
+
+    /// Nobody can say which of the plugins the person had switched off, so all are.
+    fn all_off(plugins_root: &Path) -> Self {
+        let mut state = Self::default();
+        for folder in installed_plugins(plugins_root) {
+            let named = || folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            state.set_enabled(&PluginManifest::load(&folder).map_or_else(|_| named(), |it| it.id), false);
+        }
+        state
     }
 
     pub(super) fn save(&self, plugins_root: &Path) -> Result<()> {
         std::fs::create_dir_all(plugins_root).with_context(|| format!("could not make {}", plugins_root.display()))?;
         let dst = plugins_root.join(STATE_FILE);
+        may_write_over(&dst)?;
         let tmp = plugins_root.join(format!("state.json.tmp.{}", std::process::id()));
         let text = serde_json::to_string_pretty(self)?;
         std::fs::write(&tmp, format!("{text}\n")).with_context(|| format!("could not write {}", tmp.display()))?;
@@ -733,25 +778,14 @@ pub(super) struct ResolvedSeedCanvas {
 }
 
 impl PluginManifest {
-    /// Loads and strictly validates a manifest for a new install, update, or synced bundle.
-    /// Refuses removed capabilities such as `mesh`.
+    /// Loads the manifest in `plugin_dir`, which has to be one this Icebow can run.
     pub(super) fn load(plugin_dir: &Path) -> Result<Self> {
-        Self::load_with(plugin_dir, false)
-    }
-
-    /// Loads an already-installed plugin from disk, still tolerating the removed `mesh` capability
-    /// so existing installs keep working with a warning in [`Self::deprecated_trouble`].
-    pub(super) fn load_installed(plugin_dir: &Path) -> Result<Self> {
-        Self::load_with(plugin_dir, true)
-    }
-
-    fn load_with(plugin_dir: &Path, allow_removed_mesh: bool) -> Result<Self> {
         let path = plugin_dir.join(MANIFEST_FILE);
         let raw = std::fs::read_to_string(&path)
             .with_context(|| format!("could not read plugin manifest {}", path.display()))?;
         let mut manifest: Self = serde_json::from_str(&raw)
             .with_context(|| format!("could not parse plugin manifest {}", path.display()))?;
-        manifest.validate_with(plugin_dir, allow_removed_mesh)?;
+        manifest.validate(plugin_dir)?;
         manifest.shipped_schedules = shipped(&manifest.id, &manifest.name, &manifest.scheduled_sessions, |file| {
             read_plugin_asset(plugin_dir, file)
         })?;
@@ -759,14 +793,6 @@ impl PluginManifest {
             manifest.resolved_skills = load_plugin_skills(&manifest.id, plugin_dir, skills_rel)?;
         }
         Ok(manifest)
-    }
-
-    /// Deprecation line surfaced in `PluginSummary.trouble` when an already-installed plugin lists
-    /// a removed capability.
-    pub(super) fn deprecated_trouble(&self) -> Option<&'static str> {
-        self.can(REMOVED_MESH).then_some(
-            "Requests removed capability `mesh`, which has no effect and is refused on new installs and updates.",
-        )
     }
 
     /// Whether the setting `key` is each computer's own, and so never synced.
@@ -794,7 +820,7 @@ impl PluginManifest {
         !self.schedules.is_empty() || self.can(SCHEDULES)
     }
 
-    fn validate_with(&self, plugin_dir: &Path, allow_removed_mesh: bool) -> Result<()> {
+    fn validate(&self, plugin_dir: &Path) -> Result<()> {
         if !valid_plugin_id(&self.id) {
             bail!(
                 "Plugin id `{}` is invalid (use 1..=40 lowercase letters, digits, `-`, or `_`, starting with a letter).",
@@ -811,12 +837,6 @@ impl PluginManifest {
             bail!("Plugin `{}` needs a `name` of up to {MAX_PLUGIN_NAME} characters in one line.", self.id);
         }
         for cap in &self.inject {
-            if cap == REMOVED_MESH {
-                if !allow_removed_mesh {
-                    bail!("Plugin `{}` requests removed capability `mesh`, which is no longer supported.", self.id);
-                }
-                continue;
-            }
             if !KNOWN_CAPABILITIES.contains(&cap.as_str()) {
                 bail!("Plugin `{}` requests unknown `inject` capability `{cap}`.", self.id);
             }
@@ -1673,6 +1693,44 @@ pub(super) fn validate_url_syntax(raw: &str, policy: FetchPolicy) -> Result<reqw
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machine::tests::Shut;
+
+    /// The plugins' folder with one in it, in a folder of another name than its own.
+    fn with_a_plugin(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("icebow-plugin-state-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = root.join("my-copy");
+        std::fs::create_dir_all(&folder).unwrap();
+        let manifest = r#"{ "id": "quiet", "name": "Quiet", "tier": "declarative" }"#;
+        std::fs::write(folder.join(MANIFEST_FILE), manifest).unwrap();
+        root
+    }
+
+    #[test]
+    fn a_plugin_is_off_by_its_own_name_when_what_says_so_is_broken() {
+        let root = with_a_plugin("broken");
+        std::fs::write(root.join(STATE_FILE), "{").unwrap();
+        assert!(!PluginsState::load(&root).is_enabled("quiet"));
+        assert!(!PluginsState::load(&root).is_enabled("quiet"), "and stays so");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_says_which_plugins_are_on_is_not_written_over_unread() {
+        let root = with_a_plugin("shut");
+        let mut kept = PluginsState::default();
+        kept.set_enabled("other", false);
+        kept.save(&root).unwrap();
+        let shut = Shut::new(&root.join(STATE_FILE));
+        let unread = PluginsState::load(&root);
+        assert!(!unread.is_enabled("quiet"), "nobody can say whether it is on");
+        drop(shut);
+        assert!(unread.save(&root).is_err());
+        let read = PluginsState::load(&root);
+        assert!(read.is_enabled("quiet") && !read.is_enabled("other"), "it holds what it held");
+        read.save(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn manifest_validates_assets_and_rejects_traversal_or_unknown_inject() {
@@ -1719,16 +1777,6 @@ mod tests {
         )
         .unwrap();
         assert!(PluginManifest::load(&dir).is_err());
-
-        std::fs::write(
-            dir.join(MANIFEST_FILE),
-            r#"{ "id": "legacy-mesh", "name": "Legacy Mesh", "inject": ["mesh"] }"#,
-        )
-        .unwrap();
-        let err = PluginManifest::load(&dir).unwrap_err().to_string();
-        assert!(err.contains("removed capability `mesh`"), "{err}");
-        let installed = PluginManifest::load_installed(&dir).unwrap();
-        assert!(installed.deprecated_trouble().is_some_and(|line| line.contains("mesh")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

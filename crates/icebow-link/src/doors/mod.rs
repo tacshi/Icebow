@@ -1,27 +1,33 @@
+//! The doors through which this computer's programs reach a host: ports on loopback that lead to the
+//! host's, and the entrances that this computer's own host keeps.
+
+mod bridge;
+mod entrance;
+mod line;
+mod local;
 mod result;
+mod way;
 
 use std::{
     collections::HashMap,
     io,
     net::{Ipv4Addr, Ipv6Addr, TcpListener},
-    path::PathBuf,
     sync::Mutex,
     time::Duration,
 };
 
-use icebow_proto::HostId;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-    sync::watch,
-    task::JoinHandle,
-};
+use tokio::{io::AsyncWriteExt, net::TcpStream, sync::watch, task::JoinHandle};
 
-use crate::{
-    PortProbe, Transport, bridge,
-    carrier::{Open, PROBE_CLOSED, PROBE_DENIED, PROBE_OPEN, runtime, send_open},
-    conn::LinkConn,
+pub(crate) use self::bridge::{PeerBridgeOpened, PeerBridgeReq, serve_peer_bridge};
+#[cfg(test)]
+pub(crate) use self::bridge::{open_bridged_tcp, watch_bridged};
+pub use self::{
+    entrance::{Hears, Local, Says},
+    line::Line,
+    local::{LocalDoor, LocalHostState, LocalLock, open_locally, open_locally_locked, probe_local_host, reach_locally},
+    way::Way,
 };
+use crate::{PortProbe, carrier::runtime};
 
 const WAITS: Duration = Duration::from_secs(30);
 const LOCAL_PROBE_WAIT: Duration = Duration::from_millis(250);
@@ -30,18 +36,6 @@ const REMOTE_PROBE_WAIT: Duration = Duration::from_secs(3);
 const LOOPBACK_IPV4_HEAD_START: Duration = Duration::from_millis(50);
 const ASYNC_REBIND_RETRY_DELAYS: &[Duration] =
     &[Duration::from_millis(2), Duration::from_millis(3), Duration::from_millis(5), Duration::from_millis(5)];
-
-impl PortProbe {
-    /// What a far host's answer to a probe says, by the link's probe codes; no answer is `Unavailable`.
-    fn answered(code: Option<u8>) -> Self {
-        match code {
-            Some(PROBE_OPEN) => PortProbe::Open,
-            Some(PROBE_CLOSED) => PortProbe::Closed,
-            Some(PROBE_DENIED) => PortProbe::Denied,
-            _ => PortProbe::Unavailable,
-        }
-    }
-}
 
 /// Checks whether a server is listening on loopback (`127.0.0.1` or `::1`) on this computer.
 pub fn probe_local(port: u16) -> PortProbe {
@@ -79,54 +73,6 @@ pub(crate) async fn connect_loopback(port: u16) -> std::io::Result<TcpStream> {
     }
 }
 
-#[derive(Clone)]
-pub(crate) enum WayInner {
-    Direct(LinkConn),
-    Bridged { peer_home: PathBuf, target: HostId, used: watch::Sender<()> },
-}
-
-impl WayInner {
-    fn is_live(&self) -> bool {
-        match self {
-            WayInner::Direct(conn) => conn.close_reason().is_none(),
-            WayInner::Bridged { .. } => true,
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct Way(pub(crate) WayInner);
-
-impl Way {
-    pub(crate) fn direct(connection: LinkConn) -> Self {
-        Self(WayInner::Direct(connection))
-    }
-
-    pub(crate) fn bridged(peer_home: PathBuf, target: HostId) -> Self {
-        Self(WayInner::Bridged { peer_home, target, used: watch::Sender::new(()) })
-    }
-
-    /// Tells `on_change` how this way goes (over the local network, Tailscale, straight to the host, or
-    /// a relay), now and each time that changes, until it ends.
-    pub fn watch_transport(&self, mut on_change: impl FnMut(Transport) + Send + 'static) {
-        match &self.0 {
-            WayInner::Direct(connection) => {
-                runtime().spawn(connection.clone().watch_transport(on_change));
-            }
-            WayInner::Bridged { peer_home, target, used } => {
-                let (peer_home, target, mut unused) = (peer_home.clone(), target.clone(), used.subscribe());
-                runtime().spawn(async move {
-                    tokio::select! {
-                        // Nothing is ever sent: it ends with the last clone of this way.
-                        _ = unused.changed() => {}
-                        () = bridge::watch_bridged(&peer_home, &target, &mut on_change) => {}
-                    }
-                });
-            }
-        }
-    }
-}
-
 struct Door {
     local: u16,
     remap: bool,
@@ -135,7 +81,7 @@ struct Door {
 }
 
 pub struct Doors {
-    way: watch::Sender<Option<WayInner>>,
+    way: watch::Sender<Option<Way>>,
     open: Mutex<HashMap<u16, Door>>,
 }
 
@@ -147,7 +93,7 @@ impl Default for Doors {
 
 impl Doors {
     pub fn go(&self, way: Way) {
-        self.way.send_replace(Some(way.0));
+        self.way.send_replace(Some(way));
     }
 
     /// Opens a local loopback listener for a host result server, remapping HTTP `Host`/`Origin`
@@ -181,7 +127,7 @@ impl Doors {
             let mut tasks = tokio::task::JoinSet::new();
             for &port in ports {
                 let way = way.clone();
-                tasks.spawn(async move { (port, probe_with_way(way, port).await) });
+                tasks.spawn(async move { (port, probed(way.as_ref(), port).await) });
             }
             while let Some(joined) = tasks.join_next().await {
                 if let Ok(item) = joined {
@@ -194,7 +140,8 @@ impl Doors {
 
     /// Async variant of [`Self::probe`].
     pub async fn probe_async(&self, remote: u16) -> PortProbe {
-        probe_with_way(self.way.borrow().clone(), remote).await
+        let way = self.way.borrow().clone();
+        probed(way.as_ref(), remote).await
     }
 
     fn open_door(&self, remote: u16, remap: bool) -> io::Result<u16> {
@@ -263,34 +210,9 @@ impl Doors {
     }
 }
 
-async fn probe_with_way(way: Option<WayInner>, remote: u16) -> PortProbe {
-    let Some(inner) = way else {
-        return PortProbe::Unavailable;
-    };
-    match inner {
-        WayInner::Direct(connection) => {
-            if connection.close_reason().is_some() {
-                return PortProbe::Unavailable;
-            }
-            let check = async {
-                let Ok((mut send, mut recv)) = connection.open_bi().await else {
-                    return PortProbe::Unavailable;
-                };
-                if send_open(&mut send, &Open::Probe { port: remote }).await.is_err() {
-                    return PortProbe::Unavailable;
-                }
-                let _ = send.finish().await;
-                let mut status = [0u8; 1];
-                PortProbe::answered(recv.read_exact(&mut status).await.ok().map(|_| status[0]))
-            };
-            tokio::time::timeout(REMOTE_PROBE_WAIT, check).await.unwrap_or(PortProbe::Unavailable)
-        }
-        WayInner::Bridged { peer_home, target, .. } => {
-            let answer =
-                tokio::time::timeout(REMOTE_PROBE_WAIT, bridge::probe_bridged_port(&peer_home, &target, remote));
-            PortProbe::answered(answer.await.ok().flatten())
-        }
-    }
+async fn probed(way: Option<&Way>, remote: u16) -> PortProbe {
+    let Some(way) = way.filter(|way| way.is_live()) else { return PortProbe::Unavailable };
+    tokio::time::timeout(REMOTE_PROBE_WAIT, way.probe(remote)).await.unwrap_or(PortProbe::Unavailable)
 }
 
 fn bind_loopback_preferring(preferred: u16, retry_addr_in_use: bool) -> io::Result<TcpListener> {
@@ -323,7 +245,7 @@ async fn serve(
     remote: u16,
     local: u16,
     remap: bool,
-    way: watch::Receiver<Option<WayInner>>,
+    way: watch::Receiver<Option<Way>>,
     _drop_guard: std::sync::mpsc::SyncSender<()>,
 ) {
     let limit = std::sync::Arc::new(tokio::sync::Semaphore::new(128));
@@ -345,41 +267,19 @@ async fn serve(
     }
 }
 
-async fn carry(mut here: TcpStream, remote: u16, local: u16, remap: bool, mut way: watch::Receiver<Option<WayInner>>) {
-    let live = |way: &Option<WayInner>| way.as_ref().is_some_and(WayInner::is_live);
+async fn carry(mut here: TcpStream, remote: u16, local: u16, remap: bool, mut way: watch::Receiver<Option<Way>>) {
+    let live = |way: &Option<Way>| way.as_ref().is_some_and(Way::is_live);
     let found = tokio::time::timeout(WAITS, way.wait_for(live)).await;
-    let Ok(Ok(Some(inner))) = found.map(|found| found.map(|way| way.clone())) else { return };
-    match inner {
-        WayInner::Direct(connection) => {
-            let Ok((mut send, recv)) = connection.open_bi().await else { return };
-            if send_open(&mut send, &Open::Tcp { port: remote }).await.is_err() {
-                return;
-            }
-            if remap && local != remote {
-                let head = tokio::time::timeout(Duration::from_secs(10), result::head(&mut here, local, remote)).await;
-                let Ok(Ok(head)) = head else { return };
-                if send.write_all(&head).await.is_err() {
-                    return;
-                }
-            }
-            let mut there = tokio::io::join(recv, send);
-            let _ = tokio::io::copy_bidirectional(&mut here, &mut there).await;
-        }
-        WayInner::Bridged { peer_home, target, .. } => {
-            let Some((recv, mut send)) = bridge::open_bridged_tcp(&peer_home, &target, remote).await else {
-                return;
-            };
-            if remap && local != remote {
-                let head = tokio::time::timeout(Duration::from_secs(10), result::head(&mut here, local, remote)).await;
-                let Ok(Ok(head)) = head else { return };
-                if send.write_all(&head).await.is_err() {
-                    return;
-                }
-            }
-            let mut there = tokio::io::join(recv, send);
-            let _ = tokio::io::copy_bidirectional(&mut here, &mut there).await;
+    let Ok(Ok(Some(way))) = found.map(|found| found.map(|way| way.clone())) else { return };
+    let Some((hears, mut says)) = way.open(remote).await else { return };
+    if remap && local != remote {
+        let head = tokio::time::timeout(Duration::from_secs(10), result::head(&mut here, local, remote)).await;
+        let Ok(Ok(head)) = head else { return };
+        if says.write_all(&head).await.is_err() {
+            return;
         }
     }
+    let _ = tokio::io::copy_bidirectional(&mut here, &mut tokio::io::join(hears, says)).await;
 }
 
 #[cfg(test)]

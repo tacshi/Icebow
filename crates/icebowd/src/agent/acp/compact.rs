@@ -10,6 +10,8 @@ use crate::agent::{CompactionEvent, Did, UsageReport, shape};
 
 const COMPACT: &str = "session/compact";
 
+const NO_NATIVE: &str = "This agent does not support native compaction.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CompactKind {
     NativeRpc,
@@ -34,9 +36,29 @@ fn handoff_compact_prompt(instructions: Option<&str>) -> String {
     prompt
 }
 
+/// The compaction `id` came to nothing, as the person stopped it.
+pub(super) fn called_off(id: String, trigger: CompactionTrigger) -> Did {
+    let (status, summary) = (CompactionStatus::Cancelled, String::new());
+    Did::Compaction(CompactionEvent { id, status, trigger, summary, error: None })
+}
+
+/// Who sums up in a compaction that was asked for as `mode`, before it began.
+pub(super) const fn trigger_of(mode: CompactMode) -> CompactionTrigger {
+    match mode {
+        CompactMode::FreshHandoff => CompactionTrigger::HostHandoff,
+        CompactMode::Auto | CompactMode::Native => CompactionTrigger::Manual,
+    }
+}
+
 impl<F: Fn(u64, Did)> Runner<F> {
     fn has_compact_command(&self) -> bool {
         self.commands.iter().any(|c| c.name.eq_ignore_ascii_case("compact"))
+    }
+
+    fn compaction_failed(&self, turn: u64, id: String, trigger: CompactionTrigger, why: String) {
+        let (status, summary) = (CompactionStatus::Failed, String::new());
+        (self.did)(turn, Did::Compaction(CompactionEvent { id, status, trigger, summary, error: Some(why) }));
+        (self.did)(turn, Did::CompactionDone { handoff: false });
     }
 
     pub(super) async fn compact(
@@ -47,23 +69,22 @@ impl<F: Fn(u64, Did)> Runner<F> {
         mode: CompactMode,
     ) -> Result<()> {
         if self.working() {
-            (self.did)(
-                turn,
-                Did::Compaction(CompactionEvent {
-                    id: compaction_id,
-                    status: CompactionStatus::Failed,
-                    trigger: CompactionTrigger::Manual,
-                    summary: String::new(),
-                    error: Some("The session is still working. Wait for it to finish, then compact.".into()),
-                }),
-            );
-            (self.did)(turn, Did::CompactionDone { handoff: false });
+            let why = "The session is still working. Wait for it to finish, then compact.";
+            self.compaction_failed(turn, compaction_id, trigger_of(mode), why.into());
             return Ok(());
         }
         self.last = turn;
         self.doing = Doing::Idle;
         self.opened().await?;
         self.choose().await;
+        if self.choosing.is_some() {
+            self.pending_compact = Some((turn, compaction_id, instructions, mode));
+            return Ok(());
+        }
+        if let Some(why) = self.would_act_unasked() {
+            self.compaction_failed(turn, compaction_id, trigger_of(mode), why);
+            return Ok(());
+        }
         // An agent cannot sum up what it was never told, and its summary stands for all that came
         // before: it is told that first, which only a handoff does.
         let mode = if self.untold.owes_before() { CompactMode::FreshHandoff } else { mode };
@@ -77,17 +98,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 } else if has_slash {
                     self.start_slash_compact(turn, compaction_id, instructions, false).await
                 } else {
-                    (self.did)(
-                        turn,
-                        Did::Compaction(CompactionEvent {
-                            id: compaction_id,
-                            status: CompactionStatus::Failed,
-                            trigger: CompactionTrigger::Manual,
-                            summary: String::new(),
-                            error: Some("This agent does not support native compaction.".into()),
-                        }),
-                    );
-                    (self.did)(turn, Did::CompactionDone { handoff: false });
+                    self.compaction_failed(turn, compaction_id, trigger_of(mode), NO_NATIVE.into());
                     Ok(())
                 }
             }
@@ -132,17 +143,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 if allow_handoff_fallback {
                     return self.start_handoff_compact(turn, compaction_id, instructions).await;
                 }
-                (self.did)(
-                    turn,
-                    Did::Compaction(CompactionEvent {
-                        id: compaction_id,
-                        status: CompactionStatus::Failed,
-                        trigger,
-                        summary: String::new(),
-                        error: Some("This agent does not support native compaction.".into()),
-                    }),
-                );
-                (self.did)(turn, Did::CompactionDone { handoff: false });
+                self.compaction_failed(turn, compaction_id, trigger, NO_NATIVE.into());
                 Ok(())
             }
             (CompactKind::NativeRpc, Ok(val)) => {
@@ -190,17 +191,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
                 let summary = message.trim().to_owned();
                 if summary.is_empty() {
-                    (self.did)(
-                        turn,
-                        Did::Compaction(CompactionEvent {
-                            id: compaction_id,
-                            status: CompactionStatus::Failed,
-                            trigger,
-                            summary: String::new(),
-                            error: Some("The agent returned an empty compaction summary.".into()),
-                        }),
-                    );
-                    (self.did)(turn, Did::CompactionDone { handoff: false });
+                    let why = "The agent returned an empty compaction summary.";
+                    self.compaction_failed(turn, compaction_id, trigger, why.into());
                     return Ok(());
                 }
                 // Drop the live ACP session so the next turn starts cleanly in a fresh
@@ -221,17 +213,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 Ok(())
             }
             (_, Err(refused)) => {
-                (self.did)(
-                    turn,
-                    Did::Compaction(CompactionEvent {
-                        id: compaction_id,
-                        status: CompactionStatus::Failed,
-                        trigger,
-                        summary: String::new(),
-                        error: Some(refused.said),
-                    }),
-                );
-                (self.did)(turn, Did::CompactionDone { handoff: false });
+                self.compaction_failed(turn, compaction_id, trigger, refused.said);
                 Ok(())
             }
         }
@@ -250,7 +232,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             params["instructions"] = json!(focus);
         }
         (self.did)(turn, Did::Busy(Some("Compacting context\u{2026}".into())));
-        let asked = session.wire.request(COMPACT, params).await?;
+        let asked = session.wire.request(COMPACT, params)?;
         self.stopping = None;
         self.start.words.clear();
         self.doing = Doing::Compacting {
@@ -282,7 +264,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let session = self.session.as_mut().context("an agent session was just opened")?;
         let is_v2 = session.wire.dialect().is_v2();
         (self.did)(turn, Did::Busy(Some("Compacting context\u{2026}".into())));
-        let asked = session.wire.say(&session.id, said.blocks(session.wire.dialect().images, &said.text)).await?;
+        let asked = session.wire.say(&session.id, said.blocks(session.wire.dialect().images, &said.text))?;
         self.stopping = None;
         self.start.words.clear();
         self.doing = Doing::Compacting {
@@ -321,7 +303,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }),
         );
         (self.did)(turn, Did::Busy(Some("Compacting context\u{2026}".into())));
-        let asked = session.wire.say(&session.id, said.blocks(session.wire.dialect().images, &said.text)).await?;
+        let asked = session.wire.say(&session.id, said.blocks(session.wire.dialect().images, &said.text))?;
         self.stopping = None;
         self.start.words.clear();
         self.doing = Doing::Compacting {

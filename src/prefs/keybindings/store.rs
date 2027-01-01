@@ -58,34 +58,22 @@ fn default_arrival_guard_ms() -> u64 {
     DEFAULT_ARRIVAL_GUARD_MS
 }
 
-/// Deserializes per-action binding override lists while gracefully dropping obsolete trigger
-/// formats (such as legacy `"pad:..."` bindings) instead of resetting the entire file.
+/// Reads each action's bindings one by one, leaving out one this version cannot read instead of
+/// resetting the entire file.
 fn deserialize_overrides<'de, D>(deserializer: D) -> Result<HashMap<String, Vec<Binding>>, D::Error>
 where
     D: Deserializer<'de>,
 {
     let raw = HashMap::<String, Vec<String>>::deserialize(deserializer)?;
-    let mut out = HashMap::with_capacity(raw.len());
-    for (action_id, items) in raw {
-        let mut parsed = Vec::with_capacity(items.len());
-        let mut dropped_legacy = false;
-        for item in items {
-            let trimmed = item.trim();
-            if trimmed.starts_with("pad:") {
-                dropped_legacy = true;
-                continue;
-            }
-            if let Ok(binding) = serde_json::from_value::<Binding>(serde_json::Value::String(item)) {
-                parsed.push(binding);
-            } else {
-                dropped_legacy = true;
-            }
-        }
-        if !parsed.is_empty() || !dropped_legacy {
-            out.insert(action_id, parsed);
-        }
-    }
-    Ok(out)
+    let read = |item: String| serde_json::from_value::<Binding>(serde_json::Value::String(item)).ok();
+    Ok(raw
+        .into_iter()
+        .filter_map(|(action_id, items)| {
+            let unbound = items.is_empty();
+            let parsed: Vec<Binding> = items.into_iter().filter_map(read).collect();
+            (unbound || !parsed.is_empty()).then_some((action_id, parsed))
+        })
+        .collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,21 +273,21 @@ mod tests {
     }
 
     #[test]
-    fn legacy_gamepad_config_migrates_cleanly() {
+    fn a_binding_that_cannot_be_read_is_left_out_without_losing_the_rest() {
         let raw = r#"{
-            "preset": "gamepad",
-            "glyph_style": "playstation",
             "badge_mode": "always",
+            "later": 1,
             "overrides": {
-                "card.primary": ["pad:south", "f9"],
-                "nav.glance": ["pad:start"]
+                "card.primary": ["not a key", "f9"],
+                "card.reject": [],
+                "nav.glance": ["not a key"]
             }
         }"#;
         let loaded: KeybindingsConfig = serde_json::from_str(raw).unwrap();
-        assert_eq!(loaded.preset, Preset::Default);
         assert_eq!(loaded.badge_mode, BadgeMode::Always);
         assert_eq!(loaded.overrides.get("card.primary"), Some(&vec![Binding::key("f9")]));
-        assert!(!loaded.overrides.contains_key("nav.glance"));
+        assert_eq!(loaded.overrides.get("card.reject"), Some(&Vec::new()), "unbound by the person");
+        assert!(!loaded.overrides.contains_key("nav.glance"), "what the preset gives is kept");
     }
 
     #[test]

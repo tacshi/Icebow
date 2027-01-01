@@ -74,15 +74,15 @@ impl Wakes {
         !std::mem::replace(&mut owed.retried, true)
     }
 
-    /// How long until `session` is tried again, or none when it is owed nothing or was tried enough.
-    fn next_try(&self, session: &SessionId) -> Option<Duration> {
+    /// How long until `sleeper` is tried again, or none when it is owed nothing or was tried enough.
+    fn next_try(&self, sleeper: &Sleeper) -> Option<Duration> {
         let mut all = self.owed();
-        let owed = all.get_mut(session)?;
+        let owed = all.get_mut(&sleeper.session)?;
         let wait = TRIES_AGAIN.get(owed.tries).copied();
         if wait.is_some() {
             owed.tries += 1;
-        } else if owed.sleeper.host.is_some() {
-            all.remove(session);
+        } else if sleeper.host.is_some() {
+            all.remove(&sleeper.session);
         } else {
             // One here is still woken once it can take it: only that is seen, not another computer.
             (owed.retried, owed.tries) = (false, 0);
@@ -306,17 +306,33 @@ impl Sessions {
             || self.summary(session).ok().flatten().is_some_and(|known| known.state == SessionState::Done)
     }
 
+    /// Who is to be woken as `session`, on the computer it is on by now, if it is owed a wake, and
+    /// whether only for the rest of one.
+    fn owed_wake(&self, session: &SessionId) -> Option<(Sleeper, bool)> {
+        let (sleeper, begun) = self.wakes.owes(session)?;
+        let members = self.query_team_members(&sleeper.root).unwrap_or_default();
+        let host = match members.into_iter().find(|member| member.session == *session) {
+            Some(member) => member.remote_host,
+            None => sleeper.host,
+        };
+        Some((Sleeper { host, ..sleeper }, begun))
+    }
+
     fn owe_wake(self: &Arc<Self>, sleeper: Sleeper, begun: bool) {
         if !self.wakes.missed(&sleeper, begun) {
             return;
         }
-        let weak = Arc::downgrade(self);
-        let Sleeper { session, host, .. } = sleeper;
+        let (weak, session) = (Arc::downgrade(self), sleeper.session);
         tokio::spawn(async move {
-            while let Some(wait) = weak.upgrade().and_then(|this| this.wakes.next_try(&session)) {
+            let next = || {
+                let this = weak.upgrade()?;
+                this.wakes.next_try(&this.owed_wake(&session)?.0)
+            };
+            while let Some(wait) = next() {
                 tokio::time::sleep(wait).await;
                 let Some(this) = weak.upgrade() else { return };
-                if host.is_some() || this.can_wake(&session) {
+                let elsewhere = this.owed_wake(&session).is_some_and(|(sleeper, _)| sleeper.host.is_some());
+                if elsewhere || this.can_wake(&session) {
                     this.wake_again(&session).await;
                 }
             }
@@ -324,8 +340,8 @@ impl Sessions {
     }
 
     /// Delivers what `session` is still owed, if anything.
-    async fn wake_again(self: &Arc<Self>, session: &SessionId) {
-        let Some((sleeper, begun)) = self.wakes.owes(session) else { return };
+    pub(super) async fn wake_again(self: &Arc<Self>, session: &SessionId) {
+        let Some((sleeper, begun)) = self.owed_wake(session) else { return };
         let root = sleeper.root.clone();
         if let Err(why) = self.wake_with(&root, vec![sleeper], begun, None).await {
             crate::host_log!("team board wake for {} failed again: {why:#}", session.0);
@@ -334,7 +350,7 @@ impl Sessions {
 
     /// Delivers what a session here is owed once it can take it: it may have waited on the person.
     pub(super) fn wake_if_owed(self: &Arc<Self>, summary: &SessionSummary) {
-        let owed_here = self.wakes.owes(&summary.id).is_some_and(|(sleeper, _)| sleeper.host.is_none());
+        let owed_here = self.owed_wake(&summary.id).is_some_and(|(sleeper, _)| sleeper.host.is_none());
         if !owed_here || !self.can_wake(&summary.id) {
             return;
         }
@@ -384,7 +400,7 @@ impl Sessions {
         let hops = self.store().hops(target).unwrap_or(0);
         let of = self.again(target, said, hops, None, false)?;
         let handed = self
-            .turn_ask(target, prompt, Vec::new(), Some(of), None, None)
+            .turn_of_our_own(target, prompt, Vec::new(), Some(of))
             .and_then(|(turn, ask)| self.hand(target, turn, ask, None));
         if let Err(why) = handed {
             self.asking.end(target, SessionState::Stopped, &why.to_string())?;
@@ -406,7 +422,7 @@ mod tests {
         };
         let here = Sleeper { host: None, ..far.clone() };
         let wakes = Wakes::default();
-        let next = || wakes.next_try(&far.session);
+        let next = || wakes.next_try(&far);
         let begun = || wakes.owes(&far.session).map(|(_, begun)| begun);
         assert_eq!(next(), None, "it is owed nothing");
         assert!(wakes.missed(&far, false) && begun() == Some(false));
@@ -418,6 +434,7 @@ mod tests {
         assert_eq!(next(), None);
         assert_eq!(begun(), None, "nothing shows when another computer can take it");
 
+        let next = || wakes.next_try(&here);
         assert!(wakes.missed(&here, false));
         assert_eq!(std::array::from_fn(|_| next()), TRIES_AGAIN.map(Some));
         assert_eq!(next(), None);

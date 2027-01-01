@@ -250,10 +250,12 @@ impl Speaking {
         if let Some(quiet) = quiet {
             self.quiet = Some(now + quiet);
         }
-        if writing && let Some(words) = self.seen.saying() {
+        if writing && self.seen.is_saying() {
             let due = self.passed.is_none_or(|passed| now.saturating_duration_since(passed) >= SAYING);
             if due {
-                did(turn, Did::Saying(words));
+                if let Some(words) = self.seen.saying() {
+                    did(turn, Did::Saying(words));
+                }
                 self.passed = Some(now);
                 self.flush_saying = None;
                 emitted_activity = true;

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::files::{git, out};
+use crate::files::git::{git, out};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::files) struct Listed {

@@ -13,15 +13,23 @@ use tokio::sync::oneshot;
 use super::{PREPARING, PrepareSpec, Sessions};
 use crate::{
     agent::Ask,
-    files::{self, Worktree, forge::ForgeProvider},
+    files::{self, Busy, Start, Worktree, forge::ForgeProvider},
     host::shared::Change,
 };
 
 impl Sessions {
-    pub(in crate::host) fn busy_paths(&self) -> Vec<PathBuf> {
-        let mut busy = self.store().active_folders().unwrap_or_default();
-        busy.extend(self.file_locks.all().iter().cloned());
-        busy
+    /// The folders sessions work in just now: unknown when the store cannot say, as then any may be one.
+    pub(in crate::host) fn busy_paths(&self) -> Busy {
+        match self.store().active_folders() {
+            Ok(mut busy) => {
+                busy.extend(self.file_locks.all().iter().cloned());
+                Busy::of(busy)
+            }
+            Err(why) => {
+                crate::host_log!("which folders are worked in is not known, so all are left alone: {why:#}");
+                Busy::unknown()
+            }
+        }
     }
 
     /// Puts a new session in a folder of its own: in each repository it works in, on a new branch
@@ -37,7 +45,6 @@ impl Sessions {
         branching: &Branching,
         preferred_base: Option<&str>,
     ) -> Result<()> {
-        let _guard = self.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let places = self.store().places(session)?;
         let mut moment = None;
         let mut skipped_hook_files: Vec<&'static str> = Vec::new();
@@ -50,38 +57,40 @@ impl Sessions {
             if managed {
                 let _ = files::managed::refresh_managed_config(home, &place.path, self.program().as_deref());
             }
-            let (worktree, named) = match branching {
-                Branching::New { from } => {
-                    if !files::has_commits(&place.path) {
-                        continue;
-                    }
-                    let base = if managed { Base::Trunk } else { *from };
-                    let wt = Worktree::of(home, &session.0, &place.name, place.path);
-                    let named = wt.make_from_preferred_or(base, preferred_base);
-                    (wt, named)
-                }
-                Branching::Existing { branch } if at == 0 => {
-                    let base = if managed { Base::Trunk } else { Base::Current };
-                    let wt = Worktree::on(home, &session.0, &place.name, place.path, branch.clone());
-                    let named = wt.make_from(base);
-                    (wt, named)
-                }
+            let of = |base| {
+                (
+                    Worktree::of(home, &session.0, &place.name, place.path.clone()),
+                    Start::Branch { base, preferred: preferred_base },
+                )
+            };
+            let (worktree, start) = match branching {
+                Branching::Existing { branch } if at == 0 => (
+                    Worktree::on(home, &session.0, &place.name, place.path.clone(), branch.clone()),
+                    Start::Branch { base: if managed { Base::Trunk } else { Base::Current }, preferred: None },
+                ),
                 Branching::PullRequest { number, branch, fork } if at == 0 => {
-                    let wt =
-                        Worktree::for_pr(home, &session.0, &place.name, place.path, *number, branch.clone(), *fork);
-                    let named = wt.make_for_pr(*number, *fork).map(|()| None);
-                    (wt, named)
+                    let (number, fork) = (*number, *fork);
+                    let origin = place.path.clone();
+                    (
+                        Worktree::for_pr(home, &session.0, &place.name, origin, number, branch.clone(), fork),
+                        Start::Pull { number, fork },
+                    )
                 }
-                Branching::Existing { .. } | Branching::PullRequest { .. } | Branching::Here if managed => {
-                    if !files::has_commits(&place.path) {
-                        continue;
-                    }
-                    let wt = Worktree::of(home, &session.0, &place.name, place.path);
-                    let named = wt.make_from_preferred_or(Base::Trunk, preferred_base);
-                    (wt, named)
+                Branching::New { .. }
+                | Branching::Existing { .. }
+                | Branching::PullRequest { .. }
+                | Branching::Here
+                    if managed =>
+                {
+                    of(Base::Trunk)
                 }
+                Branching::New { from } => of(*from),
                 Branching::Existing { .. } | Branching::PullRequest { .. } | Branching::Here => continue,
             };
+            if worktree.made && !files::has_commits(&place.path) {
+                continue;
+            }
+            let named = worktree.make_on(start, &self.worktrees);
             let named = match named {
                 Ok(named) => named,
                 Err(why) => {
@@ -511,6 +520,9 @@ impl Sessions {
                 return;
             }
             let busy = host.busy_paths();
+            if !busy.is_known() {
+                return;
+            }
             let current = host.store().worktrees_left(&session).unwrap_or_default();
             for worktree in &current {
                 if host.live().contains_key(&session) {
@@ -921,5 +933,33 @@ impl Sessions {
             self.tell(Change::Shell(event));
         }
         Some(folders)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::tests::{repository, run};
+
+    #[tokio::test]
+    async fn no_folder_is_taken_for_idle_while_the_busy_ones_cannot_be_told() {
+        let (home, repo) = repository("busy-unknown");
+        let terminals = Arc::new(crate::machine::terminals::Terminals::default());
+        let pace = std::time::Duration::ZERO;
+        let host = crate::host::Host::open(&home, pace, None, vec![], vec![], None, terminals).unwrap();
+        let worktree = Worktree::of(&home, "w9", "repo", repo.clone());
+        worktree.make().unwrap();
+        let head = run(&repo, &["rev-parse", "w9"]);
+        let tidy = || files::tidy_landed_branch(&repo, "w9", Some(&head), false, &host.sessions.busy_paths());
+
+        let beside = rusqlite::Connection::open(home.join("state.sqlite")).unwrap();
+        beside.execute_batch("ALTER TABLE session_projects RENAME TO out_of_reach").unwrap();
+        assert!(!tidy());
+        assert!(worktree.at.is_dir(), "a session may be working in it");
+        beside.execute_batch("ALTER TABLE out_of_reach RENAME TO session_projects").unwrap();
+        assert!(tidy());
+        assert!(!worktree.at.is_dir());
+        drop(host);
+        let _ = std::fs::remove_dir_all(home);
     }
 }

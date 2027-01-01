@@ -159,7 +159,7 @@ impl PluginForgeProvider {
     }
 
     pub(crate) fn detect_remote(&self, folder: &Path) -> Option<ForgeRemote> {
-        let origin = files::git_output(folder, &["remote", "get-url", "origin"])?;
+        let origin = files::origin_address(folder)?;
         self.parse_remote(&origin)
     }
 

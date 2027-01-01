@@ -98,14 +98,33 @@ pub(crate) fn version() -> String {
 
 /// What changed in the version that runs, in the person's language.
 pub(crate) fn whats_new() -> &'static str {
-    match active_locale_tag().as_str() {
-        "zh-Hans" => include_str!("../../release-notes/zh-Hans.md"),
-        "zh-Hant" => include_str!("../../release-notes/zh-Hant.md"),
-        "ja" => include_str!("../../release-notes/ja.md"),
-        "ko" => include_str!("../../release-notes/ko.md"),
-        "fr" => include_str!("../../release-notes/fr.md"),
-        "es" => include_str!("../../release-notes/es.md"),
-        _ => include_str!("../../release-notes/en.md"),
+    whats_new_for(&active_locale_tag())
+}
+
+fn whats_new_for(tag: &str) -> &'static str {
+    let lower = tag.trim().to_ascii_lowercase().replace('_', "-");
+    if lower == "zh-hant"
+        || lower.starts_with("zh-hant-")
+        || lower == "zh-tw"
+        || lower.starts_with("zh-tw-")
+        || lower == "zh-hk"
+        || lower.starts_with("zh-hk-")
+        || lower == "zh-mo"
+        || lower.starts_with("zh-mo-")
+    {
+        include_str!("../../release-notes/zh-Hant.md")
+    } else if lower == "zh" || lower.starts_with("zh-") {
+        include_str!("../../release-notes/zh-Hans.md")
+    } else if lower == "ja" || lower.starts_with("ja-") {
+        include_str!("../../release-notes/ja.md")
+    } else if lower == "ko" || lower.starts_with("ko-") {
+        include_str!("../../release-notes/ko.md")
+    } else if lower == "fr" || lower.starts_with("fr-") {
+        include_str!("../../release-notes/fr.md")
+    } else if lower == "es" || lower.starts_with("es-") {
+        include_str!("../../release-notes/es.md")
+    } else {
+        include_str!("../../release-notes/en.md")
     }
 }
 
@@ -295,5 +314,19 @@ mod tests {
         assert!(!worth_saying(false, "0.2.0", "0.2.0"));
         assert!(worth_saying(true, "0.2.0", "0.2.0"));
         assert!(worth_saying(false, "0.3.0", "0.2.0"));
+    }
+
+    #[test]
+    fn whats_new_resolves_all_chinese_locale_tags() {
+        let en = include_str!("../../release-notes/en.md");
+        let hans = include_str!("../../release-notes/zh-Hans.md");
+        let hant = include_str!("../../release-notes/zh-Hant.md");
+        for tag in ["zh", "zh-CN", "zh-SG", "zh-Hans", "zh-Hans-CN"] {
+            assert_eq!(whats_new_for(tag), hans, "expected zh-Hans release notes for {tag}");
+        }
+        for tag in ["zh-TW", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-TW"] {
+            assert_eq!(whats_new_for(tag), hant, "expected zh-Hant release notes for {tag}");
+        }
+        assert_eq!(whats_new_for("en-US"), en);
     }
 }

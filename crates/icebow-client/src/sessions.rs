@@ -1,4 +1,4 @@
-use icebow_proto::{Device, Event, Project, Seq, SessionSummary};
+use icebow_proto::{Device, Event, Project, Seq, SessionId, SessionSummary};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Heard {
@@ -20,6 +20,10 @@ pub struct Sessions {
 impl Sessions {
     pub fn list(&self) -> &[SessionSummary] {
         &self.list
+    }
+
+    pub fn get(&self, id: &SessionId) -> Option<&SessionSummary> {
+        self.list.iter().find(|s| s.id == *id)
     }
 
     pub fn projects(&self) -> &[Project] {
@@ -47,8 +51,11 @@ impl Sessions {
         self.cursor = Some(seq);
         match event {
             Event::Session { session, .. } => {
-                self.list.retain(|known| known.id != session.id);
-                self.list.insert(0, *session);
+                if let Some(existing) = self.list.iter_mut().find(|known| known.id == session.id) {
+                    *existing = *session;
+                } else {
+                    self.list.insert(0, *session);
+                }
                 Heard::Sessions
             }
             Event::Gone { id, .. } => {
@@ -128,16 +135,22 @@ mod tests {
     }
 
     #[test]
-    fn a_session_that_changes_moves_to_the_top() {
+    fn existing_session_updates_in_place_without_flipping_order_and_new_inserts_first() {
         let mut sessions = Sessions::default();
         sessions.hear(snapshot(4, vec![session("a", "one"), session("b", "two")]));
         assert_eq!(
             sessions.hear(Event::Session { seq: Seq(5), session: Box::new(session("b", "three")) }),
             Heard::Sessions
         );
-        assert_eq!(titles(&sessions), ["b", "a"]);
-        assert_eq!(sessions.list()[0].says, "three");
-        assert_eq!(sessions.cursor(), Some(Seq(5)));
+        assert_eq!(titles(&sessions), ["a", "b"]);
+        assert_eq!(sessions.list()[1].says, "three");
+        assert_eq!(sessions.get(&SessionId("b".into())).map(|s| s.says.as_str()), Some("three"));
+        assert_eq!(
+            sessions.hear(Event::Session { seq: Seq(6), session: Box::new(session("c", "brand new")) }),
+            Heard::Sessions
+        );
+        assert_eq!(titles(&sessions), ["c", "a", "b"]);
+        assert_eq!(sessions.cursor(), Some(Seq(6)));
     }
 
     #[test]
@@ -201,5 +214,45 @@ mod tests {
         assert_eq!(sessions.projects()[1].name, "p2");
         assert_eq!(sessions.list().len(), 1);
         assert_eq!(sessions.cursor(), Some(Seq(4)));
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_sessions_hear_concurrent_streaming() {
+        let initial: Vec<SessionSummary> = (0..200)
+            .map(|i| {
+                let mut s = session(&format!("w-{i:06x}"), "idle");
+                s.updated_ms = 1_000_000 + i as u64;
+                s
+            })
+            .collect();
+        let mut sessions = Sessions::default();
+        sessions.hear(snapshot(1, initial));
+
+        let ticks = 2_000_u64;
+        let mut prev_ids: Vec<SessionId> = sessions.list().iter().map(|s| s.id.clone()).collect();
+        let mut order_flips = 0_usize;
+        let mut emitted_items = 0_usize;
+        let start = std::time::Instant::now();
+        for i in 0..ticks {
+            let target = if i % 2 == 0 { "w-000000" } else { "w-000001" };
+            let target_id = SessionId(target.into());
+            let mut s = session(target, &format!("Streaming token {i}"));
+            s.updated_ms = 2_000_000 + i;
+            let _ = sessions.hear(Event::Session { seq: Seq(2 + i), session: Box::new(s) });
+            if sessions.list().iter().zip(prev_ids.iter()).any(|(cur, prev)| cur.id != *prev) {
+                order_flips += 1;
+                prev_ids = sessions.list().iter().map(|x| x.id.clone()).collect();
+            }
+            if sessions.get(&target_id).is_some() {
+                emitted_items += 1;
+            }
+        }
+        let elapsed = start.elapsed();
+        eprintln!(
+            "BENCH sessions_hear_concurrent_streaming: {ticks} ticks x 200 sessions = {:?} (order_flips={order_flips}, emitted_items={emitted_items})",
+            elapsed
+        );
+        assert_eq!(order_flips, 0, "concurrent streaming must keep session order stable");
     }
 }

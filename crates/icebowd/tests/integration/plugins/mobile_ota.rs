@@ -195,7 +195,7 @@ fn host_installs_and_serves_ipa_and_apk_with_mobile_ota_plugin() {
     let outside_err = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
-            session: SessionId("w1".into()),
+            session: SessionId("w-1a5sfj".into()),
             plugin: "mobile-ota".into(),
             tool: "serve".into(),
             arguments: json!({ "file": outside_ipa.to_string_lossy(), "provider": "loopback" }),
@@ -206,7 +206,7 @@ fn host_installs_and_serves_ipa_and_apk_with_mobile_ota_plugin() {
     let ext_err = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
-            session: SessionId("w1".into()),
+            session: SessionId("w-1a5sfj".into()),
             plugin: "mobile-ota".into(),
             tool: "serve".into(),
             arguments: json!({ "file": not_pkg.to_string_lossy(), "provider": "loopback" }),
@@ -217,7 +217,7 @@ fn host_installs_and_serves_ipa_and_apk_with_mobile_ota_plugin() {
     let ios_lan_err = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
-            session: SessionId("w1".into()),
+            session: SessionId("w-1a5sfj".into()),
             plugin: "mobile-ota".into(),
             tool: "serve".into(),
             arguments: json!({ "file": ipa_path.to_string_lossy(), "provider": "lan" }),
@@ -229,7 +229,7 @@ fn host_installs_and_serves_ipa_and_apk_with_mobile_ota_plugin() {
     let served = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
-            session: SessionId("w1".into()),
+            session: SessionId("w-1a5sfj".into()),
             plugin: "mobile-ota".into(),
             tool: "serve".into(),
             arguments: json!({
@@ -284,7 +284,7 @@ fn host_installs_and_serves_ipa_and_apk_with_mobile_ota_plugin() {
     let served_apk = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
-            session: SessionId("w1".into()),
+            session: SessionId("w-1a5sfj".into()),
             plugin: "mobile-ota".into(),
             tool: "serve".into(),
             arguments: json!({
@@ -330,7 +330,7 @@ fn host_installs_and_serves_ipa_and_apk_with_mobile_ota_plugin() {
     let listed = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
-            session: SessionId("w1".into()),
+            session: SessionId("w-1a5sfj".into()),
             plugin: "mobile-ota".into(),
             tool: "list".into(),
             arguments: json!({}),
@@ -343,7 +343,7 @@ fn host_installs_and_serves_ipa_and_apk_with_mobile_ota_plugin() {
     let stopped = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
-            session: SessionId("w1".into()),
+            session: SessionId("w-1a5sfj".into()),
             plugin: "mobile-ota".into(),
             tool: "stop".into(),
             arguments: json!({ "id": share_id }),
@@ -354,7 +354,7 @@ fn host_installs_and_serves_ipa_and_apk_with_mobile_ota_plugin() {
     let stopped_apk = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
-            session: SessionId("w1".into()),
+            session: SessionId("w-1a5sfj".into()),
             plugin: "mobile-ota".into(),
             tool: "stop".into(),
             arguments: json!({ "id": apk_share_id }),
@@ -379,7 +379,7 @@ fn host_installs_and_serves_ipa_and_apk_with_mobile_ota_plugin() {
         let bin_served = icebow_client::ask_once(
             &home,
             Call::PluginToolCall {
-                session: SessionId("w1".into()),
+                session: SessionId("w-1a5sfj".into()),
                 plugin: "mobile-ota".into(),
                 tool: "serve".into(),
                 arguments: json!({
@@ -395,7 +395,7 @@ fn host_installs_and_serves_ipa_and_apk_with_mobile_ota_plugin() {
         icebow_client::ask_once(
             &home,
             Call::PluginToolCall {
-                session: SessionId("w1".into()),
+                session: SessionId("w-1a5sfj".into()),
                 plugin: "mobile-ota".into(),
                 tool: "stop".into(),
                 arguments: json!({}),

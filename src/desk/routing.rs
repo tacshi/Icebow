@@ -9,14 +9,11 @@ use std::{
 };
 
 use super::{Desk, FleetQuotaAgent, SwitchedTarget, projects, projects::resolve_switched_target, quota};
-use crate::host::Host;
+use crate::host::{Host, HostLoad};
 pub(crate) use icebow_proto::routing::HealthTier;
 use icebow_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentTeamAccess, Project, ProjectId, SessionSummary,
-    routing::{
-        active_session_load, agent_active_load, agent_health_tier, glance_remaining_pct, quota_headroom_bucket,
-        signed_in_rank,
-    },
+    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentTeamAccess, Project, ProjectId,
+    routing::{agent_active_load, agent_health_tier, glance_remaining_pct, quota_headroom_bucket, signed_in_rank},
 };
 use nsh_core::prelude::*;
 
@@ -27,7 +24,7 @@ pub(crate) struct CandidateHost {
     pub(crate) is_own: bool,
     pub(crate) connected: bool,
     pub(crate) agents: Vec<AgentOffer>,
-    pub(crate) sessions: Vec<SessionSummary>,
+    pub(crate) load: HostLoad,
     pub(crate) failover_order: Vec<String>,
 }
 
@@ -36,10 +33,6 @@ pub(crate) struct FleetAgent {
     pub(crate) offer: AgentOffer,
     pub(crate) best_home: PathBuf,
     pub(crate) best_name: SharedString,
-}
-
-pub(crate) fn active_load(sessions: &[SessionSummary]) -> (usize, HashMap<String, usize>) {
-    active_session_load(sessions)
 }
 
 fn agent_load(id: &str, name: &str, per_agent: &HashMap<String, usize>) -> usize {
@@ -99,16 +92,17 @@ pub(crate) fn pick_host_for_agent(
         .enumerate()
         .filter(|(_, c)| c.connected)
         .filter_map(|(idx, c)| {
-            let (total, per_agent) = active_load(&c.sessions);
+            let total = c.load.total;
+            let per_agent = &c.load.per_agent;
             let offer = match concrete {
                 Some(id) => c.agents.iter().find(|a| a.id == id && a.found && !a.disabled)?,
-                None => best_agent_on(c, &per_agent)?,
+                None => best_agent_on(c, per_agent)?,
             };
             let restricted_auto = concrete.is_none() && !offer.team_access.allows_auto();
             let key = (
                 restricted_auto,
                 health_tier(offer),
-                agent_load(&offer.id, &offer.name, &per_agent),
+                agent_load(&offer.id, &offer.name, per_agent),
                 total,
                 headroom_bucket(glance_remaining_pct(offer)),
                 !c.is_own,
@@ -491,7 +485,7 @@ impl Desk {
                     is_own: own_home.as_ref() == Some(h.place().home()),
                     connected: h.connected(),
                     agents,
-                    sessions: h.sessions(),
+                    load: h.load(),
                     failover_order,
                 }
             })
@@ -657,7 +651,7 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use icebow_proto::{AgentQuota, QuotaWindow};
+    use icebow_proto::{AgentQuota, QuotaWindow, SessionSummary};
 
     use super::*;
 
@@ -694,7 +688,7 @@ mod tests {
             is_own: true,
             connected: true,
             agents: vec![offer("agy", "Antigravity", Some(true), Some(80))],
-            sessions: vec![],
+            load: HostLoad::default(),
             failover_order: vec![],
         };
         let pc = CandidateHost {
@@ -706,7 +700,7 @@ mod tests {
                 offer("agy", "Antigravity", Some(true), Some(82)),
                 offer("claude", "Claude Code", Some(true), Some(90)),
             ],
-            sessions: vec![],
+            load: HostLoad::default(),
             failover_order: vec![],
         };
         let all = [mac, pc];
@@ -723,7 +717,7 @@ mod tests {
             is_own: true,
             connected: true,
             agents: vec![offer("claude", "Claude Code", Some(true), Some(90))],
-            sessions: vec![running_session("Claude Code")],
+            load: HostLoad::from_sessions(&[running_session("Claude Code")]),
             failover_order: vec![],
         };
         let pc = CandidateHost {
@@ -732,7 +726,7 @@ mod tests {
             is_own: false,
             connected: true,
             agents: vec![offer("claude", "Claude Code", Some(true), Some(80))],
-            sessions: vec![],
+            load: HostLoad::default(),
             failover_order: vec![],
         };
         assert_eq!(pick_host_for_agent(&[mac, pc], Some("claude"), None, None), Some(1));
@@ -743,7 +737,7 @@ mod tests {
             is_own: true,
             connected: true,
             agents: vec![offer("claude", "Claude Code", Some(true), Some(10))],
-            sessions: vec![],
+            load: HostLoad::default(),
             failover_order: vec![],
         };
         let pc_ok = CandidateHost {
@@ -752,7 +746,7 @@ mod tests {
             is_own: false,
             connected: true,
             agents: vec![offer("claude", "Claude Code", Some(true), Some(60))],
-            sessions: vec![running_session("Claude Code")],
+            load: HostLoad::from_sessions(&[running_session("Claude Code")]),
             failover_order: vec![],
         };
         assert_eq!(pick_host_for_agent(&[mac_low, pc_ok], Some("claude"), None, None), Some(1));
@@ -766,7 +760,7 @@ mod tests {
             is_own: true,
             connected: true,
             agents: vec![offer("agy", "Antigravity", Some(true), Some(80))],
-            sessions: vec![],
+            load: HostLoad::default(),
             failover_order: vec![],
         };
         let pc = CandidateHost {
@@ -775,7 +769,7 @@ mod tests {
             is_own: false,
             connected: false,
             agents: vec![offer("claude", "Claude Code", Some(true), Some(90))],
-            sessions: vec![],
+            load: HostLoad::default(),
             failover_order: vec![],
         };
         assert_eq!(pick_host_for_agent(&[mac.clone(), pc.clone()], Some("agy"), Some(Path::new("/pc")), None), Some(1));
@@ -794,7 +788,11 @@ mod tests {
                 offer("codex", "Codex", Some(true), Some(10)),
                 offer("gemini", "Gemini CLI", Some(false), Some(80)),
             ],
-            sessions: vec![running_session("Claude Code"), running_session("Codex"), running_session("Claude Code")],
+            load: HostLoad::from_sessions(&[
+                running_session("Claude Code"),
+                running_session("Codex"),
+                running_session("Claude Code"),
+            ]),
             failover_order: vec![],
         };
         let pc_idle = CandidateHost {
@@ -808,7 +806,7 @@ mod tests {
                 offer("gemini", "Gemini CLI", Some(true), Some(95)),
                 offer("opencode", "OpenCode", Some(true), Some(90)),
             ],
-            sessions: vec![],
+            load: HostLoad::default(),
             failover_order: vec![],
         };
 
@@ -835,7 +833,7 @@ mod tests {
             is_own: true,
             connected: true,
             agents: vec![codex_manual],
-            sessions: vec![],
+            load: HostLoad::default(),
             failover_order: vec![],
         };
         let pc = CandidateHost {
@@ -844,7 +842,7 @@ mod tests {
             is_own: false,
             connected: true,
             agents: vec![offer("claude-agent-acp", "Claude Code", Some(true), Some(80))],
-            sessions: vec![running_session("Claude Code")],
+            load: HostLoad::from_sessions(&[running_session("Claude Code")]),
             failover_order: vec![],
         };
         // Auto skips local Mac (only ManualOnly Codex) and picks PC (Allowed Claude).
@@ -852,5 +850,84 @@ mod tests {
         assert_eq!(pick_host_for_agent(&[mac.clone(), pc.clone()], Some("auto"), None, None), Some(1));
         // Explicitly choosing Codex still routes to Mac.
         assert_eq!(pick_host_for_agent(&[mac, pc], Some("codex-acp"), None, None), Some(0));
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_desk_routing_candidates() {
+        use nsh_engine::{EngineConfig, Points, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn RoutingBench() -> impl IntoElement {
+            nsh_core::element::desktop::window().id("main").open(true).content(|| {
+                let base = std::env::temp_dir().join(format!(
+                    "icebow-bench-routing-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+                ));
+                let homes: Vec<PathBuf> = (0..4).map(|i| base.join(format!("h{i}"))).collect();
+                for h in &homes {
+                    let _ = std::fs::create_dir_all(h);
+                }
+                let desk = Desk::test_with_homes(&homes);
+                let hosts = untracked(|| desk.hosts());
+                for (idx, host) in hosts.iter().copied().enumerate() {
+                    host.hear_for_test(icebow_client::Update::Link(icebow_client::Link::Connected));
+                    let settings = icebow_proto::HostSettings {
+                        name: format!("Host-{idx}"),
+                        agents: vec![
+                            offer("claude", "Claude Code", Some(true), Some(80)),
+                            offer("codex", "Codex", Some(true), Some(70)),
+                            offer("agy", "agy", Some(true), Some(90)),
+                        ],
+                        ..icebow_proto::HostSettings::default()
+                    };
+                    host.hear_for_test(icebow_client::Update::Settings(Box::new(settings)));
+                    let sessions: Vec<SessionSummary> = (0..100)
+                        .map(|j| {
+                            let mut s = running_session(if j % 3 == 0 { "Claude Code" } else { "Codex" });
+                            s.id = icebow_proto::SessionId(format!("w-{idx:02x}{j:04x}"));
+                            s.title = format!("Session {idx}-{j} with some realistic title text");
+                            s.says = "Running cargo test across workspace crates".into();
+                            s.state = if j < 3 {
+                                icebow_proto::SessionState::Running
+                            } else {
+                                icebow_proto::SessionState::Done
+                            };
+                            s
+                        })
+                        .collect();
+                    host.hear_for_test(icebow_client::Update::Sessions(sessions));
+                }
+
+                let start = std::time::Instant::now();
+                let mut routed = 0_usize;
+                for _ in 0..500 {
+                    if untracked(|| desk.routed_host_for(Some("claude"))).is_some() {
+                        routed += 1;
+                    }
+                    routed += untracked(|| desk.fleet_agents()).len();
+                }
+                let elapsed = start.elapsed();
+                eprintln!(
+                    "BENCH desk_routing_candidates: 500 calls x 4 hosts x 100 sessions = {:?} (sum={routed})",
+                    elapsed
+                );
+                cleanup(move || {
+                    for h in hosts {
+                        h.end();
+                    }
+                    let _ = std::fs::remove_dir_all(&base);
+                });
+                view().child(text("bench-done"))
+            })
+        }
+
+        let mut cfg = EngineConfig::new(Root::of::<RoutingBench>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_core::Size::new(Points(640.0), Points(480.0));
+        let mut app = Headless::start(cfg).expect("start routing bench");
+        app.wait_for("bench-done").expect("wait routing bench");
     }
 }

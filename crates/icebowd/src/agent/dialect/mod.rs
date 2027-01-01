@@ -12,6 +12,8 @@ use std::{
 
 use serde_json::{Value, json};
 
+use super::permits::Shell;
+
 /// What a client asks for the sessions of subagents with, and what an agent that tells of them beside
 /// ACP offers, as OpenCode does.
 pub(super) const CHILD_SESSION_UPDATES: &str = "opencode/child-session-updates";
@@ -70,7 +72,7 @@ pub(crate) struct Dialect {
     pub(super) steering: Steering,
     /// Whether the connected agent is Antigravity (`agy`).
     pub(super) is_antigravity: bool,
-    /// Whether the agent runs commands in PowerShell (`pwsh`) on Windows (as Antigravity does).
+    /// Whether the agent runs commands in PowerShell (`pwsh`) on Windows, as Antigravity and Codex do.
     pub(super) powershell_on_windows: bool,
     /// Whether the agent expects appended system prompt words under `_meta.antigravity` in
     /// addition to standard ACP `systemPrompt`.
@@ -185,12 +187,20 @@ impl Dialect {
         self.protocol_version >= 2
     }
 
-    /// Shell syntax flavor the agent executes commands under on this host.
-    pub(super) fn shell(&self) -> crate::agent::always::Shell {
-        if cfg!(windows) && self.powershell_on_windows {
-            crate::agent::always::Shell::PowerShell
-        } else {
-            crate::agent::always::Shell::Posix
+    /// The shell the agent runs `call` in on this computer: the one the tool is named for, else the one
+    /// the agent uses.
+    pub(super) fn shell_of(&self, call: &Value) -> Shell {
+        self.shell_on(cfg!(windows), call)
+    }
+
+    fn shell_on(&self, windows: bool, call: &Value) -> Shell {
+        let named = call["_meta"]["claudeCode"]["toolName"].as_str().or_else(|| call["name"].as_str());
+        match named.unwrap_or_default().to_ascii_lowercase().as_str() {
+            "powershell" | "pwsh" => Shell::Pwsh,
+            "bash" | "zsh" | "sh" => Shell::Posix,
+            _ if !windows => Shell::Posix,
+            _ if self.powershell_on_windows => Shell::Pwsh,
+            _ => Shell::Either,
         }
     }
 
@@ -200,6 +210,8 @@ impl Dialect {
         let caps = if agent["capabilities"].is_object() { &agent["capabilities"] } else { &agent["agentCapabilities"] };
         let agy_meta = &caps["_meta"]["antigravity"];
         let is_antigravity = agy_meta.is_object();
+        let is_codex =
+            agent["agentInfo"]["name"].as_str().is_some_and(|name| name.to_ascii_lowercase().contains("codex"));
         let steering =
             if agent["_meta"]["steering"]["supported"] == true || caps["_meta"]["steering"]["supported"] == true {
                 Steering::Request
@@ -221,7 +233,7 @@ impl Dialect {
             images,
             steering,
             is_antigravity,
-            powershell_on_windows: is_antigravity,
+            powershell_on_windows: is_antigravity || is_codex,
             append_meta_antigravity_prompt: agy_meta["systemPrompt"]["append"] == true,
             append_meta_rules: subagent_feed == SubagentFeed::GrokBuild,
             subagent_feed,
@@ -418,6 +430,20 @@ mod tests {
         assert_eq!(named("qwen-code"), SubagentFeed::QwenCode);
         assert_eq!(named("Kimi Code CLI"), SubagentFeed::KimiCode);
         assert_eq!(named("gemini-cli"), SubagentFeed::Acp);
+
+        let call = |name: &str| json!({ "name": name });
+        let claude = json!({ "_meta": { "claudeCode": { "toolName": "PowerShell" } } });
+        for windows in [true, false] {
+            assert_eq!(d.shell_on(windows, &claude), Shell::Pwsh, "the tool says which");
+            assert_eq!(d.shell_on(windows, &call("Bash")), Shell::Posix);
+            assert_eq!(d_agy.shell_on(windows, &call("Bash")), Shell::Posix);
+        }
+        let codex = Dialect::from_initialize(&json!({ "agentInfo": { "name": "codex-acp" } }));
+        for agent in [&d_agy, &codex] {
+            assert_eq!(agent.shell_on(true, &call("run_command")), Shell::Pwsh);
+            assert_eq!(agent.shell_on(false, &call("run_command")), Shell::Posix);
+        }
+        assert_eq!(d_generic.shell_on(true, &call("shell")), Shell::Either);
 
         let grok = Dialect::from_initialize(&json!({ "_meta": { "grokShell": true } }));
         let mut place_grok = json!({ "cwd": "/tmp" });

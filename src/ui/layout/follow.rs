@@ -1,7 +1,7 @@
 //! Whether a conversation keeps to its end as it grows, or stays where the person is reading.
 
 /// How near the end counts as there, for someone scrolling down to it.
-const NEAR: f32 = 40.0;
+pub(super) const NEAR: f32 = 40.0;
 
 /// Where a conversation is scrolled to, and whether it follows its end. It follows until the person
 /// scrolls up by any means, and again once they come back down to the end.
@@ -47,6 +47,25 @@ impl Follow {
         self.held = false;
         self.behind = false;
         self.seeking = self.end - self.at > NEAR;
+    }
+
+    /// Stops auto-following the end (e.g., when programmatically jumping to an earlier post) so
+    /// subsequent layout passes do not yank the viewport back to the bottom.
+    pub fn release_follow(&mut self) {
+        self.away = true;
+        self.held = false;
+        self.behind = false;
+        self.seeking = false;
+    }
+
+    /// Re-attaches auto-following when an external reveal turned out to be a no-op because the
+    /// viewport is still sitting at the end.
+    pub fn reconcile_at_end(&mut self) {
+        if !self.paused && !self.held && self.end - self.at <= NEAR {
+            self.away = false;
+            self.behind = false;
+            self.seeking = false;
+        }
     }
 
     /// Goes from `at` to `to` of `end`, where the person asked to read: what comes in below leaves it

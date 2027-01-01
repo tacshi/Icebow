@@ -16,7 +16,7 @@ const LINE: usize = 100;
 const MOST_TOLD: usize = 40;
 /// How many of one kind are listed one by one in brief.
 const FEW: usize = 6;
-/// What `auto-allow:` calls the computer itself.
+/// What `auto-allow:` and `auto-move:` call the computer itself.
 pub(super) const HERE: &str = "here";
 
 #[derive(Debug, Clone)]
@@ -443,6 +443,7 @@ pub(super) fn of_computer(settings: &HostSettings, projects: &[Project], compute
         one("failover_order", &settings.failover_order.join(",")),
         number("compact_at", settings.compact_at),
         row(&format!("auto-allow:{HERE}"), "this computer", yes_no(settings.unasked)),
+        row(&format!("auto-move:{HERE}"), "this computer", yes_no(settings.moves_unasked)),
         one("errand-defaults-only", settings.agent_model_choice().as_str()),
         number("team_max_live", settings.team_max_live.into()),
         number("team_max_wakes", settings.team_max_wakes.into()),
@@ -462,7 +463,10 @@ pub(super) fn of_computer(settings: &HostSettings, projects: &[Project], compute
     if let Some(config) = &settings.shared_config {
         rows.push(one("pinned_spells", &config.pinned_spells.items.join(",")));
     }
-    rows.extend(computers.iter().map(|it| row(&format!("auto-allow:{}", it.id.0), &it.name, yes_no(it.unasked))));
+    for it in computers {
+        rows.push(row(&format!("auto-allow:{}", it.id.0), &it.name, yes_no(it.unasked)));
+        rows.push(row(&format!("auto-move:{}", it.id.0), &it.name, yes_no(it.moves_unasked)));
+    }
     rows.extend(settings.instructions.iter().filter(|piece| piece.changeable).flat_map(instruction));
     rows.extend(projects.iter().map(|project| row(&format!("project:{}", project.path), "", "true")));
     for rex in &settings.rex_hosts {
@@ -632,8 +636,13 @@ pub(super) mod tests {
 
     #[test]
     fn the_computer_that_runs_a_plugins_schedules_is_one_there_is() {
-        let paired =
-            Computer { id: icebow_proto::HostId("h2".into()), name: "Mini".into(), unasked: false, reach: vec![] };
+        let paired = Computer {
+            id: icebow_proto::HostId("h2".into()),
+            name: "Mini".into(),
+            unasked: false,
+            moves_unasked: false,
+            reach: vec![],
+        };
         let rows = of_computer(&full(), &[], &[paired]);
         let row = rows.find("plugin-schedule-host:notes").unwrap();
         assert_eq!(row.wanted(Some("mini")), Ok("h2".into()));
@@ -715,6 +724,7 @@ pub(super) mod tests {
             failover_order => "failover_order";
             compact_at => "compact_at";
             unasked => "auto-allow:";
+            moves_unasked => "auto-move:";
             errand_defaults_only => "errand-defaults-only";
             errand_pick => "errand-defaults-only";
             team_max_live => "team_max_live";

@@ -157,7 +157,7 @@ impl Sessions {
                     })
                     .map(|log| log.lines().map(str::to_owned).collect())
                     .unwrap_or_default();
-                let status = files::git_output(folder, &["status", "--short"]).unwrap_or_default();
+                let status = short_status(folder).unwrap_or_default();
 
                 // Gather changed files (tracked diffs from `base_ref` to working tree + untracked).
                 let mut changed_files: Vec<Value> = Vec::new();

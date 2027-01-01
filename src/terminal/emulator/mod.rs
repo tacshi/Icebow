@@ -133,6 +133,22 @@ impl RemoteScreen {
         self.view.text()
     }
 
+    /// Reads only the last `max_lines` lines from the emulator without allocating and joining the
+    /// full scrollback buffer (e.g. 5,050 lines) on every Rex output chunk.
+    pub(crate) fn tail_text(&self, max_lines: usize) -> String {
+        let emu = self.emulator.borrow();
+        let total = emu.line_count();
+        let start = total.saturating_sub(max_lines);
+        let mut out = String::new();
+        for idx in start..total {
+            if idx > start {
+                out.push('\n');
+            }
+            out.push_str(emu.line(idx).text().trim_end());
+        }
+        out
+    }
+
     /// The server's grid: columns and rows.
     pub(crate) fn grid(&self) -> (u16, u16) {
         let size = self.emulator.borrow().screen_size().unwrap_or_default();

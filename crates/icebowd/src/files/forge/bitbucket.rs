@@ -3,7 +3,7 @@
 //! Supports both Bearer tokens (Repository/Workspace Access Tokens & OAuth) and `username:app_password`
 //! HTTP Basic credentials stored in Icebow's OS Keychain [`ForgeConnectors`] vault.
 
-use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
@@ -11,7 +11,7 @@ use icebow_proto::{
     GitHubKind, IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull, PullDetail, PullFile, PullRequest,
     PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
-use reqwest::StatusCode;
+use reqwest::Method;
 use serde_json::{Value, json};
 
 use super::{
@@ -19,19 +19,18 @@ use super::{
     auth::ForgeConnectors,
     common::{
         BranchTip, MAX_PAGES, encode_path_segment, ensure_head, first_matching, me_for, merged_branch, parse_iso_ms,
-        split_git_remote, split_unified_diff,
+        split_unified_diff,
     },
+    rest::{RestClient, SignIn, origin},
 };
-use crate::{
-    files::{
-        self, BranchPr, PrLinkMeta,
-        github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, checks::rollup_checks, opened_by},
+use crate::files::{
+    self, BranchPr, PrLinkMeta,
+    github::{
+        AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, checks::rollup_checks, opened_by,
+        split_git_remote,
     },
-    http,
 };
 
-const API_TIMEOUT: Duration = Duration::from_secs(20);
-const MUTATE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bitbucket gives at most this many pull requests a page, and 100 of anything else.
 const LARGEST_PULLS_PAGE: usize = 50;
 
@@ -65,7 +64,7 @@ impl BitbucketProvider {
     }
 
     pub(crate) fn detect_remote(&self, folder: &Path) -> Option<ForgeRemote> {
-        let origin = files::git_output(folder, &["remote", "get-url", "origin"])?;
+        let origin = files::origin_address(folder)?;
         self.parse_remote(&origin)
     }
 
@@ -111,88 +110,25 @@ impl BitbucketProvider {
         ctx.target(self.detect_remote(ctx.folder), |host| self.is_bitbucket_host(host).then_some(ForgeKind::Bitbucket))
     }
 
-    fn api_base(&self) -> String {
-        if let Some(base) = &self.api_base_override {
-            return format!("{}/2.0", base.trim_end_matches('/'));
-        }
-        if let Ok(env_base) = std::env::var("ICEBOW_BITBUCKET_API_URL")
-            && !env_base.trim().is_empty()
-        {
-            return format!("{}/2.0", env_base.trim().trim_end_matches('/'));
-        }
-        "https://api.bitbucket.org/2.0".to_owned()
+    async fn api(&self, host: &str) -> Result<RestClient> {
+        let usual = || "https://api.bitbucket.org".to_owned();
+        let origin = origin(self.api_base_override.as_deref(), "ICEBOW_BITBUCKET_API_URL", usual);
+        let key = self.connections.credential_for(ForgeKind::Bitbucket, host).await;
+        let sign_in = key.as_deref().map(SignIn::pair_or_bearer);
+        RestClient::signed_in(ForgeKind::Bitbucket, host, format!("{origin}/2.0"), sign_in, extract_bb_error)
     }
 
-    async fn require_token(&self, host: &str) -> Result<String> {
-        self.connections.credential_for(ForgeKind::Bitbucket, host).await.with_context(|| {
-            format!("Bitbucket is not connected for {host}. Connect it in Settings \u{2192} Connectors.")
-        })
+    async fn get(&self, host: &str, path: &str) -> Result<Value> {
+        self.api(host).await?.get(path).await
     }
 
-    fn apply_auth(&self, req: reqwest::RequestBuilder, token: &str) -> reqwest::RequestBuilder {
-        if let Some((user, pass)) = token.split_once(':') {
-            req.basic_auth(user, Some(pass))
-        } else {
-            req.bearer_auth(token)
-        }
-    }
-
-    async fn api_json(
-        &self,
-        host: &str,
-        method: reqwest::Method,
-        path_and_query: &str,
-        body: Option<Value>,
-        timeout: Duration,
-    ) -> Result<Value> {
-        let token = self.require_token(host).await?;
-        let url = format!("{}{path_and_query}", self.api_base());
-        let client = http::client(timeout)?;
-        let mut req = self.apply_auth(client.request(method, &url), &token).header("Accept", "application/json");
-        if let Some(payload) = body {
-            req = req.json(&payload);
-        }
-        let resp = req.send().await.with_context(|| format!("Could not reach Bitbucket ({host})."))?;
-        let status = resp.status();
-        let text = resp.text().await.with_context(|| format!("Could not reach Bitbucket ({host})."))?;
-        if !status.is_success() {
-            let msg = extract_bb_error(&text).unwrap_or_else(|| format!("Bitbucket HTTP {}", status.as_u16()));
-            bail!("{msg}");
-        }
-        if text.trim().is_empty() {
-            return Ok(Value::Null);
-        }
-        serde_json::from_str(&text).context("Bitbucket returned unexpected JSON.")
-    }
-
-    async fn api_text(&self, host: &str, path_and_query: &str, timeout: Duration) -> Result<String> {
-        let token = self.require_token(host).await?;
-        let url = format!("{}{path_and_query}", self.api_base());
-        let client = http::client(timeout)?;
-        let resp = self
-            .apply_auth(client.get(&url), &token)
-            .send()
-            .await
-            .with_context(|| format!("Could not reach Bitbucket ({host})."))?;
-        let status = resp.status();
-        let text = resp.text().await.with_context(|| format!("Could not reach Bitbucket ({host})."))?;
-        if !status.is_success() {
-            let msg = extract_bb_error(&text).unwrap_or_else(|| format!("Bitbucket HTTP {}", status.as_u16()));
-            bail!("{msg}");
-        }
-        Ok(text)
+    async fn change(&self, host: &str, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+        self.api(host).await?.change(method, path, body).await
     }
 
     async fn fetch_pr_raw(&self, remote: &ForgeRemote, number: u64) -> Result<Value> {
         let (ws, slug) = split_workspace_repo(&remote.repo)?;
-        self.api_json(
-            &remote.host,
-            reqwest::Method::GET,
-            &format!("/repositories/{ws}/{slug}/pullrequests/{number}"),
-            None,
-            API_TIMEOUT,
-        )
-        .await
+        self.get(&remote.host, &format!("/repositories/{ws}/{slug}/pullrequests/{number}")).await
     }
 
     /// Page `page` of the list at `path`, which has a query already, and whether another follows.
@@ -200,7 +136,7 @@ impl BitbucketProvider {
         let page_of = if page == 1 { String::new() } else { format!("&page={page}") };
         let and = if path.contains('?') { '&' } else { '?' };
         let path = format!("{path}{and}pagelen={per_page}{page_of}");
-        let mut told = self.api_json(host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+        let mut told = self.get(host, &path).await?;
         let Value::Array(items) = told["values"].take() else { bail!("Bitbucket returned unexpected JSON.") };
         Ok((items, told["next"].is_string()))
     }
@@ -210,7 +146,7 @@ impl BitbucketProvider {
         let mut all = Vec::new();
         for page in 1..=MAX_PAGES {
             let path = format!("{path}?pagelen=100&page={page}");
-            let mut told = self.api_json(host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            let mut told = self.get(host, &path).await?;
             if let Value::Array(items) = told["values"].take() {
                 all.extend(items);
             }
@@ -233,7 +169,7 @@ impl BitbucketProvider {
     }
 
     async fn fetch_viewer_login(&self, host: &str) -> String {
-        self.api_json(host, reqwest::Method::GET, "/user", None, API_TIMEOUT)
+        self.get(host, "/user")
             .await
             .ok()
             .and_then(|v| {
@@ -247,15 +183,9 @@ impl BitbucketProvider {
     }
 
     async fn branch_tip(&self, remote: &ForgeRemote, branch: &str) -> Result<BranchTip> {
-        let token = self.require_token(&remote.host).await?;
         let (ws, slug) = split_workspace_repo(&remote.repo)?;
-        let b = encode_path_segment(branch);
-        let url = format!("{}/repositories/{ws}/{slug}/refs/branches/{b}", self.api_base());
-        let resp = self.apply_auth(http::client(API_TIMEOUT)?.get(&url), &token).send().await?;
-        if resp.status() == StatusCode::NOT_FOUND {
-            return Ok(BranchTip::Gone);
-        }
-        let body: Value = resp.error_for_status()?.json().await?;
+        let at = format!("/repositories/{ws}/{slug}/refs/branches/{}", encode_path_segment(branch));
+        let Some(body) = self.api(&remote.host).await?.find(&at).await? else { return Ok(BranchTip::Gone) };
         // Which branches are restricted is not said here; Bitbucket refuses to delete one that is.
         Ok(BranchTip::At { sha: body["target"]["hash"].as_str().unwrap_or_default().to_owned(), protected: false })
     }
@@ -276,10 +206,7 @@ impl BitbucketProvider {
             return AuthorTrust::Untrusted;
         };
         let q = encode_path_segment(&format!("user.account_id={}", quoted(id)));
-        let trust = match self
-            .api_json(&remote.host, reqwest::Method::GET, &format!("/workspaces/{ws}/members?q={q}"), None, API_TIMEOUT)
-            .await
-        {
+        let trust = match self.get(&remote.host, &format!("/workspaces/{ws}/members?q={q}")).await {
             // The filter is the server's to honour, so the member it answers with is looked at too.
             Ok(v)
                 if v["values"]
@@ -339,12 +266,9 @@ impl ForgeProvider for BitbucketProvider {
             let (ws, slug) = split_workspace_repo(&remote.repo).ok()?;
             let q = encode_path_segment(&format!("source.branch.name={}", quoted(branch)));
             let list = self
-                .api_json(
+                .get(
                     &remote.host,
-                    reqwest::Method::GET,
                     &format!("/repositories/{ws}/{slug}/pullrequests?state=OPEN&state=MERGED&q={q}&pagelen=20"),
-                    None,
-                    API_TIMEOUT,
                 )
                 .await
                 .ok()?;
@@ -359,13 +283,7 @@ impl ForgeProvider for BitbucketProvider {
             let Ok((ws, slug)) = split_workspace_repo(&remote.repo) else { return false };
             let q = encode_path_segment(&format!("source.branch.name={}", quoted(branch)));
             let Ok(list) = self
-                .api_json(
-                    &remote.host,
-                    reqwest::Method::GET,
-                    &format!("/repositories/{ws}/{slug}/pullrequests?state=MERGED&q={q}&pagelen=20"),
-                    None,
-                    API_TIMEOUT,
-                )
+                .get(&remote.host, &format!("/repositories/{ws}/{slug}/pullrequests?state=MERGED&q={q}&pagelen=20"))
                 .await
             else {
                 return false;
@@ -390,15 +308,8 @@ impl ForgeProvider for BitbucketProvider {
         Box::pin(async move {
             let Some(remote) = self.detect_remote(folder) else { return Vec::new() };
             let Ok((ws, slug)) = split_workspace_repo(&remote.repo) else { return Vec::new() };
-            let Ok(list) = self
-                .api_json(
-                    &remote.host,
-                    reqwest::Method::GET,
-                    &format!("/repositories/{ws}/{slug}/pullrequests?state=OPEN&pagelen=30"),
-                    None,
-                    API_TIMEOUT,
-                )
-                .await
+            let Ok(list) =
+                self.get(&remote.host, &format!("/repositories/{ws}/{slug}/pullrequests?state=OPEN&pagelen=30")).await
             else {
                 return Vec::new();
             };
@@ -553,24 +464,10 @@ impl ForgeProvider for BitbucketProvider {
         Box::pin(async move {
             let remote = self.remote_at(ctx)?;
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
-            let issue = self
-                .api_json(
-                    &remote.host,
-                    reqwest::Method::GET,
-                    &format!("/repositories/{ws}/{slug}/issues/{number}"),
-                    None,
-                    API_TIMEOUT,
-                )
-                .await?;
+            let issue = self.get(&remote.host, &format!("/repositories/{ws}/{slug}/issues/{number}")).await?;
             let summary = parse_issue_summary(&issue, &remote).context("Bitbucket returned an invalid issue.")?;
             let raw_comments = self
-                .api_json(
-                    &remote.host,
-                    reqwest::Method::GET,
-                    &format!("/repositories/{ws}/{slug}/issues/{number}/comments?pagelen=100"),
-                    None,
-                    API_TIMEOUT,
-                )
+                .get(&remote.host, &format!("/repositories/{ws}/{slug}/issues/{number}/comments?pagelen=100"))
                 .await
                 .ok()
                 .and_then(|v| v["values"].as_array().cloned())
@@ -622,7 +519,9 @@ impl ForgeProvider for BitbucketProvider {
             }
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
             let diff = self
-                .api_text(&remote.host, &format!("/repositories/{ws}/{slug}/pullrequests/{number}/diff"), API_TIMEOUT)
+                .api(&remote.host)
+                .await?
+                .get_text(&format!("/repositories/{ws}/{slug}/pullrequests/{number}/diff"))
                 .await?;
             Ok((live, split_unified_diff(&diff)))
         })
@@ -755,12 +654,11 @@ impl ForgeProvider for BitbucketProvider {
                 payload["message"] = json!(title);
             }
             let merged = self
-                .api_json(
+                .change(
                     &remote.host,
-                    reqwest::Method::POST,
+                    Method::POST,
                     &format!("/repositories/{ws}/{slug}/pullrequests/{number}/merge"),
                     Some(payload),
-                    MUTATE_TIMEOUT,
                 )
                 .await?;
             let sha = pr_head_sha(&merged);
@@ -786,12 +684,11 @@ impl ForgeProvider for BitbucketProvider {
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
             match verdict {
                 ReviewVerdict::Approve => {
-                    self.api_json(
+                    self.change(
                         &remote.host,
-                        reqwest::Method::POST,
+                        Method::POST,
                         &format!("/repositories/{ws}/{slug}/pullrequests/{number}/approve"),
                         None,
-                        MUTATE_TIMEOUT,
                     )
                     .await?;
                     if !body.trim().is_empty() {
@@ -799,12 +696,11 @@ impl ForgeProvider for BitbucketProvider {
                     }
                 }
                 ReviewVerdict::RequestChanges => {
-                    self.api_json(
+                    self.change(
                         &remote.host,
-                        reqwest::Method::POST,
+                        Method::POST,
                         &format!("/repositories/{ws}/{slug}/pullrequests/{number}/request-changes"),
                         None,
-                        MUTATE_TIMEOUT,
                     )
                     .await?;
                     if !body.trim().is_empty() {
@@ -839,12 +735,11 @@ impl ForgeProvider for BitbucketProvider {
                 GitHubKind::Issue => "issues",
                 _ => "pullrequests",
             };
-            self.api_json(
+            self.change(
                 &remote.host,
-                reqwest::Method::POST,
+                Method::POST,
                 &format!("/repositories/{ws}/{slug}/{resource}/{number}/comments"),
                 Some(json!({ "content": { "raw": body.trim() } })),
-                MUTATE_TIMEOUT,
             )
             .await?;
             Ok(())
@@ -856,14 +751,8 @@ impl ForgeProvider for BitbucketProvider {
             let remote = self.remote_of(folder)?;
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
             let b = encode_path_segment(id);
-            self.api_json(
-                &remote.host,
-                reqwest::Method::DELETE,
-                &format!("/repositories/{ws}/{slug}/refs/branches/{b}"),
-                None,
-                MUTATE_TIMEOUT,
-            )
-            .await?;
+            self.change(&remote.host, Method::DELETE, &format!("/repositories/{ws}/{slug}/refs/branches/{b}"), None)
+                .await?;
             Ok(())
         })
     }
@@ -884,7 +773,7 @@ impl ForgeProvider for BitbucketProvider {
                 "draft": new.draft,
             });
             let path = format!("/repositories/{ws}/{slug}/pullrequests");
-            let told = self.api_json(&remote.host, reqwest::Method::POST, &path, Some(payload), MUTATE_TIMEOUT).await?;
+            let told = self.change(&remote.host, Method::POST, &path, Some(payload)).await?;
             OpenedPull::of(&told, "id", "/links/html/href")
         })
     }

@@ -1,5 +1,5 @@
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 use icebow_proto::{Call, ForgeRemote, ProjectId, SessionId, SessionState, SessionSummary};
 use nsh_base::{input, theme};
@@ -191,7 +191,7 @@ struct SessionRow {
     muted: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Section {
     Commands,
     Rex,
@@ -592,10 +592,14 @@ fn sidecar_matches_query(query: &str, item: &SidecarPaletteRow) -> bool {
 mod cloud;
 mod commands;
 mod dock;
+mod index;
+mod rows;
 mod screens;
 use cloud::{CloudRepoPaletteRow, cloud_repo_entry, cloud_repo_matches, collect_cloud_repos};
 use commands::{PalettePlatform, build_commands, command_action, run_command};
 use dock::{DockPaletteRow, collect_dock, matching_dock};
+use index::PaletteIndex;
+use rows::{PaletteListItem, render_row};
 use screens::{ScreenPaletteRow, collect_screens, matching_screens};
 
 #[cfg(test)]
@@ -960,185 +964,6 @@ pub(crate) fn button(open: Open) -> impl IntoElement {
     )
 }
 
-fn shortcut_cap(shortcut: SharedString) -> View {
-    view()
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .min_w(px(26.0))
-        .h(px(22.0))
-        .px_1p5()
-        .rounded(crate::ui::paint::CORNER_SM)
-        .border_1()
-        .border_color(crate::ui::paint::BORDER)
-        .bg(crate::ui::paint::BACKGROUND)
-        .child(mono(shortcut, Type::Micro).text_color(crate::ui::paint::MUTED_FG))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_row(
-    index: usize,
-    entry: Entry,
-    shortcut: SharedString,
-    row_ref: &ElementRef,
-    active: impl Fn() -> bool + Copy + 'static,
-    reserve_repo_shortcut: bool,
-    mobile: bool,
-    narrow: bool,
-    on_press: impl Fn() + 'static,
-) -> AnyElement {
-    let base = crate::ui::pressable()
-        .element_ref(row_ref)
-        .test_id(&format!("palette-row-{index}"))
-        .flex_row()
-        .items_center()
-        .gap_2p5()
-        .when(mobile, |v| v.px_3().py_2().min_h(px(crate::ui::touch_target())))
-        .when(!mobile, |v| v.px_2p5().py_1p5())
-        .rounded(crate::ui::paint::CORNER_MD)
-        .hover(|s| s.bg(crate::ui::paint::MUTED))
-        .style_when(active, |s| s.bg(crate::ui::paint::SELECTION))
-        .selected(active)
-        .active(|s| s.bg(crate::ui::paint::BORDER))
-        .on_press(on_press);
-
-    if let EntryKind::CloudRepo { remote, .. } = entry.kind {
-        let shortcut_view = if !shortcut.is_empty() {
-            shortcut_cap(shortcut)
-        } else if reserve_repo_shortcut {
-            view().flex_shrink_0().w(px(26.0))
-        } else {
-            view()
-        };
-        return base
-            .child(forge_tile(remote.kind))
-            .child(
-                view()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .gap_0p5()
-                    .child(label(entry.title, Type::Step).number_of_lines(1).text_color(crate::ui::paint::FOREGROUND))
-                    .child(
-                        label(entry.subtitle, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG),
-                    ),
-            )
-            .child(shortcut_view)
-            .into_element();
-    }
-
-    if let EntryKind::Project { name, path, computer, other_computers, .. } = entry.kind {
-        let mark = project_mark(&SharedString::from(name.clone()), if mobile { 22.0 } else { 20.0 });
-        let spoken = if other_computers > 0 {
-            tr_args(
-                "app.screens_palette.new_session_in_name_computer",
-                &[("name", &name), ("computer", &crate::desk::merged_subtitle(&computer, other_computers))],
-            )
-        } else {
-            tr_args("app.screens_palette.new_session_in_name_computer", &[("name", &name), ("computer", &computer)])
-        };
-        let trailing = if !shortcut.is_empty() && !mobile {
-            Some(shortcut_cap(shortcut))
-        } else if reserve_repo_shortcut {
-            Some(view().flex_shrink_0().min_w(px(26.0)))
-        } else {
-            None
-        };
-        if narrow {
-            return base
-                .accessibility_label(spoken)
-                .child(mark)
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .gap_0p5()
-                        .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
-                        .child(
-                            label(entry.subtitle, Type::Meta).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG),
-                        ),
-                )
-                .child(trailing)
-                .into_element();
-        }
-        let repo_name = label(name, Type::Step)
-            .font_weight(STRONG)
-            .number_of_lines(1)
-            .flex_shrink(1.0)
-            .min_w(px(0.0))
-            .max_w(px(164.0));
-        let middle = if other_computers > 0 {
-            label(crate::desk::other_computers_label(other_computers), Type::Meta)
-                .number_of_lines(1)
-                .text_color(crate::ui::paint::MUTED_FG)
-                .flex_1()
-                .min_w(px(0.0))
-                .into_element()
-        } else if path.is_empty() {
-            view().flex_1().into_element()
-        } else {
-            path_line(path).flex_1().min_w(px(0.0)).into_element()
-        };
-        let host_label = label(computer, Type::Meta)
-            .number_of_lines(1)
-            .flex_shrink(1.0)
-            .min_w(px(0.0))
-            .max_w(px(120.0))
-            .text_color(crate::ui::paint::MUTED_FG);
-        return base
-            .accessibility_label(spoken)
-            .child(mark)
-            .child(repo_name)
-            .child(middle)
-            .child(host_label)
-            .child(trailing)
-            .into_element();
-    }
-
-    let dot = match entry.kind {
-        EntryKind::Session { state: SessionState::Waiting, .. }
-        | EntryKind::Sidecar { state: SessionState::Waiting, connected: true, .. }
-        | EntryKind::RexPane { blocked: true, .. }
-        | EntryKind::Screen { asking: true, .. } => Some(ink(Ink::Attention)),
-        EntryKind::Session { state: SessionState::Running, .. }
-        | EntryKind::Sidecar { state: SessionState::Running, connected: true, .. }
-        | EntryKind::RexPane { working: true, .. } => Some(ink(Ink::Live)),
-        _ => None,
-    };
-    let leading = match dot {
-        Some(color) => view()
-            .w(px(20.0))
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .child(view().size(px(7.0)).rounded_full().bg(color))
-            .into_element(),
-        None => view()
-            .w(px(20.0))
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .text_color(crate::ui::paint::MUTED_FG)
-            .child(entry.emblem.drawn(if mobile { 15.0 } else { 14.0 }))
-            .into_element(),
-    };
-    let pinned_flag = matches!(entry.kind, EntryKind::Session { pinned: true, .. });
-    let muted_flag = matches!(entry.kind, EntryKind::Session { muted: true, .. });
-    base.child(leading)
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .gap_0p5()
-                .child(label(entry.title, Type::Step).font_weight(STRONG).number_of_lines(1))
-                .child(label(entry.subtitle, Type::Meta).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)),
-        )
-        .child(pinned_flag.then(|| view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Pin, 12.0))))
-        .child(muted_flag.then(|| view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::BellOff, 12.0))))
-        .child((!mobile && !shortcut.is_empty()).then(|| shortcut_cap(shortcut)))
-        .into_element()
-}
-
 fn collect_open_sidecars(
     desk: Desk,
     current: Host,
@@ -1185,11 +1010,16 @@ fn collect_open_sidecars(
 pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
     let is_open = move || open.with(Option::is_some);
     let palette_open = computed(is_open);
+    let composing_ime = signal(false);
     effect(move || {
         if palette_open.get() {
             untracked(|| {
                 let options = KeyOptions { when: When::Always, ..KeyOptions::default() };
-                on_key_with("escape", options, move |_| open.set(None));
+                on_key_with("escape", options, move |_| {
+                    if !composing_ime.get_untracked() {
+                        open.set(None);
+                    }
+                });
                 for host in actions.desk.hosts() {
                     if host.rex_shown() && !host.rex_cache().with_untracked(|r| r.list_loading) {
                         host.rex_refresh_list(None);
@@ -1197,6 +1027,8 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 }
                 actions.desk.look_cloud_repos(false);
             });
+        } else {
+            composing_ime.set(false);
         }
     });
     let last_mode = signal(Mode::Commands);
@@ -1211,7 +1043,8 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
         let selected = signal(0_usize);
         let cloud_first = signal(false);
         let list_scroll = element_ref();
-        let row_refs: Stored<Vec<(Option<ElementRef>, ElementRef)>> = stored(Vec::new());
+        let row_ref_map: Stored<HashMap<String, ElementRef>> = stored(HashMap::new());
+        let header_ref_map: Stored<HashMap<Section, ElementRef>> = stored(HashMap::new());
         let mobile = !is_desktop();
         let close = move || open.set(None);
         let dismiss = move || {
@@ -1229,69 +1062,12 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             list_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
         };
 
-        let snapshot = computed(move || {
+        // Pre-compute and pre-lowercase the palette search index ONLY when hosts, sessions,
+        // projects, Rex panes, or palette mode change — NEVER on `query` keystrokes.
+        let palette_index = computed(move || -> Option<Rc<PaletteIndex>> {
             let current_mode = mode();
-            let q = query.get();
             if current_mode == Mode::Commands {
-                let current = actions.desk.current();
-                let mut hosts = vec![current];
-                let mut host_index = |host: Host| {
-                    hosts.iter().position(|h| *h == host).unwrap_or_else(|| {
-                        hosts.push(host);
-                        hosts.len() - 1
-                    })
-                };
-                let open_session = current.open_session();
-                let has_open = open_session.is_some();
-                let open_pinned = open_session.as_ref().filter(|s| !s.archived && s.role.is_none()).map(|s| s.pinned);
-                let open_muted = open_session.as_ref().is_some_and(|s| actions.desk.is_muted(&current, &s.id));
-                let github_enabled = current.github_enabled();
-                let github_shown = actions.desk.github_shown();
-                let rex_shown = current.rex_shown();
-                let mut results = open_session.as_ref().map(SessionResults::from_session).unwrap_or_default();
-                results.team = if actions.desk.open_session_team_root().is_some() {
-                    Some(true)
-                } else if actions.desk.can_start_team_in_open_session().is_some() {
-                    Some(false)
-                } else {
-                    None
-                };
-                results.sidecars = collect_open_sidecars(actions.desk, current, open_session.as_ref(), &mut host_index);
-                results.send_to = actions.desk.for_another().is_some();
-                // On the list of sessions, the one highlighted there. The one last open lies out of sight
-                // behind what Rex shows.
-                let kb = actions.desk.keybindings();
-                results.settles = if kb.nav().on_list() {
-                    kb.has_active_handler(ActionId::SessionSettle)
-                } else {
-                    !actions.rex.is_active()
-                        && open_session.as_ref().is_some_and(|session| can_settle(actions.desk, current, &session.id))
-                };
-                if !github_enabled {
-                    results.pull_request = None;
-                }
-                let screens = collect_screens(actions.desk, &mut host_index);
-                let dock_items = collect_dock(current, &mut host_index);
-                let mut view = build_entries_with_dock(
-                    current_mode,
-                    &q,
-                    &[],
-                    &[],
-                    &[],
-                    &dock_items,
-                    &screens,
-                    has_open,
-                    open_pinned,
-                    open_muted,
-                    github_shown,
-                    rex_shown,
-                    &results,
-                    PalettePlatform::current(),
-                );
-                if actions.desk.own().is_none() {
-                    view.entries.retain(|e| !matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics)));
-                }
-                return (view, hosts);
+                return None;
             }
             let recent_projects = actions.desk.merged_recent_projects();
             let mut hosts: Vec<Host> = Vec::new();
@@ -1411,25 +1187,87 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 SessionResults { sidecars, ..SessionResults::default() }
             };
             let cloud_repos = collect_cloud_repos(actions.desk, &mut host_index);
-            let view = build_entries_with_cloud(
-                current_mode,
-                &q,
-                &projects,
-                &cloud_repos,
-                cloud_first.get(),
-                &rows,
-                &rex_panes,
-                &dock_items,
-                &screens,
-                false,
-                None,
-                false,
-                false,
-                false,
-                &open_results,
-                PalettePlatform::current(),
-            );
-            (view, hosts)
+            Some(Rc::new(PaletteIndex::build(
+                projects,
+                cloud_repos,
+                rows,
+                rex_panes,
+                dock_items,
+                screens,
+                open_results,
+                hosts,
+            )))
+        });
+
+        let snapshot = computed(move || {
+            let current_mode = mode();
+            let q = query.get();
+            if current_mode == Mode::Commands {
+                let current = actions.desk.current();
+                let mut hosts = vec![current];
+                let mut host_index = |host: Host| {
+                    hosts.iter().position(|h| *h == host).unwrap_or_else(|| {
+                        hosts.push(host);
+                        hosts.len() - 1
+                    })
+                };
+                let open_session = current.open_session();
+                let has_open = open_session.is_some();
+                let open_pinned = open_session.as_ref().filter(|s| !s.archived && s.role.is_none()).map(|s| s.pinned);
+                let open_muted = open_session.as_ref().is_some_and(|s| actions.desk.is_muted(&current, &s.id));
+                let github_enabled = current.github_enabled();
+                let github_shown = actions.desk.github_shown();
+                let rex_shown = current.rex_shown();
+                let mut results = open_session.as_ref().map(SessionResults::from_session).unwrap_or_default();
+                results.team = if actions.desk.open_session_team_root().is_some() {
+                    Some(true)
+                } else if actions.desk.can_start_team_in_open_session().is_some() {
+                    Some(false)
+                } else {
+                    None
+                };
+                results.sidecars = collect_open_sidecars(actions.desk, current, open_session.as_ref(), &mut host_index);
+                results.send_to = actions.desk.for_another().is_some();
+                // On the list of sessions, the one highlighted there. The one last open lies out of sight
+                // behind what Rex shows.
+                let kb = actions.desk.keybindings();
+                results.settles = if kb.nav().on_list() {
+                    kb.has_active_handler(ActionId::SessionSettle)
+                } else {
+                    !actions.rex.is_active()
+                        && open_session.as_ref().is_some_and(|session| can_settle(actions.desk, current, &session.id))
+                };
+                if !github_enabled {
+                    results.pull_request = None;
+                }
+                let screens = collect_screens(actions.desk, &mut host_index);
+                let dock_items = collect_dock(current, &mut host_index);
+                let mut view = build_entries_with_dock(
+                    current_mode,
+                    &q,
+                    &[],
+                    &[],
+                    &[],
+                    &dock_items,
+                    &screens,
+                    has_open,
+                    open_pinned,
+                    open_muted,
+                    github_shown,
+                    rex_shown,
+                    &results,
+                    PalettePlatform::current(),
+                );
+                if actions.desk.own().is_none() {
+                    view.entries.retain(|e| !matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics)));
+                }
+                return (view, hosts);
+            }
+            let Some(index) = palette_index.get() else {
+                return (PaletteView { entries: Vec::new(), total_sessions: 0, total_repos: 0 }, Vec::new());
+            };
+            let view = index.search(current_mode, &q, cloud_first.get());
+            (view, index.hosts.clone())
         });
 
         cloud::install_remote_search_effect(open, query, snapshot, actions.desk);
@@ -1453,9 +1291,19 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 list_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
                 return;
             }
-            let target = row_refs.with(|refs| {
-                let is_last = index + 1 == refs.len();
-                refs.get(index).copied().map(|(header, row)| (header, row, is_last))
+            let target = snapshot.with_untracked(|(v, _)| {
+                let is_last = index + 1 == v.entries.len();
+                let entry = v.entries.get(index)?;
+                let section = entry.kind.section();
+                let is_section_first =
+                    section.is_some() && (index == 0 || v.entries[index - 1].kind.section() != section);
+                let row = row_ref_map.with(|m| m.get(&entry.key).copied())?;
+                let header = if is_section_first {
+                    section.and_then(|s| header_ref_map.with(|m| m.get(&s).copied()))
+                } else {
+                    None
+                };
+                Some((header, row, is_last))
             });
             let Some((header, row, is_last)) = target else {
                 return;
@@ -1583,13 +1431,29 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 untracked(|| {
                     let nav = KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() };
                     let steps = KeyOptions { repeat: true, ..nav };
-                    on_key_with("down", steps, move |_| move_selection(1));
-                    on_key_with("up", steps, move |_| move_selection(-1));
-                    on_key_with("tab", nav, move |_| switch_mode(untracked(mode).next()));
-                    on_key_with("shift+tab", nav, move |_| switch_mode(untracked(mode).prev()));
+                    on_key_with("down", steps, move |_| {
+                        if !composing_ime.get_untracked() {
+                            move_selection(1);
+                        }
+                    });
+                    on_key_with("up", steps, move |_| {
+                        if !composing_ime.get_untracked() {
+                            move_selection(-1);
+                        }
+                    });
+                    on_key_with("tab", nav, move |_| {
+                        if !composing_ime.get_untracked() {
+                            switch_mode(untracked(mode).next());
+                        }
+                    });
+                    on_key_with("shift+tab", nav, move |_| {
+                        if !composing_ime.get_untracked() {
+                            switch_mode(untracked(mode).prev());
+                        }
+                    });
                     for index in 0..QUICK_KEYS {
                         on_key_with(&format!("mod+{}", index + 1), nav, move |_| {
-                            if untracked(mode) != Mode::Commands {
+                            if !composing_ime.get_untracked() && untracked(mode) != Mode::Commands {
                                 execute(index);
                             }
                         });
@@ -1653,7 +1517,6 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 .on_press(dismiss)
         });
 
-        let composing_ime = signal(false);
         let search_input = input()
             .flex_1()
             .min_w(px(0.0))
@@ -1706,6 +1569,64 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             .child(inline_scope)
             .child(mobile_close);
 
+        let display_items = computed(move || {
+            let (palette_view, _) = snapshot.get();
+            let current_mode = mode();
+            let query_empty = query.with(|q| q.trim().is_empty());
+            let is_narrow = narrow.get();
+            if palette_view.entries.is_empty() {
+                return Vec::new();
+            }
+            let reserve_repo_shortcut = palette_view
+                .entries
+                .iter()
+                .any(|e| matches!(e.kind, EntryKind::Project { .. }) && !e.shortcut.is_empty());
+            let mut items = Vec::with_capacity(palette_view.entries.len() + 4);
+            let mut last_section: Option<Section> = None;
+            for (index, entry) in palette_view.entries.into_iter().enumerate() {
+                let section = entry.kind.section();
+                if let Some(section) = section
+                    && last_section != Some(section)
+                {
+                    let first = index == 0;
+                    items.push(PaletteListItem::Header {
+                        key: format!(
+                            "hdr:{:?}:{}:{}:{}:{}:{}",
+                            section,
+                            first,
+                            palette_view.total_sessions,
+                            palette_view.total_repos,
+                            current_mode.key(),
+                            query_empty
+                        ),
+                        section,
+                        first,
+                        total_sessions: palette_view.total_sessions,
+                        total_repos: palette_view.total_repos,
+                        mode: current_mode,
+                        query_empty,
+                    });
+                    last_section = Some(section);
+                } else if section.is_none() && index > 0 {
+                    items.push(PaletteListItem::Divider(format!("div:{index}")));
+                }
+                let live_shortcut = match &entry.kind {
+                    EntryKind::Command(cmd) => command_action(*cmd)
+                        .map(|act| actions.desk.keybindings().palette_shortcut(act))
+                        .unwrap_or_else(|| SharedString::from(entry.shortcut)),
+                    _ => SharedString::from(entry.shortcut),
+                };
+                items.push(PaletteListItem::Row {
+                    index,
+                    entry: Box::new(entry),
+                    shortcut: live_shortcut,
+                    reserve_repo_shortcut: !mobile && reserve_repo_shortcut,
+                    narrow: is_narrow,
+                });
+            }
+            items
+        });
+
         let list = scroll()
             .flex_shrink(1.0)
             .min_h(px(0.0))
@@ -1713,143 +1634,157 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             .when(!mobile, |s| s.max_h(px(420.0)))
             .element_ref(&list_scroll)
             .test_id("palette-list")
-            .child(dynamic(move || {
-                let (palette_view, _) = snapshot.get();
-                let current_mode = mode();
-                let query_empty = query.with(|q| q.trim().is_empty());
-                if palette_view.entries.is_empty() {
-                    row_refs.replace(Vec::new());
-                    let cloud_busy = actions.desk.cloud_repos();
-                    let empty_copy = match current_mode {
-                        Mode::Commands => tr("app.screens_palette.no_matching_commands"),
-                        Mode::Repos if cloud_busy.searching => tr("app.line_picker.searching_code_hosts"),
-                        Mode::Repos if cloud_busy.loading => tr("app.line_picker.looking_up_repositories"),
-                        Mode::Repos if palette_view.total_repos == 0 => tr("app.screens_palette.no_repos_added_yet"),
-                        Mode::Repos => tr("app.screens_palette.no_matching_repos"),
-                        Mode::All => tr("app.screens_palette.no_matching_sessions_or_repos"),
-                    };
-                    return view()
-                        .py_8()
-                        .px_4()
-                        .items_center()
-                        .child(label(empty_copy, Type::Meta).text_color(crate::ui::paint::MUTED_FG))
-                        .into_element();
-                }
-                let reserve_repo_shortcut = palette_view
-                    .entries
-                    .iter()
-                    .any(|e| matches!(e.kind, EntryKind::Project { .. }) && !e.shortcut.is_empty());
-                let mut rows = Vec::with_capacity(palette_view.entries.len() + 3);
-                let mut refs = Vec::with_capacity(palette_view.entries.len());
-                let mut last_section: Option<Section> = None;
-                for (index, entry) in palette_view.entries.into_iter().enumerate() {
-                    let section = entry.kind.section();
-                    let mut section_header = None;
-                    if let Some(section) = section
-                        && last_section != Some(section)
-                    {
-                        let first = index == 0;
-                        let header_ref = element_ref();
-                        let trailing = match section {
-                            Section::Sessions
-                                if current_mode == Mode::All
-                                    && query_empty
-                                    && palette_view.total_sessions > EMPTY_SESSIONS_CAP =>
-                            {
-                                Some(
-                                    label(
-                                        tr_args_string(
-                                            "app.screens_palette.top_cap_of_n_type_to_filter",
-                                            &[("cap", &EMPTY_SESSIONS_CAP), ("n", &palette_view.total_sessions)],
-                                        ),
-                                        Type::Micro,
-                                    )
-                                    .text_color(|| theme().muted_foreground.opacity(0.8))
-                                    .into_element(),
-                                )
+            .child(
+                when(
+                    move || display_items.with(Vec::is_empty),
+                    move || {
+                        let empty_copy = move || {
+                            let (palette_view, _) = snapshot.get();
+                            let cloud_busy = actions.desk.cloud_repos();
+                            match mode() {
+                                Mode::Commands => tr("app.screens_palette.no_matching_commands"),
+                                Mode::Repos if cloud_busy.searching => tr("app.line_picker.searching_code_hosts"),
+                                Mode::Repos if cloud_busy.loading => tr("app.line_picker.looking_up_repositories"),
+                                Mode::Repos if palette_view.total_repos == 0 => {
+                                    tr("app.screens_palette.no_repos_added_yet")
+                                }
+                                Mode::Repos => tr("app.screens_palette.no_matching_repos"),
+                                Mode::All => tr("app.screens_palette.no_matching_sessions_or_repos"),
                             }
-                            Section::Repos if current_mode == Mode::All && query_empty => {
-                                let hint = if mobile {
-                                    if palette_view.total_repos > EMPTY_REPOS_CAP {
-                                        tr_args_string("app.screens_palette.all_n", &[("n", &palette_view.total_repos)])
-                                    } else {
-                                        tr_string("app.sessions_bars.all")
-                                    }
-                                } else if palette_view.total_repos > EMPTY_REPOS_CAP {
-                                    tr_args_string("app.screens_palette.all_n_tab", &[("n", &palette_view.total_repos)])
-                                } else {
-                                    "Tab".to_owned()
-                                };
-                                Some(
-                                    crate::ui::pressable()
-                                        .test_id("palette-all-repos")
-                                        .accessibility_label(tr("app.screens_palette.show_all_repos"))
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded(crate::ui::paint::CORNER_SM)
-                                        .text_color(crate::ui::paint::MUTED_FG)
-                                        .hover(|s| {
-                                            s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND)
-                                        })
-                                        .on_press(move || switch_mode(Mode::Repos))
-                                        .child(label(hint, Type::Micro))
-                                        .into_element(),
-                                )
-                            }
-                            _ => None,
                         };
-                        rows.push(
-                            view()
-                                .element_ref(&header_ref)
-                                .child((!first).then(|| {
-                                    view().h(px(1.0)).mx_2p5().mt_1p5().mb_1().bg(|| theme().border.opacity(0.6))
-                                }))
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_between()
-                                        .px_2p5()
-                                        .pt_1()
-                                        .pb_1()
-                                        .child(
-                                            label(section.title(), Type::Micro)
-                                                .font_weight(STRONG)
-                                                .text_color(crate::ui::paint::MUTED_FG),
+                        view()
+                            .py_8()
+                            .px_4()
+                            .items_center()
+                            .child(label(empty_copy, Type::Meta).text_color(crate::ui::paint::MUTED_FG))
+                    },
+                )
+                .otherwise(move || {
+                    view().p_2().gap_0p5().child(each(
+                        move || display_items.get(),
+                        PaletteListItem::each_key,
+                        move |item_sig: ReadSignal<PaletteListItem>, _| match item_sig.get_untracked() {
+                            PaletteListItem::Header {
+                                section,
+                                first,
+                                total_sessions,
+                                total_repos,
+                                mode: current_mode,
+                                query_empty,
+                                ..
+                            } => {
+                                let header_ref = element_ref();
+                                header_ref_map.with(|m| {
+                                    m.insert(section, header_ref);
+                                });
+                                cleanup(move || {
+                                    let _ = header_ref_map.try_with(|m| {
+                                        m.remove(&section);
+                                    });
+                                });
+                                let trailing = match section {
+                                    Section::Sessions
+                                        if current_mode == Mode::All
+                                            && query_empty
+                                            && total_sessions > EMPTY_SESSIONS_CAP =>
+                                    {
+                                        Some(
+                                            label(
+                                                tr_args_string(
+                                                    "app.screens_palette.top_cap_of_n_type_to_filter",
+                                                    &[("cap", &EMPTY_SESSIONS_CAP), ("n", &total_sessions)],
+                                                ),
+                                                Type::Micro,
+                                            )
+                                            .text_color(|| theme().muted_foreground.opacity(0.8))
+                                            .into_element(),
                                         )
-                                        .child(trailing),
+                                    }
+                                    Section::Repos if current_mode == Mode::All && query_empty => {
+                                        let hint = if mobile {
+                                            if total_repos > EMPTY_REPOS_CAP {
+                                                tr_args_string("app.screens_palette.all_n", &[("n", &total_repos)])
+                                            } else {
+                                                tr_string("app.sessions_bars.all")
+                                            }
+                                        } else if total_repos > EMPTY_REPOS_CAP {
+                                            tr_args_string("app.screens_palette.all_n_tab", &[("n", &total_repos)])
+                                        } else {
+                                            "Tab".to_owned()
+                                        };
+                                        Some(
+                                            crate::ui::pressable()
+                                                .test_id("palette-all-repos")
+                                                .accessibility_label(tr("app.screens_palette.show_all_repos"))
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded(crate::ui::paint::CORNER_SM)
+                                                .text_color(crate::ui::paint::MUTED_FG)
+                                                .hover(|s| {
+                                                    s.bg(crate::ui::paint::MUTED)
+                                                        .text_color(crate::ui::paint::FOREGROUND)
+                                                })
+                                                .on_press(move || switch_mode(Mode::Repos))
+                                                .child(label(hint, Type::Micro))
+                                                .into_element(),
+                                        )
+                                    }
+                                    _ => None,
+                                };
+                                view()
+                                    .element_ref(&header_ref)
+                                    .child((!first).then(|| {
+                                        view().h(px(1.0)).mx_2p5().mt_1p5().mb_1().bg(|| theme().border.opacity(0.6))
+                                    }))
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .px_2p5()
+                                            .pt_1()
+                                            .pb_1()
+                                            .child(
+                                                label(section.title(), Type::Micro)
+                                                    .font_weight(STRONG)
+                                                    .text_color(crate::ui::paint::MUTED_FG),
+                                            )
+                                            .child(trailing),
+                                    )
+                                    .into_element()
+                            }
+                            PaletteListItem::Divider(_) => {
+                                view().h(px(1.0)).mx_2p5().my_1().bg(crate::ui::paint::BORDER).into_element()
+                            }
+                            PaletteListItem::Row { index, entry, shortcut, reserve_repo_shortcut, narrow } => {
+                                let row_ref = element_ref();
+                                let key_for_ref = entry.key.clone();
+                                let key_for_cleanup = key_for_ref.clone();
+                                row_ref_map.with(|m| {
+                                    m.insert(key_for_ref, row_ref);
+                                });
+                                cleanup(move || {
+                                    let _ = row_ref_map.try_with(|m| {
+                                        m.remove(&key_for_cleanup);
+                                    });
+                                });
+                                let active = move || selected.get() == item_sig.with(PaletteListItem::row_index);
+                                render_row(
+                                    index,
+                                    *entry,
+                                    shortcut,
+                                    &row_ref,
+                                    active,
+                                    reserve_repo_shortcut,
+                                    mobile,
+                                    narrow,
+                                    move || execute(item_sig.with_untracked(PaletteListItem::row_index)),
                                 )
-                                .into_element(),
-                        );
-                        section_header = Some(header_ref);
-                        last_section = Some(section);
-                    } else if section.is_none() && index > 0 {
-                        rows.push(view().h(px(1.0)).mx_2p5().my_1().bg(crate::ui::paint::BORDER).into_element());
-                    }
-                    let row_ref = element_ref();
-                    refs.push((section_header, row_ref));
-                    let active = move || selected.get() == index;
-                    let live_shortcut = match &entry.kind {
-                        EntryKind::Command(cmd) => command_action(*cmd)
-                            .map(|act| actions.desk.keybindings().palette_shortcut(act))
-                            .unwrap_or_else(|| SharedString::from(entry.shortcut)),
-                        _ => SharedString::from(entry.shortcut),
-                    };
-                    rows.push(render_row(
-                        index,
-                        entry,
-                        live_shortcut,
-                        &row_ref,
-                        active,
-                        !mobile && reserve_repo_shortcut,
-                        mobile,
-                        narrow.get(),
-                        move || execute(index),
-                    ));
-                }
-                row_refs.replace(refs);
-                view().p_2().gap_0p5().child(rows).into_element()
-            }));
+                            }
+                        },
+                    ))
+                }),
+            );
 
         let footer = (!mobile).then(|| {
             view()

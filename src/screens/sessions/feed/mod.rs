@@ -239,8 +239,8 @@ pub(super) fn paused_failover_note(
     format!("{head} {tail}")
 }
 
-/// What words name, as the desk knows it: the sessions on their own computer by their id, those on
-/// another by their id and that computer's name, and the files of the session they are said in.
+/// What words name, as the desk knows it: sessions by their id, on the computer named with it if
+/// one is, and the files of the session they are said in.
 pub(super) struct Known {
     desk: Desk,
     /// The computer and the session the words are said in; `None` for the Line's, written on the
@@ -257,9 +257,9 @@ impl Known {
         Self { desk, said_in: Some((host, Rc::new(id))) }
     }
 
-    /// Resolves `id` (with optional explicit computer `on`) in this view's host context, returning
-    /// the matched host, its session summary, and whether that host differs from the words' own.
-    fn resolve(&self, id: &str, on: Option<&str>) -> Option<(Host, icebow_proto::SessionSummary, bool)> {
+    /// Resolves `id` (with optional explicit computer `on`) in this view's host context: the host it
+    /// is on and its session summary.
+    fn resolve(&self, id: &str, on: Option<&str>) -> Option<(Host, icebow_proto::SessionSummary)> {
         let own = match &self.said_in {
             Some((host, _)) => *host,
             None => self.desk.current(),
@@ -268,9 +268,7 @@ impl Known {
             Some((_, current)) => Some(current()),
             None => own.open_session().map(|session| session.id),
         };
-        let (host, session) = self.desk.resolve_session(&SessionId(id.to_owned()), on, own, self_session.as_ref())?;
-        let elsewhere = host.place().home() != own.place().home();
-        Some((host, session, elsewhere))
+        self.desk.resolve_session(&SessionId(id.to_owned()), on, own, self_session.as_ref())
     }
 }
 
@@ -280,17 +278,11 @@ impl Mentions for Known {
     }
 
     fn named(&self, id: &str, on: Option<&str>) -> Option<Named> {
-        let (host, session, elsewhere) = self.resolve(id, on)?;
-        let resolved_on = (on.is_none()
-            && elsewhere
-            && icebow_proto::is_legacy_session_id(id)
-            && (!host.elsewhere() || host.host_name().is_some()))
-        .then(|| host.called());
+        let (_, session) = self.resolve(id, on)?;
         Some(Named {
             title: session.clean_title().to_owned().into(),
             folders: session.projects.iter().cloned().map(SharedString::from).collect(),
             state: shown_state(&session),
-            on: resolved_on,
         })
     }
 
@@ -303,7 +295,7 @@ impl Mentions for Known {
     }
 
     fn open(&self, id: &str, on: Option<&str>) {
-        if let Some((host, ..)) = untracked(|| self.resolve(id, on)) {
+        if let Some((host, _)) = untracked(|| self.resolve(id, on)) {
             let target = SessionId(id.to_owned());
             let is_sidecar = untracked(|| host.session(&target).is_some_and(|s| s.role.is_some()));
             if is_sidecar || (panes() && untracked(|| self.desk.current().open_session().is_some())) {
@@ -1282,7 +1274,16 @@ fn opened_feed_live(
     };
     let started_on = move |card: &SpawnedCard| match card.here {
         true => Some(host),
-        false => desk.hosts().into_iter().find(|on| on.connected() && on.answers_to(&card.computer)),
+        false => {
+            let mut matching =
+                desk.hosts().into_iter().filter(|on| *on != host && on.connected() && on.answers_to(&card.computer));
+            let first = matching.next()?;
+            if first.session(&card.child).is_some() {
+                Some(first)
+            } else {
+                matching.find(|on| on.session(&card.child).is_some()).or(Some(first))
+            }
+        }
     };
     provide_context(StartedCards {
         status: Rc::new(move |card: &SpawnedCard| card_status(started_on(card)?, &card.child)),
@@ -1452,15 +1453,22 @@ fn opened_feed_live(
                         open_canvas.as_ref(),
                     ));
                 }
+                let target = id();
                 if let Going::Rewind { to, .. } = going
                     && host.rewinds_files()
                     && untracked(of).changes.is_some()
                 {
-                    ask_how_far_back(move |files| host.go_back(Going::Rewind { to, files }));
+                    let target_for_rewind = target.clone();
+                    ask_how_far_back(move |files| {
+                        host.go_back_in(target_for_rewind.clone(), Going::Rewind { to, files })
+                    });
                     return;
                 }
                 let edits = matches!(going, Going::Edit(..));
-                host.go_back(going);
+                if edits && in_stage {
+                    desk.open_on(&host, &target);
+                }
+                host.go_back_in(target, going);
                 if edits {
                     field.focus();
                 }

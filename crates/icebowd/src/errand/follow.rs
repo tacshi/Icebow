@@ -11,9 +11,11 @@ use tokio::sync::{
 };
 
 use super::{Aim, Entry, Latest, Place, REACH};
-use crate::host::{Change, Host};
+use crate::host::{Change, Host, Tallied};
 
 const LAST_WORDS: Duration = Duration::from_secs(3);
+/// How long the other computer may take to begin a session that is not watched from here.
+const CONFIRMS_WITHIN: Duration = Duration::from_secs(600);
 
 pub(super) async fn reached(
     computer: &str,
@@ -76,6 +78,23 @@ pub(super) async fn reached(
     Ok((latest, settings, overview))
 }
 
+/// Re-fetches fresh [`HostSettings`] from an already-connected peer `client` right before launch
+/// so pre-launch policy revalidation never relies on a stale pre-approval snapshot.
+pub(super) async fn fresh_settings(computer: &str, client: &Client) -> Result<HostSettings> {
+    let call = if client.supports_light_errand() { Call::BriefSettings {} } else { Call::Settings {} };
+    let val = client
+        .asker()
+        .answer(call, REACH)
+        .await
+        .map_err(|why| anyhow!("{computer} could not re-check settings before launch: {why}"))?;
+    parse_fresh_settings(computer, &val)
+}
+
+fn parse_fresh_settings(computer: &str, val: &serde_json::Value) -> Result<HostSettings> {
+    serde_json::from_value(val["settings"].clone())
+        .with_context(|| format!("{computer} did not return valid host settings before launch."))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mine {
     Unknown,
@@ -105,6 +124,8 @@ pub(super) struct Following<'a> {
     pub aim: &'a Aim,
     pub there: &'a Client,
     pub updates: &'a mut mpsc::UnboundedReceiver<Update>,
+    /// Kept for the session that is started until it has joined the team.
+    pub place: Option<Tallied>,
 }
 
 impl Following<'_> {
@@ -196,6 +217,22 @@ impl Following<'_> {
             let Some(session) = theirs.as_ref().and_then(|id| latest.iter().find(|session| session.id == *id)) else {
                 continue;
             };
+            let ended = mine.turn().is_some_and(|turn| {
+                session.turns > turn || (session.turns == turn && session.state == SessionState::Done)
+            });
+            if let Some(moving) = session.moving.as_ref().filter(|_| !ended) {
+                if moving.is_copy() {
+                    bail!(
+                        "{} went on at {}, with this. Message it again to hear from it there.",
+                        self.aim.called(),
+                        moving.computer
+                    )
+                }
+                if moving.under_way() {
+                    self.entry.stands(ErrandState::Working, format!("Moving to {}.", moving.computer));
+                    continue;
+                }
+            }
             if let Mine::Held { id, turn } = &mut mine
                 && turn.is_none_or(|assigned| session.turns >= assigned)
                 && let Some(held) = session.held.iter().find(|kept| kept.id == *id)
@@ -275,7 +312,7 @@ impl Following<'_> {
     ) -> Result<SessionId> {
         let computer = self.aim.computer.clone();
         let Some(token) = self.there.say(Call::Send(said)) else { bail!("The connection to {computer} went.") };
-        let deadline = tokio::time::sleep(Duration::from_secs(super::LONGEST));
+        let deadline = tokio::time::sleep(CONFIRMS_WITHIN);
         tokio::pin!(deadline);
         loop {
             tokio::select! {
@@ -332,7 +369,7 @@ impl Following<'_> {
     }
 
     /// Takes in `session`, which was started for the one that asked, as a member of its team.
-    fn joined(&self, session: &SessionId) {
+    fn joined(&mut self, session: &SessionId) {
         let aim = self.aim;
         self.host.record_child(&self.entry.session, &aim.rule(), session);
         self.host.register_team_child(
@@ -348,6 +385,7 @@ impl Following<'_> {
             None,
             aim.task,
         );
+        self.place.take();
     }
 
     async fn call_off(&mut self, theirs: Option<SessionId>, mine: Mine) {
@@ -524,7 +562,7 @@ mod tests {
         updates_tx.send(Update::Started(late_id.clone())).unwrap();
 
         let mut following =
-            Following { host: &host, entry: &entry, aim: &aim, there: &there, updates: &mut updates_rx };
+            Following { host: &host, entry: &entry, aim: &aim, there: &there, updates: &mut updates_rx, place: None };
         let confirmed = following
             .started_detached(Saying { text: "Build six abilities".into(), ..Saying::default() }, &mut here_rx, None)
             .await
@@ -532,7 +570,7 @@ mod tests {
         assert_eq!(confirmed, late_id);
         assert_eq!(entry.now.borrow().session, Some(late_id.clone()));
 
-        let items = host.items_after(&caller, None).unwrap();
+        let items = host.items_after(&caller, None).await.unwrap();
         assert!(
             items.iter().any(|timed| matches!(&timed.item, Item::Spawned { child, .. } if *child == late_id)),
             "caller timeline must still record the Spawned card for {late_id:?}: {items:?}"
@@ -541,5 +579,15 @@ mod tests {
         there.close();
         drop(host);
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn parse_fresh_settings_extracts_settings_and_rejects_malformed_payload() {
+        let settings = HostSettings { agent: "codex-acp".into(), ..HostSettings::default() };
+        let parsed = parse_fresh_settings("Studio PC", &serde_json::json!({ "settings": settings })).unwrap();
+        assert_eq!(parsed.agent, "codex-acp");
+
+        let err = parse_fresh_settings("Studio PC", &serde_json::json!({})).unwrap_err().to_string();
+        assert!(err.contains("did not return valid host settings"), "{err}");
     }
 }

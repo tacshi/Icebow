@@ -22,6 +22,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
     sync::{Notify, mpsc, watch},
+    task::JoinHandle,
 };
 
 use super::shared::Shared;
@@ -229,9 +230,12 @@ impl Jobs {
         };
 
         let summary_folder = folder.clone();
-        let workdir = tokio::task::spawn_blocking(move || prepare_workdir(&home, &id_str, folder.as_deref(), &sync))
-            .await
-            .context("job setup task failed")??;
+        // A repository may take minutes to check out, so its job is named first. A folder that is
+        // not here is still said at once.
+        let ready = matches!(sync, JobSync::None);
+        let mut preparing =
+            tokio::task::spawn_blocking(move || prepare_workdir(&home, &id_str, folder.as_deref(), &sync));
+        let workdir = if ready { Some(prepared((&mut preparing).await)?) } else { None };
 
         let initial = JobStatus {
             id: id.clone(),
@@ -261,6 +265,13 @@ impl Jobs {
         let id_out = id.clone();
         tokio::spawn(async move {
             let _guard = warm_guard;
+            let workdir = match workdir {
+                Some(workdir) => workdir,
+                None => match checked_out(&entry, preparing).await {
+                    Some(workdir) => workdir,
+                    None => return clear_own_work(&job_dir.join("work"), &job_dir),
+                },
+            };
             run_job(
                 entry,
                 id,
@@ -347,9 +358,10 @@ impl Jobs {
     }
 }
 
-/// Clears the folders of jobs an earlier run of this host kept: nothing can ask for them any more.
-/// The warm worktrees beside them stay.
+/// Clears the folders of jobs an earlier run of this host kept, and what it was packing for other
+/// computers: nothing can ask for them any more. The warm worktrees beside them stay.
 fn clear_left_over(jobs: &Path) {
+    let _ = std::fs::remove_dir_all(jobs.join("stage"));
     let Ok(all) = std::fs::read_dir(jobs) else { return };
     let left: Vec<PathBuf> = all
         .flatten()
@@ -359,6 +371,34 @@ fn clear_left_over(jobs: &Path) {
         .collect();
     if !left.is_empty() {
         std::thread::spawn(move || left.iter().for_each(|dir| drop(std::fs::remove_dir_all(dir))));
+    }
+}
+
+fn prepared(done: Result<Result<PathBuf>, tokio::task::JoinError>) -> Result<PathBuf> {
+    done.context("job setup task failed")?
+}
+
+/// The folder a job runs in once git has checked it out, or nothing when that failed or the job was
+/// stopped meanwhile. Git is done with the folder either way.
+async fn checked_out(entry: &JobEntry, mut preparing: JoinHandle<Result<PathBuf>>) -> Option<PathBuf> {
+    let done = tokio::select! {
+        biased;
+        () = entry.cancel.notified() => {
+            entry.now.send_modify(|s| s.state = JobState::Stopped);
+            let _ = preparing.await;
+            return None;
+        }
+        done = &mut preparing => done,
+    };
+    match prepared(done) {
+        Ok(workdir) => Some(workdir),
+        Err(why) => {
+            entry.now.send_modify(|s| {
+                s.state = JobState::Failed;
+                s.error = Some(format!("{why:#}"));
+            });
+            None
+        }
     }
 }
 
@@ -1299,7 +1339,7 @@ mod tests {
     fn jobs_of_an_earlier_run_are_cleared_and_warm_worktrees_stay() {
         let jobs = std::env::temp_dir().join(format!("icebow-jobs-left-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&jobs);
-        for kept in ["j1-0a0b0c0d", "worktrees"] {
+        for kept in ["j1-0a0b0c0d", "stage/j1", "worktrees"] {
             std::fs::create_dir_all(jobs.join(kept).join("work")).unwrap();
         }
         clear_left_over(&jobs);
@@ -1310,8 +1350,112 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(!jobs.join("j1-0a0b0c0d").exists());
+        assert!(!jobs.join("stage").exists());
         assert!(jobs.join("worktrees").join("work").exists());
         let _ = std::fs::remove_dir_all(&jobs);
+    }
+
+    /// A repository whose checkouts each take a few seconds, and a bundle of it kept as an upload is.
+    fn slow_repository(home: &Path) -> (PathBuf, JobSync) {
+        let repo = home.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+            String::from_utf8_lossy(&done.stdout).trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("a.txt"), "one").unwrap();
+        git(&["add", "."]);
+        git(&["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "one"]);
+        let (at, name) = ("00000000000000aa", "repo.bundle");
+        let kept = attached::folder(home).join(at);
+        std::fs::create_dir_all(&kept).unwrap();
+        git(&["bundle", "create", kept.join(name).to_str().unwrap(), "HEAD"]);
+        let hook = repo.join(".git/hooks/post-checkout");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nsleep 3\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let sync = JobSync::GitBundle {
+            bundle_id: at.into(),
+            bundle_name: name.into(),
+            patch_id: None,
+            patch_name: None,
+            head: git(&["rev-parse", "HEAD"]),
+        };
+        (repo, sync)
+    }
+
+    fn in_repository(repo: &Path, sync: JobSync) -> StartRequest {
+        StartRequest {
+            command: "git status --short --branch".into(),
+            folder: Some(repo.display().to_string()),
+            shell: JobShell::Default,
+            sync,
+            env: BTreeMap::new(),
+            artifacts: Vec::new(),
+            timeout_secs: 60,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_job_is_named_before_its_repository_is_checked_out() {
+        let dir = std::env::temp_dir().join(format!("icebow-jobs-slow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (repo, sync) = slow_repository(&dir);
+        let jobs = Jobs::new(Shared::open(&dir).unwrap());
+
+        let began = std::time::Instant::now();
+        let id = jobs.start(in_repository(&repo, sync.clone())).await.unwrap();
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(2), "the job was named only after {took:?}");
+        assert_eq!(jobs.status(&id, 0).await.unwrap().state, JobState::Running);
+        let second = jobs.start(in_repository(&repo, sync)).await.unwrap_err();
+        assert!(second.to_string().contains("already running"), "{second:#}");
+
+        let status = jobs.status(&id, 60).await.unwrap();
+        assert_eq!((status.state, status.exit_code), (JobState::Done, Some(0)), "{status:?}");
+        assert!(status.tail.contains("HEAD (no branch)"), "{status:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_job_stopped_while_its_repository_is_checked_out_keeps_the_folder_until_git_is_done() {
+        let dir = std::env::temp_dir().join(format!("icebow-jobs-slow-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (repo, sync) = slow_repository(&dir);
+        let jobs = Jobs::new(Shared::open(&dir).unwrap());
+
+        let id = jobs.start(in_repository(&repo, sync)).await.unwrap();
+        let began = std::time::Instant::now();
+        assert_eq!(jobs.stop(&id).await.unwrap().state, JobState::Stopped);
+        assert!(began.elapsed() < Duration::from_secs(2), "stopped only after {:?}", began.elapsed());
+        assert_eq!(jobs.active_workdirs.lock().unwrap().len(), 1, "git still writes into the folder");
+        for _ in 0..200 {
+            if jobs.active_workdirs.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(jobs.active_workdirs.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_repository_that_cannot_be_checked_out_fails_its_job() {
+        let dir = std::env::temp_dir().join(format!("icebow-jobs-lost-bundle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (repo, sync) = slow_repository(&dir);
+        std::fs::remove_dir_all(attached::folder(&dir)).unwrap();
+        let jobs = Jobs::new(Shared::open(&dir).unwrap());
+
+        let id = jobs.start(in_repository(&repo, sync)).await.unwrap();
+        let status = jobs.status(&id, 30).await.unwrap();
+        assert_eq!(status.state, JobState::Failed);
+        assert!(status.error.as_deref().is_some_and(|why| why.contains("was not found")), "{status:?}");
+        assert!(jobs.active_workdirs.lock().unwrap().is_empty(), "the folder is free for the next job");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

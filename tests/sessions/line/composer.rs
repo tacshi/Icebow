@@ -64,7 +64,7 @@ fn what_the_host_does_not_take_is_back_in_the_line_with_what_went_along() -> Res
     app.wait_for("label:Attached: tide notes.txt")?;
     std::fs::remove_file(&notes).unwrap();
     say(&mut app, "Read the tide notes")?;
-    app.wait_for("text:/tide notes\\.txt is not there to attach\\. What you said is back in the line\\.$/")?;
+    app.wait_for("text:/tide notes\\.txt is not there to attach\\. What you said is back in the message box\\.$/")?;
     app.wait_for("Read the tide notes")?;
     app.wait_for("label:Attached: tide notes.txt")?;
     assert_eq!(app.screen().count("text:/^Nothing was done/")?, 0, "no session began");

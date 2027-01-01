@@ -61,6 +61,10 @@ impl Answers {
         self.change(question, |answer| text.clone_into(&mut answer.written));
     }
 
+    fn error_for(&self, question: &Question) -> Option<String> {
+        self.0.with(|all| question.answer_error(all.iter().find(|a| a.question == question.id)).map(str::to_owned))
+    }
+
     /// Leaves `question` unanswered: nothing picked, nothing written.
     fn clear(&self, question: &str) {
         self.change(question, |answer| {
@@ -413,8 +417,7 @@ fn question_block(
         .map(|(idx, option)| option_row(&question, question_index, option, idx, nav, active))
         .collect();
     let own = (question.own || question.options.is_empty()).then(|| own_words(&question, answers));
-    let error =
-        computed(move || answers.0.with(|all| question.answer_error(all.iter().find(|a| a.question == question.id))));
+    let error = computed(move || answers.error_for(&question));
     let hint = when(
         move || error.get().is_some(),
         move || {
@@ -446,7 +449,7 @@ pub fn questions_form(
             if alone { block } else { block.style_when(move || at.get() != n, |s| s.hidden()) }
         })
         .collect();
-    let pager = (!alone).then(|| pager(questions, nav, active));
+    let pager = (questions.len() > 1).then(|| pager(questions, nav, active));
     (view().gap_3().test_id("questions").child(pager).children(blocks), nav)
 }
 
@@ -456,7 +459,7 @@ fn pager(questions: &[Question], nav: QuestionNav, active: impl Fn() -> bool + C
     let at = nav.at;
     let count = questions.len();
     let asked = stored(questions.iter().map(|q| (q.id.clone(), q.required)).collect::<Vec<_>>());
-    let last = move || at.get() + 1 == count;
+    let last = move || at.get() + 1 >= count;
     let step = |glyph: Icon, name: &'static str, action: ActionId, ends: fn(usize, usize) -> bool| {
         let stuck = move || ends(at.get(), count);
         let is_prev = action == ActionId::CardPrevPage;
@@ -477,11 +480,11 @@ fn pager(questions: &[Question], nav: QuestionNav, active: impl Fn() -> bool + C
     };
     let back = step(Icon::ChevronLeft, "sessions.asks.prev_question", ActionId::CardPrevPage, |n, _| n == 0);
     let next =
-        step(Icon::ChevronRight, "sessions.asks.next_question", ActionId::CardNextPage, |n, count| n + 1 == count);
+        step(Icon::ChevronRight, "sessions.asks.next_question", ActionId::CardNextPage, |n, count| n + 1 >= count);
     let place = label(move || SharedString::from(format!("{}/{count}", at.get() + 1)), Type::Meta)
         .font_weight(FontWeight::MEDIUM)
         .text_color(crate::ui::paint::MUTED_FG);
-    let skippable = move || !last() && !asked.get()[at.get()].1;
+    let skippable = move || !last() && asked.get().get(at.get()).is_some_and(|(_, required)| !required);
     let skip = move || {
         let btn = nsh_base::button()
             .flex_row()
@@ -668,5 +671,16 @@ mod tests {
         assert!(nav.next_page());
         assert!(!nav.step_option(1));
         assert!(!nav.activate_focused_option());
+    }
+
+    #[test]
+    fn empty_questions_form_does_not_panic() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let answers = blank(&[]);
+        let (_view, nav) = questions_form(&[], answers, "Empty", || true);
+        assert_eq!(nav.at.get_untracked(), 0);
+        assert!(!nav.next_page());
+        assert!(!nav.prev_page());
     }
 }

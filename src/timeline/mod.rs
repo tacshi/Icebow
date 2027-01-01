@@ -5,7 +5,7 @@ pub(crate) mod naming;
 pub(crate) use clock::HostClock;
 
 use crate::i18n::{said, said_changes, tr_args, tr_args_string, tr_string};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use icebow_client::{By, Step};
 use icebow_proto::{
@@ -409,11 +409,11 @@ pub(crate) enum Entry {
     Step {
         text: SharedString,
         times: u32,
-        detail: Option<StepDetail>,
+        detail: Option<Arc<StepDetail>>,
     },
     Moment {
         text: SharedString,
-        detail: Option<StepDetail>,
+        detail: Option<Arc<StepDetail>>,
     },
     Note(SharedString),
     Picture(Picture),
@@ -725,7 +725,7 @@ impl Work {
         }
     }
 
-    fn waiting_step(&self) -> Option<(usize, &StepDetail)> {
+    fn waiting_step(&self) -> Option<(usize, &Arc<StepDetail>)> {
         if self.stands != Stands::Live {
             return None;
         }
@@ -744,16 +744,16 @@ impl Work {
         })
     }
 
-    pub(crate) fn doing_detail(&self) -> Option<(usize, StepDetail)> {
+    pub(crate) fn doing_detail(&self) -> Option<(usize, Arc<StepDetail>)> {
         if self.stands != Stands::Live {
             return None;
         }
         if self.busy.is_some() {
-            return self.waiting_step().map(|(at, detail)| (at, detail.clone()));
+            return self.waiting_step().map(|(at, detail)| (at, Arc::clone(detail)));
         }
         let at = self.entries.len().checked_sub(1)?;
         match self.entries.get(at)? {
-            Entry::Step { detail: Some(detail), .. } => Some((at, detail.clone())),
+            Entry::Step { detail: Some(detail), .. } => Some((at, Arc::clone(detail))),
             _ => None,
         }
     }
@@ -1093,19 +1093,6 @@ impl Building {
         }
     }
 
-    /// The step just before, when it looked at a file `picture` is named after: how a conversation
-    /// kept before pictures named their step still pairs the two.
-    fn viewed_by(&self, picture: &str) -> Option<SharedString> {
-        let Some(Entry::Step { detail: Some(detail), .. }) = self.work.last() else { return None };
-        let path = &detail.file.as_ref()?.path;
-        let stem = |name: &str| name.rsplit_once('.').map_or(name, |(stem, _)| stem).to_owned();
-        let file = stem(path.rsplit(['/', '\\']).next()?);
-        let kept = stem(picture);
-        let again = kept.trim_end_matches(|c: char| c.is_ascii_digit()).strip_suffix(' ');
-        (!detail.id.is_empty() && (kept == file || again == Some(file.as_str())))
-            .then(|| SharedString::from(detail.id.clone()))
-    }
-
     fn step(&mut self, text: &str, detail: Option<&StepDetail>) {
         let collapsible_plain = |d: Option<&StepDetail>| {
             d.is_none_or(|d| {
@@ -1131,18 +1118,19 @@ impl Building {
         };
         if let Some(Entry::Step { text: before, times, detail: prev }) = self.work.last_mut()
             && before == text
-            && prev.as_ref().and_then(|d| d.kind) == detail.and_then(|d| d.kind)
+            && prev.as_deref().and_then(|d| d.kind) == detail.and_then(|d| d.kind)
         {
-            if collapsible_plain(detail) && collapsible_plain(prev.as_ref()) {
+            if collapsible_plain(detail) && collapsible_plain(prev.as_deref()) {
                 *times += 1;
                 return;
             }
             if collapsible_tool(detail)
-                && collapsible_tool(prev.as_ref())
-                && let (Some(prev_d), Some(next_d)) = (prev.as_mut(), detail)
-                && prev_d.tool == next_d.tool
+                && collapsible_tool(prev.as_deref())
+                && let (Some(prev_arc), Some(next_d)) = (prev.as_mut(), detail)
+                && prev_arc.tool == next_d.tool
             {
                 *times += 1;
+                let prev_d = Arc::make_mut(prev_arc);
                 if let (Some(from), Some(took), Some(more)) = (prev_d.started_ms, prev_d.took_ms(0), next_d.took_ms(0))
                 {
                     prev_d.finished_ms = Some(from + took + more);
@@ -1152,7 +1140,7 @@ impl Building {
                 return;
             }
         }
-        self.work.push(Entry::Step { text: text.to_owned().into(), times: 1, detail: detail.cloned() });
+        self.work.push(Entry::Step { text: text.to_owned().into(), times: 1, detail: detail.cloned().map(Arc::new) });
     }
 }
 
@@ -1210,61 +1198,147 @@ struct CachedTurnPrefix {
     begun_ms: u64,
     idle: bool,
     attached_count: u32,
-    attached_ptr: Option<usize>,
+    attached_hash: u64,
     split_at: usize,
-    split_seq: u64,
-    points_hash: u64,
+    first_seq: u64,
+    last_seq: u64,
+    /// Exact copy of the cached prefix steps so cache reuse is verified by full structural
+    /// equality (catching equal-length text/output mutations and plugin-card action changes).
+    prefix_steps: Vec<Step>,
     blocks: Vec<Block>,
+    work: Vec<Entry>,
     from_ms: u64,
     last_ms: u64,
 }
 
-fn hash_person_points(steps: &[Step]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for s in steps {
-        if s.by == By::Person {
-            s.seq.hash(&mut h);
-            s.point.as_ref().map(|p| (p.fork, p.rewind)).hash(&mut h);
-        }
-    }
-    h.finish()
+#[inline]
+fn fx_mix(h: &mut u64, v: u64) {
+    *h = (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
 }
 
+#[inline]
+fn fx_bytes(h: &mut u64, bytes: &[u8]) {
+    fx_mix(h, bytes.len() as u64);
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    for &chunk in chunks {
+        fx_mix(h, u64::from_ne_bytes(chunk));
+    }
+    if !rem.is_empty() {
+        let mut tail = 0_u64;
+        for (i, &b) in rem.iter().enumerate() {
+            tail |= (b as u64) << (i * 8);
+        }
+        fx_mix(h, tail);
+    }
+}
+
+fn hash_attached(attached: Option<&Attached>) -> u64 {
+    let mut h = 0_u64;
+    if let Some(a) = attached {
+        fx_mix(&mut h, 1);
+        fx_bytes(&mut h, a.from.as_bytes());
+        fx_mix(&mut h, a.files.len() as u64);
+        for file in &a.files {
+            fx_bytes(&mut h, file.at.as_bytes());
+            fx_mix(&mut h, file.bytes);
+            fx_bytes(&mut h, file.name.as_bytes());
+        }
+    }
+    h
+}
+
+/// Maximum distinct sessions retained in `TURN_PREFIX_CACHE`. Each session occupies at most one
+/// slot (extended or replaced in place as steps append/mutate), preventing unbounded deep copies
+/// of large tool outputs across streaming appends while still keeping Main + Stage panes warm.
+const MAX_PREFIX_CACHE_ENTRIES: usize = 4;
+
 std::thread_local! {
+    #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local))]
     static TURN_PREFIX_CACHE: std::cell::RefCell<std::collections::VecDeque<CachedTurnPrefix>> =
         const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+#[cfg(test)]
+pub(super) fn turn_prefix_cache_len() -> usize {
+    TURN_PREFIX_CACHE.with(|cache| cache.borrow().len())
+}
+
+#[cfg(test)]
+pub(super) fn clear_turn_prefix_cache() {
+    TURN_PREFIX_CACHE.with(|cache| cache.borrow_mut().clear());
+}
+
+fn matches_session_slot(entry: &CachedTurnPrefix, prefix_slice: &[Step], begun_ms: u64, first: &Option<Said>) -> bool {
+    entry.begun_ms == begun_ms && entry.first == *first && entry.prefix_steps.first() == prefix_slice.first()
 }
 
 pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block> {
     let attached = now.attached.as_ref();
     let first =
         first.map(|first| attach_first_said(first, attached, now.pending_first.as_ref(), now.attached_count, steps));
-    let split_at = steps.iter().rposition(|s| s.by == By::Person).unwrap_or(0);
+    // Cache every step before the live tail step so streaming ticks that only mutate or append the
+    // final step reuse all prior completed turns and all prior Work entries (via Arc<StepDetail>).
+    let split_at = steps.len().saturating_sub(1);
     let can_cache_prefix = split_at >= 8 && now.pending_first.is_none();
-    let attached_ptr = attached.map(|a| a as *const Attached as usize);
 
     let mut built = if can_cache_prefix {
-        let split_seq = steps[split_at].seq;
-        let points_hash = hash_person_points(&steps[..split_at]);
+        let attached_hash = hash_attached(attached);
+        let prefix_slice = &steps[..split_at];
+        let first_seq = prefix_slice[0].seq;
+        let last_seq = prefix_slice[split_at - 1].seq;
         let cached = TURN_PREFIX_CACHE.with(|cache| {
-            let cache = cache.borrow();
-            cache
-                .iter()
-                .find(|c| {
-                    c.split_at == split_at
-                        && c.split_seq == split_seq
-                        && c.points_hash == points_hash
-                        && c.begun_ms == now.begun_ms
-                        && c.idle == now.idle
-                        && c.attached_count == now.attached_count
-                        && c.attached_ptr == attached_ptr
-                        && c.first == first
-                })
-                .cloned()
+            let mut cache = cache.borrow_mut();
+            // 1. Exact prefix hit: reuse cached blocks/work directly and touch LRU order.
+            if let Some(pos) = cache.iter().rposition(|c| {
+                c.split_at == split_at
+                    && c.first_seq == first_seq
+                    && c.last_seq == last_seq
+                    && c.begun_ms == now.begun_ms
+                    && c.idle == now.idle
+                    && c.attached_count == now.attached_count
+                    && c.attached_hash == attached_hash
+                    && c.first == first
+                    && c.prefix_steps.as_slice() == prefix_slice
+            }) {
+                let entry = cache.remove(pos)?;
+                let result = (entry.blocks.clone(), entry.work.clone(), entry.from_ms, entry.last_ms);
+                cache.push_back(entry);
+                return Some(result);
+            }
+            // 2. Incremental prefix extension: extend this session's single cached slot IN PLACE
+            //    by pushing only the newly settled prefix step(s), avoiding cloning all prior steps
+            //    and never accumulating multiple historical snapshots for the same session.
+            if let Some(pos) = cache.iter().rposition(|c| {
+                c.split_at < split_at
+                    && c.first_seq == first_seq
+                    && c.begun_ms == now.begun_ms
+                    && c.idle == now.idle
+                    && c.attached_count == now.attached_count
+                    && c.attached_hash == attached_hash
+                    && c.first == first
+                    && prefix_slice.get(..c.split_at) == Some(c.prefix_steps.as_slice())
+            }) {
+                let mut entry = cache.remove(pos)?;
+                let mut extended =
+                    Building { blocks: entry.blocks, work: entry.work, from_ms: entry.from_ms, last_ms: entry.last_ms };
+                let added = &prefix_slice[entry.split_at..];
+                for step in added {
+                    record_step(&mut extended, step, attached, now.idle);
+                }
+                entry.prefix_steps.extend_from_slice(added);
+                entry.split_at = split_at;
+                entry.last_seq = last_seq;
+                entry.blocks = extended.blocks.clone();
+                entry.work = extended.work.clone();
+                entry.from_ms = extended.from_ms;
+                entry.last_ms = extended.last_ms;
+                cache.push_back(entry);
+                return Some((extended.blocks, extended.work, extended.from_ms, extended.last_ms));
+            }
+            None
         });
-        if let Some(hit) = cached {
-            Building { blocks: hit.blocks, work: Vec::new(), from_ms: hit.from_ms, last_ms: hit.last_ms }
+        if let Some((blocks, work, from_ms, last_ms)) = cached {
+            Building { blocks, work, from_ms, last_ms }
         } else {
             let mut prefix = Building {
                 blocks: first.clone().map(Block::Said).into_iter().collect(),
@@ -1273,27 +1347,33 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
                 last_ms: 0,
             };
             prefix.mark(now.begun_ms);
-            for step in &steps[..split_at] {
+            for step in prefix_slice {
                 record_step(&mut prefix, step, attached, now.idle);
             }
-            // Close any open work stretch right before `steps[split_at]` (`By::Person`), matching `record_step`.
-            prefix.close(steps[split_at].at, Stands::Done);
             let entry = CachedTurnPrefix {
-                first,
+                first: first.clone(),
                 begun_ms: now.begun_ms,
                 idle: now.idle,
                 attached_count: now.attached_count,
-                attached_ptr,
+                attached_hash,
                 split_at,
-                split_seq,
-                points_hash,
+                first_seq,
+                last_seq,
+                prefix_steps: prefix_slice.to_vec(),
                 blocks: prefix.blocks.clone(),
+                work: prefix.work.clone(),
                 from_ms: prefix.from_ms,
                 last_ms: prefix.last_ms,
             };
             TURN_PREFIX_CACHE.with(|cache| {
                 let mut cache = cache.borrow_mut();
-                if cache.len() >= 16 {
+                // Replace any existing slot for this same session in place so rewinds or in-place
+                // prefix mutations never multiply entries for one session.
+                if let Some(pos) =
+                    cache.iter().rposition(|c| matches_session_slot(c, prefix_slice, now.begun_ms, &first))
+                {
+                    cache.remove(pos);
+                } else if cache.len() >= MAX_PREFIX_CACHE_ENTRIES {
                     cache.pop_front();
                 }
                 cache.push_back(entry);
@@ -1458,7 +1538,9 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
                 built.mark(step.at);
             }
             None => {
-                built.work.push(Entry::Moment { text: step.text.clone().into(), detail: step.detail.clone() });
+                built
+                    .work
+                    .push(Entry::Moment { text: step.text.clone().into(), detail: step.detail.clone().map(Arc::new) });
             }
         },
         By::Compacted => {
@@ -1485,7 +1567,7 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
         By::Picture => {
             let named = step.detail.as_ref().map(|d| SharedString::from(d.id.clone()));
             for mut picture in attached.map(|a| a.pictures(&step.files)).unwrap_or_default() {
-                picture.of = named.clone().or_else(|| built.viewed_by(&picture.name));
+                picture.of.clone_from(&named);
                 built.work.push(Entry::Picture(picture));
             }
         }
@@ -1501,8 +1583,25 @@ fn finish_building(built: &mut Building, now: Now) {
         if let Some(saying) = now.saying.filter(|saying| !saying.trim().is_empty()) {
             built.work.push(Entry::Note(saying.into()));
         }
-        let from_ms = if built.from_ms > 0 { built.from_ms.max(now.since_ms) } else { now.since_ms };
         let entries = std::mem::take(&mut built.work);
+        let earliest_active_ms = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Step { detail: Some(d), .. } | Entry::Moment { detail: Some(d), .. }
+                    if d.status == icebow_proto::StepStatus::Running =>
+                {
+                    d.started_ms.filter(|&ms| ms > 0)
+                }
+                _ => None,
+            })
+            .chain(now.busy_since_ms.filter(|&ms| ms > 0))
+            .min();
+        let base_from_ms = if built.from_ms > 0 { built.from_ms.max(now.since_ms) } else { now.since_ms };
+        let from_ms = match (base_from_ms > 0, earliest_active_ms) {
+            (true, Some(earliest)) => base_from_ms.min(earliest),
+            (false, Some(earliest)) => earliest,
+            _ => base_from_ms,
+        };
         let mut busy = now.busy;
         // The divider of a compaction under way says so and for how long, so the work after it
         // shows only once it has something else to show.

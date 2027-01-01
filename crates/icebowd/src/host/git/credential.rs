@@ -111,6 +111,10 @@ async fn resolve_git_credential(home: &Path, protocol: &str, raw_host: &str) -> 
         }
         ForgeKind::Bitbucket => {
             forges.credential_with_kind(ForgeKind::Bitbucket, lookup_host).await.map(|(tok, is_oauth)| {
+                // An app password is kept with the name it goes with.
+                if let Some((name, password)) = tok.split_once(':').filter(|_| !is_oauth) {
+                    return (name.to_owned(), password.to_owned());
+                }
                 let user = if is_oauth || account.is_empty() { "x-token-auth".to_owned() } else { account.clone() };
                 (user, tok)
             })
@@ -150,6 +154,19 @@ pub async fn run_git_credential(home: &Path, op: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_bitbucket_app_password_goes_to_git_as_the_name_and_password_it_holds() {
+        let home = std::env::temp_dir().join(format!("icebow-credential-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let forges = ForgeConnectors::open(&home).unwrap();
+        let asked = async || resolve_git_credential(&home, "https", "bitbucket.org").await.unwrap();
+        forges.set(ForgeKind::Bitbucket, "bitbucket.org", Some("ada:app-pass"), Some("ada-lovelace")).unwrap();
+        assert_eq!(asked().await, Some(("ada".to_owned(), "app-pass".to_owned())));
+        forges.set(ForgeKind::Bitbucket, "bitbucket.org", Some("a-token"), Some("ada-lovelace")).unwrap();
+        assert_eq!(asked().await, Some(("ada-lovelace".to_owned(), "a-token".to_owned())));
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn parses_protocol_and_host_until_blank_line() {

@@ -3,12 +3,14 @@
 
 use std::sync::LazyLock;
 
-use tokio::sync::{Notify, futures::Notified, watch};
+use tokio::sync::watch;
 
 /// How many dictations go on.
 static DICTATIONS: LazyLock<watch::Sender<usize>> = LazyLock::new(|| watch::Sender::new(0));
 
-static HUSH: Notify = Notify::const_new();
+/// Monotonic generation bumped by every [`hush`] call so [`hushed`] captures the current generation
+/// synchronously when constructed (never missing a `hush()` fired before the future is first polled).
+static HUSH: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
 
 /// The air as a dictation has it, until this is dropped.
 pub(super) struct Taken(());
@@ -33,12 +35,17 @@ pub(super) async fn free() {
 
 /// Has all that plays or waits to play here stop.
 pub(crate) fn hush() {
-    HUSH.notify_waiters();
+    HUSH.send_modify(|g| *g = g.wrapping_add(1));
 }
 
-/// Waits for the next [`hush`], counted from this call.
-pub(super) fn hushed() -> Notified<'static> {
-    HUSH.notified()
+/// Waits for the next [`hush`], counted from this call (even if `hush()` happens before the
+/// returned future is polled).
+pub(super) fn hushed() -> impl std::future::Future<Output = ()> + 'static {
+    let mut rx = HUSH.subscribe();
+    let seen = *rx.borrow_and_update();
+    async move {
+        let _ = rx.wait_for(|g| *g != seen).await;
+    }
 }
 
 /// Held by each test that dictates or plays: all of them share the air.

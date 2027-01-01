@@ -8,15 +8,19 @@ use icebow_proto::{
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use super::{Awaited, CallerAnswer, Host, Screen, Settings, Setup, devices, sessions::ShownWait};
+use super::{Awaited, CallerAnswer, Host, Screen, Settings, Setup, devices, sessions::ShownWait, shared::Tallied};
 
 /// What the settings agents changed are kept under, to be undone, and how many changes are.
 const SETTINGS_CHANGE: &str = "settings-change:";
 const MOST_CHANGES: usize = 50;
 
 impl Host {
-    pub(crate) fn check_team_live_limit(&self, session: &SessionId) -> Result<()> {
-        self.sessions.check_team_live_limit(session)
+    pub(crate) fn take_team_place(&self, session: &SessionId) -> Result<Tallied> {
+        self.sessions.take_team_place(session)
+    }
+
+    pub(crate) async fn check_team_place(&self, session: &SessionId, place: &Tallied) -> Result<()> {
+        self.sessions.check_team_place(session, place).await
     }
 
     pub(super) fn export_connector_secrets(
@@ -48,10 +52,6 @@ impl Host {
             self.shared.tell(super::Change::Settings);
         }
         Ok(imported)
-    }
-
-    pub(crate) async fn check_team_live_limit_async(&self, session: &SessionId) -> Result<()> {
-        self.sessions.check_team_live_limit_async(session).await
     }
 
     pub(crate) fn asker_team_context(
@@ -195,16 +195,8 @@ impl Host {
         let _ = self.shared.store().add_child(parent, host, child);
     }
 
-    pub(crate) fn track_errand(&self, parent: &SessionId) -> devices::ActiveErrand {
+    pub(crate) fn track_errand(&self, parent: &SessionId) -> Tallied {
         self.pushes.track_errand(parent)
-    }
-
-    pub(crate) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
-        self.sessions.raise(session, request)
-    }
-
-    pub(crate) fn expire_approval(&self, session: &SessionId, request: &str) -> Result<bool> {
-        self.sessions.expire_approval(session, request)
     }
 
     pub(crate) fn reject_if_sidecar(&self, session: &SessionId, tool: &str) -> Result<()> {
@@ -264,6 +256,10 @@ impl Host {
 
     pub(crate) fn team_access_map(&self) -> std::collections::HashMap<String, AgentTeamAccess> {
         self.setup.team_access_map()
+    }
+
+    pub(crate) async fn team_allowed_agents(&self, session: &SessionId) -> std::collections::HashSet<String> {
+        self.sessions.team_allowed_agents_async(session).await
     }
 
     pub(crate) async fn probe_agents_now(&self, only: Option<&str>) {
@@ -444,6 +440,19 @@ impl Host {
 
     pub(crate) fn set_unasked(&self, computer: &HostId, unasked: bool) -> Result<()> {
         self.pairing.set_unasked(computer, unasked)
+    }
+
+    pub(crate) fn moves_unasked(&self, computer: &HostId) -> bool {
+        self.pairing.moves_unasked(computer)
+    }
+
+    pub(crate) fn set_moves_unasked(&self, computer: &HostId, unasked: bool) -> Result<()> {
+        self.pairing.set_moves_unasked(computer, unasked)
+    }
+
+    /// The teammate `member` that `lead` may have move, as its team knows it.
+    pub(crate) fn teammate_to_move(&self, lead: &SessionId, member: &SessionId) -> Result<icebow_proto::TeamMember> {
+        self.sessions.teammate_to_move(lead, member)
     }
 
     pub(crate) fn running_jobs(&self) -> Vec<icebow_proto::JobSummary> {

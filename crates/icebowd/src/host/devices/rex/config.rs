@@ -10,6 +10,7 @@ use icebow_proto::{EmbeddedTailscaleStatus, RexHostConfig};
 use serde::{Deserialize, Serialize};
 
 use super::client::RexPerformRequest;
+use crate::machine::{may_write_over, read_json_or_set_aside};
 
 const REX_CONFIG_FILE: &str = "rex.json";
 const REX_DISCOVERED_OVERRIDES_FILE: &str = "rex-discovered.json";
@@ -276,7 +277,7 @@ fn discovered_overrides_path(home: &Path) -> PathBuf {
 }
 
 pub(super) fn load_configs(home: &Path) -> Vec<RexHostConfig> {
-    std::fs::read(config_path(home)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    read_json_or_set_aside(&config_path(home))
 }
 
 pub(super) fn save_configs(home: &Path, configs: &[RexHostConfig]) -> Result<()> {
@@ -326,7 +327,7 @@ fn sync_meta_path(home: &Path) -> PathBuf {
 }
 
 pub(super) fn load_sync_meta(home: &Path) -> RexSyncMeta {
-    std::fs::read(sync_meta_path(home)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    read_json_or_set_aside(&sync_meta_path(home))
 }
 
 pub(super) fn save_sync_meta(home: &Path, meta: &RexSyncMeta) -> Result<()> {
@@ -334,10 +335,7 @@ pub(super) fn save_sync_meta(home: &Path, meta: &RexSyncMeta) -> Result<()> {
 }
 
 pub(super) fn load_discovered_overrides(home: &Path) -> HashMap<String, DiscoveredHostOverride> {
-    std::fs::read(discovered_overrides_path(home))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    read_json_or_set_aside(&discovered_overrides_path(home))
 }
 
 pub(super) fn save_discovered_overrides(
@@ -348,6 +346,7 @@ pub(super) fn save_discovered_overrides(
 }
 
 fn write_private_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
+    may_write_over(path)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

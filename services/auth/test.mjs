@@ -173,3 +173,23 @@ test("AUTH_TOKEN protects /v1/providers and /v1/token when set", async () => {
     );
   }
 });
+
+test("POST /v1/token returns 502 instead of throwing when upstream response body stalls", async () => {
+  const worker = createHandler(async () => ({
+    status: 200,
+    async text() {
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    },
+  }));
+
+  const res = await worker.fetch(
+    new Request("https://auth.icebow.dev/v1/token/google", {
+      method: "POST",
+      body: JSON.stringify({ grant_type: "authorization_code", code: "c1", code_verifier: "v1" }),
+    }),
+    ENV,
+  );
+  assert.equal(res.status, 502);
+  const body = await res.json();
+  assert.match(body.error, /upstream token endpoint/i);
+});

@@ -980,7 +980,7 @@ fn orchestration_routes_separate_requests_and_links_approved_local_workers() {
         ..Default::default()
     })));
     let parent = sessions_when(&updates, first_is(SessionState::Done)).remove(0).id;
-    assert!(parent.is_generated());
+    assert!(parent.is_valid());
     let checkout = home.join("worktrees").join(&parent.0).join("workspace");
     let shared_worker =
         serde_json::json!({"report": false, "request":"Look around","folders":[checkout],"agent":"Wren"});

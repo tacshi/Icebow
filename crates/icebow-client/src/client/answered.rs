@@ -234,6 +234,22 @@ impl Keeper {
                         }
                         return;
                     }
+                    Asking::ReadFile { session, path } => {
+                        if id != self.shared.latest_read_file_id.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if let Some(file) = value.get("file")
+                            && let Ok(file) = serde_json::from_value(file.clone())
+                        {
+                            let of = value["of"].as_str().map(|s| SessionId(s.to_owned())).unwrap_or(session);
+                            let from = value["from"].as_str().and_then(|from| self.result_address(from));
+                            emit(
+                                &self.hear,
+                                Update::FileRead { session: of, requested: Some(path), file: Box::new(file), from },
+                            );
+                        }
+                        return;
+                    }
                     Asking::RemoveManagedProject(_) | Asking::Answer { .. } | Asking::TeamRead(_) | Asking::Other => {}
                     Asking::Reply(_) => unreachable!(),
                 }
@@ -474,7 +490,12 @@ impl Keeper {
                     let from = value["from"].as_str().and_then(|from| self.result_address(from));
                     emit(
                         &self.hear,
-                        Update::FileRead { session: SessionId(of.to_owned()), file: Box::new(file), from },
+                        Update::FileRead {
+                            session: SessionId(of.to_owned()),
+                            requested: None,
+                            file: Box::new(file),
+                            from,
+                        },
                     );
                 }
                 if let (Some(of), Some(artifacts)) = (value["of"].as_str(), value.get("artifacts"))
@@ -522,6 +543,11 @@ impl Keeper {
                 Asking::ForgeAct(on) => emit(&self.hear, Update::GitHubActed { on, done: Err(why) }),
                 Asking::GitHubList(asked) => emit(&self.hear, Update::GitHubList { asked, list: Err(why) }),
                 Asking::GitStatus(_) => {}
+                Asking::ReadFile { .. } => {
+                    if id == self.shared.latest_read_file_id.load(Ordering::Acquire) {
+                        emit(&self.hear, Update::Refused(why));
+                    }
+                }
                 _ => emit(&self.hear, Update::Refused(why)),
             },
         }

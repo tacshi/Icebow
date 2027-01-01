@@ -9,7 +9,7 @@ use icebow_proto::{BrowseSort, FileEntry, FileListing, FolderEntry, FolderListin
 
 use crate::files;
 
-const MOST_LISTED: usize = 500;
+pub(crate) const MOST_LISTED: usize = 500;
 const NOT_KEPT: [&str; 7] =
     ["Library", "AppData", "node_modules", "bower_components", "jspm_packages", "__pycache__", "DerivedData"];
 const KEPT_IN: [&str; 11] =
@@ -447,7 +447,8 @@ pub(crate) fn places(projects: &[String]) -> FolderListing {
     FolderListing { at: None, up: None, folders: places, unreadable: None, not_project: false }
 }
 
-fn modified_ms(meta: &std::fs::Metadata) -> u64 {
+/// When `meta` says its file was last written, in milliseconds since 1970.
+pub(crate) fn modified_ms(meta: &std::fs::Metadata) -> u64 {
     meta.modified()
         .ok()
         .and_then(|at| at.duration_since(UNIX_EPOCH).ok())

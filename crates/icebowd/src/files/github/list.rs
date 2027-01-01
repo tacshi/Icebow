@@ -7,7 +7,11 @@ use anyhow::{Context, Result};
 use icebow_proto::{ForgeAuthor, ForgeRepo, IssueSummary, PullSummary};
 use serde_json::Value;
 
-use super::{ask_json, in_repo, opened_by, parse_iso_ms, parse_issue_summary, parse_pull_summary, slug_of};
+use super::{
+    gh::ask_json,
+    names::{in_repo, slug_of},
+    reading::{opened_by, parse_iso_ms, parse_issue_summary, parse_pull_summary},
+};
 
 const REPOS_PAGE: usize = 100;
 

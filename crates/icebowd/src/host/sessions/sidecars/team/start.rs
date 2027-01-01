@@ -2,17 +2,19 @@
 //! (`Call::StartTeam`), including the models the person lets it use and approval-preserving prompt
 //! queueing.
 
-use std::{sync::Arc, time::Instant};
+use std::{collections::HashSet, sync::Arc, time::Instant};
 
 use anyhow::{Result, bail};
-use icebow_proto::{Item, SessionId, SessionState, StepDetail, StepKind, TeamStart, TeamStartMember};
+use icebow_proto::{
+    Call, Item, NO_POSTS, SessionId, SessionState, StepDetail, StepKind, TeamStart, TeamStartMember, find_provider,
+};
 use serde_json::{Value, json};
 
 use super::super::super::{QueueMode, Sent, Sessions, recover};
 use crate::{
     agent::Ask,
     host::shared::{Change, Screen},
-    store::{TeamMut, TeamOp},
+    store::{TeamInfo, TeamMut, TeamOp, TeamQuery},
 };
 
 impl Sessions {
@@ -26,18 +28,88 @@ impl Sessions {
         Ok(())
     }
 
+    /// Canonical provider IDs explicitly chosen by the person in `start.members`, resolved against
+    /// this host's known providers and the built-in agent catalog so aliases like `"codex"` normalize
+    /// to `"codex-acp"` even when installed only on paired computers.
+    fn canonical_allowed_agents(&self, start: &TeamStart) -> Vec<String> {
+        let known = self.setup.settings().agents;
+        let resolve_one = |raw: &str| -> String {
+            find_provider(&known, raw, |a| (&a.id, &a.name))
+                .map(|a| a.id.clone())
+                .or_else(|| crate::agent::KnownAgent::canonical_id(raw).map(str::to_owned))
+                .unwrap_or_else(|| raw.to_owned())
+        };
+        let mut allowed: Vec<String> = Vec::new();
+        for member in &start.members {
+            let raw_id = member.agent.trim();
+            let raw_name = member.agent_name.trim();
+            let canonical = if !raw_id.is_empty() {
+                resolve_one(raw_id)
+            } else if !raw_name.is_empty() {
+                resolve_one(raw_name)
+            } else {
+                continue;
+            };
+            if !allowed.iter().any(|existing| existing.eq_ignore_ascii_case(&canonical)) {
+                allowed.push(canonical);
+            }
+        }
+        allowed
+    }
+
+    /// Local provider IDs explicitly allowed for `session`'s team.
+    pub(super) fn query_team_allowed_agents(&self, session: &SessionId) -> Result<Vec<String>> {
+        match self.store().team_query(TeamQuery::AllowedAgents(session))? {
+            TeamInfo::AllowedAgents(agents) => Ok(agents),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// Provider IDs explicitly allowed by the person for `session`'s team, consulting the team's
+    /// root computer when `session` is a remote member.
+    pub(in crate::host) async fn team_allowed_agents_async(self: &Arc<Self>, session: &SessionId) -> HashSet<String> {
+        let Ok(Some(member)) = self.query_team_membership(session) else {
+            return HashSet::new();
+        };
+        if let Some(root_host) = member.root_host {
+            let Ok(val) =
+                self.ask_team_host(&root_host, Call::TeamRead { session: member.root, since_post: NO_POSTS }).await
+            else {
+                return HashSet::new();
+            };
+            return val["allowed_agents"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        self.query_team_allowed_agents(&member.root).unwrap_or_default().into_iter().collect()
+    }
+
     /// Initializes or promotes `session` as an explicit team lead, emits the updated `Frame::Team`,
     /// and returns `(lead_instructions, localized_moment_text)`.
+    ///
+    /// Security invariant: `team_allowed_agents` is ONLY persisted when `from_user` is `true` so
+    /// agents can never self-grant access to globally `ManualOnly` providers.
     pub(in crate::host::sessions) fn apply_team_start(
         &self,
         session: &SessionId,
         start: &TeamStart,
         promoting: bool,
         record_moment: bool,
+        from_user: bool,
     ) -> Result<(String, String)> {
         self.validate_team_start(session)?;
         if let TeamMut::Ensured(Some(ev)) = self.store().team_mutate(TeamOp::MarkPlanned(session))? {
             self.shared.tell(Change::Shell(ev));
+        }
+        if from_user {
+            let allowed = self.canonical_allowed_agents(start);
+            self.store().team_mutate(TeamOp::SetAllowedAgents { root: session, agents: &allowed })?;
         }
 
         let _ = self.show_team(session);
@@ -59,6 +131,16 @@ impl Sessions {
         team: &TeamStart,
         screen: Screen,
     ) -> Result<Sent> {
+        self.start_team_with_origin(session, team, screen, true)
+    }
+
+    pub(in crate::host::sessions) fn start_team_with_origin(
+        self: &Arc<Self>,
+        session: &SessionId,
+        team: &TeamStart,
+        screen: Screen,
+        from_user: bool,
+    ) -> Result<Sent> {
         let summary =
             self.store().summary(session)?.ok_or_else(|| anyhow::anyhow!("That session is no longer on this host."))?;
         if summary.archived {
@@ -72,7 +154,7 @@ impl Sessions {
         self.forget_recovery(session);
         self.reset_team_wakes_on_user_message(session);
 
-        let (team_words, moment) = self.apply_team_start(session, team, true, false)?;
+        let (team_words, moment) = self.apply_team_start(session, team, true, false, from_user)?;
         let waiting = self.asking.dismiss_shown(session).is_some() || summary.state == SessionState::Waiting;
         if waiting {
             if let Some(held) = self.hold_team_prompt(session, &moment, &team_words, screen)? {
@@ -175,7 +257,7 @@ impl Sessions {
             let turn = self.store().turn(session).inspect_err(|why| {
                 let _ = self.asking.end(session, SessionState::Stopped, &why.to_string());
             })?;
-            self.ask(session, &asked, Vec::new(), Some(of), None, None).inspect_err(|why| {
+            self.ask_of_our_own(session, &asked, Some(of)).inspect_err(|why| {
                 let _ = self.asking.end(session, SessionState::Stopped, &why.to_string());
             })?;
             self.commit_telling(&telling);
@@ -183,7 +265,7 @@ impl Sessions {
         }
         let of = self.again(session, Self::team_start_step(moment), 0, release_claim, true)?;
         let turn = self.store().turn(session).map_err(fail_back)?;
-        self.ask(session, &asked, Vec::new(), Some(of), None, None).map_err(fail_back)?;
+        self.ask_of_our_own(session, &asked, Some(of)).map_err(fail_back)?;
         self.commit_telling(&telling);
         Ok(Sent { session: session.clone(), turn: Some(turn), held: None })
     }
@@ -231,9 +313,16 @@ impl Sessions {
             "Team mode: you are the team lead for this request."
         };
         let plan = format!(
-            "{intro} Inspect what is needed, break work into tasks on the shared team `board` (`action: \"task\"`), \
-             and start teammate sessions with `start_session` (passing `task` and using `worktree: \"new\"` whenever \
-             teammates edit files in parallel). Coordinate findings on the `board` and synthesize the final result."
+            "{intro} Inspect what is needed and break large efforts into small, focused, independent tasks on the \
+             shared team `board` (`action: \"task\"`) instead of giant monolithic tasks that stall the team. Follow \
+             the full board workflow (`todo` \u{2192} `doing` \u{2192} `review` \u{2192} `done`), check \
+             `list_computers` and distribute parallel tasks across every available paired computer (local and remote, \
+             passing `task` and `worktree: \"new\"` whenever teammates edit files in parallel), and pipeline reviews \
+             immediately: as soon as any independent task enters `review`, assign a reviewer right away with \
+             `start_session(task: ...)` directly on that task (do not create separate review tasks) without waiting \
+             for unrelated `doing` tasks, and keep `after` dependencies accurate whenever work bounces back so \
+             downstream tasks do not appear falsely ready in `todo`. Coordinate findings on the `board` and \
+             synthesize the final result."
         );
         let offered = start.members.iter().filter(|member| Self::offered_name(member).is_some());
         let models: Vec<String> = offered.map(Self::model_line).collect();

@@ -69,9 +69,14 @@ impl Followed {
     /// What the agent started and is still running outside its process group. To be asked while the
     /// agent runs: once it is gone, nothing tells what was below it.
     pub(super) fn jobs(self) -> Leftovers {
+        let jobs = self.escaped();
+        Leftovers { of: self, jobs }
+    }
+
+    fn escaped(&self) -> Vec<Process> {
         let mut jobs = self.running();
         jobs.retain(|job| job.group != self.agent.group);
-        Leftovers { of: self, jobs }
+        jobs
     }
 
     fn running(&self) -> Vec<Process> {
@@ -101,6 +106,12 @@ impl Leftovers {
     /// Asks the jobs to end, then ends those that did not, without making the caller wait. When
     /// Icebow itself is quitting, only the asking is sure to happen.
     pub(super) fn end(mut self) {
+        // Also catch marked children that left the agent's process group between `jobs()` and `SIGKILL`.
+        for job in self.of.escaped() {
+            if !self.jobs.contains(&job) {
+                self.jobs.push(job);
+            }
+        }
         if self.jobs.is_empty() {
             return;
         }

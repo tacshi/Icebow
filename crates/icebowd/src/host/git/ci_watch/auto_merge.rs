@@ -2,15 +2,28 @@
 //! commit, once, and given up at the first thing they did not agree to.
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::MutexGuard,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use anyhow::Context;
-use icebow_proto::{AutoMerge, AutoMergeStop, ForgeKind, MergeMethod, notice};
+use anyhow::{Context, Result, bail};
+use icebow_proto::{
+    AutoMerge, AutoMergeStop, ForgeKind, GitHubKind, MergeMethod, Mergeability, PrOffer, ReviewDecision, SessionId,
+    notice,
+};
 
-use super::*;
+use super::CiWatch;
+use crate::{
+    files::{
+        ci,
+        forge::same_remote,
+        github::{PrSnapshot, same_commit},
+    },
+    host::{git::pr_links::remote_of, shared::Change},
+    store::{Failed, PrWatchRecord, Store},
+};
 
 /// How long checks must stay passed before the merge. A workflow's later jobs are only listed once
 /// the ones they wait for are done, so for a moment what is listed can look finished.
@@ -164,16 +177,6 @@ impl CiWatch {
         };
         self.tell(Change::Shell(event));
         Ok(())
-    }
-
-    /// The open pull request `session` still waits to merge, if any: its watch stays on that one.
-    pub(super) fn awaits_merge(store: &Store, session: &SessionId) -> Option<u64> {
-        let summary = store.summary(session).ok()??;
-        let number = summary.pr_watch.filter(|watch| watch.auto_merge.is_some())?.number;
-        let open = |l: &GitHubLink| {
-            l.kind == GitHubKind::PullRequest && l.number == number && l.state.eq_ignore_ascii_case("open")
-        };
-        summary.links.iter().any(open).then_some(number)
     }
 
     /// Takes `session`'s agreed merge as far as `snap`, polled at `now`, lets it go. What it gives
