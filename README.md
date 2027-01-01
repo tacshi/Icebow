@@ -24,6 +24,16 @@
   <a href="#phones-and-tablets"><img src="https://img.shields.io/badge/iOS%20%7C%20Android-beta%20soon-8a8fa3" alt="iOS and Android, betas coming soon"></a>
 </p>
 
+<p align="center">
+  <b>English</b> ·
+  <a href="docs/readme/README.zh-Hans.md">简体中文</a> ·
+  <a href="docs/readme/README.zh-Hant.md">繁體中文</a> ·
+  <a href="docs/readme/README.ja.md">日本語</a> ·
+  <a href="docs/readme/README.ko.md">한국어</a> ·
+  <a href="docs/readme/README.fr.md">Français</a> ·
+  <a href="docs/readme/README.es.md">Español</a>
+</p>
+
 Say what you want, pick an agent, and watch it work. Icebow runs the agents you already use, Claude Code,
 Codex, agy and others, side by side in one app that is not an IDE. They run on your own computers, in a host
 that carries on when you close the window. Look in on them, answer them or start new work from any computer or
@@ -169,6 +179,7 @@ OMP, Kiro, Qwen Code, Kimi Code, Cline, Auggie, Kilo Code, Mistral Vibe, Junie a
 </td>
   </tr>
 </table>
+
 - **Find it again.** Search one conversation or all of them. Agents can look back too, to see what was decided and why.
 - **On a schedule.** Start a session every weekday at 9:00, or every few hours within the hours you set. A quick check
   first can skip a run that has nothing to do, and a quiet one tells you only when something needs you.
