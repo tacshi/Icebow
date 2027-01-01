@@ -67,6 +67,11 @@ phone you have paired, and when you change desks, take the session with you.
 canvases go along, and so does the message you had not sent yet. Claude Code and agy keep their own memory of the work.
 Any other agent starts from a recap of what was said and done.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/move-demo-dark.webp">
+  <img alt="Moving a live session with its conversation, uncommitted diffs and canvases from This Mac to Attic server." src="docs/screenshots/move-demo-light.webp">
+</picture>
+
 - Move now, or when the turn is over. The first computer keeps its copy for a week, so moving back is quick.
 - Pair computers and phones with a code. They talk over your local network first, then Tailscale or a relay, and what
   they say is encrypted from end to end.
@@ -78,7 +83,12 @@ Any other agent starts from a recap of what was said and done.
 ### One agent, or a whole team
 
 **Give a large job to a team.** A lead splits it up, starts teammates and brings their work together, on a **Team
-Board** you can all see: tasks with an owner, a status and what they wait for, and news as it happens.
+Board** you can all see: tasks with an owner, a reviewer, a status and what they wait for, and news as it happens.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/team-demo-dark.webp">
+  <img alt="Walking through a live Agent Team: roster across paired computers, shared Team Board with @mentions, segmented task list, and full-window 4-column Kanban board." src="docs/screenshots/team-demo-light.webp">
+</picture>
 
 - Choose the models and efforts the lead may use. It starts as many of each as the work needs, with a folder of its own
   for each where that helps.
@@ -88,14 +98,21 @@ Board** you can all see: tasks with an owner, a status and what they wait for, a
 
 ### Your computers in your pocket
 
-**What is on your desk is on your phone.**
+**Work from your phone, with no extra remote-desktop app.** Follow sessions, answer Guardian approvals, manage teams and
+control your computers directly from iPhone, iPad or Android.
 
-- Use the iOS Simulator and Android Emulator your agent is working in: tap, take a screenshot, rotate, lock, switch
-  light and dark, and open the app switcher.
-- See and control your computer's screen. If it is locked, one Face ID on your iPhone unlocks it, and an agent that
-  needs the screen can ask you to.
-- Hear when a session finishes or needs you, and allow or deny from the notice.
-- Follow Rex terminals, which keep running on a server, from any device over Tailscale, and hear when one needs you.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mobile-dark.webp">
+  <img alt="Icebow on iPhone showing the live session list across paired computers, a Guardian approval card, and the mobile Agent Team tasks sheet." src="docs/screenshots/mobile-light.webp">
+</picture>
+
+- **Built-in remote screen & OS prompt control.** See and click your Mac or Windows screen directly inside Icebow—no
+  RustDesk, UU Remote or TeamViewer needed—so you can approve macOS TCC privacy dialogs and Windows UAC/security prompts
+  remotely. If a Mac is locked, one Face ID on your iPhone unlocks it, and an agent that needs the screen can ask you to.
+- **Built-in simulator control.** Use the iOS Simulator and Android Emulator your agent is working in: tap, take a
+  screenshot, rotate, lock, switch light and dark, and open the app switcher.
+- **Sealed push notices & Rex terminals.** Hear when a session finishes or needs you and allow or deny from the notice,
+  and follow persistent Rex server terminals from any device over Tailscale.
 
 ### Every agent, and a way on when one runs out
 
@@ -119,8 +136,39 @@ OMP, Kiro, Qwen Code, Kimi Code, Cline, Auggie, Kilo Code, Mistral Vibe, Junie a
 - **Ship it.** Commit, push, open a pull request, discard or stash without asking the agent. Read, review and merge on
   GitHub, GitLab, Codeberg, Gitea, Forgejo, Bitbucket and, with its plugin, Azure DevOps. PR Watch follows the checks,
   wakes the agent when one fails, and merges once they pass if you told it to.
-- **Beside the session:** files you can edit, [Ghostty](https://ghostty.org)'s terminal, a preview of your dev server,
-  and Canvases, interactive pages an agent makes for you.
+- **Beside the session:** files you can edit, [Ghostty](https://ghostty.org)'s terminal, a preview of your dev server
+  with built-in HTTPS **Preview Tunnel** (private to your tailnet via Tailscale Serve, or public via Cloudflare Tunnel),
+  and **Canvases**, interactive pages an agent makes for you.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/stage-demo-dark.webp">
+  <img alt="Icebow's side panel cycling through an interactive agent-built Canvas simulator, built-in Preview Tunnel with private Tailscale and public Cloudflare HTTPS URLs, inline Changes diff, and embedded Ghostty terminal running tests." src="docs/screenshots/stage-demo-light.webp">
+</picture>
+
+<table>
+  <tr>
+    <td width="50%">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/canvas-dark.webp">
+  <img alt="Interactive Tide Simulator Canvas built by an agent right beside the session." src="docs/screenshots/canvas-light.webp">
+</picture>
+
+**Interactive Canvases** let agents build live simulators, charts and prototypes right beside chat.
+
+</td>
+    <td width="50%">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/tunnel-dark.webp">
+  <img alt="Built-in Preview Tunnel panel showing private Tailscale and public Cloudflare HTTPS URLs for local dev servers." src="docs/screenshots/tunnel-light.webp">
+</picture>
+
+**Built-in Preview Tunnels** share local dev servers over HTTPS—privately to your tailnet or publicly—with one click.
+
+</td>
+  </tr>
+</table>
 - **Find it again.** Search one conversation or all of them. Agents can look back too, to see what was decided and why.
 - **On a schedule.** Start a session every weekday at 9:00, or every few hours within the hours you set. A quick check
   first can skip a run that has nothing to do, and a quiet one tells you only when something needs you.
