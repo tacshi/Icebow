@@ -114,13 +114,13 @@ pub(super) fn said(
             .collect::<Vec<_>>()
     };
     let about_keyed = move || about().into_iter().enumerate().collect::<Vec<_>>();
-    let prev_run_strip = previous_run_strip(prev_run);
     let has_bubble = move || !words().trim().is_empty() || !about().is_empty() || prev_run().is_some();
     let raised = Raised::provide();
     let marks = Marks::current();
     let bubble = when(has_bubble, move || {
         let raised = Raised::provide();
         view()
+            .test_id("said-bubble")
             .z_index(move || raised.z_index())
             .max_w(relative(BUBBLE))
             .px_4()
@@ -138,7 +138,7 @@ pub(super) fn said(
                 |(idx, quote): &(usize, Quote)| (*idx, quote.words.clone()),
                 move |item, _| sent_quote(item, on_ask, on_look),
             ))
-            .child(prev_run_strip.clone())
+            .child(previous_run_strip(prev_run))
             .child(when(move || !words().trim().is_empty(), move || in_own_words(words, on_ask)))
     });
     // Without a bubble, what was sent instead of words lights up.
@@ -392,90 +392,88 @@ fn localize_previous_run_ago(raw: &str) -> SharedString {
 }
 
 /// Quiet collapsible strip inside a scheduled opening bubble showing the summary carried forward
-/// from the previous run (`Memory::LastSummary`).
+/// from the previous run (`Memory::LastSummary`). Without one nothing stands in its place, as even
+/// an empty view would take the bubble's gap.
 fn previous_run_strip(
     prev_run: impl Fn() -> Option<(Option<SharedString>, SharedString)> + Copy + 'static,
-) -> impl IntoElement + Clone {
+) -> impl IntoElement {
     let expanded = signal(false);
-    let render = move || {
-        when(
-            move || prev_run().is_some(),
-            move || {
-                let heading = move || match prev_run().and_then(|(ago, _)| ago) {
-                    Some(ago) => {
-                        let localized = localize_previous_run_ago(&ago);
-                        tr_args("sessions.turn.said.previous_run_ago", &[("ago", &localized)])
-                    }
-                    None => tr("sessions.turn.said.previous_run"),
-                };
-                let summary = move || prev_run().map(|(_, text)| text).unwrap_or_default();
-                let toggle = move || {
-                    motion::glides();
-                    expanded.update(|open| *open = !*open);
-                };
-                let head = view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .text_color(crate::ui::paint::MUTED_FG)
-                    .child(
-                        view()
-                            .flex_row()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .items_center()
-                            .gap_1p5()
-                            .child(icon(Icon::History, 12.0).flex_shrink_0())
-                            .child(
-                                label(heading, Type::Micro)
-                                    .font_weight(STRONG)
-                                    .number_of_lines(1_u32)
-                                    .flex_shrink(1.0)
-                                    .min_w(px(0.0)),
-                            ),
-                    )
-                    .child(
-                        icon_of(move || if expanded.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0)
-                            .flex_shrink_0(),
-                    );
-                let body = dynamic(move || {
-                    let text = label(summary, Type::Meta).text_color(crate::ui::paint::MUTED_FG).text_pretty();
-                    if expanded.get() { text.into_element() } else { text.number_of_lines(1_u32).into_element() }
-                });
-                nsh_base::button()
-                    .test_id("said-previous-run")
-                    .w_full()
-                    .items_stretch()
-                    .px_2p5()
-                    .py_1p5()
-                    .gap_1()
-                    .rounded(crate::ui::paint::CORNER_SM)
-                    .border_1()
-                    .border_color(|| theme().border.opacity(0.85))
-                    .border_l(px(2.5))
-                    .bg(|| theme().background.opacity(0.45))
-                    .transition_colors()
-                    .duration(motion::INSTANT)
-                    .ease_out()
-                    .hover(|s| s.bg(|| theme().background.opacity(0.72)))
-                    .active(|s| s.bg(|| theme().background.opacity(0.85)))
-                    .focus_visible(focus_ring)
-                    .accessibility_label(move || {
-                        let action = if expanded.get() {
-                            tr_string("sessions.turn.said.hide_previous_run")
-                        } else {
-                            tr_string("sessions.turn.said.show_previous_run")
-                        };
-                        Some(SharedString::from(format!("{}. {}", heading(), action)))
-                    })
-                    .on_press(toggle)
-                    .child(head)
-                    .child(body)
-            },
-        )
-    };
-    view().w_full().child(render())
+    when(
+        move || prev_run().is_some(),
+        move || {
+            let heading = move || match prev_run().and_then(|(ago, _)| ago) {
+                Some(ago) => {
+                    let localized = localize_previous_run_ago(&ago);
+                    tr_args("sessions.turn.said.previous_run_ago", &[("ago", &localized)])
+                }
+                None => tr("sessions.turn.said.previous_run"),
+            };
+            let summary = move || prev_run().map(|(_, text)| text).unwrap_or_default();
+            let toggle = move || {
+                motion::glides();
+                expanded.update(|open| *open = !*open);
+            };
+            let head = view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .text_color(crate::ui::paint::MUTED_FG)
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .items_center()
+                        .gap_1p5()
+                        .child(icon(Icon::History, 12.0).flex_shrink_0())
+                        .child(
+                            label(heading, Type::Micro)
+                                .font_weight(STRONG)
+                                .number_of_lines(1_u32)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0)),
+                        ),
+                )
+                .child(
+                    icon_of(move || if expanded.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0)
+                        .flex_shrink_0(),
+                );
+            let body = dynamic(move || {
+                let text = label(summary, Type::Meta).text_color(crate::ui::paint::MUTED_FG).text_pretty();
+                if expanded.get() { text.into_element() } else { text.number_of_lines(1_u32).into_element() }
+            });
+            nsh_base::button()
+                .test_id("said-previous-run")
+                .w_full()
+                .items_stretch()
+                .px_2p5()
+                .py_1p5()
+                .gap_1()
+                .rounded(crate::ui::paint::CORNER_SM)
+                .border_1()
+                .border_color(|| theme().border.opacity(0.85))
+                .border_l(px(2.5))
+                .bg(|| theme().background.opacity(0.45))
+                .transition_colors()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(|| theme().background.opacity(0.72)))
+                .active(|s| s.bg(|| theme().background.opacity(0.85)))
+                .focus_visible(focus_ring)
+                .accessibility_label(move || {
+                    let action = if expanded.get() {
+                        tr_string("sessions.turn.said.hide_previous_run")
+                    } else {
+                        tr_string("sessions.turn.said.show_previous_run")
+                    };
+                    Some(SharedString::from(format!("{}. {}", heading(), action)))
+                })
+                .on_press(toggle)
+                .child(head)
+                .child(body)
+        },
+    )
 }
 
 /// Words the person wrote, in the Line or about a quote: read as Markdown with the line breaks they
@@ -976,6 +974,42 @@ mod tests {
         app.wait_for("text:/via Discord/").unwrap();
         app.wait_for("text:/Can you hear me\\?/").unwrap();
         assert_eq!(app.screen().count("text:/\\[Plugin/").unwrap(), 0, "raw [Plugin ...] prefix must never render");
+    }
+
+    #[test]
+    fn what_a_bubble_holds_sits_evenly_between_its_top_and_bottom() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn EvenSaidHarness() -> impl IntoElement {
+            let body = || {
+                let words = || Said { text: "Look at `Leaflet` if necessary".into(), ..Said::default() };
+                let quote = || Said {
+                    about: vec![Quote { words: "Provider resolution".into(), ..Quote::default() }],
+                    ..Said::default()
+                };
+                let one = |id, of: fn() -> Said| {
+                    view().test_id(id).child(said(of, || false, false, |_| {}, |_, _| {}, view(), signal(false)))
+                };
+                view().w(px(480.0)).child(one("words", words)).child(one("quote", quote))
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(body)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<EvenSaidHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(600.0), Points(320.0));
+        let mut app = Headless::start(config).unwrap();
+        for (message, held) in [("words", "text:/Leaflet/"), ("quote", "text:/Provider resolution/")] {
+            app.wait_for(held).unwrap();
+            let bubble = app.screen().layout(&format!("id:{message} >> id:said-bubble")).unwrap().unwrap().bounds;
+            let held = app.screen().layout(held).unwrap().unwrap().bounds;
+            let above = held.origin.y.0 - bubble.origin.y.0;
+            let below = bubble.size.height.0 - above - held.size.height.0;
+            assert!((above - below).abs() <= 0.5, "{message}: {above} above, {below} below: {held:?} in {bubble:?}");
+        }
     }
 
     #[test]
