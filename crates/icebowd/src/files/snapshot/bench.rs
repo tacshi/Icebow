@@ -79,7 +79,10 @@ fn a_turns_bookends_start_git_six_times_at_most() {
     bookends.around(1, |_| {});
     let (_, talks) = bookends.around(2, |_| {});
     assert!(talks <= 2, "a turn that changes nothing started git {talks} times");
-    let (_, edits) = bookends.around(3, |folder| std::fs::write(folder.join("new.txt"), "new\n").unwrap());
+    let (_, edits) = bookends.around(3, |folder| {
+        std::fs::write(folder.join("new.txt"), "new\n").unwrap();
+        std::thread::sleep(super::TICK * 3);
+    });
     assert!(edits <= 6, "a turn that edits started git {edits} times");
     let (_, pushes) = bookends.around(4, |folder| {
         run(folder, &["add", "--all"]);

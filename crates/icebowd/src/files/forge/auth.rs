@@ -1009,6 +1009,10 @@ mod tests {
         assert_eq!(tell().as_deref(), Some("fourth"), "cleared and given again");
 
         there.set(ForgeKind::GitLab, host, Some("theirs"), None).unwrap();
+        let theirs_ms = there.synced_snapshot()[host].updated_ms;
+        while now_ms() <= theirs_ms {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         here.set(ForgeKind::GitLab, host, Some("newest"), None).unwrap();
         assert_eq!(tell().as_deref(), Some("newest"), "given on both");
         let _ = std::fs::remove_dir_all(&home);

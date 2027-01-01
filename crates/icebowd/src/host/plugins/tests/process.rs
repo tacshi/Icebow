@@ -63,8 +63,9 @@ async fn a_plugin_that_starts_slower_than_a_call_may_wait_is_there_for_a_later_o
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// On Windows, what is written to Node.js goes through even after it closed its input.
-#[cfg(unix)]
+/// On Windows, writes to Node.js still succeed after it closes fd 0; on Linux, `bwrap --unshare-pid`'s
+/// outer monitor keeps fd 0 open until the plugin exits, so closing fd 0 inside Node.js does not raise EPIPE.
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_plugin_that_no_longer_listens_is_started_anew() {
     let (tmp, mgr) = running(
