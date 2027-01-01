@@ -88,6 +88,7 @@ scripts\build-windows.ps1 release  # build\Icebow-<version>-windows-<arch>-setup
 | `patches/` | Changed copies of crates Icebow builds on |
 | `packaging/`, `scripts/` | What each platform's build needs, and the builds |
 | `locales/` | The app's words in its seven languages |
+| `docs/readme/` | `README.md` in the other six: change them along with it |
 
 ## Reading a crash
 
