@@ -50,7 +50,7 @@ fn any_running(checks: &[CheckItem]) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
-    /// Goes to the session that is at it now.
+    /// Goes to the session that is at an issue now. A pull request leaves that to the row of its session.
     OpenSession,
     Work,
     Brainstorm,
@@ -71,6 +71,11 @@ pub(super) enum Step {
 impl Step {
     pub(super) fn merges(self) -> bool {
         matches!(self, Self::Merge(_) | Self::MergeWhenPassed)
+    }
+
+    /// Whether it tells a session to work on the pull request, without asking anything first.
+    fn hands_over(self) -> bool {
+        matches!(self, Self::ResolveConflicts | Self::FixChecks | Self::CarryOn)
     }
 }
 
@@ -133,9 +138,7 @@ impl Steps {
         let can_merge = !of.draft && !conflicts && !of.head_sha.is_empty() && !around.waits;
         let can_wait = can_merge && around.can_wait && doubt.is_some_and(Doubt::is_of_checks_to_wait_for);
 
-        let next = if around.at_it {
-            Step::OpenSession
-        } else if around.waits {
+        let next = if around.waits {
             Step::StopWaiting
         } else if conflicts {
             Step::ResolveConflicts
@@ -150,12 +153,14 @@ impl Steps {
         } else {
             Step::Merge(doubt)
         };
-        let mut row = vec![next];
-        let answer = if pull.own { Step::CarryOn } else { Step::RequestChanges };
-        if answer != next {
-            row.push(answer);
-        }
-        row.push(Step::Review);
+        let row = if around.at_it && next.hands_over() {
+            // The session may be doing that already, so what asks something first takes its place.
+            if pull.own { vec![Step::Review, Step::CarryOn] } else { vec![Step::RequestChanges, Step::Review] }
+        } else {
+            let answer = if pull.own { Step::CarryOn } else { Step::RequestChanges };
+            let answer = Some(answer).filter(|answer| *answer != next);
+            [Some(next), answer, Some(Step::Review)].into_iter().flatten().collect()
+        };
 
         let more = [
             (around.waits, Step::StopWaiting),
@@ -217,7 +222,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_at_it_or_one_that_waits_comes_first() {
+    fn a_session_that_waits_to_merge_it_comes_first() {
         let running = |p: &mut PullDetail| p.checks = vec![check("in_progress", "")];
         let can_wait = Around { can_wait: true, ..Around::default() };
         assert_eq!(steps(can_wait, running).row[0], Step::MergeWhenPassed);
@@ -236,9 +241,30 @@ mod tests {
         });
         assert_eq!(own_waits.row, [Step::StopWaiting, Step::CarryOn, Step::Review]);
         assert!(own_waits.more.is_empty(), "no overflow menu when every action is on the row");
-        let both = steps(Around { at_it: true, ..waits }, running);
-        assert_eq!(both.row[0], Step::OpenSession);
-        assert!(both.more.contains(&Step::StopWaiting));
+    }
+
+    #[test]
+    fn a_session_at_it_is_not_told_first_of_all_to_do_what_it_may_be_doing() {
+        let at_it = Around { at_it: true, ..Around::default() };
+        type Change = fn(&mut PullDetail);
+        let changes: [(Change, Step); 3] = [
+            (|p| p.summary.mergeable = Mergeability::Conflicting, Step::ResolveConflicts),
+            (|p| p.checks = vec![check("completed", "failure")], Step::FixChecks),
+            (|p| p.summary.draft = true, Step::CarryOn),
+        ];
+        for (change, step) in changes {
+            let own = |around| {
+                steps(around, |p| {
+                    change(p);
+                    p.own = true;
+                })
+            };
+            assert_eq!(own(Around::default()).row[0], step);
+            assert_eq!(own(at_it).row, [Step::Review, Step::CarryOn]);
+            assert_eq!(steps(at_it, change).row, [Step::RequestChanges, Step::Review]);
+            assert!(own(at_it).any(|s| s == step) && steps(at_it, change).any(|s| s == step), "it can still be told");
+        }
+        assert_eq!(steps(at_it, |_| {}).row[0], Step::Merge(None), "merging asks first");
     }
 
     #[test]
