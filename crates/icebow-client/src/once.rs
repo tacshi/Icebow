@@ -1,5 +1,4 @@
 use std::{
-    io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     time::Duration,
@@ -7,15 +6,16 @@ use std::{
 
 use web_time::Instant;
 
-use icebow_link::DialError;
+use icebow_link::{DialError, Doors};
 use icebow_proto::{
-    Answer, Call, Described, Feature, Frame, Hello, HostId, HostSettings, Reader, SessionId, agree, try_encode_wire,
+    Answer, Call, Described, Feature, FileTaking, Frame, Hello, HostId, HostSettings, Reader, SessionId, agree,
+    try_encode_wire,
 };
 use serde_json::Value;
 
 use crate::{
-    client::{Host, VERSIONS, next},
-    upload::{PART, Put, Upload},
+    client::{Host, VERSIONS, next, reached},
+    fetch::hand,
 };
 
 const ONCE_HELLO_TIMEOUT: Duration = Duration::from_secs(15);
@@ -26,8 +26,8 @@ struct TimerState {
     closed: bool,
 }
 
-/// Reusable single-thread deadline watchdog for one `Asking` connection, avoiding per-chunk OS
-/// thread spawning during multi-megabyte `files.put` uploads.
+/// Reusable single-thread deadline watchdog for one `Asking` connection, so that it takes one thread
+/// however much it asks.
 struct DeadlineTimer {
     state: Arc<(Mutex<TimerState>, Condvar)>,
 }
@@ -319,28 +319,36 @@ pub fn describe(host: &Host, session: &SessionId) -> Result<(String, String), St
     }
 }
 
+/// A file a host was given: what it knows the file by, its name, and where the host keeps it.
+struct Given {
+    id: String,
+    name: String,
+    path: String,
+}
+
+/// Gives `files` to the host, and says where it keeps each.
 pub fn attach(host: &Host, files: &[PathBuf]) -> Result<Vec<String>, String> {
-    attach_uploaded(host, files, &|_, _| true).map(|all| all.into_iter().map(|(_, _, path)| path).collect())
+    give(host, files, &|_, _| true).map(|all| all.into_iter().map(|given| given.path).collect())
 }
 
-/// Uploads `files` via `files.put` and returns `(attachment_id, file_name)` for each file.
+/// Gives `files` to the host, and says by which id and name it knows each.
 pub fn attach_ids(host: &Host, files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
-    attach_uploaded(host, files, &|_, _| true).map(|all| all.into_iter().map(|(id, name, _)| (id, name)).collect())
+    give(host, files, &|_, _| true).map(|all| all.into_iter().map(|given| (given.id, given.name)).collect())
 }
 
-/// Uploads one large `file` as [`attach_ids`] does, telling `heard` after each part what id the host
-/// has it by and how much of it. The upload ends there once `heard` says no.
+/// Gives the host one large `file`, telling `heard` the id the host has it by before any of it goes,
+/// and again with how much of it went after each part. It ends there once `heard` says no.
 pub fn attach_heard(host: &Host, file: &Path, heard: &dyn Fn(&str, u64) -> bool) -> Result<(), String> {
-    attach_uploaded(host, &[file.to_path_buf()], heard).map(drop)
+    give(host, &[file.to_path_buf()], heard).map(drop)
 }
 
-fn attach_uploaded(
-    host: &Host,
-    files: &[PathBuf],
-    heard: &dyn Fn(&str, u64) -> bool,
-) -> Result<Vec<(String, String, String)>, String> {
+fn give(host: &Host, files: &[PathBuf], heard: &dyn Fn(&str, u64) -> bool) -> Result<Vec<Given>, String> {
     let mut asking = Asking::open(host)?;
-    let (mut sent, mut told) = (Vec::new(), 0);
+    let doors = Doors::default();
+    if let Some(way) = asking.line.way.take() {
+        doors.go(way);
+    }
+    let (mut given, mut before) = (Vec::with_capacity(files.len()), 0);
     for file in files {
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let unread = |_| format!("{name} could not be read to attach it.");
@@ -348,33 +356,18 @@ fn attach_uploaded(
             return Err(format!("{name} is a folder. A folder is attached only on the computer it is on."));
         }
         let mut from = std::fs::File::open(file).map_err(unread)?;
-        let (mut upload, mut part) = (Upload::of(name.clone()), vec![0_u8; PART]);
-        let mut last = 0;
-        loop {
-            let mut filled = 0;
-            while filled < PART {
-                let n = from.read(&mut part[filled..]).map_err(unread)?;
-                if n == 0 {
-                    break;
-                }
-                filled += n;
-            }
-            // Its end came right after a whole part.
-            if filled == 0 && last == PART {
-                break;
-            }
-            let answer = asking.ask(upload.part(&part[..filled]))?;
-            told += filled as u64;
-            if !heard(upload.took(&answer)?, told) {
-                return Err(format!("{name} was not sent to the end."));
-            }
-            last = filled;
-            if filled < PART {
-                break;
-            }
+        let bytes = from.metadata().map_err(unread)?.len();
+        let taking = asking.ask(Call::TakeFile { name: name.clone(), bytes })?;
+        let FileTaking { id, path, to } =
+            serde_json::from_value(taking).map_err(|_| "The host did not say where it takes the file.".to_owned())?;
+        let to = reached(host, &doors, &to).ok_or("Could not open a connection to send the file.")?;
+        if !heard(&id, before) {
+            return Err(format!("{name} was not sent to the end."));
         }
-        let Put { id, path } = upload.done()?;
-        sent.push((id, name, path));
+        hand(&to, &mut from, bytes, &|sent| heard(&id, before + sent))
+            .map_err(|why| format!("{name} was not sent to the end. {why}"))?;
+        before += bytes;
+        given.push(Given { id, name, path });
     }
-    Ok(sent)
+    Ok(given)
 }

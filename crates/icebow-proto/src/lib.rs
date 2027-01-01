@@ -40,8 +40,8 @@ pub use errand::{
     JobState, JobStatus, JobSummary, JobSync, MachineResources, MemoryPressure, RemoteJob, StartMode, THIS_COMPUTER,
 };
 pub use files::{
-    ArtifactFile, BrowseSort, FileDraft, FileEntry, FileListing, FileStatus, FileWritten, FolderEntry, FolderListing,
-    Found, FoundFile, HandedFile, ShownFile, change_pictures, shows_kept_pictures,
+    ArtifactFile, BrowseSort, FileDraft, FileEntry, FileListing, FileStatus, FileTaking, FileWritten, FolderEntry,
+    FolderListing, Found, FoundFile, HandedFile, ShownFile, change_pictures, shows_kept_pictures,
 };
 pub use git::{
     AutoMerge, AutoMergeStop, Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, ForgeAnswer, ForgeAuthor,

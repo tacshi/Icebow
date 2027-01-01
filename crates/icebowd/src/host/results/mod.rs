@@ -1,6 +1,6 @@
 //! What a session leaves to look at: the files its agent handed over or was given, and its changes,
 //! each behind a door of its own, and opened in the person's editor. Also what was said and done in it,
-//! where it is found by its words (`words`).
+//! where it is found by its words (`words`), and the door that files for the agents come in by (`intake`).
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -12,15 +12,17 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    ArtifactFile, FileChangeKind, FileListing, HandedFile, Item, Opener, Patched, PatchedFile, PatchedProject,
-    PatchedTurn, SessionId, ShownFile, StepKind, StepStatus,
+    ArtifactFile, FileChangeKind, FileListing, FileTaking, HandedFile, Item, Opener, Patched, PatchedFile,
+    PatchedProject, PatchedTurn, SessionId, ShownFile, StepKind, StepStatus,
 };
 use serde_json::{Value, json};
 
 mod actions;
 mod edits;
+mod intake;
 mod words;
 
+use self::intake::Intake;
 use super::shared::{Change, Screen, Settings, Shared};
 use crate::{
     attached,
@@ -841,6 +843,7 @@ pub(super) struct Results {
     handed: Mutex<HashMap<SessionId, router::Door>>,
     linked: Mutex<HashMap<SessionId, Vec<(String, PathBuf)>>>,
     plugins: std::sync::OnceLock<Arc<super::plugins::PluginManager>>,
+    intake: Intake,
 }
 
 impl Results {
@@ -851,6 +854,7 @@ impl Results {
             handed: Mutex::new(HashMap::new()),
             linked: Mutex::new(HashMap::new()),
             plugins: std::sync::OnceLock::new(),
+            intake: Intake::default(),
         })
     }
 
@@ -868,7 +872,12 @@ impl Results {
 
     pub(super) fn serves(&self, port: u16) -> bool {
         let handed = self.handed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        handed.values().any(|door| door.port() == port)
+        handed.values().any(|door| door.port() == port) || self.intake.serves(port)
+    }
+
+    /// Gives the address that takes the file `name`, of `bytes` bytes, for an agent.
+    pub(super) fn take(&self, name: &str, bytes: u64) -> Result<FileTaking> {
+        self.intake.expect(self.shared.home(), name, bytes)
     }
 
     pub(super) fn outbox(&self, session: &SessionId) -> Result<PathBuf> {

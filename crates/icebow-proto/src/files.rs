@@ -134,6 +134,17 @@ pub struct HandedFile {
     pub place: String,
 }
 
+/// Where a host takes a file it was told of (`files.take`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileTaking {
+    /// What the host knows the file by once it has it.
+    pub id: String,
+    /// Where the host keeps it.
+    pub path: String,
+    /// The address on the host that takes its bytes, once.
+    pub to: String,
+}
+
 /// A user-facing artifact belonging to a session (such as an Antigravity `brain/` document like
 /// `implementation_plan.md` or `walkthrough.md`, or a file handed over by the session).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

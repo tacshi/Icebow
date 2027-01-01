@@ -1,5 +1,5 @@
-//! Files handed to a host, a part at a time: over the connection that is open, for a device that has
-//! them in hand, or as [`crate::attach`] reads them from a folder.
+//! Files a page in a browser has in hand, given to its host a part at a time over the connection that
+//! is open. Every other device streams them: [`crate::attach`].
 
 use std::time::Duration;
 
@@ -8,29 +8,29 @@ use serde_json::Value;
 
 use crate::client::Asker;
 
-pub(crate) const PART: usize = 256 * 1024;
+const PART: usize = 256 * 1024;
 const PATIENCE: Duration = Duration::from_secs(120);
 
 /// Where the host put a file, and by which id it knows it.
-pub(crate) struct Put {
-    pub id: String,
-    pub path: String,
+struct Put {
+    id: String,
+    path: String,
 }
 
 /// One file on its way to a host.
-pub(crate) struct Upload {
+struct Upload {
     name: String,
     at: u64,
     put: Option<Put>,
 }
 
 impl Upload {
-    pub(crate) fn of(name: String) -> Self {
+    fn of(name: String) -> Self {
         Self { name, at: 0, put: None }
     }
 
     /// Hands over the next `part`. An empty file is one part too, with nothing in it.
-    pub(crate) fn part(&mut self, part: &[u8]) -> Call {
+    fn part(&mut self, part: &[u8]) -> Call {
         let (id, at) = (self.put.as_ref().map(|put| put.id.clone()), self.at);
         self.at += part.len() as u64;
         Call::Attach { id, name: self.name.clone(), at, data: Bytes(part.to_vec()) }
@@ -38,14 +38,14 @@ impl Upload {
 
     /// Takes what the host answered to a part, and gives the id it has the file by. Without that, the
     /// next one would start another file.
-    pub(crate) fn took(&mut self, answer: &Value) -> Result<&str, String> {
+    fn took(&mut self, answer: &Value) -> Result<&str, String> {
         let said = |what: &str| answer[what].as_str().map(str::to_owned);
         let id = said("id").ok_or("The host did not say the id of the uploaded file.")?;
         let path = said("path").ok_or("The host did not say where it put the file.")?;
         Ok(&self.put.insert(Put { id, path }).id)
     }
 
-    pub(crate) fn done(self) -> Result<Put, String> {
+    fn done(self) -> Result<Put, String> {
         self.put.ok_or_else(|| "The host did not say where it put the file.".to_owned())
     }
 }

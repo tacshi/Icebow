@@ -24,6 +24,8 @@ use crate::{
     conn::{ConnId, LinkConn, LinkRecv, LinkSend},
     dial::{Line, line_from_streams},
     doors::connect_loopback,
+    kept, local,
+    nearby::lan,
     pairing::Offers,
     proxy,
     relays::{self, Relays},
@@ -232,6 +234,18 @@ impl Linked {
         None
     }
 
+    /// Has `conn`, a link to `peer`, go over the local network from when there is a way.
+    fn seek_lan(&self, conn: &LinkConn, peer: &HostId, reach: &[String]) {
+        let (linked, to, reach) = (self.clone(), peer.clone(), reach.to_vec());
+        conn.seek_lan(peer.clone(), move || {
+            // It may have told of other places since.
+            let kept = linked.home.as_ref().map(|home| kept::reach_of(&local::other(home, &to)));
+            let reach = kept.filter(|kept| !kept.is_empty()).unwrap_or_else(|| reach.clone());
+            let linked = linked.clone();
+            async move { Some((linked.peer_endpoint_for(&relays::relays_of(&reach)).await?, reach)) }
+        });
+    }
+
     async fn open_control_on(&self, conn: &LinkConn) -> Option<(LinkSend, LinkRecv)> {
         let (mut send, mut recv) = tokio::time::timeout(OPEN_WAIT, conn.open_bi()).await.ok()?.ok()?;
         carrier::send_open(&mut send, &Open::Control {}).await.ok()?;
@@ -278,6 +292,7 @@ impl Linked {
         };
         let static_addr = carrier::address(peer, reach).ok()?;
         let target_id = static_addr.id;
+        let began = tokio::time::Instant::now();
         let mut race: tokio::task::JoinSet<Option<LinkConn>> = tokio::task::JoinSet::new();
 
         // Spawn `tsnet:` dials immediately without waiting on OS MagicDNS resolution.
@@ -287,12 +302,12 @@ impl Linked {
                 let secret = self.secret.clone();
                 let host = host.clone();
                 let port = *port;
+                let reach = reach.to_vec();
                 race.spawn(async move {
-                    tokio::time::timeout(budget, tailscale::dial_tsnet_target(&home, &secret, target_id, &host, port))
-                        .await
-                        .ok()?
-                        .ok()
-                        .map(LinkConn::Tsnet)
+                    let dialing = tailscale::dial_tsnet_target(&home, &secret, target_id, &host, port);
+                    let conn = tokio::time::timeout(budget, dialing).await.ok()?.ok()?;
+                    lan::head_start(began, &reach).await;
+                    Some(conn.into())
                 });
             }
         }
@@ -345,14 +360,16 @@ impl Linked {
         if *peer == self.host || !self.gate.trusts(&device) {
             return false;
         }
-        if self.live_peer_connection(peer).is_some() {
+        if let Some(live) = self.live_peer_connection(peer) {
+            self.seek_lan(&live, peer, reach);
             return true;
         }
         let _dial_guard = self.lock_peer_dial(peer).await;
         if !self.gate.trusts(&device) {
             return false;
         }
-        if self.live_peer_connection(peer).is_some() {
+        if let Some(live) = self.live_peer_connection(peer) {
+            self.seek_lan(&live, peer, reach);
             return true;
         }
         let peer_relays = relays::relays_of(reach);
@@ -403,6 +420,7 @@ impl Linked {
             connection.close(0, b"device removed");
             return false;
         }
+        self.seek_lan(&connection, peer, reach);
         let linked = self.clone();
         let peer_id = peer.clone();
         let door = Door {
@@ -556,7 +574,7 @@ impl Linked {
                             tailscale::wire::accept_mtls_yamux(stream, &secret, Some(peer_addr.to_string())).await;
                         drop(permit);
                         if let Ok(conn) = accepted {
-                            door.accept_conn(LinkConn::Tsnet(conn)).await;
+                            door.accept_conn(conn.into()).await;
                         }
                     });
                 }
@@ -647,6 +665,7 @@ impl Linked {
     /// Nudges iroh to re-probe network interfaces and relay health (e.g. after wake or network change).
     pub async fn network_change(&self) {
         self.endpoint.network_change().await;
+        lan::look_again();
     }
 
     pub fn reach(&self) -> Reached {
@@ -1103,6 +1122,7 @@ async fn listen_with_options(
                             carrier::send_open(&mut send, &Open::Tcp { port }).await.ok()?;
                             Some(PeerBridgeOpened::Stream(send, recv))
                         }
+                        PeerBridgeReq::Way { peer } => linked.live_peer_connection(&peer).map(PeerBridgeOpened::Way),
                         PeerBridgeReq::Probe { peer, port } => {
                             let conn = linked.live_peer_connection(&peer)?;
                             let (mut send, mut recv) =
@@ -1273,7 +1293,7 @@ async fn listen_with_options(
                 let accepted = tailscale::wire::accept_mtls_yamux(stream, &secret, Some(remote_addr)).await;
                 drop(permit);
                 if let Ok(conn) = accepted {
-                    door.accept_conn(LinkConn::Tsnet(conn)).await;
+                    door.accept_conn(conn.into()).await;
                 }
             });
         }));
@@ -1291,8 +1311,95 @@ async fn listen_with_options(
 
 #[cfg(test)]
 mod tests {
+    use crate::bridge;
 
     use super::*;
+
+    /// One that trusts every device, and opens every port to it.
+    struct Open4All;
+
+    impl Gate for Open4All {
+        fn trusts(&self, _: &DeviceId) -> bool {
+            true
+        }
+
+        fn trust(&self, _: &DeviceId, _: &str) -> bool {
+            true
+        }
+
+        fn speak(&self, _: DeviceId, _hears: Hears, _says: Says) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            Box::pin(std::future::pending())
+        }
+
+        fn opens(&self, _: &DeviceId, _: u16) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn a_link_through_tailscale_goes_over_the_local_network_and_the_bridge_tells_so() {
+        let base = std::env::temp_dir().join(format!("icebow-lan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let at = |name: &str| {
+            let home = base.join(name);
+            std::fs::create_dir_all(&home).unwrap();
+            home
+        };
+        let (here, there) = (at("a"), at("b"));
+        let a = listen(&here.join("key"), Arc::new(Open4All), &Relays::Off).await.unwrap();
+        let b = listen(&there.join("key"), Arc::new(Open4All), &Relays::Off).await.unwrap();
+
+        // `b` as Tailscale leads there.
+        let front = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let _route = crate::tailscale::test_mock::register("100.99.42.93", 44330, front.local_addr().unwrap());
+        let door = Door {
+            gate: Arc::new(Open4All),
+            linked: b.linked(),
+            untrusted: Arc::new(tokio::sync::Semaphore::new(UNTRUSTED_CONNECTIONS)),
+        };
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = front.accept().await {
+                let conn = tailscale::wire::accept_mtls_yamux(stream, &door.linked.secret, None).await.unwrap();
+                let door = door.clone();
+                tokio::spawn(async move { door.accept_conn(conn.into()).await });
+            }
+        });
+        let peer = b.linked().host.clone();
+        let reach = ["tsnet:100.99.42.93:44330".to_owned(), format!("127.0.0.1:{}", b.port().unwrap())];
+        assert!(a.linked().ensure_peer_link(&peer, &reach).await);
+        assert!(matches!(a.linked().live_peer_connection(&peer), Some(LinkConn::Tsnet(..))));
+
+        let peer_home = local::other(&here, &peer);
+        let (tell, mut ways) = tokio::sync::mpsc::unbounded_channel();
+        let (home, host) = (peer_home.clone(), peer.clone());
+        tokio::spawn(async move {
+            bridge::watch_bridged(&home, &host, &mut |way| tell.send(way).unwrap()).await;
+        });
+        let near = async {
+            loop {
+                if ways.recv().await.expect("the link lasts") == crate::Transport::Local {
+                    break;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), near).await.expect("it goes over the local network soon");
+
+        let serves = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = serves.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = serves.accept().await.unwrap();
+            stream.write_all(b"tide").await.unwrap();
+        });
+        let (mut hears, _says) = bridge::open_bridged_tcp(&peer_home, &peer, port).await.unwrap();
+        let mut heard = [0; 4];
+        hears.read_exact(&mut heard).await.unwrap();
+        assert_eq!(&heard, b"tide");
+
+        a.close().await;
+        b.close().await;
+        assert_eq!(ways.recv().await, None, "it ends with the link");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn network_health_nudge_fires_on_tailscale_toggle_or_dropped_relay() {

@@ -300,6 +300,31 @@ fn a_session_stays_where_it_went_whatever_is_asked_again_and_its_copy_goes_in_ti
 }
 
 #[test]
+fn files_given_to_another_computer_are_kept_there_whole() {
+    let (mac, pc, _there, _here) = two(("Quill", "Quill"));
+    let link = icebow_client::Host::Linked {
+        home: icebow_link::other(&mac.home, &pc.id()),
+        code: None,
+        name: "RockyMac".into(),
+    };
+    let tides: Vec<u8> = (0..5_000_003_u32).map(|n| (n % 251) as u8).collect();
+    let (chart, empty) = (mac.home.join("tides.bin"), mac.home.join("empty.txt"));
+    std::fs::write(&chart, &tides).unwrap();
+    std::fs::write(&empty, "").unwrap();
+    let kept = icebow_client::attach(&link, &[chart.clone(), empty]).unwrap();
+    assert!(kept.iter().all(|path| Path::new(path).starts_with(pc.home.join("attached"))), "{kept:?}");
+    assert!(std::fs::read(&kept[0]).unwrap() == tides, "every byte of it came");
+    assert_eq!(std::fs::read(&kept[1]).unwrap(), b"");
+
+    // Stopped halfway, nothing of it stays there.
+    let all = || std::fs::read_dir(pc.home.join("attached")).unwrap().count();
+    let before = all();
+    let stopped = icebow_client::attach_heard(&link, &chart, &|_, sent| sent == 0).unwrap_err();
+    assert!(stopped.starts_with("tides.bin was not sent to the end."), "{stopped}");
+    eventually(|| (all() == before).then_some(()));
+}
+
+#[test]
 fn a_move_waits_for_the_turn_or_stops_it_to_go_on_with_it_there() {
     let (mac, pc, there, here) = two(("Quill", "Quill"));
     pc.adds(&here);

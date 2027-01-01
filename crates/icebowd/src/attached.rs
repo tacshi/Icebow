@@ -25,10 +25,14 @@ pub(crate) fn folder(home: &Path) -> PathBuf {
     home.join("attached")
 }
 
-fn fresh(home: &Path) -> Result<(String, PathBuf)> {
+fn fresh_id() -> Result<String> {
     let mut bytes = [0_u8; 8];
     getrandom::fill(&mut bytes).map_err(|why| anyhow::anyhow!("the host could not make a name: {why}"))?;
-    let id: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn fresh(home: &Path) -> Result<(String, PathBuf)> {
+    let id = fresh_id()?;
     let made = folder(home).join(&id);
     std::fs::create_dir_all(&made).with_context(|| format!("could not make {}", made.display()))?;
     Ok((id, made))
@@ -123,6 +127,58 @@ pub(crate) fn put(home: &Path, id: Option<&str>, name: &str, at: u64, data: &[u8
     };
     file.write_all(data)?;
     Ok(json!({ "id": id, "path": path, "bytes": now }))
+}
+
+/// A file this host was told of, to be kept like those of [`put`] once it comes.
+pub(crate) struct Coming {
+    id: String,
+    name: String,
+    path: PathBuf,
+    bytes: u64,
+}
+
+impl Coming {
+    pub(crate) fn new(home: &Path, name: &str, bytes: u64) -> Result<Self> {
+        if !plain(name) {
+            bail!("A file is attached by its own name, with no folder before it.")
+        }
+        if bytes > MOST {
+            bail!("{name} is too large to attach: a file is 2 GB at most.")
+        }
+        let id = fresh_id()?;
+        let path = folder(home).join(&id).join(name);
+        Ok(Self { id, name: name.to_owned(), path, bytes })
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Makes the file, empty. Nothing of it is there before.
+    pub(crate) fn create(&self) -> std::io::Result<std::fs::File> {
+        if let Some(folder) = self.path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::File::create_new(&self.path)
+    }
+
+    /// Clears what came of it.
+    pub(crate) fn forget(&self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = self.path.parent().map(std::fs::remove_dir);
+    }
 }
 
 pub(crate) fn listed_file(home: &Path, file: &Path) -> Option<HandedFile> {

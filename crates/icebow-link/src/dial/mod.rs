@@ -17,7 +17,8 @@ use crate::{
     },
     conn::{LinkConn, LinkRecv, LinkSend},
     doors::Way,
-    kept, nearby,
+    kept,
+    nearby::{self, lan},
     relays::{Relays, relays_of},
     tailscale,
 };
@@ -118,7 +119,7 @@ async fn connect_tsnet_candidate(
             return Err(err.error);
         }
     };
-    let connection = LinkConn::Tsnet(conn);
+    let connection = LinkConn::from(conn);
     let (send, recv, taken) = match open_control_stream(&connection).await {
         Ok(streams) => streams,
         Err(err) => {
@@ -347,10 +348,11 @@ where
         } else {
             Vec::new()
         };
+        let began = tokio::time::Instant::now();
         // Start `tsnet:` dials immediately without waiting on OS MagicDNS resolution.
         let tsnet_non_nudgeable = Arc::new(AtomicUsize::new(0));
         for (entry, target_host, port) in &tsnet_targets {
-            race.spawn(connect_tsnet_candidate(
+            let dialing = connect_tsnet_candidate(
                 home_owned.clone(),
                 key.clone(),
                 target_id,
@@ -358,7 +360,13 @@ where
                 target_host.clone(),
                 *port,
                 Arc::clone(&tsnet_non_nudgeable),
-            ));
+            );
+            let reach = reach.clone();
+            race.spawn(async move {
+                let dialed = dialing.await?;
+                lan::head_start(began, &reach).await;
+                Ok(dialed)
+            });
         }
         let has_tsnet = !tsnet_targets.is_empty();
         let resolve_host = host.clone();
@@ -580,6 +588,11 @@ where
         if paired.is_provisional() || healed != reach_for_clear {
             let _ = kept::keep(&home_owned, &host_for_clear, &healed);
         }
+        connection.seek_lan(host_for_clear, move || {
+            // It may have told of other places since.
+            let (key, relays, reach) = (key.clone(), relays.clone(), kept::reach_of(&home_owned));
+            async move { Some((cached_client_endpoint(key, &relays).await.ok()?, reach)) }
+        });
         Ok(line_from_streams(send, recv, Some(connection.clone()), Some(connection), active_ep))
     })
 }

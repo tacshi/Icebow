@@ -2,6 +2,8 @@ use std::{net::SocketAddr, time::Duration};
 
 use icebow_proto::HostId;
 
+pub(crate) mod lan;
+
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]

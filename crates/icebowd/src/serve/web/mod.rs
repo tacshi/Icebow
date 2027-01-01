@@ -116,7 +116,7 @@ async fn answer(mut stream: TcpStream, door: &WebDoor, host: &Host, inside: &Arc
     };
     // The head was read as a request, so its first word is its method.
     let reply = if head.starts_with(b"HEAD ") { reply.told_only() } else { reply };
-    let _ = tokio::time::timeout(SENT, reply.send(stream)).await;
+    let _ = tokio::time::timeout(SENT, reply.send(&mut stream)).await;
     None
 }
 

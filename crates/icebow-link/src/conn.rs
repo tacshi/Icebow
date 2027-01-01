@@ -7,12 +7,14 @@ use std::{
 };
 
 use anyhow::Result;
-use iroh::{EndpointId, TransportAddr};
+use icebow_proto::HostId;
+use iroh::{Endpoint, EndpointId, TransportAddr};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::{
     Transport,
-    carrier::{classify_connection, is_local_ip},
+    carrier::{self, is_local_ip},
+    nearby::lan::Beside,
     tailscale::wire::{TsnetConn, TsnetRecv, TsnetSend},
 };
 
@@ -26,35 +28,41 @@ pub(crate) enum ConnId {
 #[derive(Clone)]
 pub(crate) enum LinkConn {
     Quic(iroh::endpoint::Connection),
-    Tsnet(TsnetConn),
+    Tsnet(TsnetConn, Beside),
+}
+
+impl From<TsnetConn> for LinkConn {
+    fn from(conn: TsnetConn) -> Self {
+        LinkConn::Tsnet(conn, Beside::default())
+    }
 }
 
 impl LinkConn {
     pub(crate) fn stable_id(&self) -> ConnId {
         match self {
             LinkConn::Quic(c) => ConnId::Quic(c.stable_id()),
-            LinkConn::Tsnet(c) => ConnId::Tsnet(c.id()),
+            LinkConn::Tsnet(c, _) => ConnId::Tsnet(c.id()),
         }
     }
 
     pub(crate) fn remote_id(&self) -> EndpointId {
         match self {
             LinkConn::Quic(c) => c.remote_id(),
-            LinkConn::Tsnet(c) => c.remote_id(),
+            LinkConn::Tsnet(c, _) => c.remote_id(),
         }
     }
 
     pub(crate) fn close(&self, code: u32, reason: &[u8]) {
         match self {
             LinkConn::Quic(c) => c.close(code.into(), reason),
-            LinkConn::Tsnet(c) => c.close(reason),
+            LinkConn::Tsnet(c, _) => c.close(reason),
         }
     }
 
     pub(crate) fn close_reason(&self) -> Option<String> {
         match self {
             LinkConn::Quic(c) => c.close_reason().map(|r| r.to_string()),
-            LinkConn::Tsnet(c) => c.close_reason(),
+            LinkConn::Tsnet(c, _) => c.close_reason(),
         }
     }
 
@@ -63,7 +71,7 @@ impl LinkConn {
             LinkConn::Quic(c) => {
                 let _ = c.closed().await;
             }
-            LinkConn::Tsnet(c) => c.closed().await,
+            LinkConn::Tsnet(c, _) => c.closed().await,
         }
     }
 
@@ -73,7 +81,12 @@ impl LinkConn {
                 let (s, r) = c.open_bi().await?;
                 Ok((LinkSend::Quic(s), LinkRecv::Quic(r)))
             }
-            LinkConn::Tsnet(c) => {
+            LinkConn::Tsnet(c, beside) => {
+                if let Some(lan) = beside.lan()
+                    && let Ok((s, r)) = lan.open_bi().await
+                {
+                    return Ok((LinkSend::Quic(s), LinkRecv::Quic(r)));
+                }
                 let (s, r) = c.open_bi().await?;
                 Ok((LinkSend::Tsnet(s), LinkRecv::Tsnet(r)))
             }
@@ -86,17 +99,35 @@ impl LinkConn {
                 let (s, r) = c.accept_bi().await?;
                 Ok((LinkSend::Quic(s), LinkRecv::Quic(r)))
             }
-            LinkConn::Tsnet(c) => {
+            LinkConn::Tsnet(c, _) => {
                 let (s, r) = c.accept_bi().await?;
                 Ok((LinkSend::Tsnet(s), LinkRecv::Tsnet(r)))
             }
         }
     }
 
-    pub(crate) fn transport(&self) -> Option<Transport> {
+    /// Tells how what is opened here goes, now and each time that changes, until this connection ends.
+    pub(crate) async fn watch_transport(self, tell: impl FnMut(Transport)) {
         match self {
-            LinkConn::Quic(c) => classify_connection(c),
-            LinkConn::Tsnet(_) => Some(Transport::Tailscale),
+            LinkConn::Quic(c) => carrier::follow(&c, tell).await,
+            LinkConn::Tsnet(c, beside) => {
+                let ends = c.ends();
+                // To hold on to it would keep it from ending once nothing else uses it.
+                drop(c);
+                beside.watch(ends, tell).await;
+            }
+        }
+    }
+
+    /// Has one to `host` that came through Tailscale go over the local network from when there is a way.
+    /// `place` gives what to dial the host from, and its reach.
+    pub(crate) fn seek_lan<F, Finding>(&self, host: HostId, place: F)
+    where
+        F: Fn() -> Finding + Send + 'static,
+        Finding: Future<Output = Option<(Endpoint, Vec<String>)>> + Send,
+    {
+        if let LinkConn::Tsnet(c, beside) = self {
+            beside.seek(c.ends(), host, place);
         }
     }
 
@@ -111,7 +142,7 @@ impl LinkConn {
                     matches!(p.remote_addr(), TransportAddr::Ip(at) if !crate::tailscale::on_tailnet(at.ip()) && is_local_ip(at.ip()))
                 })
             }
-            LinkConn::Tsnet(_) => false,
+            LinkConn::Tsnet(..) => false,
         }
     }
 }

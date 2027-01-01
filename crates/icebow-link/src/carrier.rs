@@ -330,6 +330,8 @@ pub(crate) fn id_of(path: &Path) -> Result<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PathTier {
     Primary,
+    /// Through Tailscale, which takes its own share of the time a path with no tunnel does not.
+    Tailnet,
     Backup,
 }
 
@@ -349,7 +351,8 @@ pub(crate) fn path_sort_key(kind: CandidatePathKind, rtt: Duration, allow_tailne
                 return None;
             }
             let bias = if ipv6 { -(IPV6_RTT_ADVANTAGE.as_nanos() as i128) } else { 0 };
-            Some((PathTier::Primary, (rtt.as_nanos() as i128).saturating_add(bias)))
+            let tier = if on_tailnet(remote) { PathTier::Tailnet } else { PathTier::Primary };
+            Some((tier, (rtt.as_nanos() as i128).saturating_add(bias)))
         }
         CandidatePathKind::Relay => Some((PathTier::Backup, rtt.as_nanos() as i128)),
         CandidatePathKind::Other => Some((PathTier::Primary, rtt.as_nanos() as i128)),
@@ -756,6 +759,22 @@ pub(crate) fn classify_connection(connection: &Connection) -> Option<Transport> 
     Some(classify_addr(path.remote_addr()))
 }
 
+/// Tells the transport of `connection`, now and each time it changes, until it closes.
+pub(crate) async fn follow(connection: &Connection, mut tell: impl FnMut(Transport)) {
+    let mut last = classify_connection(connection);
+    if let Some(transport) = last {
+        tell(transport);
+    }
+    let mut paths = connection.paths_stream();
+    while let Some(path) =
+        paths.wait_any(|path| path.is_selected() && Some(classify_addr(path.remote_addr())) != last).await
+    {
+        let next = classify_addr(path.remote_addr());
+        last = Some(next);
+        tell(next);
+    }
+}
+
 pub(crate) fn tailnet(endpoint: &Endpoint) -> Vec<SocketAddr> {
     endpoint.addr().ip_addrs().copied().filter(|at| on_tailnet(at.ip())).collect()
 }
@@ -1010,6 +1029,15 @@ pub(crate) fn public_fallback_addrs(base: &EndpointAddr) -> Vec<EndpointAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_with_no_tunnel_comes_before_tailscales_and_both_before_a_relay() {
+        let ip = |ip: &str| CandidatePathKind::Ip { remote: ip.parse().unwrap(), local: None, ipv6: false };
+        let key = |kind, millis| path_sort_key(kind, Duration::from_millis(millis), true).unwrap();
+        let (near, tailnet) = (key(ip("192.168.1.20"), 40), key(ip("100.99.42.90"), 2));
+        assert!(near < tailnet && tailnet < key(CandidatePathKind::Relay, 1));
+        assert!(should_switch_path(Some(tailnet), near));
+    }
 
     #[test]
     fn a_tailnets_addresses_are_tailscales_two_ranges_and_no_others() {

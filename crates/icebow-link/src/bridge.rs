@@ -1,7 +1,7 @@
 //! The peer bridge: a local-only door the host's `icebowd` opens so this computer's other Icebow
 //! clients can reach a paired computer over the link the daemon already holds to it, when that
 //! computer cannot be dialed directly. A request names the peer and what to open there: its control
-//! line, a TCP port, or a probe of one.
+//! line, a TCP port, a probe of one, or how the link to it goes.
 
 use std::{
     io::{Read, Write},
@@ -16,8 +16,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[cfg(unix)]
 use crate::carrier::Local;
 use crate::{
+    Transport,
     carrier::{self, Hears, LOCAL_CONNECT_WAIT, Loopback, SAYS_SECRET, Says, same, write_loopback},
-    conn::{LinkRecv, LinkSend},
+    conn::{LinkConn, LinkRecv, LinkSend},
 };
 
 #[cfg(unix)]
@@ -34,6 +35,7 @@ pub(crate) enum PeerBridgeReq {
     Control { peer: HostId },
     Tcp { peer: HostId, port: u16 },
     Probe { peer: HostId, port: u16 },
+    Way { peer: HostId },
 }
 
 impl PeerBridgeReq {
@@ -52,6 +54,9 @@ impl PeerBridgeReq {
         {
             return Self::Probe { peer: HostId(host.to_owned()), port };
         }
+        if let Some(host) = raw.strip_prefix("way:") {
+            return Self::Way { peer: HostId(host.to_owned()) };
+        }
         Self::Control { peer: HostId(raw.to_owned()) }
     }
 }
@@ -59,7 +64,11 @@ impl PeerBridgeReq {
 pub(crate) enum PeerBridgeOpened {
     Stream(LinkSend, LinkRecv),
     Probe(u8),
+    Way(LinkConn),
 }
+
+/// How a link may go, each told over the bridge by its place here.
+const WAYS: [Transport; 4] = [Transport::Local, Transport::Tailscale, Transport::Direct, Transport::Relay];
 
 /// Spawns an authenticated local-only peer bridge in `home` so a local UI client dialing
 /// `<home>/hosts/<peer>` can multiplex over an already-established reverse/peer QUIC connection
@@ -230,6 +239,30 @@ where
             let _ = write.write_all(&[1, code]).await;
             let _ = write.flush().await;
         }
+        Some(PeerBridgeOpened::Way(link)) => {
+            if write.write_all(&[1]).await.is_err() {
+                return;
+            }
+            let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+            let tells = async {
+                while let Some(now) = told.recv().await {
+                    let place = WAYS.iter().position(|way| *way == now).and_then(|place| u8::try_from(place).ok());
+                    if let Some(place) = place
+                        && write.write_all(&[place]).await.is_err()
+                    {
+                        break;
+                    }
+                }
+            };
+            tokio::select! {
+                () = link.watch_transport(move |now| {
+                    let _ = tell.send(now);
+                }) => {}
+                () = tells => {}
+                // The client hung up: it says nothing more.
+                _ = read.read_u8() => {}
+            }
+        }
         None => {
             let _ = write.write_all(&[0]).await;
         }
@@ -296,6 +329,21 @@ pub(crate) async fn probe_bridged_port(peer_home: &Path, target: &HostId, port: 
     let mut code = [0u8; 1];
     tokio::time::timeout(SAYS_SECRET, read.read_exact(&mut code)).await.ok()?.ok()?;
     Some(code[0])
+}
+
+/// Tells `on_change` how the link that this computer's `icebowd` holds to `target` goes, now and each
+/// time that changes, until the link ends.
+pub(crate) async fn watch_bridged(peer_home: &Path, target: &HostId, on_change: &mut (impl FnMut(Transport) + Send)) {
+    let Some(root_home) = root_home_of_peer_home(peer_home) else { return };
+    // Letting go of `_write` would hang up.
+    let Some((mut read, _write)) = connect_peer_bridge_async(root_home, &format!("way:{}", target.0)).await else {
+        return;
+    };
+    while let Ok(place) = read.read_u8().await {
+        if let Some(way) = WAYS.get(usize::from(place)) {
+            on_change(*way);
+        }
+    }
 }
 
 /// A control stream opened through the bridge: what the far host says, where to say things to it,
