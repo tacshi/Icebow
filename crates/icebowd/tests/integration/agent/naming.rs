@@ -24,7 +24,7 @@ fn a_session_takes_the_name_its_agent_gives_it() {
 
     // A session whose first turn never emitted a title keeps its opening title on later turns too.
     assert!(device.send("Design team creation Canvas", std::slice::from_ref(&storefront.id), None, None));
-    let unnamed = started(&updates);
+    let unnamed = started_after(&updates, &[&session]);
     assert!(device.watch(&unnamed));
     assert_eq!(ended(&updates, &unnamed, SessionState::Done).title, "Design team creation Canvas");
     assert!(device.send("Review this change, call it Review team creation Canvas design", &[], Some(&unnamed), None));
@@ -36,7 +36,7 @@ fn a_session_takes_the_name_its_agent_gives_it() {
 
     // Steering during turn 1 must not rename the session either.
     assert!(device.send("slow", std::slice::from_ref(&storefront.id), None, None));
-    let steered = started(&updates);
+    let steered = started_after(&updates, &[&session, &unnamed]);
     assert!(device.watch(&steered));
     steps_when(&updates, |steps| steps.iter().any(|step| step.text.contains("sleep 600")));
     assert!(device.send("Review this, call it Review slow run", &[], Some(&steered), None));

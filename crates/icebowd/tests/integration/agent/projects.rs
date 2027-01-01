@@ -106,9 +106,9 @@ fn mid_turn_context_repo_add_and_remove_updates_immediately_and_auto_reconnects_
 fn a_session_that_gets_its_first_project_is_told_so_while_its_agent_runs_or_once_it_is_picked_up_again() {
     const NOW_HAS_ONE: &str = "Guidance for having no project no longer applies.";
     let (home, first, device, updates, storefront) = bench("first-project");
-    let begun = |text: &str| {
+    let begun = |text: &str, earlier: &[&SessionId]| {
         device.send(text, &[], None, None);
-        let session = started(&updates);
+        let session = started_after(&updates, earlier);
         ended(&updates, &session, SessionState::Done);
         session
     };
@@ -124,14 +124,14 @@ fn a_session_that_gets_its_first_project_is_told_so_while_its_agent_runs_or_once
         answer
     };
 
-    let running = begun("Ask while it runs");
+    let running = begun("Ask while it runs", &[]);
     add(&running);
     let answer = next(&running, "Look at the running one");
     assert!(answer.contains(NOW_HAS_ONE), "{answer}");
     let answer = next(&running, "Look at it once more");
     assert!(!answer.contains(NOW_HAS_ONE), "it is told once: {answer}");
 
-    let stopped = begun("Ask before the restart");
+    let stopped = begun("Ask before the restart", &[&running]);
     drop(first);
     let _second = host_with_agent(&home);
     connected(&updates);
@@ -162,8 +162,7 @@ fn an_agent_that_goes_back_or_is_forked_to_before_a_project_was_added_is_told_of
     assert!(answer.contains(ADDED), "{answer}");
     ended(&updates, &session, SessionState::Done);
 
-    assert!(device.ask(Call::Fork { session: session.clone(), before: Some(to) }));
-    let fork = started(&updates);
+    let fork = forked(&home, &device, &session, Some(to));
     assert!(device.send("Look in the fork", &[], Some(&fork), None));
     let answer = answer_of(&updates, &fork, "Look in the fork");
     assert!(answer.contains(ADDED), "{answer}");
