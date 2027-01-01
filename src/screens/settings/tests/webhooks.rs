@@ -14,7 +14,10 @@ use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 
 use super::super::{PLUGINS, body, workspace::Aim};
-use crate::{desk::Desk, i18n::tr_string};
+use crate::{
+    desk::Desk,
+    i18n::{tr_args_string, tr_string},
+};
 
 const URL_LINEAR: &str = "https://hooks.icebow.dev/6gHrBRupAPjyBUgpn_jSckUKi_6YLbXZ/AbCdEfGhIjKlMnOpQrStUvWxYz012345";
 const URL_STRIPE: &str = "https://hooks.icebow.dev/6gHrBRupAPjyBUgpn_jSckUKi_6YLbXZ/ZyXwVuTsRqPoNmLkJiHgFeDcBa987654";
@@ -100,12 +103,12 @@ fn verify_webhooks_ui(mut app: Headless, max_x: f32) -> Result<(), String> {
     app.wait_for("text:Checked by plugin")?;
     app.wait_for("text:Nothing is delivered until WEBHOOK_SECRET is set below.")?;
     app.wait_for("id:settings-plugin-webhook-copy-linear-hooks-issues")?;
-    app.wait_for("id:settings-plugin-webhook-replace-linear-hooks-issues")?;
+    app.wait_for("id:settings-plugin-webhook-replace-linear-hooks")?;
 
     let copy_bounds =
         app.screen().layout("id:settings-plugin-webhook-copy-linear-hooks-issues")?.ok_or("missing Copy")?.bounds;
     let replace_bounds =
-        app.screen().layout("id:settings-plugin-webhook-replace-linear-hooks-issues")?.ok_or("missing Replace")?.bounds;
+        app.screen().layout("id:settings-plugin-webhook-replace-linear-hooks")?.ok_or("missing Replace")?.bounds;
     assert!(
         copy_bounds.origin.x.0 + copy_bounds.size.width.0 <= max_x + 1.0,
         "Copy button overflows width {max_x}: {copy_bounds:?}"
@@ -128,12 +131,12 @@ fn verify_webhooks_ui(mut app: Headless, max_x: f32) -> Result<(), String> {
     let saw_dialog = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let saw_clone = saw_dialog.clone();
     app.on_dialog(move |req| {
-        if req.title == Some(tr_string("settings.plugins.webhooks.replace_title")) {
+        if req.title == Some(tr_args_string("settings.plugins.webhooks.replace_all_title", &[("count", &2)])) {
             saw_clone.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         nsh_testing::DialogAnswer::Press(tr_string("settings.plugins.webhooks.replace"))
     });
-    app.press("id:settings-plugin-webhook-replace-linear-hooks-issues")?;
+    app.press("id:settings-plugin-webhook-replace-linear-hooks")?;
     assert!(
         saw_dialog.load(std::sync::atomic::Ordering::SeqCst),
         "Replace must confirm with the user before making new keys"

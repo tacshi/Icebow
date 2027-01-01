@@ -634,6 +634,12 @@ pub(crate) fn take_all_asked() {
     TAKEN.set(true);
 }
 
+/// Has the hosts of this thread take nothing more, as ones with too much on its way to them do.
+#[cfg(test)]
+pub(crate) fn take_no_asked() {
+    TAKEN.set(false);
+}
+
 /// Takes what was asked of hosts on this thread since the last time.
 #[cfg(test)]
 pub(crate) fn take_asked() -> Vec<Call> {

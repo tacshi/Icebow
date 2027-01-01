@@ -529,7 +529,13 @@ fn wrap_command(
     {
         if let Some(bwrap) = linux_bwrap_path() {
             let user_home = std::env::var_os("HOME").map(PathBuf::from).or_else(crate::projects::home_dir);
-            let xdg_runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+            // A host that no desktop session started is not told of it, and it is there all the same.
+            let mut runtime_dirs = vec![PathBuf::from(format!("/run/user/{}", unsafe { libc::geteuid() }))];
+            if let Some(named) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+                && named != runtime_dirs[0]
+            {
+                runtime_dirs.push(named);
+            }
             let wrapped = build_linux_bwrap_args(
                 plugin_id,
                 program,
@@ -537,7 +543,7 @@ fn wrap_command(
                 permissions,
                 paths,
                 user_home.as_deref(),
-                xdg_runtime.as_deref(),
+                &runtime_dirs,
                 proxy,
             )?;
             return Ok(SandboxCommand {
@@ -907,6 +913,30 @@ fn push_devnull_with_canonical(wrapped: &mut Vec<String>, file: &Path) {
     }
 }
 
+/// What the user's session has in its runtime folder that a plugin must not reach: D-Bus, which hands
+/// out secrets and starts programs as systemd does, and the sound servers, which hand out the microphone.
+fn is_session_service(name: &str) -> bool {
+    matches!(name, "bus" | "dbus-1" | "systemd" | "pulse") || name.starts_with("pipewire-")
+}
+
+/// Puts an empty folder in place of `runtime_dir`, so that a service that starts after the plugin does not
+/// show up there either. One that may use the host's files has the rest of it in there.
+fn hide_session_services(wrapped: &mut Vec<String>, runtime_dir: &Path, fs_mode: FsMode) {
+    let Ok(there) = std::fs::read_dir(runtime_dir) else { return };
+    wrapped.extend(["--tmpfs".to_owned(), runtime_dir.to_string_lossy().into_owned()]);
+    if fs_mode != FsMode::Host {
+        return;
+    }
+    for entry in there.flatten().filter(|entry| !is_session_service(&entry.file_name().to_string_lossy())) {
+        // One that can't be read, as a mount left behind, or is gone by then must not keep the plugin
+        // from starting.
+        if std::fs::metadata(entry.path()).is_ok() {
+            let at = entry.path().to_string_lossy().into_owned();
+            wrapped.extend(["--bind-try".to_owned(), at.clone(), at]);
+        }
+    }
+}
+
 /// Builds Bubblewrap (`bwrap`) CLI arguments enforcing `permissions` on Linux across ALL `filesystem`
 /// modes (including `host`), masking `<ICEBOW_HOME>`, credential dirs/dotfiles (and their symlink
 /// targets), developer dirs under `filesystem: "none"`, and D-Bus Secret Service.
@@ -919,7 +949,7 @@ pub(in crate::host::plugins) fn build_linux_bwrap_args(
     permissions: SandboxPolicy<'_>,
     paths: &SandboxPaths<'_>,
     user_home: Option<&Path>,
-    xdg_runtime_dir: Option<&Path>,
+    runtime_dirs: &[PathBuf],
     proxy: Option<&network::ProxyEndpoint>,
 ) -> Result<Vec<String>> {
     let fs_mode = FsMode::parse(permissions.filesystem);
@@ -1051,15 +1081,8 @@ pub(in crate::host::plugins) fn build_linux_bwrap_args(
         }
     }
 
-    // Mask D-Bus session bus so `secret-tool` / `org.freedesktop.secrets` cannot be reached, and the
-    // sound servers, which hand out the microphone.
-    if let Some(xdg) = xdg_runtime_dir {
-        for socket in ["bus", "pipewire-0", "pipewire-0-manager", "pulse/native"] {
-            let socket = xdg.join(socket);
-            if socket.exists() {
-                wrapped.extend(["--ro-bind".to_owned(), "/dev/null".to_owned(), socket.to_string_lossy().into_owned()]);
-            }
-        }
+    for runtime_dir in runtime_dirs {
+        hide_session_services(&mut wrapped, runtime_dir, fs_mode);
     }
 
     if !permissions.network.is_unrestricted() {
@@ -1119,7 +1142,7 @@ mod tests {
         std::fs::write(fake_home.join(".netrc"), "machine x password y").unwrap();
         std::fs::create_dir_all(&xdg).unwrap();
         std::fs::create_dir_all(xdg.join("pulse")).unwrap();
-        for socket in ["bus", "pipewire-0", "pulse/native"] {
+        for socket in ["bus", "pipewire-0", "pulse/native", "docker.sock"] {
             std::fs::write(xdg.join(socket), "").unwrap();
         }
 
@@ -1167,7 +1190,7 @@ mod tests {
             host_fs_perms,
             &paths,
             Some(&fake_home),
-            Some(&xdg),
+            std::slice::from_ref(&xdg),
             None,
         )
         .unwrap();
@@ -1178,10 +1201,12 @@ mod tests {
         assert!(bwrap_args.iter().any(|a| a.contains("icebow-home")), "Linux bwrap must mask icebow_home");
         assert!(bwrap_args.iter().any(|a| a.contains(".ssh")), "Linux bwrap must mask ~/.ssh");
         assert!(bwrap_args.iter().any(|a| a.contains(".netrc")), "Linux bwrap must mask ~/.netrc");
-        for socket in ["bus", "pipewire-0", "pulse/native"] {
-            let at = bwrap_args.iter().position(|a| *a == xdg.join(socket).to_string_lossy());
-            assert_eq!(at.map(|at| bwrap_args[at - 1].as_str()), Some("/dev/null"), "Linux bwrap must mask {socket}");
-        }
+        // The services that are there now, and those that start later, which an empty folder keeps out.
+        let in_xdg: Vec<&Path> = bwrap_args.iter().map(Path::new).filter(|a| a.starts_with(&xdg)).collect();
+        let docker = xdg.join("docker.sock");
+        assert_eq!(in_xdg, [&xdg, &docker, &docker]);
+        let at = bwrap_args.iter().position(|a| *a == xdg.to_string_lossy()).unwrap();
+        assert_eq!(bwrap_args[at - 1], "--tmpfs");
         assert!(bwrap_args.contains(&"--unshare-pid".to_owned()), "Linux bwrap must isolate PID namespace");
 
         // Regression test: when `$HOME` itself is in `workspace_roots` (e.g. a no-project session),
@@ -1211,7 +1236,7 @@ mod tests {
             wt_perms,
             &home_root_paths,
             Some(&fake_home),
-            Some(&xdg),
+            std::slice::from_ref(&xdg),
             None,
         )
         .unwrap();
@@ -1243,7 +1268,7 @@ mod tests {
             assert_eq!(rules, [format!("(allow file-read* {opened})")], "{filesystem}");
             assert!(sbpl.find(&sealed).unwrap() < sbpl.find(&opened).unwrap(), "{filesystem}");
 
-            let bwrap = build_linux_bwrap_args("p", "node", &[], perms, &paths, None, None, None).unwrap();
+            let bwrap = build_linux_bwrap_args("p", "node", &[], perms, &paths, None, &[], None).unwrap();
             let at = |path: &Path| bwrap.iter().position(|arg| *arg == path.to_string_lossy()).unwrap();
             assert!(at(&home) < at(&runtimes), "{filesystem}");
             assert_eq!(bwrap[at(&runtimes) - 1], "--ro-bind", "{filesystem}");
@@ -1296,7 +1321,7 @@ mod tests {
             wt_read,
             &paths,
             Some(&fake_home),
-            None,
+            &[],
             None,
         )
         .unwrap();
@@ -1333,7 +1358,7 @@ mod tests {
                 fs_none,
                 &paths,
                 Some(&fake_home),
-                None,
+                &[],
                 None,
             )
             .unwrap();

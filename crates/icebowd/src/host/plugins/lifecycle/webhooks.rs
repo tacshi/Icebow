@@ -92,12 +92,7 @@ impl PluginManager {
             self.webhooks.stop_connection(id);
             if let Some(old_keys) = old_keys {
                 self.webhooks.forget_plugin(id);
-                if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                    let wh = self.webhooks.clone();
-                    rt.spawn(async move {
-                        wh.delete_remote_inbox(&old_keys).await;
-                    });
-                }
+                self.give_up_inbox(old_keys);
             }
             return;
         }
@@ -134,6 +129,13 @@ impl PluginManager {
         self.sync_plugin_webhook(fresh);
         if fresh.enabled {
             self.webhooks.resume_plugin_delivery(id);
+        }
+    }
+
+    fn give_up_inbox(&self, keys: InboxKeys) {
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let webhooks = self.webhooks.clone();
+            rt.spawn(async move { webhooks.delete_remote_inbox(&keys).await });
         }
     }
 
@@ -238,6 +240,7 @@ impl PluginManager {
             if !allowed {
                 continue;
             }
+            let replaced = self.webhooks.load_keys(plugin);
             self.webhooks.save_keys(plugin, &keys)?;
             {
                 let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -252,6 +255,10 @@ impl PluginManager {
                 let _ = st.save(&self.plugins_root);
             }
             self.reconcile_slot_webhooks(&slot, None);
+            // This computer may have opened the old one again since it was deleted.
+            if let Some(old) = replaced.filter(|old| old.inbox_id().ok() != keys.inbox_id().ok()) {
+                self.give_up_inbox(old);
+            }
             imported = true;
         }
         Ok(imported)

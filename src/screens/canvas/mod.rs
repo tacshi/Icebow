@@ -458,17 +458,9 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
                     if let Some(quote) = format_mcp_app_message_quote(&app_name, text) {
                         let target = session.or_else(|| untracked(|| host.open_session().map(|s| s.id)));
                         if let Some(target) = target {
-                            let (target_host, target_session) = match untracked(|| {
-                                host.session(&target).and_then(|s| s.role)
-                            }) {
-                                Some(role) => {
-                                    let Some(ph) = untracked(|| desk.resolve_sidecar_parent_host(host, &role)) else {
-                                        host.say(tr("app.sessions_beside.main_runs_on_another_computer_this_devic"));
-                                        return;
-                                    };
-                                    (ph, role.parent)
-                                }
-                                None => (host, target),
+                            let (target_host, target_session) = match desk.main_chat_of(host, &target) {
+                                Ok(main) => main,
+                                Err(why) => return host.say(why),
                             };
                             desk.ask_about(&target_host, &target_session, quote);
                             desk.stage().reveal_main_composer();

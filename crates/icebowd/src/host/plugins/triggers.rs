@@ -1,6 +1,8 @@
-//! Durable plugin schedules (`every_secs` intervals and 5-field UTC cron expressions).
+//! What starts a plugin by itself: durable schedules (`every_secs` intervals and 5-field UTC cron
+//! expressions), and the webhooks its manifest declares.
 
 use std::{
+    collections::BTreeSet,
     future::Future,
     pin::Pin,
     sync::{
@@ -11,7 +13,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use icebow_proto::{PluginScheduleSummary, valid_plugin_tool_name};
+use icebow_proto::{MAX_PLUGIN_WEBHOOKS, PluginScheduleSummary, PluginWebhookVerifyKind, valid_plugin_tool_name};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -461,6 +463,163 @@ fn civil_from_days(days_since_epoch: i64) -> (i32, u32, u32, u32) {
     let year = (y + i64::from(m <= 2)) as i32;
     let dow = (days_since_epoch + 4).rem_euclid(7) as u32;
     (year, m, d, dow)
+}
+
+/// Encoding of the HMAC-SHA256 digest sent in a webhook signature header.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum WebhookEncoding {
+    #[default]
+    Hex,
+    Base64,
+}
+
+/// How `icebowd` verifies incoming webhook requests before starting the plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum WebhookVerify {
+    HmacSha256 {
+        header: String,
+        secret: String,
+        encoding: WebhookEncoding,
+        prefix: String,
+    },
+    /// The plugin verifies signatures itself (for custom or timestamped schemes).
+    Plugin,
+}
+
+impl WebhookVerify {
+    pub(super) fn kind(&self) -> PluginWebhookVerifyKind {
+        match self {
+            Self::HmacSha256 { .. } => PluginWebhookVerifyKind::HmacSha256,
+            Self::Plugin => PluginWebhookVerifyKind::Plugin,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WebhookVerify {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct HmacSpec {
+            kind: String,
+            header: String,
+            secret: String,
+            #[serde(default)]
+            encoding: WebhookEncoding,
+            #[serde(default)]
+            prefix: String,
+        }
+
+        let value = Value::deserialize(deserializer)?;
+        match value {
+            Value::String(s) if s == "plugin" => Ok(Self::Plugin),
+            Value::String(other) => {
+                Err(serde::de::Error::custom(format!("unknown webhook verify mode `{other}` (expected \"plugin\")")))
+            }
+            Value::Object(_) => {
+                let spec: HmacSpec = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                if spec.kind != "hmac-sha256" {
+                    return Err(serde::de::Error::custom(format!(
+                        "unsupported webhook verify kind `{}` (expected \"hmac-sha256\")",
+                        spec.kind
+                    )));
+                }
+                Ok(Self::HmacSha256 {
+                    header: spec.header,
+                    secret: spec.secret,
+                    encoding: spec.encoding,
+                    prefix: spec.prefix,
+                })
+            }
+            _ => Err(serde::de::Error::custom("webhook `verify` must be \"plugin\" or an hmac-sha256 object")),
+        }
+    }
+}
+
+/// One incoming webhook endpoint declared in `icebow-plugin.json` (`"webhooks"`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(super) struct DeclaredWebhook {
+    pub(super) id: String,
+    #[serde(default)]
+    pub(super) label: String,
+    pub(super) verify: WebhookVerify,
+}
+
+impl DeclaredWebhook {
+    pub(super) fn display_label(&self) -> &str {
+        let trimmed = self.label.trim();
+        if trimmed.is_empty() { &self.id } else { trimmed }
+    }
+}
+
+/// Whether the webhooks `plugin` declares can be used, with `secrets` the keys it asks for.
+pub(super) fn check_webhooks(plugin: &str, declared: &[DeclaredWebhook], secrets: &BTreeSet<&str>) -> Result<()> {
+    if declared.len() > MAX_PLUGIN_WEBHOOKS {
+        bail!("Plugin `{plugin}` declares {} `webhooks` (maximum {MAX_PLUGIN_WEBHOOKS} per plugin).", declared.len());
+    }
+    let mut seen = BTreeSet::new();
+    for webhook in declared {
+        let id = webhook.id.as_str();
+        if !valid_plugin_tool_name(id) {
+            bail!("Plugin `{plugin}` declares invalid webhook id `{id}`.");
+        }
+        if !seen.insert(id) {
+            bail!("Plugin `{plugin}` declares duplicate webhook `{id}`.");
+        }
+        let label = webhook.label.trim();
+        if label.chars().count() > 60 || label.chars().any(char::is_control) {
+            bail!("Plugin `{plugin}` webhook `{id}` has an invalid `label`.");
+        }
+        let WebhookVerify::HmacSha256 { header, secret, prefix, .. } = &webhook.verify else { continue };
+        if !is_header_name(header.trim()) {
+            bail!("Plugin `{plugin}` webhook `{id}` specifies invalid signature header `{header}`.");
+        }
+        if is_stripped_header(header.trim()) {
+            bail!("Plugin `{plugin}` webhook `{id}` cannot verify using stripped header `{header}`.");
+        }
+        if !secrets.contains(secret.as_str()) {
+            bail!(
+                "Plugin `{plugin}` webhook `{id}` references undeclared secret `{secret}` (declare it in `secrets`)."
+            );
+        }
+        if prefix.len() > 32 || !prefix.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+            bail!("Plugin `{plugin}` webhook `{id}` has an invalid signature `prefix`.");
+        }
+    }
+    Ok(())
+}
+
+/// Whether the service takes this header off before it passes a request on.
+fn is_stripped_header(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("cf-")
+        || name.starts_with("x-forwarded-")
+        || matches!(name.as_str(), "x-real-ip" | "true-client-ip" | "forwarded" | "cdn-loop")
+}
+
+fn is_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
 }
 
 #[cfg(test)]

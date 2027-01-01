@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::Duration,
 };
 
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::machine::{
-    disk::download::{Arrived, Checksum, Download, INSTALLING, curl_proto, in_place, inside, run},
+    disk::download::{Arrived, Checksum, Download, INSTALLING, curl_proto, in_place, run},
     program::{on_path, runs_musl},
 };
 
@@ -342,6 +342,19 @@ async fn unpacked(
     Ok(within)
 }
 
+/// `program` as a path that stays inside the folder it is joined to, or nothing.
+fn inside(program: &str) -> Option<PathBuf> {
+    let mut within = PathBuf::new();
+    for part in Path::new(program).components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(part) => within.push(part),
+            _ => return None,
+        }
+    }
+    (within.components().count() > 0).then_some(within)
+}
+
 /// Downloads a program into `into`, named `program` there, out of the archive it comes in if it
 /// comes in one.
 async fn alone(
@@ -425,6 +438,15 @@ mod tests {
         assert!(!newer("0.113.0", "0.113.0"));
         assert!(!newer("0.112.0", "0.113.0"));
         assert!(newer("v1.0.1", "1.0.0"));
+    }
+
+    #[test]
+    fn a_program_in_an_archive_stays_inside_it() {
+        assert_eq!(inside("./claude-agent-acp"), Some(PathBuf::from("claude-agent-acp")));
+        assert_eq!(inside("bin/agent"), Some(Path::new("bin").join("agent")));
+        assert_eq!(inside("../agent"), None);
+        assert_eq!(inside("/usr/bin/agent"), None);
+        assert_eq!(inside("."), None);
     }
 
     #[test]

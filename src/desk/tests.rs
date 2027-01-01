@@ -36,7 +36,7 @@ fn project(name: &str, added_ms: u64) -> Project {
     }
 }
 
-fn make_session(
+pub(super) fn make_session(
     id: &str,
     title: &str,
     state: icebow_proto::SessionState,
@@ -90,7 +90,7 @@ fn make_session(
     }
 }
 
-fn make_sidecar(
+pub(super) fn make_sidecar(
     id: &str,
     parent: &str,
     handle: &str,

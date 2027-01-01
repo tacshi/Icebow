@@ -53,6 +53,7 @@ const NOT_ALLOWED: Trouble = Trouble::Known(if cfg!(target_os = "ios") {
 const TAP_FRAMES: u32 = if cfg!(target_os = "ios") { 4096 } else { 1024 };
 /// A microphone that has given nothing by then is opened once more.
 const HEARS_WITHIN: Duration = Duration::from_millis(1_500);
+const OPENS_AGAIN_AFTER: Duration = Duration::from_millis(300);
 
 /// Asks the person for the microphone, unless they have answered before.
 pub(super) async fn allowed() -> Result<(), Trouble> {
@@ -115,7 +116,10 @@ impl Listener {
             hears_by = match next(self.state(), hears_by, now) {
                 Next::Wait { hears_by } => hears_by,
                 Next::OpenAgain => {
-                    autoreleasepool(|_| self.open_again());
+                    if !autoreleasepool(|_| self.open_again()) {
+                        // What was tried may count as a change itself, and must not be tried on and on.
+                        rest(OPENS_AGAIN_AFTER, closing);
+                    }
                     Some(now + HEARS_WITHIN)
                 }
             };
@@ -134,13 +138,16 @@ impl Listener {
         }
     }
 
-    fn open_again(&self) {
+    /// Says whether it could be.
+    fn open_again(&self) -> bool {
         log::info!("the microphone changed, or gives nothing: opening it again");
         #[cfg(target_os = "ios")]
         self.session.activate_again();
-        if let Err(why) = self.engine.start() {
+        let opened = self.engine.start();
+        if let Err(why) = &opened {
             log::warn!("the microphone could not be opened again: {why:?}");
         }
+        opened.is_ok()
     }
 }
 
@@ -385,6 +392,14 @@ impl Changes {
             }
         }
         false
+    }
+}
+
+/// Waits for `time`, or until `closing`.
+fn rest(time: Duration, closing: &AtomicBool) {
+    let until = Instant::now() + time;
+    while !closing.load(Ordering::Acquire) && Instant::now() < until {
+        thread::park_timeout(until.saturating_duration_since(Instant::now()));
     }
 }
 

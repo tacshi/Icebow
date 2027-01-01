@@ -290,8 +290,13 @@ function safeSend(ws, payload) {
   }
 }
 
+/**
+ * Closes a socket for good. `getWebSockets()` keeps giving it until the other side answers, which one
+ * that vanished never does, so it's marked: nothing more is sent to it, and it takes no one's place.
+ */
 function safeClose(ws, code, reason) {
   try {
+    ws.serializeAttachment({ state: "closed" });
     ws.close(code, reason);
   } catch {
     // Already closed.
@@ -710,6 +715,9 @@ export class InboxController {
         return;
       }
     }
+
+    // It may have gone while this waited, and must not take the place of a connection that is open.
+    if (ws.deserializeAttachment()?.state !== "authenticating") return;
 
     // Re-read synchronously after any await above so concurrent inbox creations never collide on INSERT.
     const existing = this.readInbox();

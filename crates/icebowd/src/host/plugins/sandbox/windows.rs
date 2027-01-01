@@ -101,11 +101,12 @@ use windows_sys::Win32::{
 };
 
 use super::{
-    FsMode, SANDBOX_ENV, SandboxPaths, SandboxPolicy, SpawnConfig, SpawnedChild, network::ProxyEndpoint,
+    FsMode, RUNTIMES, SANDBOX_ENV, SandboxPaths, SandboxPolicy, SpawnConfig, SpawnedChild, network::ProxyEndpoint,
     windows_preload::NODE_NO_NET_PRELOAD,
 };
 use crate::machine::{
-    acl::{apply_sddl_security, leave_only_inherited, strip_verbatim_prefix},
+    disk::access::{apply_sddl_security, leave_only_inherited, strip_verbatim_prefix},
+    program::{NodeVersion, node_version},
     terminals::job::Tree,
 };
 
@@ -874,11 +875,8 @@ fn is_node_exe(path: &Path) -> bool {
     path.file_stem().and_then(|s| s.to_str()).is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
 }
 
-fn parse_node_permission_flag(version_stdout: &str) -> Option<&'static str> {
-    let trimmed = version_stdout.trim().strip_prefix('v')?;
-    let mut parts = trimmed.split('.');
-    let major: u32 = parts.next()?.parse().ok()?;
-    let minor: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+/// What turns the Permission Model on in this version of Node.js, which has it since 20.
+fn node_permission_flag((major, minor, _): NodeVersion) -> Option<&'static str> {
     if major >= 23 || (major == 22 && minor >= 13) {
         Some("--permission")
     } else if major >= 20 {
@@ -888,26 +886,60 @@ fn parse_node_permission_flag(version_stdout: &str) -> Option<&'static str> {
     }
 }
 
-/// Runs `node_exe --version` outside the sandbox, so `node_exe` must not come from a plugin.
-fn detect_node_permission_flag(node_exe: &Path) -> Option<&'static str> {
-    use std::{collections::HashMap, os::windows::process::CommandExt};
+/// Options of Node.js that a plugin may start with, as they neither reach past the Permission Model
+/// nor past what keeps it from the network. Any other may: `--allow-fs-read` and `--no-permission` do by
+/// design, `--env-file` can hold them, and `--expose-internals` opens what the preload script closes.
+const HARMLESS_NODE_OPTIONS: &[&str] = &[
+    "--enable-source-maps",
+    "--experimental-sqlite",
+    "--experimental-strip-types",
+    "--experimental-transform-types",
+    "--experimental-vm-modules",
+    "--expose-gc",
+    "--max-old-space-size",
+    "--max-semi-space-size",
+    "--no-deprecation",
+    "--no-experimental-strip-types",
+    "--no-warnings",
+    "--preserve-symlinks",
+    "--preserve-symlinks-main",
+    "--trace-deprecation",
+    "--trace-uncaught",
+    "--trace-warnings",
+    "--unhandled-rejections",
+    "--use-bundled-ca",
+    "--use-system-ca",
+];
 
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, &'static str>>> = OnceLock::new();
-    let key = clean_canonical(node_exe);
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(&cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        return Some(cached);
+/// Those that are harmless too, and take the argument after them unless they come with `=`.
+const HARMLESS_NODE_OPTIONS_WITH_VALUE: &[&str] =
+    &["--conditions", "--disable-warning", "--import", "--require", "-C", "-r"];
+
+/// The first of the options for Node.js in `args`, which are those before its script, that is not known
+/// to be harmless.
+fn loosening_node_option(args: &[String]) -> Option<&str> {
+    let mut args = args.iter();
+    while let Some(arg) = args.next().filter(|arg| arg.starts_with('-') && *arg != "--") {
+        let (name, value) = arg.split_once('=').map_or((arg.as_str(), None), |(name, value)| (name, Some(value)));
+        // Node.js takes `_` for `-` in them.
+        let name = name.replace('_', "-");
+        if HARMLESS_NODE_OPTIONS_WITH_VALUE.contains(&name.as_str()) {
+            // It refuses an option as their value.
+            if value.is_none() && args.next().is_some_and(|value| value.starts_with('-')) {
+                return Some(arg);
+            }
+        } else if !HARMLESS_NODE_OPTIONS.contains(&name.as_str()) {
+            return Some(arg);
+        }
     }
-    let flag = std::process::Command::new(node_exe)
-        .arg("--version")
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| parse_node_permission_flag(&String::from_utf8_lossy(&o.stdout)))?;
-    // Only a usable answer is kept, so updating Node.js takes effect without restarting `icebowd`.
-    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, flag);
-    Some(flag)
+    None
+}
+
+/// Whether `program` is in a folder of this plugin or another, or in a worktree, so that a plugin may
+/// have put it there. Such a one must run in the sandbox only.
+fn is_of_a_plugin(program: &Path, paths: &SandboxPaths<'_>) -> bool {
+    let of_icebow = is_within(paths.icebow_home, program) && !is_within(&paths.icebow_home.join(RUNTIMES), program);
+    of_icebow || is_within(paths.plugin_dir, program) || is_within(paths.data_dir, program)
 }
 
 /// The Permission Model flag `resolved` must run with, or `None` when it takes none: native
@@ -931,12 +963,12 @@ fn required_node_permission_flag(
     if !is_node_exe(resolved) {
         return Ok(None);
     }
-    if is_within(cfg.paths.plugin_dir, resolved) || is_within(cfg.paths.data_dir, resolved) {
+    if is_of_a_plugin(resolved, cfg.paths) {
         bail!(
-            "Plugin `{id}` brings its own Node.js (`{shown}`), which Icebow cannot trust to limit which files it reads. Remove it from the plugin's folder so the Node.js installed on this computer is used."
+            "Plugin `{id}` brings its own Node.js (`{shown}`), which Icebow cannot trust to limit which files it reads. Set the plugin's command to a plain `node`, so that Icebow's own or the one installed on this computer is used."
         );
     }
-    let Some(flag) = detect_node_permission_flag(resolved) else {
+    let Some(flag) = node_version(resolved).and_then(node_permission_flag) else {
         bail!(
             "Plugin `{id}` needs Node.js 20 or later to limit which files it reads, and `{shown}` is older or did not report its version. Update Node.js, then try again. Icebow runs it as it is only if `{SANDBOX_ENV}=off` is set explicitly."
         );
@@ -1703,6 +1735,15 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
         );
     }
     let node_perm_flag = required_node_permission_flag(&resolved, cfg, fs_mode)?;
+    if is_node_exe(&resolved)
+        && (node_perm_flag.is_some() || net_restricted)
+        && let Some(option) = loosening_node_option(cfg.args)
+    {
+        bail!(
+            "Plugin `{}` starts Node.js with `{option}`, which could open what Icebow closes to the plugin. Remove it from the plugin's `runtime.command`. Icebow runs it as it is only if `{SANDBOX_ENV}=off` is set explicitly.",
+            cfg.plugin_id
+        );
+    }
     if is_node_exe(&resolved) {
         // Never allow untrusted `NODE_OPTIONS` to inject `--import`/`--require` or weaken `--permission`.
         remove_env_ci(&mut child_env, "NODE_OPTIONS");

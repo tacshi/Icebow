@@ -101,9 +101,17 @@ pub(crate) fn held_mic(
                         dictating.offer_own(&by, why, || {});
                         break;
                     }
-                    voice::Event::Stopped | voice::Event::Error(_) => break,
+                    voice::Event::Error(why) => {
+                        drop(nsh_base::alert_dialog().title(why.words()).cancel("close", tr("common.close")).show());
+                        break;
+                    }
+                    voice::Event::Stopped => break,
                     voice::Event::Started | voice::Event::Downloading { .. } | voice::Event::Level(_) => {}
                 }
+            }
+            if holds.with(|latest| *latest == hold) {
+                // It may have ended by itself, with the remote still listening.
+                kb.stop_external_mic_pcm();
             }
         });
     };

@@ -16,6 +16,7 @@ const AGENT_ENV_PREFIX: &str = "PLUGIN_";
 
 const PROTECTED_MANIFEST_ENV_EXACT: &[&str] = &[
     "PATH",
+    "PATHEXT",
     "HOME",
     "USER",
     "LOGNAME",

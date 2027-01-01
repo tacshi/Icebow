@@ -10,6 +10,8 @@ const SERVERS = {
   jp: 'stt-rt.jp.soniox.com',
   in: 'stt-rt.in.soniox.com',
 };
+/** What it is asked for when the setting is left empty. */
+const MODEL = 'stt-rt-v6';
 const SOUND = { audio_format: 'pcm_s16le', sample_rate: 16000, num_channels: 1 };
 /** Less than the host waits for either, so that the person is told what took too long. */
 const BEGINS_WITHIN_MS = 8000;
@@ -43,7 +45,7 @@ async function settings() {
   return {
     url: `wss://${SERVERS[text('region')] ?? SERVERS.us}/transcribe-websocket`,
     key,
-    asked: { model: text('model'), ...SOUND, ...(languages.length ? { language_hints: languages } : {}) },
+    asked: { model: text('model') || MODEL, ...SOUND, ...(languages.length ? { language_hints: languages } : {}) },
   };
 }
 
@@ -88,13 +90,15 @@ class Dictation {
       this.#socket.send(JSON.stringify({ type: 'ping', id: 1 }));
       this.#stillHere = setInterval(() => this.#socket.send(JSON.stringify({ type: 'keepalive' })), STILL_HERE_MS);
     };
-    this.#socket.onmessage = ({ data }) => this.#hear(JSON.parse(data));
+    this.#socket.onmessage = ({ data }) => this.#hear(data);
     this.#socket.onerror = lost;
     this.#socket.onclose = lost;
     await this.#answered(BEGINS_WITHIN_MS);
   }
 
   sound(data) {
+    // The host may have sent more before it heard that this is over.
+    if (this.#over) return;
     this.#anySound = true;
     this.#socket.send(data);
   }
@@ -137,8 +141,16 @@ class Dictation {
     hostCall('speech.failed', { dictation: this.#id, why }).catch((err) => console.error(err.message));
   }
 
-  #hear({ error_code: code, error_message: message, type, tokens = [], finished }) {
+  #hear(data) {
     if (this.#over) return;
+    let said;
+    try {
+      said = JSON.parse(data);
+    } catch {
+      this.#fail('Soniox answered with something other than text it made out.');
+      return;
+    }
+    const { error_code: code, error_message: message, type, tokens = [], finished } = said;
     if (code) {
       this.#fail(code === 401 ? WRONG_KEY : `Soniox answered ${code}: ${message}`);
       return;

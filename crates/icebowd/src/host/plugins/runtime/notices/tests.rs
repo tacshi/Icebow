@@ -370,7 +370,9 @@ fn notices_methods_require_notices_capability_in_host_dispatch() {
             storage.dir().to_path_buf(),
             Arc::new(Sounds::new(shared.clone())),
         )),
-        speech: Arc::new(PluginSpeech::new("muted-cap", &[], Arc::new(Dictations::new(shared.clone())))),
+        speech: Arc::new(
+            Arc::new(PluginSpeech::new("muted-cap", &[], Arc::new(Dictations::new(shared.clone())))).by_new_process().0,
+        ),
         steps: Arc::new(PluginSteps::new("muted-cap", Arc::new(Steps::new(shared)))),
         notices: Arc::new(PluginNotices::new("muted-cap", "Muted", all)),
         pgids: PgidRegistry::default(),

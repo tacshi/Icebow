@@ -23,12 +23,13 @@ pub fn git(folder: &Path, args: &[&str]) -> String {
         .arg("-C")
         .arg(folder)
         .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-        .args(["-c", "commit.gpgsign=false"])
+        .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
         .args(args)
         .output()
         .unwrap();
-    assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-    String::from_utf8_lossy(&done.stdout).trim().to_owned()
+    let said = String::from_utf8_lossy(&done.stdout).trim().to_owned();
+    assert!(done.status.success(), "git {args:?}: {}\n{said}\n{}", done.status, String::from_utf8_lossy(&done.stderr));
+    said
 }
 
 #[track_caller]

@@ -5,14 +5,17 @@ pub(super) mod sync;
 pub(super) mod updates;
 pub(super) mod webhooks;
 
-use std::{collections::BTreeMap, sync::atomic::Ordering};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, atomic::Ordering},
+};
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{PluginSummary, PluginToolApproval};
 use serde_json::{Value, json};
 
 use super::{
-    PluginManager, SlotBackend,
+    PluginManager, PluginSlot, SlotBackend,
     manifest::{NOTICES, PluginSource},
     runtime::{dispatch::spawn_persistent_supervisor, subprocess::HOOK_TIMEOUT},
     scope,
@@ -247,6 +250,12 @@ impl PluginManager {
                 let _ = st.save(&self.plugins_root);
             }
         }
+        self.start_with_new_secrets(&slot);
+        Ok(self.slot_summary(&slot))
+    }
+
+    /// Ends the process of `slot`, which has its secrets as they were, and starts another if it keeps one.
+    fn start_with_new_secrets(&self, slot: &Arc<PluginSlot>) {
         slot.secret_gen.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut guard) = slot.backend.try_lock() {
             match std::mem::take(&mut *guard) {
@@ -261,7 +270,7 @@ impl PluginManager {
             && !slot.waits_for_node()
             && let Ok(rt) = tokio::runtime::Handle::try_current()
         {
-            let slot_warm = slot.clone();
+            let slot_warm = Arc::clone(slot);
             let home = self.icebow_home.clone();
             let bridge = self.bridge.clone();
             let triggers = self.triggers.clone();
@@ -272,6 +281,5 @@ impl PluginManager {
                 spawn_persistent_supervisor(slot_warm, home, bridge, triggers, stop, stop_notify);
             });
         }
-        Ok(self.slot_summary(&slot))
     }
 }

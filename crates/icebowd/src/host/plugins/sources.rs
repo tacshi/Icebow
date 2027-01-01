@@ -42,11 +42,33 @@ pub(super) fn parse_leading_spell(text: &str) -> Option<(&str, &str)> {
     Some((cmd, args))
 }
 
+/// Puts what `value` knows of into the `{{…}}` of a template, in one pass, so what is put in is never
+/// filled in itself. Gives nothing when there was nothing to fill in.
+pub(super) fn fill_template(template: &str, value: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    let mut filled = false;
+    while let Some(close) = rest.find("}}") {
+        let (before, after) = (&rest[..close], &rest[close + 2..]);
+        match before.rfind("{{").and_then(|open| Some((open, value(&before[open + 2..])?))) {
+            Some((open, value)) => {
+                filled = true;
+                out.push_str(&before[..open]);
+                out.push_str(&value);
+            }
+            None => out.push_str(&rest[..close + 2]),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    filled.then_some(out)
+}
+
 /// Expands a `/spell` Markdown prompt template with `args`.
 pub(super) fn expand_spell_template(template: &str, args: &str) -> String {
     let trimmed = template.trim();
-    if trimmed.contains("{{args}}") || trimmed.contains("{{input}}") {
-        trimmed.replace("{{args}}", args).replace("{{input}}", args).trim().to_owned()
+    if let Some(filled) = fill_template(trimmed, |key| matches!(key, "args" | "input").then(|| args.to_owned())) {
+        filled.trim().to_owned()
     } else if args.is_empty() {
         trimmed.to_owned()
     } else {
@@ -160,6 +182,11 @@ mod tests {
 
         assert_eq!(expand_spell_template("Triage: {{args}}\nDone.", "ENG-412"), "Triage: ENG-412\nDone.");
         assert_eq!(expand_spell_template("Run checklist.", "v0.2.0"), "Run checklist.\n\nv0.2.0");
+        // What the person wrote stays as they wrote it, and so does what isn't to be filled in.
+        assert_eq!(
+            expand_spell_template("Explain {{args}} in {{style}}, {{ {{input}}.", "{{input}}"),
+            "Explain {{input}} in {{style}}, {{ {{input}}."
+        );
 
         let known: BTreeSet<String> = ["linear".to_owned(), "sentry".to_owned()].into_iter().collect();
         let prompt =

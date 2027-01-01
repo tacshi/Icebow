@@ -51,7 +51,11 @@ class Connection extends EventEmitter {
   }
 
   says(answer) {
-    const body = Buffer.from(JSON.stringify(answer));
+    this.writes(JSON.stringify(answer));
+  }
+
+  writes(text) {
+    const body = Buffer.from(text);
     const head = body.length < 126 ? [body.length] : [126, body.length >> 8, body.length & 255];
     this.#socket.write(Buffer.concat([Buffer.from([128 | TEXT, ...head]), body]));
   }
@@ -109,7 +113,7 @@ async function dictating(config) {
 }
 
 test('what is said shows as it is made out, and all of it is the text in the end', async () => {
-  const { speech, connection, heard } = await dictating({ region: 'eu', languages: 'EN, zh-Hans zh' });
+  const { speech, connection, heard } = await dictating({ region: 'eu', languages: 'EN, zh-Hans zh', model: ' ' });
   assert.deepEqual([connection.host, connection.path], ['stt-rt.eu.soniox.com', '/transcribe-websocket']);
   assert.deepEqual(connection.protocols, ['soniox-api-key', 'sk-1']);
   assert.deepEqual(JSON.parse(heard.shift()[1]), {
@@ -177,6 +181,14 @@ test('a connection lost while the person speaks is told at once', async () => {
   assert.deepEqual(await speech.next('speech.failed'), { dictation: 'one', why });
   speech.say([1, 2]);
   await assert.rejects(speech.finish(), { message: why });
+
+  // As something between the two may answer. What is still said then goes nowhere, and ends nothing else.
+  const garbled = await dictating();
+  garbled.connection.writes('<html>Bad gateway</html>');
+  assert.match((await garbled.speech.next('speech.failed')).why, /^Soniox answered with something other/);
+  garbled.speech.say([1, 2]);
+  takes = willing;
+  await garbled.speech.start('two');
 
   const ending = await dictating();
   ending.speech.say([1, 2]);

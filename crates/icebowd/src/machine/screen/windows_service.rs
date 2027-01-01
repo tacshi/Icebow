@@ -534,7 +534,7 @@ fn reject_reparse_point(path: &Path) -> Result<()> {
 /// to the volume root contain no reparse points and are owned and writable exclusively by
 /// `NT AUTHORITY\SYSTEM`, `BUILTIN\Administrators`, or `NT SERVICE\TrustedInstaller`.
 fn verify_admin_only_executable_path(exe: &Path) -> Result<()> {
-    let clean = crate::machine::acl::strip_verbatim_prefix(exe);
+    let clean = crate::machine::disk::access::strip_verbatim_prefix(exe);
     if !clean.is_file() {
         bail!("executable does not exist: {}", clean.display());
     }

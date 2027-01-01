@@ -41,7 +41,8 @@ use super::super::{
     triggers::{ScheduleSpec, Schedules, min_interval_secs, now_unix_ms},
 };
 use super::{
-    audio::PluginSounds, dictations::PluginSpeech, notices::PluginNotices, schedules::KeptSchedules, steps::PluginSteps,
+    audio::PluginSounds, dictations::ProcessSpeech, notices::PluginNotices, schedules::KeptSchedules,
+    steps::PluginSteps,
 };
 use crate::{
     host::schedule_words,
@@ -547,7 +548,7 @@ pub(in crate::host::plugins) struct HostContext {
     /// The schedules of `schedules.*`, which start sessions.
     pub(in crate::host::plugins) kept: KeptSchedules,
     pub(in crate::host::plugins) sounds: Arc<PluginSounds>,
-    pub(in crate::host::plugins) speech: Arc<PluginSpeech>,
+    pub(in crate::host::plugins) speech: Arc<ProcessSpeech>,
     pub(in crate::host::plugins) steps: Arc<PluginSteps>,
     pub(in crate::host::plugins) notices: Arc<PluginNotices>,
     pub(in crate::host::plugins) pgids: PgidRegistry,

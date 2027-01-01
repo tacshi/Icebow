@@ -31,10 +31,7 @@ use self::{
 };
 use crate::{
     host::{
-        plugins::{
-            manifest::{DeclaredWebhook, WebhookVerify},
-            triggers::now_unix_ms,
-        },
+        plugins::triggers::{DeclaredWebhook, WebhookVerify, now_unix_ms},
         shared::{Change, Shared},
     },
     machine::vault::{SecretRead, SecretVault},
@@ -475,6 +472,7 @@ impl Webhooks {
         self.statuses.lock().unwrap_or_else(|p| p.into_inner()).remove(plugin_id);
     }
 
+    /// Deletes an inbox nothing here listens to any more, so its address is refused from then on.
     pub(crate) async fn delete_remote_inbox(&self, keys: &InboxKeys) {
         let Some(base_url) = self.service_url() else {
             return;

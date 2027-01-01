@@ -27,7 +27,7 @@ use super::{
     verify::{VerifyOutcome, verify_delivery},
     ws::{HookWebSocket, connect_ws},
 };
-use crate::{host::plugins::manifest::DeclaredWebhook, machine::vault::SecretVault};
+use crate::{host::plugins::triggers::DeclaredWebhook, machine::vault::SecretVault};
 
 const BASE_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);

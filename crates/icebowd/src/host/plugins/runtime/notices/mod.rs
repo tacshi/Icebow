@@ -137,7 +137,7 @@ impl PluginNotices {
         now: Instant,
     ) -> Result<Value> {
         let id = read_notice_id(params, "notices.post")?;
-        let title = params["title"].as_str().context("`notices.post` requires `title`")?.trim();
+        let title = notice::straight_text(params["title"].as_str().context("`notices.post` requires `title`")?);
         if title.is_empty() {
             bail!("`notices.post` requires a non-empty `title`.");
         }
@@ -174,7 +174,7 @@ impl PluginNotices {
             }
             Some(_) => bail!("`notices.post` `session` must be a string."),
         };
-        let formatted = notice::plugin_notice(&self.name, title, body);
+        let formatted = notice::plugin_notice(&self.name, &title, body);
         self.all.post_at(&self.plugin, OutboundNotice { id, formatted, session }, now, push)
     }
 

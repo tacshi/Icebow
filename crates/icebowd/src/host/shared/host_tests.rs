@@ -1413,7 +1413,7 @@ rl.on('line', (line) => {
   }
   if (msg.method === 'plugin.command') {
     const { command, args } = msg.params;
-    if (command === 'draft-it') return reply({ draft: `Drafted (${args})` });
+    if (command === 'draft-it') return setTimeout(() => reply({ draft: `Drafted (${args})` }), args === 'slowly' ? 2600 : 0);
   }
   fail(`unknown ${msg.method}`);
 });
@@ -1497,6 +1497,17 @@ rl.on('line', (line) => {
         .unwrap();
     assert_eq!(canvas_ans.open_canvas.as_deref(), Some("panel"));
     assert_eq!(canvas_ans.open_canvas_scope, Some(CanvasScope::Host));
+    // It opens again after the person closed it.
+    let close = || {
+        let panel = Call::CanvasClose { session: None, producer: "act-sub".into(), id: "panel".into() };
+        host.answer_on(panel, None, Screen::Elsewhere)
+    };
+    assert_eq!(close().await.unwrap()["removed"], true);
+    host.plugins
+        .run_action("act-sub", "canvas-act", PluginActionTarget::Reply, json!({ "session": sid.0 }), Some(&sid))
+        .await
+        .unwrap();
+    assert_eq!(close().await.unwrap()["removed"], true);
     assert!(
         host.plugins
             .run_action(
@@ -1528,6 +1539,9 @@ rl.on('line', (line) => {
     assert_eq!(sub_cmd.draft.as_deref(), Some("Drafted (release notes)"));
     let expanded = host.plugins.expand_leading_spell(&sid, "/draft-it release notes".into()).await;
     assert_eq!(expanded, "Drafted (release notes)");
+    // Sent from where there is no message box to fill, a draft still has the time it has there.
+    let slow = host.plugins.prepare_turn_prompt(&sid, 1, "/draft-it slowly".into(), &[], None).await;
+    assert_eq!(slow, "Drafted (slowly)");
 
     host.plugins.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);

@@ -1,6 +1,10 @@
 //! The microphone of an Android device, by `AudioRecord`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
 
 use nsh::{
     jni::{
@@ -25,6 +29,10 @@ const RECORDING: i32 = 3;
 
 /// A twentieth of a second, which each read waits for.
 const PIECE: usize = SAMPLE_RATE as usize / 20;
+
+/// How long it may give nothing, as it does for a moment while Android goes over to another microphone.
+const MAY_BE_SILENT: Duration = Duration::from_secs(2);
+const READS_AGAIN_AFTER: Duration = Duration::from_millis(20);
 
 pub(in crate::audio) const NOT_ALLOWED: Trouble = Trouble::Known("app.dictation.allow_microphone_android");
 
@@ -82,31 +90,35 @@ impl Listener {
     }
 
     pub(super) fn listen(self, closing: &AtomicBool) {
+        let mut heard = Instant::now();
         while !closing.load(Ordering::Acquire) {
             match self.read() {
-                Ok(samples) if !samples.is_empty() => {
+                Ok(Ok(samples)) if !samples.is_empty() => {
+                    heard = Instant::now();
                     if self.to.send(samples).is_err() {
                         return;
                     }
                 }
+                Ok(Ok(_)) if heard.elapsed() < MAY_BE_SILENT => thread::sleep(READS_AGAIN_AFTER),
                 stopped => {
-                    log::warn!("the microphone stopped: {:?}", stopped.err());
+                    log::warn!("the microphone stopped: {:?}", stopped.map(|read| read.map(drop)));
                     return;
                 }
             }
         }
     }
 
-    fn read(&self) -> JniResult<Vec<f32>> {
+    /// The next piece, or the error code that Android gives in its place.
+    fn read(&self) -> JniResult<Result<Vec<f32>, i32>> {
         with_env(|env| {
             let piece = env.new_local_ref(&self.piece)?;
             let piece = env.auto_local(JShortArray::from(piece));
             let whole = [JValue::Object(&piece), JValue::Int(0), JValue::Int(PIECE as i32)];
             let read = env.call_method(&self.record, "read", "([SII)I", &whole)?.i()?;
-            // Less than none is an error code.
-            let mut samples = vec![0_i16; usize::try_from(read).unwrap_or_default()];
+            let Ok(length) = usize::try_from(read) else { return Ok(Err(read)) };
+            let mut samples = vec![0_i16; length];
             env.get_short_array_region(&piece, 0, &mut samples)?;
-            Ok(samples.into_iter().map(|sample| f32::from(sample) / f32::from(i16::MAX)).collect())
+            Ok(Ok(samples.into_iter().map(|sample| f32::from(sample) / f32::from(i16::MAX)).collect()))
         })
     }
 }

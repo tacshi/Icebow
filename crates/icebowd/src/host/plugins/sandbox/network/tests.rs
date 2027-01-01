@@ -176,6 +176,18 @@ fn policy_decisions_enforce_wildcard_apex_ports_raw_ips_and_config_targets() {
         ServerRule::parse("*.slack.com").unwrap(),
         ServerRule::parse("config:server_url").unwrap(),
     ];
+    let only_set = vec![ServerRule::parse("config:server_url").unwrap()];
+    for (address, further) in [
+        ("http://127.0.0.1:8000/v1", false),
+        ("http://localhost:8000", false),
+        ("http://192.168.1.4:8000", true),
+        ("https://api.example.com/v1", true),
+        ("", true),
+    ] {
+        let set = BTreeMap::from([("server_url".to_owned(), json!(address))]);
+        assert_eq!(SharedNetworkPolicy::new(only_set.clone(), &set).reaches_further(), further, "{address}");
+        assert!(SharedNetworkPolicy::new(rules.clone(), &set).reaches_further(), "it names other servers too");
+    }
     let policy = SharedNetworkPolicy::new(rules, &BTreeMap::new());
 
     assert_eq!(policy.decide(RequestKind::Connect, "API.LINEAR.APP", 443), Decision::Allow { allow_private: false });
@@ -754,7 +766,7 @@ fn linux_bwrap_args_and_macos_sbpl_isolate_network_and_fail_closed_without_proxy
     // Fail-closed when proxy is missing on both macOS and Linux.
     assert!(build_macos_sbpl(perms, &paths, None, None).is_err());
     assert!(build_macos_sbpl(perms, &paths, None, Some(0)).is_err());
-    assert!(build_linux_bwrap_args("demo", "node", &["server.mjs".into()], perms, &paths, None, None, None).is_err());
+    assert!(build_linux_bwrap_args("demo", "node", &["server.mjs".into()], perms, &paths, None, &[], None).is_err());
 
     // macOS SBPL allows only localhost:<port>, denies lsopen, and denies all mach-lookup except libinfo.
     let sbpl = build_macos_sbpl(perms, &paths, None, Some(45678)).unwrap();
@@ -772,7 +784,7 @@ fn linux_bwrap_args_and_macos_sbpl_isolate_network_and_fail_closed_without_proxy
         let endpoint =
             ProxyEndpoint::Unix { socket_path: sock.clone(), token: "tok".into(), forwarder_exe: fwd.clone() };
         let bwrap =
-            build_linux_bwrap_args("demo", "node", &["server.mjs".into()], perms, &paths, None, None, Some(&endpoint))
+            build_linux_bwrap_args("demo", "node", &["server.mjs".into()], perms, &paths, None, &[], Some(&endpoint))
                 .unwrap();
         assert!(bwrap.contains(&"--unshare-net".to_owned()), "{bwrap:?}");
         assert!(!bwrap.contains(&"/run/systemd/resolve".to_owned()), "{bwrap:?}");
@@ -1235,6 +1247,24 @@ async fn plugin_cannot_smuggle_second_request_to_upstream_proxy() {
         let mut echo = [0u8; 8];
         tokio::time::timeout(Duration::from_secs(3), plugin.read_exact(&mut echo)).await.unwrap().unwrap();
         assert_eq!(&echo, b"ws-frame");
+    }
+
+    // 7. What has a body, or is no GET, is no upgrade. A length that servers may read differently is refused.
+    for (method, length, answer) in
+        [("POST", "4", "HTTP/1.1 502"), ("GET", "4", "HTTP/1.1 502"), ("POST", "4\u{a0}", "HTTP/1.1 400")]
+    {
+        let mut plugin = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let req = format!(
+            "{method} http://speech.example:8080/upgrade-ok HTTP/1.1\r\nHost: speech.example:8080\r\nUpgrade: websocket\r\nContent-Length: {length}\r\n{auth}\r\ndata{smuggled}"
+        );
+        plugin.write_all(req.as_bytes()).await.unwrap();
+        let mut ans = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), plugin.read_to_end(&mut ans)).await;
+        let ans = String::from_utf8_lossy(&ans);
+        assert!(
+            !ans.contains("101 Switching") && (ans.is_empty() || ans.starts_with(answer)),
+            "{method} {length:?}: {ans}"
+        );
     }
 
     tokio::time::sleep(Duration::from_millis(200)).await;

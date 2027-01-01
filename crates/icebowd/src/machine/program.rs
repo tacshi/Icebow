@@ -1,4 +1,9 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
+    time::SystemTime,
+};
 
 /// The icebowd a host starts to serve an agent Icebow's tools, and to find what the system allows
 /// a program it starts.
@@ -46,6 +51,39 @@ pub(crate) fn on_path(name: &str) -> Option<PathBuf> {
         .find(|program| is_executable(program))
 }
 
+/// The major, minor and patch number of a Node.js.
+pub(crate) type NodeVersion = (u32, u32, u32);
+
+/// The version of the Node.js at `program`, which is asked again once the file changes. This runs it
+/// with all that Icebow may do, so it must not be one that a plugin brought.
+pub(crate) fn node_version(program: &Path) -> Option<NodeVersion> {
+    static KNOWN: Mutex<BTreeMap<(PathBuf, Option<SystemTime>), NodeVersion>> = Mutex::new(BTreeMap::new());
+    let place = std::fs::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
+    let changed = std::fs::metadata(&place).and_then(|file| file.modified()).ok();
+    let build = (place, changed);
+    if let Some(&version) = KNOWN.lock().unwrap_or_else(PoisonError::into_inner).get(&build) {
+        return Some(version);
+    }
+    let mut asks = std::process::Command::new(program);
+    asks.arg("--version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        asks.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    let said = asks.output().ok().filter(|said| said.status.success())?;
+    let version = parsed_node_version(&String::from_utf8_lossy(&said.stdout))?;
+    KNOWN.lock().unwrap_or_else(PoisonError::into_inner).insert(build, version);
+    Some(version)
+}
+
+/// What `node --version` says, as `v24.24.0`.
+fn parsed_node_version(said: &str) -> Option<NodeVersion> {
+    let numbers = said.trim().strip_prefix('v')?.split(['-', '+']).next()?;
+    let mut numbers = numbers.split('.').map(|number| number.parse().ok());
+    Some((numbers.next()??, numbers.next()??, numbers.next().flatten().unwrap_or(0)))
+}
+
 /// Whether this is a Linux whose C library is musl, which programs built for glibc do not run on.
 pub(crate) fn runs_musl() -> bool {
     cfg!(target_os = "linux") && Path::new(&format!("/lib/libc.musl-{}.so.1", std::env::consts::ARCH)).exists()
@@ -70,4 +108,17 @@ pub fn keep_own_bundle() {
 unsafe extern "C" {
     fn CFBundleGetMainBundle() -> *const std::ffi::c_void;
     fn CFBundleGetIdentifier(bundle: *const std::ffi::c_void) -> *const std::ffi::c_void;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_says_its_version_with_a_v_and_perhaps_what_build_it_is() {
+        assert_eq!(parsed_node_version("v24.24.0\n"), Some((24, 24, 0)));
+        assert_eq!(parsed_node_version("v22.21.0-rc.1\r\n"), Some((22, 21, 0)));
+        assert_eq!(parsed_node_version("v20.11\n"), Some((20, 11, 0)));
+        assert_eq!(parsed_node_version("not-a-version"), None);
+    }
 }

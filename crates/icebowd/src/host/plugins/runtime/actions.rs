@@ -9,7 +9,10 @@ use icebow_proto::{
 };
 use serde_json::{Value, json};
 
-use super::super::{CanvasUpsert, PluginManager, PluginSlot, sources::expand_spell_template};
+use super::super::{
+    CanvasUpsert, PluginManager, PluginSlot,
+    sources::{expand_spell_template, fill_template},
+};
 
 pub(crate) const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
@@ -73,51 +76,18 @@ fn primary_action_input(on: PluginActionTarget, item: &Value) -> String {
 pub(super) fn expand_action_template(template: &str, on: PluginActionTarget, item: &Value) -> String {
     let input = primary_action_input(on, item);
     let trimmed = template.trim();
-    let mut out = String::with_capacity(trimmed.len() + input.len());
-    let mut rest = trimmed;
-    let mut matched_any = false;
-
-    while let Some(open) = rest.find("{{") {
-        out.push_str(&rest[..open]);
-        let after_open = &rest[open + 2..];
-        let Some(close) = after_open.find("}}") else {
-            out.push_str(&rest[open..]);
-            rest = "";
-            break;
-        };
-        let key = &after_open[..close];
-        let replacement = match key {
-            "input" | "args" => Some(input.clone()),
-            "text" => Some(item.get("text").and_then(Value::as_str).unwrap_or_default().to_owned()),
-            "patch" => Some(item.get("patch").and_then(Value::as_str).unwrap_or_default().to_owned()),
-            "path" => Some(item.get("path").and_then(Value::as_str).unwrap_or_default().to_owned()),
-            "session" => Some(item.get("session").and_then(Value::as_str).unwrap_or_default().to_owned()),
-            "turn" => Some(item.get("turn").and_then(Value::as_u64).map(|n| n.to_string()).unwrap_or_default()),
-            "forge" => Some(item.get("forge").and_then(Value::as_str).unwrap_or_default().to_owned()),
-            "host" => Some(item.get("host").and_then(Value::as_str).unwrap_or_default().to_owned()),
-            "repo" => Some(item.get("repo").and_then(Value::as_str).unwrap_or_default().to_owned()),
-            "number" => Some(item.get("number").and_then(Value::as_u64).map(|n| n.to_string()).unwrap_or_default()),
-            "title" => Some(item.get("title").and_then(Value::as_str).unwrap_or_default().to_owned()),
-            "url" => Some(item.get("url").and_then(Value::as_str).unwrap_or_default().to_owned()),
-            "head_sha" => Some(item.get("head_sha").and_then(Value::as_str).unwrap_or_default().to_owned()),
-            _ => None,
-        };
-        if let Some(value) = replacement {
-            matched_any = true;
-            out.push_str(&value);
-        } else {
-            out.push_str(&rest[open..open + 2 + close + 2]);
+    let filled = fill_template(trimmed, |key| match key {
+        "input" | "args" => Some(input.clone()),
+        "text" | "patch" | "path" | "session" | "forge" | "host" | "repo" | "title" | "url" | "head_sha" => {
+            Some(item.get(key).and_then(Value::as_str).unwrap_or_default().to_owned())
         }
-        rest = &after_open[close + 2..];
-    }
-    out.push_str(rest);
-
-    if matched_any {
-        out.trim().to_owned()
-    } else if input.is_empty() {
-        trimmed.to_owned()
-    } else {
-        format!("{trimmed}\n\n{input}")
+        "turn" | "number" => Some(item.get(key).and_then(Value::as_u64).map(|n| n.to_string()).unwrap_or_default()),
+        _ => None,
+    });
+    match filled {
+        Some(filled) => filled.trim().to_owned(),
+        None if input.is_empty() => trimmed.to_owned(),
+        None => format!("{trimmed}\n\n{input}"),
     }
 }
 
@@ -243,41 +213,29 @@ impl PluginManager {
         session: Option<&SessionId>,
     ) -> Result<CanvasScope> {
         let plugin_id = &slot.manifest.id;
-        let tracked = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tracked_canvases();
-        if let Some(sid) = session {
-            let session_scope = CanvasScope::Session { session: sid.clone() };
-            if tracked.iter().any(|(scope, id)| *scope == session_scope && id == slug) {
-                return Ok(session_scope);
+        // Asks for the canvas itself: the person may have closed one the plugin opened.
+        let in_session = session.map(|session| CanvasScope::Session { session: session.clone() });
+        for scope in in_session.into_iter().chain([CanvasScope::Host]) {
+            if self.bridge.canvas_read(&scope, plugin_id, slug, false).is_ok() {
+                return Ok(scope);
             }
         }
-        if tracked.iter().any(|(scope, id)| *scope == CanvasScope::Host && id == slug) {
-            return Ok(CanvasScope::Host);
-        }
-        let declared = slot.manifest.canvases.iter().any(|c| c.id == slug);
-        if !declared {
-            bail!("Plugin `{plugin_id}` cannot open canvas `{slug}`: it is not one of its own canvases.");
-        }
-        if self.bridge.canvas_read(&CanvasScope::Host, plugin_id, slug, false).is_err() {
-            let seed = slot
-                .manifest
-                .seed_canvases(&slot.dir)?
-                .into_iter()
-                .find(|c| c.id == slug)
-                .ok_or_else(|| anyhow!("Canvas `{slug}` not found in plugin `{plugin_id}`."))?;
-            let created = self.bridge.canvas_open(CanvasUpsert {
-                scope: &CanvasScope::Host,
-                producer: plugin_id,
-                id: &seed.id,
-                title: &seed.title,
-                html: &seed.html,
-                state: &seed.state,
-                focus: CanvasFocus::Auto,
-                display: CanvasDisplay::Stage,
-                height: None,
-                mcp_app: None,
-            })?;
-            slot.scope.lock().unwrap_or_else(|p| p.into_inner()).track_canvas(CanvasScope::Host, created.id);
-        }
+        let seed = slot.manifest.seed_canvases(&slot.dir)?.into_iter().find(|c| c.id == slug).ok_or_else(|| {
+            anyhow!("Plugin `{plugin_id}` cannot open canvas `{slug}`: it is neither open nor one it declares.")
+        })?;
+        let created = self.bridge.canvas_open(CanvasUpsert {
+            scope: &CanvasScope::Host,
+            producer: plugin_id,
+            id: &seed.id,
+            title: &seed.title,
+            html: &seed.html,
+            state: &seed.state,
+            focus: CanvasFocus::Auto,
+            display: CanvasDisplay::Stage,
+            height: None,
+            mcp_app: None,
+        })?;
+        slot.scope.lock().unwrap_or_else(|p| p.into_inner()).track_canvas(CanvasScope::Host, created.id);
         Ok(CanvasScope::Host)
     }
 

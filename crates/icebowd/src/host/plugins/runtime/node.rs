@@ -5,9 +5,8 @@
 //! it is there, and where Icebow has none for the computer, the `node` on `PATH` is used.
 
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -20,7 +19,7 @@ use crate::machine::{
         download::{Checksum, Download, in_place},
         folders,
     },
-    program::{on_path, runs_musl},
+    program::{NodeVersion, node_version, on_path, runs_musl},
 };
 
 /// Names the Node.js to use instead, as the full path of its program.
@@ -125,7 +124,7 @@ pub(in crate::host::plugins) struct NodeRuntime {
     /// Whether the computer has a Node.js of its own.
     has_system: fn() -> bool,
     /// Reads the `(major, minor, patch)` version of a `node` executable.
-    version_of: fn(&str) -> Option<(u32, u32, u32)>,
+    version_of: fn(&str) -> Option<NodeVersion>,
     fetch: watch::Sender<Fetch>,
 }
 
@@ -152,7 +151,7 @@ impl NodeRuntime {
         chosen: Option<PathBuf>,
         release: Option<Release>,
         has_system: fn() -> bool,
-        version_of: fn(&str) -> Option<(u32, u32, u32)>,
+        version_of: fn(&str) -> Option<NodeVersion>,
     ) -> Arc<Self> {
         let folder = icebow_home.join(RUNTIMES).join("node");
         Arc::new(Self { folder, chosen, release, has_system, version_of, fetch: watch::Sender::new(Fetch::Idle) })
@@ -162,26 +161,19 @@ impl NodeRuntime {
     /// start yet. Begins the download of a copy that is missing.
     #[cfg(test)]
     pub(in crate::host::plugins) fn command(self: &Arc<Self>, command: &[String]) -> Result<Vec<String>, String> {
-        self.command_for(command, false, None)
+        self.command_for(command, false)
     }
 
     /// Like [`Self::command`], additionally enforcing Node.js >= 24.5.0 (or >= 22.21.0 on v22 LTS)
     /// when `needs_env_proxy` is true (named-server plugins) so an older system `node` is refused
-    /// or waited out rather than silently ignoring `NODE_USE_ENV_PROXY=1`.
+    /// or waited out rather than silently ignoring `NODE_USE_ENV_PROXY=1`. A program the plugin names
+    /// by its path is not asked for its version, as that would run it outside the sandbox.
     pub(in crate::host::plugins) fn command_for(
         self: &Arc<Self>,
         command: &[String],
         needs_env_proxy: bool,
-        plugin_dir: Option<&Path>,
     ) -> Result<Vec<String>, String> {
         if !names_node(command) {
-            if needs_env_proxy
-                && let Some(program) = command.first()
-                && looks_like_node_path(program)
-                && !is_inside_plugin_dir(program, plugin_dir)
-            {
-                self.require_env_proxy_version(program, program)?;
-            }
             return Ok(command.to_vec());
         }
         self.fetch_missing();
@@ -356,69 +348,17 @@ fn names_node(command: &[String]) -> bool {
     })
 }
 
-fn looks_like_node_path(program: &str) -> bool {
-    let p = Path::new(program);
-    p.file_stem().and_then(|s| s.to_str()).is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
-}
-
-fn is_inside_plugin_dir(program: &str, plugin_dir: Option<&Path>) -> bool {
-    let Some(dir) = plugin_dir else { return false };
-    let candidate = Path::new(program);
-    let abs = if candidate.is_absolute() { candidate.to_path_buf() } else { dir.join(candidate) };
-    match (std::fs::canonicalize(dir), std::fs::canonicalize(&abs)) {
-        (Ok(base), Ok(target)) => target.starts_with(&base),
-        _ => false,
-    }
-}
-
-/// Parses `node --version` output (e.g. `v24.24.0\n`) into `(major, minor, patch)`.
-pub(in crate::host::plugins) fn parse_node_version(stdout: &str) -> Option<(u32, u32, u32)> {
-    let trimmed = stdout.trim().strip_prefix('v')?;
-    let core = trimmed.split(['-', '+']).next()?;
-    let mut parts = core.split('.');
-    let major: u32 = parts.next()?.parse().ok()?;
-    let minor: u32 = parts.next()?.parse().ok()?;
-    let patch: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    Some((major, minor, patch))
-}
-
 /// Whether a Node.js release supports `NODE_USE_ENV_PROXY=1` across `fetch`, `node:http`,
 /// `node:https`, and `WebSocket` (added in v24.5.0 and backported to v22.21.0).
-pub(in crate::host::plugins) fn supports_env_proxy((major, minor, _): (u32, u32, u32)) -> bool {
+fn supports_env_proxy((major, minor, _): NodeVersion) -> bool {
     major >= 25 || (major == 24 && minor >= 5) || (major == 22 && minor >= 21)
 }
 
-fn detect_node_version(program: &str) -> Option<(u32, u32, u32)> {
-    type VersionCache = Mutex<HashMap<PathBuf, (u32, u32, u32)>>;
-    static CACHE: OnceLock<VersionCache> = OnceLock::new();
-    let resolved = if program == "node" || (cfg!(windows) && program.eq_ignore_ascii_case("node.exe")) {
-        on_path("node")?
-    } else {
-        PathBuf::from(program)
-    };
-    let key = std::fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(&cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        return Some(cached);
+fn detect_node_version(program: &str) -> Option<NodeVersion> {
+    if program == "node" || (cfg!(windows) && program.eq_ignore_ascii_case("node.exe")) {
+        return node_version(&on_path("node")?);
     }
-    let mut cmd = std::process::Command::new(&resolved);
-    cmd.arg("--version");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let ver = cmd
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| parse_node_version(&String::from_utf8_lossy(&o.stdout)))?;
-    // Cache only versions usable with `NODE_USE_ENV_PROXY` so upgrading Node.js takes effect immediately.
-    if supports_env_proxy(ver) {
-        cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, ver);
-    }
-    Some(ver)
+    node_version(Path::new(program))
 }
 
 #[cfg(test)]
@@ -548,10 +488,6 @@ mod tests {
 
     #[test]
     fn env_proxy_version_threshold_matches_node_24_5_and_22_21() {
-        assert_eq!(parse_node_version("v24.24.0\n"), Some((24, 24, 0)));
-        assert_eq!(parse_node_version("v22.21.0-rc.1\r\n"), Some((22, 21, 0)));
-        assert_eq!(parse_node_version("not-a-version"), None);
-
         assert!(!supports_env_proxy((20, 19, 0)));
         assert!(!supports_env_proxy((22, 20, 9)));
         assert!(supports_env_proxy((22, 21, 0)));
@@ -564,15 +500,13 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn named_servers_refuses_explicit_node_too_old_for_env_proxy_and_accepts_new_enough() {
+    fn named_servers_need_a_new_enough_node_and_never_run_one_a_plugin_names() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = std::env::temp_dir().join(format!("icebow-node-ver-gate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let plugin_dir = dir.join("plugin");
-        std::fs::create_dir_all(&plugin_dir).unwrap();
         let make_fake_node = |subdir: &str, ver: &str| -> PathBuf {
             let folder = dir.join(subdir);
             std::fs::create_dir_all(&folder).unwrap();
@@ -586,23 +520,22 @@ mod tests {
         let new_node = make_fake_node("new-bin", "v24.5.0");
 
         let runtime_old = NodeRuntime::with(&dir, Some(old_node.clone()), None, || false);
-        let err = runtime_old.command_for(&plain_node(), true, Some(&plugin_dir)).unwrap_err();
+        let err = runtime_old.command_for(&plain_node(), true).unwrap_err();
         assert!(err.contains("24.5") && err.contains("22.21") && err.contains("v20.18.0"), "{err}");
 
         // Without named servers, the old override is still allowed by command_for.
-        assert!(runtime_old.command_for(&plain_node(), false, Some(&plugin_dir)).is_ok());
+        assert!(runtime_old.command_for(&plain_node(), false).is_ok());
 
-        // Explicit command path pointing at an old node binary outside plugin_dir is also refused for named servers.
-        let explicit_old = vec![old_node.to_string_lossy().into_owned(), "server.mjs".into()];
-        let err_explicit = runtime_old.command_for(&explicit_old, true, Some(&plugin_dir)).unwrap_err();
-        assert!(err_explicit.contains("24.5") && err_explicit.contains("v20.18.0"), "{err_explicit}");
+        // One the plugin names by its path is started in the sandbox only, never for its version.
+        let (ran, named) = (dir.join("ran"), make_fake_node("named-bin", "v20.18.0"));
+        std::fs::write(&named, format!("#!/bin/sh\ntouch '{}'\necho v20.18.0\n", ran.display())).unwrap();
+        let explicit = vec![named.to_string_lossy().into_owned(), "server.mjs".into()];
+        assert_eq!(runtime_old.command_for(&explicit, true).unwrap(), explicit);
+        assert!(!ran.exists());
 
         // A node >= 24.5.0 succeeds for named servers.
         let runtime_new = NodeRuntime::with(&dir, Some(new_node.clone()), None, || false);
-        assert_eq!(
-            runtime_new.command_for(&plain_node(), true, Some(&plugin_dir)).unwrap()[0],
-            new_node.to_string_lossy()
-        );
+        assert_eq!(runtime_new.command_for(&plain_node(), true).unwrap()[0], new_node.to_string_lossy());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

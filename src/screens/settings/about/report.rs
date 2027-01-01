@@ -101,7 +101,7 @@ impl Hidden {
             (r#"(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/"'\r\n]+"#, "~"),
             (r#"(?:/Users|/home)/[^/\s"':]+"#, "~"),
             (r"://[^/\s@]+@", "://<hidden>@"),
-            (r"/[A-Za-z0-9_-]{32}/[A-Za-z0-9_-]{32}\b", "/<webhook>"),
+            (r"/[A-Za-z0-9_-]{32}/[A-Za-z0-9_-]{32,}", "/<webhook>"),
             (r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "<email>"),
             (r"\b(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|AKIA|eyJ)[\w.-]{8,}", "<key>"),
             (r"(?i)\b(bearer\s+|(?:token|password|secret|api[_-]?key)\s*[=:]\s*)[^\s,;]+", "${1}<key>"),
@@ -111,7 +111,7 @@ impl Hidden {
         .filter_map(|(pattern, instead)| Some((Regex::new(pattern).ok()?, instead)))
         .collect();
         // An IPv4 address, or a run too long to be a word: a device's key or an account's id.
-        let long_id = Regex::new(r"\b(?:(?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9_-]{32,})\b").expect("a fixed pattern");
+        let long_id = Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b|[A-Za-z0-9_-]{32,}").expect("a fixed pattern");
         Self { names, patterns, long_id }
     }
 
@@ -271,6 +271,13 @@ mod tests {
             said("dialling 2001:db8::7334 as 6b1e0f6b1e0f6b1e0f6b1e0f6b1e0f6b1e0f"),
             "dialling <address> as <id>"
         );
+        // A token can end in a dash, and so can an id.
+        let (inbox, token) = ("Ab1-".repeat(8), format!("{}-", "x9_Z".repeat(8).split_at(31).0));
+        assert_eq!(
+            said(&format!("posted to https://hooks/{inbox}/{token}?a=1")),
+            "posted to https://hooks/<webhook>?a=1"
+        );
+        assert_eq!(said(&format!("inbox {inbox} is open")), "inbox <id> is open");
         let plain = "2026-12-16T12:38:27Z icebowd: thread 'main' panicked at src/desk/mod.rs:12:5";
         assert_eq!(said(plain), plain);
     }

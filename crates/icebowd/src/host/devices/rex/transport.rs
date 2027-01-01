@@ -19,6 +19,9 @@ use icebow_link::TsnetSupervisor;
 use icebow_proto::DEFAULT_REX_PORT;
 use tokio::net::TcpStream;
 
+#[cfg(unix)]
+use crate::machine::disk::access::socket_folder;
+
 use super::{
     client::{
         BlockEventCallback, HostsChangedCallback, ListChangedCallback, PerformHandler, RexClient, SessionCountCallback,
@@ -179,7 +182,11 @@ impl SshTunnelGuard {
             bail!("Invalid remote Rex socket path `{remote_socket}`");
         }
 
-        let local_socket = make_short_tunnel_socket_path()?;
+        let local_socket = socket_folder("rex")?.join(format!(
+            "p{}-{}.sock",
+            std::process::id(),
+            SSH_SOCK_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
         match std::fs::remove_file(&local_socket) {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -299,35 +306,6 @@ async fn connect_unix_with_retry(path: &Path) -> std::io::Result<tokio::net::Uni
         }
     }
     Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "socket not ready")))
-}
-
-#[cfg(unix)]
-fn make_short_tunnel_socket_path() -> Result<PathBuf> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-    let seq = SSH_SOCK_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let name = format!("p{pid}-{seq}.sock");
-    let base = if Path::new("/tmp").is_dir() { PathBuf::from("/tmp") } else { std::env::temp_dir() };
-    let uid = unsafe { libc::geteuid() };
-    let dir = base.join(format!("icebow-rex-{uid}"));
-    match std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(err) => return Err(err).with_context(|| format!("create SSH tunnel socket dir {}", dir.display())),
-    }
-    let meta =
-        std::fs::symlink_metadata(&dir).with_context(|| format!("inspect SSH tunnel socket dir {}", dir.display()))?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        bail!("SSH tunnel socket path {} is not a real directory", dir.display());
-    }
-    if meta.uid() != uid {
-        bail!("SSH tunnel socket directory {} is not owned by current user (uid {uid})", dir.display());
-    }
-    if meta.permissions().mode() & 0o777 != 0o700 {
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-            .with_context(|| format!("chmod 0700 {}", dir.display()))?;
-    }
-    Ok(dir.join(name))
 }
 
 /// Summarizes SSH stderr output while preserving multi-line login/auth messages that contain an

@@ -76,6 +76,14 @@ pub(crate) fn plugin_config_option_about(plugin_id: &str, field_key: &str, value
     lookup_matching(&format!("plugins.{plugin_id}.config.{field_key}.options.{value}.about"), raw)
 }
 
+pub(crate) fn plugin_secret_label(plugin_id: &str, key: &str, raw: &str) -> SharedString {
+    lookup_matching(&format!("plugins.{plugin_id}.secrets.{key}.label"), raw)
+}
+
+pub(crate) fn plugin_secret_description(plugin_id: &str, key: &str, raw: &str) -> SharedString {
+    lookup_matching(&format!("plugins.{plugin_id}.secrets.{key}.description"), raw)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -168,6 +176,12 @@ mod tests {
                 let rid = recognizer["id"].as_str().expect("recognizer id");
                 let name = recognizer["name"].as_str().expect("recognizer name");
                 assert_en_key(en, &format!("plugins.{id}.recognizers.{rid}.name"), name);
+            }
+            for secret in doc["secrets"].as_array().into_iter().flatten() {
+                let key = secret["key"].as_str().expect("secret key");
+                assert_en_key(en, &format!("plugins.{id}.secrets.{key}.label"), secret["label"].as_str().unwrap());
+                let about = secret["description"].as_str().unwrap();
+                assert_en_key(en, &format!("plugins.{id}.secrets.{key}.description"), about);
             }
             if let Some(config) = doc["config"].as_array() {
                 for field in config {

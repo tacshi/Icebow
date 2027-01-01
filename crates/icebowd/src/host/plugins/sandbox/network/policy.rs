@@ -488,6 +488,13 @@ impl ResolvedConfigTarget {
         if !self.allow_plain_http && self.port == default_port { host } else { format!("{host}:{}", self.port) }
     }
 
+    fn is_this_computer(&self) -> bool {
+        match &self.host {
+            ConfigHost::Domain(name) => name == "localhost" || name.ends_with(".localhost"),
+            ConfigHost::Ip(ip) => ip.is_loopback(),
+        }
+    }
+
     pub(in crate::host::plugins) fn display_for_approval(&self) -> String {
         if self.allow_plain_http { format!("http://{}", self.display_host_port()) } else { self.display_host_port() }
     }
@@ -607,6 +614,13 @@ impl SharedNetworkPolicy {
         let resolved = resolve_config_targets(&self.rules, config_values);
         *self.config_targets.write().unwrap_or_else(|e| e.into_inner()) = resolved;
         self.revision_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+    }
+
+    /// Whether it lets the plugin reach more than this computer. A server whose setting is empty counts,
+    /// as it isn't known where that will be.
+    pub(in crate::host::plugins) fn reaches_further(&self) -> bool {
+        let targets = self.config_targets.read().unwrap_or_else(|e| e.into_inner());
+        self.rules.len() > targets.len() || !targets.iter().all(ResolvedConfigTarget::is_this_computer)
     }
 
     pub(in crate::host::plugins) fn subscribe(&self) -> watch::Receiver<u64> {

@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::GzDecoder;
-use icebow_proto::{CanvasScope, PluginSummary, PluginToolApproval, PluginUpdatePreview, Schedule};
+use icebow_proto::{CanvasScope, PluginSummary, PluginTier, PluginToolApproval, PluginUpdatePreview, Schedule};
 use reqwest::{StatusCode, header::HeaderMap};
 use semver::Version;
 use tar::Archive;
@@ -615,8 +615,12 @@ pub(in crate::host::plugins) fn compute_update_warnings(
     if !added_secrets.is_empty() {
         warnings.push(format!("Requests access to new secrets: {}.", added_secrets.join(", ")));
     }
-    let net_diff =
-        NetworkPermission::diff(&prev.permissions.network, &prev.config, &next.permissions.network, &next.config);
+    // One that had no program reached no server, whatever it asked for.
+    let prev_network = match prev.tier {
+        PluginTier::Declarative => &NetworkPermission::Blocked,
+        _ => &prev.permissions.network,
+    };
+    let net_diff = NetworkPermission::diff(prev_network, &prev.config, &next.permissions.network, &next.config);
     warnings.extend(net_diff.warnings(&next.config));
     if !next.recognizers.is_empty() {
         let names = next.recognizer_names();
@@ -769,13 +773,13 @@ pub(in crate::host::plugins) fn compute_update_warnings(
         }
     }
     if !next.webhooks.is_empty() {
-        let prev_by_id: BTreeMap<&str, &super::super::manifest::DeclaredWebhook> =
+        let prev_by_id: BTreeMap<&str, &super::super::triggers::DeclaredWebhook> =
             prev.webhooks.iter().map(|w| (w.id.as_str(), w)).collect();
         for wh in &next.webhooks {
             let label = wh.display_label();
             match prev_by_id.get(wh.id.as_str()).copied() {
                 None => {
-                    if matches!(wh.verify, super::super::manifest::WebhookVerify::Plugin) {
+                    if matches!(wh.verify, super::super::triggers::WebhookVerify::Plugin) {
                         warnings.push(format!(
                             "Adds webhook `{label}` (can be started from the internet; only the plugin checks the signature)."
                         ));
@@ -784,7 +788,7 @@ pub(in crate::host::plugins) fn compute_update_warnings(
                     }
                 }
                 Some(old) => {
-                    use super::super::manifest::WebhookVerify;
+                    use super::super::triggers::WebhookVerify;
                     match (&old.verify, &wh.verify) {
                         (WebhookVerify::HmacSha256 { .. }, WebhookVerify::Plugin) => {
                             warnings.push(format!(
