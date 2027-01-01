@@ -13,7 +13,10 @@ use std::{
 };
 
 use icebow_proto::HostId;
-use iroh::{Endpoint, endpoint::Connection};
+use iroh::{
+    Endpoint,
+    endpoint::{Connection, WeakConnectionHandle},
+};
 use tokio::{
     sync::{Notify, watch},
     time::Instant,
@@ -86,9 +89,9 @@ impl Beside {
     /// Keeps a connection to `host` over the local network until the one it is beside `ends`. `place`
     /// gives what to dial it from and its reach, each time it is looked for. Only the first to ask for
     /// it is heard.
-    pub(crate) fn seek<F, Finding>(&self, ends: Ends, host: HostId, place: F)
+    pub(crate) fn seek<F, Finding>(&self, ends: Ends, host: HostId, mut place: F)
     where
-        F: Fn() -> Finding + Send + 'static,
+        F: FnMut() -> Finding + Send + 'static,
         Finding: Future<Output = Option<(Endpoint, Vec<String>)>> + Send,
     {
         if self.sought.swap(true, Ordering::AcqRel) {
@@ -96,35 +99,40 @@ impl Beside {
         }
         let beside = self.lan.clone();
         tokio::spawn(async move {
-            let over = ended(ends);
-            tokio::pin!(over);
-            let mut pause = LOOKS_AGAIN.0;
-            loop {
-                let moved = MOVED.notified();
-                tokio::pin!(moved);
-                let found = tokio::select! {
-                    () = &mut over => return,
-                    found = connect(&host, place()) => found,
-                };
-                if let Some(lan) = found {
-                    beside.send_replace(Some(lan.clone()));
-                    let elsewhere = tokio::select! {
-                        () = &mut over => return lan.close(0u32.into(), b"bye"),
-                        _ = lan.closed() => false,
-                        () = &mut moved => true,
-                    };
-                    // Once this device moved, it may lead nowhere. What is open on it keeps it until then.
-                    beside.send_replace(None);
-                    pause = LOOKS_AGAIN.0;
-                    if elsewhere {
-                        continue;
+            // Also those from before this device moved, for as long as something is still open on them.
+            let mut made: Vec<WeakConnectionHandle> = Vec::new();
+            let looks = async {
+                let mut pause = LOOKS_AGAIN.0;
+                loop {
+                    let moved = MOVED.notified();
+                    tokio::pin!(moved);
+                    if let Some(lan) = connect(&host, place()).await {
+                        made.retain(|made| made.upgrade().is_some());
+                        made.push(lan.weak_handle());
+                        beside.send_replace(Some(lan.clone()));
+                        let elsewhere = tokio::select! {
+                            _ = lan.closed() => false,
+                            () = &mut moved => true,
+                        };
+                        // Once this device moved, it may lead nowhere. What is open on it stays there.
+                        beside.send_replace(None);
+                        pause = LOOKS_AGAIN.0;
+                        if elsewhere {
+                            continue;
+                        }
+                    }
+                    tokio::select! {
+                        () = tokio::time::sleep(pause) => pause = (pause * 2).min(LOOKS_AGAIN.1),
+                        () = &mut moved => pause = LOOKS_AGAIN.0,
                     }
                 }
-                tokio::select! {
-                    () = &mut over => return,
-                    () = tokio::time::sleep(pause) => pause = (pause * 2).min(LOOKS_AGAIN.1),
-                    () = &mut moved => pause = LOOKS_AGAIN.0,
-                }
+            };
+            tokio::select! {
+                () = ended(ends) => {}
+                () = looks => {}
+            }
+            for lan in made.iter().filter_map(WeakConnectionHandle::upgrade) {
+                lan.close(0u32.into(), b"bye");
             }
         });
     }
@@ -241,7 +249,8 @@ mod tests {
         let third = comes.recv().await.unwrap();
         conn.close(0, b"bye");
         assert_eq!(told(&mut ways).await, None, "it tells nothing more");
-        tokio::time::timeout(SOON, third.closed()).await.expect("the one beside it ends with it");
+        let both = async { tokio::join!(first.closed(), third.closed()) };
+        tokio::time::timeout(SOON, both).await.expect("all beside it end with it, also where something is open");
         drop(device);
     }
 

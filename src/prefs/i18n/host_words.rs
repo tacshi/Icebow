@@ -202,6 +202,33 @@ mod tests {
     }
 
     #[test]
+    fn why_a_file_was_not_sent_is_said_in_every_language() {
+        for text in [
+            "Could not open a connection to send the file.",
+            "The host did not say where it takes the file.",
+            "This computer is waiting for too many files already. Try again in a minute.",
+            "a.png could not be read to attach it.",
+            "tides is a folder. A folder is attached only on the computer it is on.",
+            "a.png is too large to attach: a file is 2 GB at most.",
+        ] {
+            assert!(patterns().iter().any(|known| known.filled(text).is_some()), "{text}");
+        }
+        for why in [
+            "It was stopped.",
+            "It changed while it was sent.",
+            "It could not be read: Permission denied (os error 13).",
+            "It could not be kept: No space left on device (os error 28).",
+            "The host no longer takes it.",
+            "The connection to the host was lost.",
+        ] {
+            let text = format!("a.png was not sent to the end. {why}");
+            let filled = patterns().iter().find_map(|known| known.filled(&text).map(|filled| (&known.holes, filled)));
+            assert_eq!(filled, Some((&vec!["name".to_owned(), "said".to_owned()], vec!["a.png", why])));
+            assert!(patterns().iter().any(|known| known.filled(why).is_some()), "{why}");
+        }
+    }
+
+    #[test]
     fn the_card_for_a_background_command_is_said_in_every_language() {
         for text in ["Run", "Run a command in the background?"] {
             assert!(patterns().iter().any(|known| known.holes.is_empty() && known.words[0] == text), "{text}");

@@ -362,7 +362,7 @@ fn give(host: &Host, files: &[PathBuf], heard: &dyn Fn(&str, u64) -> bool) -> Re
             serde_json::from_value(taking).map_err(|_| "The host did not say where it takes the file.".to_owned())?;
         let to = reached(host, &doors, &to).ok_or("Could not open a connection to send the file.")?;
         if !heard(&id, before) {
-            return Err(format!("{name} was not sent to the end."));
+            return Err(format!("{name} was not sent to the end. It was stopped."));
         }
         hand(&to, &mut from, bytes, &|sent| heard(&id, before + sent))
             .map_err(|why| format!("{name} was not sent to the end. {why}"))?;

@@ -19,6 +19,12 @@ const MAX_HEADER_LINE: usize = 8192;
 const MAX_HEADERS: usize = 100;
 const MAX_DOWNLOAD: u64 = 4 * 1024 * 1024 * 1024;
 const HANDED_PART: usize = 256 * 1024;
+/// How long a host that takes a file may say nothing: it says now and then that it still comes, and for
+/// a minute without any of it, it waits.
+const SILENT: Duration = Duration::from_secs(90);
+/// How long nothing at all may go towards it. By then it gave the file up itself.
+const STUCK: Duration = Duration::from_secs(300);
+const LOST: &str = "The connection to the host was lost.";
 
 fn destinations<'a>(folder: &'a Path, name: &str) -> impl Iterator<Item = PathBuf> + 'a {
     let name = Path::new(name).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
@@ -65,8 +71,12 @@ impl<'a> Request<'a> {
 /// The status a host answers with, and what comes after it.
 fn answered(stream: TcpStream) -> io::Result<(u16, BufReader<TcpStream>)> {
     let mut reply = BufReader::new(stream);
-    let status = read_line_capped(&mut reply)?;
-    Ok((status.split_whitespace().nth(1).and_then(|code| code.parse().ok()).unwrap_or_default(), reply))
+    Ok((status_of(&mut reply)?, reply))
+}
+
+fn status_of(reply: &mut impl BufRead) -> io::Result<u16> {
+    let line = read_line_capped(reply)?;
+    Ok(line.split_whitespace().nth(1).and_then(|code| code.parse().ok()).unwrap_or_default())
 }
 
 pub fn save(from: &str, name: &str, folder: &Path) -> Result<PathBuf, String> {
@@ -88,44 +98,93 @@ pub fn save(from: &str, name: &str, folder: &Path) -> Result<PathBuf, String> {
 /// Hands the `bytes` bytes that `from` gives to the host, at the address `to` it takes them at.
 /// `heard` is told how many went after each part, and ends it there by saying no.
 pub(crate) fn hand(to: &str, from: &mut impl Read, bytes: u64, heard: &dyn Fn(u64) -> bool) -> Result<(), String> {
+    hand_within(SILENT, to, from, bytes, heard)
+}
+
+fn hand_within(
+    silent: Duration,
+    to: &str,
+    from: &mut impl Read,
+    bytes: u64,
+    heard: &dyn Fn(u64) -> bool,
+) -> Result<(), String> {
     const STOPPED: &str = "It was stopped.";
-    let gone = |_| "The connection to the host was lost.".to_owned();
-    let Request { mut stream, at, path } =
-        Request::to(to).ok_or("That is not where a host takes files.")?.map_err(gone)?;
-    stream.set_write_timeout(Some(TRANSFERS)).map_err(gone)?;
-    stream.set_read_timeout(Some(TRANSFERS)).map_err(gone)?;
+    let gone = |_| LOST.to_owned();
+    let Request { stream, at, path } = Request::to(to).ok_or(LOST)?.map_err(gone)?;
+    stream.set_write_timeout(Some(STUCK)).map_err(gone)?;
+    stream.set_read_timeout(Some(silent)).map_err(gone)?;
     let head = format!("PUT /{path} HTTP/1.1\r\nHost: {at}\r\nContent-Length: {bytes}\r\nConnection: close\r\n\r\n");
-    stream.write_all(head.as_bytes()).map_err(gone)?;
-    let (mut part, mut sent) = (vec![0_u8; HANDED_PART], 0);
-    while sent < bytes {
+    (&stream).write_all(head.as_bytes()).map_err(gone)?;
+    let mut host = Answers { stream: &stream, reply: BufReader::new(&stream) };
+    let (mut part, mut sent, mut status) = (vec![0_u8; HANDED_PART], 0, None);
+    while sent < bytes && status.is_none() {
         let most = usize::try_from(bytes - sent).map_or(HANDED_PART, |left| left.min(HANDED_PART));
         let read = from.read(&mut part[..most]).map_err(|why| format!("It could not be read: {why}."))?;
         if read == 0 {
             return Err("It changed while it was sent.".to_owned());
         }
-        // The host answers before it has it all only to say why it takes no more.
-        if stream.write_all(&part[..read]).is_err() || answers(&stream) {
+        if (&stream).write_all(&part[..read]).is_err() {
+            // The host may have said why it takes no more.
             break;
         }
         sent += read as u64;
         if !heard(sent) {
             return Err(STOPPED.to_owned());
         }
+        while status.is_none() && host.waiting() {
+            status = host.next().map_err(gone)?;
+        }
     }
-    let (status, mut reply) = answered(stream).map_err(gone)?;
-    if status == 200 {
-        return Ok(());
+    // All of it went from here. However long it takes to get there, the host says that it still comes.
+    let status = loop {
+        match status {
+            Some(status) => break status,
+            None => status = host.next().map_err(gone)?,
+        }
+        if !heard(sent) {
+            return Err(STOPPED.to_owned());
+        }
+    };
+    match status {
+        200 => Ok(()),
+        500 => {
+            let length = length_of(&mut host.reply).map_err(gone)?.min(MAX_HEADER_LINE as u64);
+            let mut why = String::new();
+            host.reply.take(length).read_to_string(&mut why).map_err(gone)?;
+            Err(why)
+        }
+        _ => Err("The host no longer takes it.".to_owned()),
     }
-    let length = length_of(&mut reply).map_err(gone)?.min(MAX_HEADER_LINE as u64);
-    let mut why = String::new();
-    reply.take(length).read_to_string(&mut why).map_err(gone)?;
-    Err(why)
 }
 
-/// Whether the host said something already, or hung up.
-fn answers(stream: &TcpStream) -> bool {
-    let waits = stream.set_nonblocking(true).is_ok() && stream.peek(&mut [0]).is_err();
-    stream.set_nonblocking(false).is_err() || !waits
+/// What a host says while it is handed a file.
+struct Answers<'a> {
+    stream: &'a TcpStream,
+    reply: BufReader<&'a TcpStream>,
+}
+
+impl Answers<'_> {
+    /// Whether it said something that was not read yet, or hung up.
+    fn waiting(&self) -> bool {
+        if !self.reply.buffer().is_empty() {
+            return true;
+        }
+        let nothing = self.stream.set_nonblocking(true).is_ok() && self.stream.peek(&mut [0]).is_err();
+        self.stream.set_nonblocking(false).is_err() || !nothing
+    }
+
+    /// Waits for what it says next: how it went, or nothing yet but that the file still comes.
+    fn next(&mut self) -> io::Result<Option<u16>> {
+        let status = status_of(&mut self.reply)?;
+        if status == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        if !(100..200).contains(&status) {
+            return Ok(Some(status));
+        }
+        while !read_line_capped(&mut self.reply)?.trim().is_empty() {}
+        Ok(None)
+    }
 }
 
 /// Fetches up to `max_bytes` from a loopback `http://127.0.0.1:...` URL served by Icebow.
@@ -251,15 +310,19 @@ mod tests {
         assert_eq!(std::fs::read(folder.join("setup.exe.part")).unwrap(), b"keep");
     }
 
-    /// Hands `bytes` bytes to a host that answers with `says` once it has the head and `takes` more.
-    fn handed(bytes: u64, takes: u64, says: &'static str) -> (Result<(), String>, u64) {
+    /// Hands `bytes` bytes to a host that does `serves` once it has the head, and that may say nothing for
+    /// `silent`. Gives how it went, and how many bytes went from here.
+    fn handed(
+        silent: Duration,
+        bytes: u64,
+        serves: impl FnOnce(&mut BufReader<TcpStream>) + Send + 'static,
+    ) -> (Result<(), String>, u64) {
         let host = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let to = format!("http://{}/put/key", host.local_addr().unwrap());
         let serves = std::thread::spawn(move || {
             let mut heard = BufReader::new(host.accept().unwrap().0);
             while !read_line_capped(&mut heard).unwrap().trim().is_empty() {}
-            assert_eq!(io::copy(&mut heard.by_ref().take(takes), &mut io::sink()).unwrap(), takes);
-            heard.get_mut().write_all(says.as_bytes()).unwrap();
+            serves(&mut heard);
             let _ = io::copy(&mut heard, &mut io::sink());
         });
         let sent = std::cell::Cell::new(0);
@@ -267,21 +330,59 @@ mod tests {
             sent.set(now);
             true
         };
-        let result = hand(&to, &mut io::repeat(7), bytes, &heard);
+        let result = hand_within(silent, &to, &mut io::repeat(7), bytes, &heard);
         serves.join().unwrap();
         (result, sent.get())
     }
 
+    fn takes(from: &mut BufReader<TcpStream>, bytes: u64) {
+        assert_eq!(io::copy(&mut from.by_ref().take(bytes), &mut io::sink()).unwrap(), bytes);
+    }
+
+    fn says(to: &mut BufReader<TcpStream>, what: &str) {
+        to.get_mut().write_all(what.as_bytes()).unwrap();
+    }
+
+    const TAKEN: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    const STILL: &str = "HTTP/1.1 102 Processing\r\n\r\n";
+
     #[test]
     fn a_file_is_handed_whole_and_a_host_that_takes_no_more_is_heard_at_once() {
-        let whole = 5 * HANDED_PART as u64 + 3;
-        assert_eq!(handed(whole, whole, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"), (Ok(()), whole));
-        assert_eq!(handed(0, 0, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"), (Ok(()), 0));
+        for whole in [0, 5 * HANDED_PART as u64 + 3] {
+            let all = handed(SILENT, whole, move |host| {
+                takes(host, whole);
+                says(host, TAKEN);
+            });
+            assert_eq!(all, (Ok(()), whole));
+        }
         let huge = 1 << 40;
-        let full = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 8\r\n\r\nNo room.";
-        let (result, sent) = handed(huge, 1000, full);
+        let (result, sent) = handed(SILENT, huge, |host| {
+            says(host, STILL);
+            takes(host, 1000);
+            says(host, STILL);
+            says(host, "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 8\r\n\r\nNo room.");
+        });
         assert_eq!(result, Err("No room.".to_owned()));
         assert!(sent < huge);
+    }
+
+    #[test]
+    fn a_file_may_take_long_to_get_there_for_as_long_as_the_host_says_that_it_comes() {
+        let silent = Duration::from_millis(400);
+        let (result, sent) = handed(silent, 1000, move |host| {
+            for _ in 0..10 {
+                std::thread::sleep(silent / 4);
+                takes(host, 100);
+                says(host, STILL);
+            }
+            says(host, TAKEN);
+        });
+        assert_eq!((result, sent), (Ok(()), 1000));
+
+        let (result, _) = handed(silent, 1000, |host| says(host, STILL));
+        assert_eq!(result, Err(LOST.to_owned()), "it says nothing more");
+        let (result, _) = handed(silent, 1000, |host| host.get_ref().shutdown(std::net::Shutdown::Both).unwrap());
+        assert_eq!(result, Err(LOST.to_owned()), "it hung up");
     }
 
     #[test]

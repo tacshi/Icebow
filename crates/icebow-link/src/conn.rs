@@ -123,7 +123,7 @@ impl LinkConn {
     /// `place` gives what to dial the host from, and its reach.
     pub(crate) fn seek_lan<F, Finding>(&self, host: HostId, place: F)
     where
-        F: Fn() -> Finding + Send + 'static,
+        F: FnMut() -> Finding + Send + 'static,
         Finding: Future<Output = Option<(Endpoint, Vec<String>)>> + Send,
     {
         if let LinkConn::Tsnet(c, beside) = self {

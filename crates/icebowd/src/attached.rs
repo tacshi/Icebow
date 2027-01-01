@@ -132,7 +132,6 @@ pub(crate) fn put(home: &Path, id: Option<&str>, name: &str, at: u64, data: &[u8
 /// A file this host was told of, to be kept like those of [`put`] once it comes.
 pub(crate) struct Coming {
     id: String,
-    name: String,
     path: PathBuf,
     bytes: u64,
 }
@@ -147,15 +146,11 @@ impl Coming {
         }
         let id = fresh_id()?;
         let path = folder(home).join(&id).join(name);
-        Ok(Self { id, name: name.to_owned(), path, bytes })
+        Ok(Self { id, path, bytes })
     }
 
     pub(crate) fn id(&self) -> &str {
         &self.id
-    }
-
-    pub(crate) fn name(&self) -> &str {
-        &self.name
     }
 
     pub(crate) fn path(&self) -> &Path {

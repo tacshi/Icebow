@@ -12,7 +12,7 @@ use crate::{
     DialError, bridge,
     carrier::{
         ALPN, Open, address, allows_ip_for_relays, allows_public_fallback, alternate_relay_urls,
-        cached_client_endpoint, default_public_relay_urls, identity, recover_client_endpoint, resolve_address, runtime,
+        cached_client_endpoint, candidates, default_public_relay_urls, identity, recover_client_endpoint, runtime,
         send_open,
     },
     conn::{LinkConn, LinkRecv, LinkSend},
@@ -369,16 +369,10 @@ where
             });
         }
         let has_tsnet = !tsnet_targets.is_empty();
-        let resolve_host = host.clone();
-        let resolve_reach = reach.clone();
-        let quic_ep = primary_ep.clone();
-        race.spawn(async move {
-            let resolved = resolve_address(&resolve_host, &resolve_reach).await?;
-            if resolved.addrs.is_empty() && has_tsnet {
-                anyhow::bail!("no QUIC addresses for Tailscale host");
-            }
-            connect_candidate(quic_ep, 0, resolved, Vec::new()).await
-        });
+        for to in candidates(static_to.clone(), &reach, has_tsnet) {
+            let quic_ep = primary_ep.clone();
+            race.spawn(async move { connect_candidate(quic_ep, 0, to.await?, Vec::new()).await });
+        }
         let to = static_to;
 
         // Race the local daemon's already-established peer link concurrently with the direct dial

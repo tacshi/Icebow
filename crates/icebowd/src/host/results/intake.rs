@@ -14,6 +14,7 @@ use icebow_proto::FileTaking;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::Semaphore,
 };
 
 use crate::{
@@ -28,10 +29,15 @@ const BEGINS: Duration = Duration::from_secs(60);
 /// How long a file may send nothing before it is given up. However large it is, it may take as long
 /// as it needs.
 const STALLED: Duration = Duration::from_secs(60);
+/// How often one who sends a file is told that it still comes. What it sent may be long on its way, so it
+/// cannot know by itself.
+const TELLS: Duration = Duration::from_secs(10);
+const STILL_COMES: &[u8] = b"HTTP/1.1 102 Processing\r\n\r\n";
 /// How long one whose file is not taken has to hear of it.
 const LETS_PAST: Duration = Duration::from_secs(10);
 const PART: usize = 256 * 1024;
 const MOST_TOLD_OF: usize = 256;
+const MOST_AT_ONCE: usize = 64;
 
 struct Told {
     file: Coming,
@@ -96,12 +102,18 @@ impl Door {
         let listener = TcpListener::from_std(listener)?;
         let waiting = Waiting::default();
         let told = waiting.clone();
+        let gate = Arc::new(Semaphore::new(MOST_AT_ONCE));
         let task = tokio::spawn(async move {
             loop {
                 match listener.accept().await {
                     Ok((stream, _)) => {
+                        // One too many is hung up on.
+                        let Ok(permit) = gate.clone().try_acquire_owned() else { continue };
                         let told = told.clone();
-                        tokio::spawn(async move { drop(serve(stream, port, &told).await) });
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            let _ = serve(stream, port, &told).await;
+                        });
                     }
                     Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
                 }
@@ -122,7 +134,7 @@ async fn serve(mut stream: TcpStream, port: u16, waiting: &Waiting) -> std::io::
             Ok(()) => Reply::plain("200 OK"),
             Err(why) => {
                 file.forget();
-                Reply::saying("500 Internal Server Error", &format!("{} could not be kept: {why}.", file.name()))
+                Reply::saying("500 Internal Server Error", &format!("It could not be kept: {why}."))
             }
         },
         Err(status) => Reply::plain(status),
@@ -166,13 +178,19 @@ fn asked<'a>(head: &'a [u8], port: u16, waiting: &Waiting) -> Result<(Coming, &'
     waiting.remove(key).map(|told| (told.file, begun)).ok_or("404 Not Found")
 }
 
-/// Writes `file`, whose first bytes `begun` came already, as the rest of it comes.
+/// Writes `file`, whose first bytes `begun` came already, as the rest of it comes, and tells now and
+/// then that it does.
 async fn keep(stream: &mut TcpStream, begun: &[u8], file: &Coming) -> std::io::Result<()> {
     let mut into = tokio::fs::File::from_std(file.create()?);
     into.write_all(begun).await?;
     let mut left = file.bytes() - begun.len() as u64;
     let mut part = vec![0; PART];
+    let mut told: Option<Instant> = None;
     while left > 0 {
+        if told.is_none_or(|told| told.elapsed() >= TELLS) {
+            told = Some(Instant::now());
+            stream.write_all(STILL_COMES).await?;
+        }
         let most = usize::try_from(left).map_or(PART, |left| left.min(PART));
         let read = tokio::time::timeout(STALLED, stream.read(&mut part[..most]))
             .await
@@ -213,7 +231,8 @@ mod tests {
         let _ = stream.shutdown().await;
         let mut reply = String::new();
         let _ = stream.read_to_string(&mut reply).await;
-        reply.lines().next().unwrap_or_default().trim_start_matches("HTTP/1.1 ").to_owned()
+        let last = reply.rsplit_once("HTTP/1.1 ").map_or("", |(_, last)| last);
+        last.lines().next().unwrap_or_default().to_owned()
     }
 
     #[tokio::test]
@@ -232,6 +251,34 @@ mod tests {
         let empty = intake.expect(&home, "empty.txt", 0).unwrap();
         assert_eq!(says(&empty.to, &[], b"").await, "200 OK");
         assert_eq!(std::fs::metadata(&empty.path).unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn one_who_sends_is_told_that_the_file_still_comes_and_one_too_many_is_hung_up_on() {
+        let (home, intake) = (home("slow"), Intake::default());
+        let taking = intake.expect(&home, "a.bin", 10).unwrap();
+        let (at, path) = taking.to.strip_prefix("http://").unwrap().split_once('/').unwrap();
+        let mut sends = TcpStream::connect(at).await.unwrap();
+        let head = format!("PUT /{path} HTTP/1.1\r\nHost: {at}\r\nContent-Length: 10\r\n\r\n");
+        sends.write_all(head.as_bytes()).await.unwrap();
+        sends.write_all(b"four").await.unwrap();
+        let mut heard = vec![0; STILL_COMES.len()];
+        sends.read_exact(&mut heard).await.unwrap();
+        assert_eq!(heard, STILL_COMES, "before it has the rest");
+
+        let mut others = Vec::new();
+        for _ in 1..MOST_AT_ONCE {
+            others.push(TcpStream::connect(at).await.unwrap());
+        }
+        let mut more = TcpStream::connect(at).await.unwrap();
+        assert!(!more.read(&mut [0]).await.is_ok_and(|read| read > 0));
+        drop(others);
+        sends.write_all(b" parts").await.unwrap();
+        let mut reply = String::new();
+        sends.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+        assert_eq!(std::fs::read(&taking.path).unwrap(), b"four parts");
         let _ = std::fs::remove_dir_all(&home);
     }
 

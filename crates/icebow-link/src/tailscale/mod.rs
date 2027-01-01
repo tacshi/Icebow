@@ -419,8 +419,9 @@ async fn connect_first_tcp(addrs: Vec<SocketAddr>, timeout: Duration) -> Result<
 pub(crate) mod test_mock {
     use std::{
         collections::HashMap,
-        net::SocketAddr,
+        net::{IpAddr, SocketAddr},
         sync::{Mutex, OnceLock},
+        time::Duration,
     };
 
     use tokio::net::TcpStream;
@@ -448,6 +449,33 @@ pub(crate) mod test_mock {
         let key = (virtual_host.to_ascii_lowercase(), virtual_port);
         routes().lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), local_addr);
         RouteGuard { key }
+    }
+
+    type Names = Mutex<HashMap<String, (Duration, IpAddr)>>;
+
+    fn names() -> &'static Names {
+        static NAMES: OnceLock<Names> = OnceLock::new();
+        NAMES.get_or_init(Names::default)
+    }
+
+    pub(crate) struct NameGuard(String);
+
+    impl Drop for NameGuard {
+        fn drop(&mut self) {
+            names().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        }
+    }
+
+    /// Has the MagicDNS name `name` lead to `ip`, which takes `takes` to be heard.
+    pub(crate) fn name(name: &str, takes: Duration, ip: IpAddr) -> NameGuard {
+        names().lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_owned(), (takes, ip));
+        NameGuard(name.to_owned())
+    }
+
+    pub(crate) async fn look_up(name: &str, port: u16) -> Option<[SocketAddr; 1]> {
+        let (takes, ip) = names().lock().unwrap_or_else(|e| e.into_inner()).get(name).copied()?;
+        tokio::time::sleep(takes).await;
+        Some([SocketAddr::new(ip, port)])
     }
 
     pub(crate) async fn dial(host: &str, port: u16) -> Option<BoxStream> {

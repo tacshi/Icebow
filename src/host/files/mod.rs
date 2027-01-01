@@ -25,7 +25,8 @@ impl Host {
         }
         let address = self.place().host();
         let handed = off_thread(move || icebow_client::attach(&address, &files)).await;
-        handed.unwrap_or_else(|| Err(tr_string("app.host.that_could_not_be_sent")))
+        let handed = handed.unwrap_or_else(|| Err(tr_string("app.host.that_could_not_be_sent")));
+        handed.map_err(|why| crate::i18n::said(&why).to_string())
     }
 
     /// Has the browser download `name` of what the host serves at `from`; it shows by itself how that

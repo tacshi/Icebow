@@ -11,14 +11,17 @@ use std::{
 };
 
 use icebow_proto::HostId;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::mpsc,
+};
 
 #[cfg(unix)]
 use crate::carrier::Local;
 use crate::{
     Transport,
     carrier::{self, Hears, LOCAL_CONNECT_WAIT, Loopback, SAYS_SECRET, Says, same, write_loopback},
-    conn::{LinkConn, LinkRecv, LinkSend},
+    conn::{LinkRecv, LinkSend},
 };
 
 #[cfg(unix)]
@@ -64,7 +67,8 @@ impl PeerBridgeReq {
 pub(crate) enum PeerBridgeOpened {
     Stream(LinkSend, LinkRecv),
     Probe(u8),
-    Way(LinkConn),
+    /// Says how the link goes, for as long as it is heard.
+    Way(mpsc::UnboundedReceiver<Transport>),
 }
 
 /// How a link may go, each told over the bridge by its place here.
@@ -239,11 +243,10 @@ where
             let _ = write.write_all(&[1, code]).await;
             let _ = write.flush().await;
         }
-        Some(PeerBridgeOpened::Way(link)) => {
+        Some(PeerBridgeOpened::Way(mut told)) => {
             if write.write_all(&[1]).await.is_err() {
                 return;
             }
-            let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
             let tells = async {
                 while let Some(now) = told.recv().await {
                     let place = WAYS.iter().position(|way| *way == now).and_then(|place| u8::try_from(place).ok());
@@ -255,9 +258,6 @@ where
                 }
             };
             tokio::select! {
-                () = link.watch_transport(move |now| {
-                    let _ = tell.send(now);
-                }) => {}
                 () = tells => {}
                 // The client hung up: it says nothing more.
                 _ = read.read_u8() => {}
@@ -331,8 +331,8 @@ pub(crate) async fn probe_bridged_port(peer_home: &Path, target: &HostId, port: 
     Some(code[0])
 }
 
-/// Tells `on_change` how the link that this computer's `icebowd` holds to `target` goes, now and each
-/// time that changes, until the link ends.
+/// Tells `on_change` how what is opened to `target` through this computer's `icebowd` goes, now and
+/// each time that changes, until `icebowd` holds no link to it.
 pub(crate) async fn watch_bridged(peer_home: &Path, target: &HostId, on_change: &mut (impl FnMut(Transport) + Send)) {
     let Some(root_home) = root_home_of_peer_home(peer_home) else { return };
     // Letting go of `_write` would hang up.
