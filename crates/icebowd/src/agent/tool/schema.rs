@@ -15,19 +15,19 @@ use super::{
 pub(super) fn tools() -> Value {
     let seconds = json!({
         "type": "integer",
-        "description": "Max wait (default 50, max 600); keep under your tool timeout."
+        "description": "Max wait (default 50, max 600), under your tool timeout."
     });
     let computer = json!({
         "type": "string",
-        "description": "Computer name from list_computers; omit for this computer."
+        "description": "Name from list_computers; omit for here."
     });
     let mut list = match json!([
         {
             "name": LIST,
             "description": "Lists this computer and those paired with it: status, specs, capabilities, free RAM and \
-                            load, limits, enabled agents with quota, running work, projects and recent sessions. \
-                            Config names limits; no Config line means none. Merged work has no summary (see past_sessions). \
-                            For models and options call list_agents.",
+                            load, limits (on a Config line, if any), enabled agents with quota, running work, projects \
+                            and recent sessions. Merged work has no summary (see past_sessions). For models and \
+                            options call list_agents.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -52,10 +52,10 @@ pub(super) fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "computer": computer,
-                    "agent": { "type": "string", "description": "Provider name or ID; omit for all." },
+                    "agent": { "type": "string", "description": "Handle, name or ID; omit for all." },
                     "refresh": {
                         "type": "boolean",
-                        "description": "Ask the providers again instead of using the cached lists (default false)."
+                        "description": "Ask the providers again, not the cached lists (default false)."
                     }
                 }
             }
@@ -68,7 +68,7 @@ pub(super) fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "session": { "type": "string", "description": "Session id, e.g. \"w-4k9m2x\"; found on any paired computer if `computer` is omitted." },
+                    "session": { "type": "string", "description": "Id, e.g. \"w-4k9m2x\", on any paired computer." },
                     "message": { "type": "string" },
                     "computer": { "type": "string", "description": "Computer name, if several have that id." },
                     "seconds": seconds
@@ -79,7 +79,7 @@ pub(super) fn tools() -> Value {
         {
             "name": CLAIM,
             "description": "Claims something only one session can use at a time (the screen, one specific simulator, \
-                            a branch push) right before you use it, never while building or preparing. Waits if held, \
+                            a branch push) right before use, never while building or preparing. Waits if held, \
                             or names the holder after `seconds`. Ends with your turn; call release_claim as soon as \
                             you are done. Also tells this computer's free RAM and CPU load.",
             "inputSchema": {
@@ -87,7 +87,7 @@ pub(super) fn tools() -> Value {
                 "properties": {
                     "what": {
                         "type": "string",
-                        "description": "Plain name, e.g. \"simulator <UDID>\", \"the screen\", \"pushing main in Icebow\"."
+                        "description": "Plain name, e.g. \"simulator <UDID>\", \"pushing main in Icebow\"."
                     },
                     "why": {
                         "type": "string",
@@ -124,8 +124,8 @@ pub(super) fn tools() -> Value {
         },
         {
             "name": UNLOCK,
-            "description": "Asks the person to unlock this computer, when it is locked and your work needs its \
-                            screen: notifies their phone, where they can unlock it, and waits.",
+            "description": "Asks the person to unlock this computer when you need its screen: notifies their phone, \
+                            where they can unlock it, and waits.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -154,10 +154,9 @@ pub(super) fn tools() -> Value {
             "name": CANVAS_OPEN,
             "description": "Shows an interactive HTML page you write, in the chat or in the side panel; the same \
                             `id` replaces it. For a static picture use draw. It runs offline: inline all CSS and JS. \
-                            Style with `--icebow-bg`, `--icebow-fg`, `--icebow-card`, `--icebow-muted`, \
-                            `--icebow-muted-fg`, `--icebow-accent`, `--icebow-accent-fg` and `--icebow-border`, and \
-                            fit narrow phones. `window.icebow` has `state`, `onState(fn)`, `setState(patch)` (saved \
-                            silently) and `emit(\"send\", msg)` (replies in chat).",
+                            Style with the `--icebow-*` variables (bg, fg, card, muted, muted-fg, accent, accent-fg, \
+                            border), and fit narrow phones. `window.icebow` has `state`, `onState(fn)`, \
+                            `setState(patch)` (saved silently) and `emit(\"send\", msg)` (replies in chat).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -225,7 +224,7 @@ pub(super) fn tools() -> Value {
         {
             "name": PREVIEW_OPEN,
             "description": "Opens a running dev server in Icebow's side panel, for the person to see and for \
-                            preview_inspect, preview_console and preview_act to work on.",
+                            the other preview_* tools to work on.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -379,7 +378,7 @@ pub(super) fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "computer": computer,
+                    "computer": { "type": "string", "description": "Name from list_computers." },
                     "command": { "type": "string" },
                     "summary": {
                         "type": "string",
@@ -485,7 +484,7 @@ pub(super) fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "agent": { "type": "string", "description": "Provider handle, ID, or name (list_agents)." },
+                    "agent": { "type": "string", "description": "Handle, name or ID." },
                     "computer": { "type": "string", "description": "Paired computer (read-only); omit for here." },
                     "request": { "type": "string", "description": "Full question or task." },
                     "model": { "type": "string", "description": "From list_agents." },
@@ -501,7 +500,7 @@ pub(super) fn tools() -> Value {
                         "description": "Session context (default \"auto\")."
                     },
                     "reset": { "type": "boolean", "description": "Start a new thread (default false)." },
-                    "report": { "type": "boolean", "description": "Auto-return late replies (default true)." },
+                    "report": { "type": "boolean", "description": "Default true." },
                     "seconds": seconds
                 },
                 "required": ["agent", "request"]
@@ -518,7 +517,7 @@ pub(super) fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "agent": { "type": "string", "description": "Provider handle, ID or name." },
+                    "agent": { "type": "string", "description": "Handle, name or ID." },
                     "include_history": { "type": "boolean", "description": "Its whole thread (default false)." }
                 },
                 "required": ["agent"]
@@ -603,11 +602,11 @@ fn start_session_schema(seconds: &Value) -> Value {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "request": { "type": "string", "description": "Full task instructions." },
+                "request": { "type": "string" },
                 "mode": {
                     "type": "string",
                     "enum": ["teammate", "standalone", "new_team"],
-                    "description": "\"teammate\" (default) joins this team; \"standalone\" is a separate session; \"new_team\" leads a new team."
+                    "description": "Default \"teammate\"; \"new_team\" leads a new team."
                 },
                 "computer": {
                     "type": "string",
@@ -637,13 +636,13 @@ fn start_session_schema(seconds: &Value) -> Value {
                 },
                 "agent": {
                     "type": "string",
-                    "description": "Provider name/ID or \"auto\"; omit for default."
+                    "description": "Handle, name, ID or \"auto\"; omit for default."
                 },
                 "model": {
                     "type": "string",
-                    "description": "Model from list_agents; omit for default."
+                    "description": "From list_agents; omit for default."
                 },
-                "effort": { "type": "string", "description": "Effort from list_agents." },
+                "effort": { "type": "string", "description": "From list_agents." },
                 "options": {
                     "type": "object",
                     "additionalProperties": { "type": "string" },
@@ -659,8 +658,8 @@ fn start_session_schema(seconds: &Value) -> Value {
 fn board_schema() -> Value {
     json!({
         "name": BOARD,
-        "description": "The team board of this session's team (for a new team on separate work, use start_session \
-                        with mode \"new_team\"). \"read\" gives tasks, posts and member states; \"post\" shares \
+        "description": "The team board of this session's team (for a new team, use start_session with mode \
+                        \"new_team\"). \"read\" gives tasks, posts and member states; \"post\" shares \
                         decisions, findings or blockers; \"task\" adds or updates a task. Ended turns log themselves.",
         "inputSchema": {
             "type": "object",
@@ -752,18 +751,18 @@ fn rex_tools() -> [Value; 4] {
                 "properties": {
                     "host": {
                         "type": "string",
-                        "description": "Rex server from list_rex; omit if only one is connected."
+                        "description": "From list_rex; omit if only one is connected."
                     },
-                    "session": { "type": "string", "description": "Session label or id from list_rex." },
+                    "session": { "type": "string", "description": "Label or id from list_rex." },
                     "block": {
                         "type": "string",
                         "description": "Terminal block label or id; omit for the focused one."
                     },
                     "message": { "type": "string" },
-                    "submit": { "type": "boolean", "description": "Press Enter after it (default true)." },
+                    "submit": { "type": "boolean", "description": "Press Enter (default true)." },
                     "notify_on_done": {
                         "type": "boolean",
-                        "description": "Wake you when it finishes, blocks or exits (default true)."
+                        "description": "Default true."
                     },
                     "include_reply_hint": {
                         "type": "boolean",
@@ -787,9 +786,9 @@ fn rex_tools() -> [Value; 4] {
                 "properties": {
                     "host": {
                         "type": "string",
-                        "description": "Rex server from list_rex; omit if only one is connected."
+                        "description": "From list_rex; omit if only one is connected."
                     },
-                    "session": { "type": "string", "description": "Session label or id from list_rex." },
+                    "session": { "type": "string", "description": "Label or id from list_rex." },
                     "block": {
                         "type": "string",
                         "description": "Terminal block label or id; omit for the focused one."
@@ -808,14 +807,14 @@ fn rex_tools() -> [Value; 4] {
                 "properties": {
                     "host": {
                         "type": "string",
-                        "description": "Rex server from list_rex; omit if only one is connected."
+                        "description": "From list_rex; omit if only one is connected."
                     },
                     "label": { "type": "string", "description": "Name for the session." },
                     "cwd": { "type": "string", "description": "Folder there." },
                     "command": { "type": "string", "description": "Command to run first." },
                     "notify_on_done": {
                         "type": "boolean",
-                        "description": "Wake you when it finishes, blocks or exits (default true)."
+                        "description": "Default true."
                     },
                     "include_reply_hint": {
                         "type": "boolean",

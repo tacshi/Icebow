@@ -2975,7 +2975,6 @@
     "workflow_name": "Flujo de trabajo · %{name}",
     "working": "Trabajando…",
     "working_in_another_session": "Trabajando en otra sesión…",
-    "working_inside_icebow": "Trabajar dentro de Icebow",
     "working_without_a_project": "Trabajar sin proyecto",
     "works_on_a_new_branch_branch_in_a_folder": "Trabaja en una rama nueva, %{branch}, en su propia carpeta",
     "works_on_a_new_branch_from_from_branch_i": "Trabaja en una rama nueva desde %{from}, %{branch}, en su propia carpeta",

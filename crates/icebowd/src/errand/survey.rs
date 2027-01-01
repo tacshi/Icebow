@@ -9,6 +9,7 @@ use icebow_client::{Client, Link, SubscribeMode, Update};
 use icebow_proto::{
     AGENT_AUTO, AgentModelChoice, AgentOffer, Call, Computer, Described, DescribedAgent, DescribedConfig, Event,
     HostSettings, JobSummary, MachineResources, OptionKind, Project, SessionState, SessionSummary, active_option_name,
+    find_provider,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -51,6 +52,20 @@ pub(crate) async fn survey(host: &Arc<Host>, computer_wanted: Option<&str>) -> R
 
 fn enabled_agents(settings: &HostSettings) -> impl Iterator<Item = &AgentOffer> {
     settings.agents.iter().filter(|agent| agent.found && !agent.disabled)
+}
+
+/// Those of `enabled` that `wanted` calls: each of that id or name, else the one of that handle,
+/// which is all that `@` can mean.
+fn called<'a>(enabled: &[&'a AgentOffer], wanted: &str) -> Vec<&'a AgentOffer> {
+    let named = |agent: &&AgentOffer| agent.id == wanted || agent.name.eq_ignore_ascii_case(wanted);
+    let exact: Vec<&AgentOffer> = match wanted.starts_with('@') {
+        true => Vec::new(),
+        false => enabled.iter().copied().filter(named).collect(),
+    };
+    if exact.is_empty() {
+        return find_provider(enabled.iter().copied(), wanted, |a| (&a.id, &a.name)).into_iter().collect();
+    }
+    exact
 }
 
 fn described_agent(agent: &AgentOffer, usual: Option<&str>) -> DescribedAgent {
@@ -525,8 +540,7 @@ pub(crate) async fn list_agents(
     let wanted = agent_filter.map(str::trim).filter(|s| !s.is_empty());
     let filtered: Vec<&AgentOffer> = match wanted {
         Some(filter) => {
-            let matched: Vec<&AgentOffer> =
-                enabled.iter().copied().filter(|a| a.id == filter || a.name.eq_ignore_ascii_case(filter)).collect();
+            let matched = called(&enabled, filter);
             if matched.is_empty() {
                 let names: Vec<String> = enabled.iter().map(|a| format!("{} ({})", a.name, a.id)).collect();
                 let available = if names.is_empty() {
@@ -578,6 +592,24 @@ mod tests {
 
     fn minimal_settings() -> HostSettings {
         HostSettings { system: "Windows".into(), ..HostSettings::default() }
+    }
+
+    #[test]
+    fn the_agents_listed_by_a_handle_are_the_one_a_session_would_start_with() {
+        let agent = |id: &str, name: &str| AgentOffer { id: id.into(), name: name.into(), ..AgentOffer::default() };
+        let all = [
+            agent("claude-agent-acp", "Claude Code"),
+            agent("codex-acp", "Codex"),
+            agent("w-4k9m2x", "@claude"),
+            agent("w-7p3q8r", "Codex"),
+        ];
+        let enabled: Vec<&AgentOffer> = all.iter().collect();
+        let listed = |wanted: &str| called(&enabled, wanted).iter().map(|agent| agent.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(listed("@claude"), ["claude-agent-acp"], "not the one of that name");
+        assert_eq!(listed("claude"), ["claude-agent-acp"]);
+        assert_eq!(listed("@codex-2"), ["w-7p3q8r"]);
+        assert_eq!(listed("codex"), ["codex-acp", "w-7p3q8r"], "a name lists each that has it");
+        assert!(listed("@heron").is_empty());
     }
 
     #[tokio::test]

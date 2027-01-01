@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use icebow_proto::{AGENT_AUTO, AgentOption, Cells, OptionKind, Shell};
+use icebow_proto::{AGENT_AUTO, AgentOption, Cells, OptionKind, Shell, find_provider};
 
 use super::{AGENT, COMMANDS, LOGINS, OFFERS, Probe, Setup};
 use crate::{
@@ -169,7 +169,10 @@ impl Setup {
     /// awaiting completion so callers like `list_agents(refresh: true)` see fresh model options.
     pub(in crate::host) async fn probe_agents_now(self: &Arc<Self>, only: Option<&str>) {
         let disabled = self.disabled_agents();
-        let wanted = only.map(str::trim).filter(|s| !s.is_empty());
+        // Found among all that are enabled, the person's profiles too, as handles are told.
+        let wanted = only.map(str::trim).filter(|s| !s.is_empty()).map(|wanted| {
+            find_provider(self.enabled_agents(), wanted, |offer| (&offer.id, &offer.name)).map(|offer| offer.id)
+        });
         let targets: Vec<(String, Vec<String>, BTreeMap<String, String>)> = self
             .agents
             .offers()
@@ -177,7 +180,7 @@ impl Setup {
             .filter(|offer| {
                 offer.found
                     && !disabled.contains(&offer.id)
-                    && wanted.is_none_or(|w| offer.id == w || offer.name.eq_ignore_ascii_case(w))
+                    && wanted.as_ref().is_none_or(|id| id.as_ref() == Some(&offer.id))
             })
             .filter_map(|offer| {
                 let (name, command) = self.agents.start(&offer.id)?;

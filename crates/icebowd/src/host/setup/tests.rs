@@ -609,8 +609,8 @@ fn team_access_persists_annotates_providers_line_and_syncs_lww() {
     let codex = settings.agents.iter().find(|a| a.id == "codex-acp").unwrap();
     assert_eq!(codex.team_access, icebow_proto::AgentTeamAccess::ManualOnly);
     let line = setup.providers_line();
-    assert!(line.contains("Codex (@codex, id: codex-acp, manual only)"), "{line}");
-    assert!(line.contains("Claude Code (@claude, id: claude-agent-acp, asks first)"), "{line}");
+    assert!(line.contains("Codex (@codex, manual only)"), "{line}");
+    assert!(line.contains("Claude Code (@claude, asks first)"), "{line}");
 
     // Syncing a newer `allowed` timestamp resets `codex-acp` and survives reopen.
     let prev_ts = setup.shared_config().agents.team_access["codex-acp"].updated_ms;

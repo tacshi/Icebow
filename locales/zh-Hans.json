@@ -2975,7 +2975,6 @@
     "workflow_name": "工作流 · %{name}",
     "working": "正在处理…",
     "working_in_another_session": "正在另一个会话中处理…",
-    "working_inside_icebow": "在 Icebow 中工作",
     "working_without_a_project": "在无项目时工作",
     "works_on_a_new_branch_branch_in_a_folder": "在独立文件夹中的新分支 %{branch} 上工作",
     "works_on_a_new_branch_from_from_branch_i": "在独立文件夹中基于 %{from} 的新分支 %{branch} 上工作",

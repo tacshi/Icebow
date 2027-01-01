@@ -174,7 +174,7 @@ impl Sessions {
             return Ok(None);
         }
         let all = Self::all_bound_sidecars(&self.shared, parent)?;
-        if let Ok((offer, _)) = self.resolve_enabled_provider(trimmed)
+        if let Ok((offer, _)) = self.resolve_enabled_provider(query)
             && let Some(found) = all.iter().find(|b| match b {
                 BoundSidecar::Local { key, .. } | BoundSidecar::Remote { key, .. } => key == &offer.id,
             })
@@ -890,7 +890,7 @@ impl Sessions {
             return self.read_local_sidecar_child(agent, child, include_history);
         }
         let query = agent.trim().trim_start_matches('@');
-        let Some(bound) = self.find_any_bound(parent, query)? else {
+        let Some(bound) = self.find_any_bound(parent, agent)? else {
             return Ok(json!({
                 "found": false,
                 "agent": query,

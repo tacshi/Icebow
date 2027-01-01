@@ -2975,7 +2975,6 @@
     "workflow_name": "ワークフロー · %{name}",
     "working": "作業中…",
     "working_in_another_session": "別のセッションで作業中…",
-    "working_inside_icebow": "Icebow 内での作業",
     "working_without_a_project": "プロジェクトなしでの作業",
     "works_on_a_new_branch_branch_in_a_folder": "専用フォルダで、新しいブランチ %{branch} で作業します",
     "works_on_a_new_branch_from_from_branch_i": "専用フォルダで、%{from} から作った新しいブランチ %{branch} で作業します",
