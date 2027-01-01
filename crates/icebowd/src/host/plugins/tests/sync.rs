@@ -57,7 +57,8 @@ async fn builtin_plugin_config_secrets_and_removal_sync_between_two_hosts() {
     let cfg = SharedConfig { plugins: mac.synced_snapshot(), ..Default::default() };
     let wire = serde_json::to_string(&cfg).unwrap();
     assert!(!wire.contains("lin_api_secret_123"));
-    assert_eq!(cfg.plugins["secret-pack"].secrets["API_TOKEN"].secret_version, 1);
+    let version = cfg.plugins["secret-pack"].secrets["API_TOKEN"].secret_version;
+    assert_ne!(version, 0);
 
     // Sync metadata -> PC reconciles (installs `linear` + applies `team_key`).
     assert!(pc.apply_synced(&cfg.plugins).unwrap());
@@ -74,14 +75,14 @@ async fn builtin_plugin_config_secrets_and_removal_sync_between_two_hosts() {
 
     let exported = mac.export_secrets(&[PluginSecretRef { plugin: "secret-pack".into(), key: "API_TOKEN".into() }]);
     assert_eq!(exported.len(), 1);
-    assert_eq!(exported[0].secret_version, 1);
+    assert_eq!(exported[0].secret_version, version);
     assert!(pc.import_secrets(&exported).unwrap());
     // Re-importing same version is a no-op.
     assert!(!pc.import_secrets(&exported).unwrap());
     let pc_secret = pc.summary_of("secret-pack").unwrap();
     let sec = pc_secret.secrets.iter().find(|s| s.key == "API_TOKEN").unwrap();
     assert!(sec.configured);
-    assert_eq!(sec.secret_version, 1);
+    assert_eq!(sec.secret_version, version);
 
     // Clearing secret on Mac propagates to PC.
     mac.set_secret("secret-pack", "API_TOKEN", None).unwrap();
@@ -289,7 +290,7 @@ async fn platform_filter_local_override_and_schedule_ownership() {
 
 /// A computer that is off cannot say what its plugins look like, so the record does.
 #[tokio::test]
-async fn a_synced_record_keeps_how_the_plugin_looks_and_an_older_one_gains_it() {
+async fn a_synced_record_keeps_how_the_plugin_looks() {
     let tmp = std::env::temp_dir().join(format!("icebow-plugin-sync-looks-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let src = tmp.join("pulse");
@@ -310,24 +311,6 @@ async fn a_synced_record_keeps_how_the_plugin_looks_and_an_older_one_gains_it() 
     assert_eq!(kept.icon, Some(PluginIcon::Chart));
     assert!(kept.description.starts_with("Uptime at a glance."));
     assert_eq!(kept.description.chars().count(), 401, "a long description is cut, with an ellipsis");
-
-    // A record from before it kept either.
-    {
-        let mut st = mgr.state.lock().unwrap();
-        let entry = st.desired_mut("pulse").unwrap();
-        entry.icon = None;
-        entry.description.clear();
-        st.save(&mgr.plugins_root).unwrap();
-    }
-    drop(mgr);
-    let (mgr, _) = open_manager(&tmp.join("mac"), Arc::new(FakeBridge::default()));
-    let gained = mgr.synced_snapshot()["pulse"].clone();
-    assert_eq!((gained.icon, &gained.description), (kept.icon, &kept.description));
-    assert_eq!(gained.updated_ms, kept.updated_ms + 1, "just later, so a change made elsewhere since still wins");
-
-    drop(mgr);
-    let (mgr, _) = open_manager(&tmp.join("mac"), Arc::new(FakeBridge::default()));
-    assert_eq!(mgr.synced_snapshot()["pulse"], gained, "a record that has them is left alone");
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -739,5 +722,67 @@ async fn discord_reply_model_agent_model_config_syncs_normalized_across_hosts() 
 
     mac.shutdown().await;
     pc.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A plugin with a secret that `mac` shares with `pc`, both of which have it and hold `first`.
+async fn secret_on_two(tmp: &Path) -> (Arc<PluginManager>, Arc<PluginManager>) {
+    let _ = std::fs::remove_dir_all(tmp);
+    let (mac, _) = open_manager(&tmp.join("mac"), Arc::new(FakeBridge::default()));
+    let (pc, _) = open_manager(&tmp.join("pc"), Arc::new(FakeBridge::default()));
+    let source = tmp.join("vault-pack");
+    std::fs::create_dir_all(&source).unwrap();
+    let manifest = json!({
+        "id": "vault-pack", "name": "Vault Pack", "tier": "declarative", "secrets": [{ "key": "TOKEN", "label": "Token" }],
+    });
+    std::fs::write(source.join(MANIFEST_FILE), manifest.to_string()).unwrap();
+    mac.add_from_dir(&source).await.unwrap();
+    mac.share_plugin("vault-pack").unwrap();
+    mac.set_secret("vault-pack", "TOKEN", Some("first")).unwrap();
+    let snapshot = mac.synced_snapshot();
+    pc.apply_synced(&snapshot).unwrap();
+    pc.import_bundle(mac.export_bundle("vault-pack", &snapshot["vault-pack"].installed_hash).unwrap()).await.unwrap();
+    assert!(relay(&mac, &pc));
+    (mac, pc)
+}
+
+/// Gives `to` the secret of `from` the way the app does: once it is told a version above its own.
+fn relay(from: &PluginManager, to: &PluginManager) -> bool {
+    to.apply_synced(&from.synced_snapshot()).unwrap();
+    let held = |on: &PluginManager| on.summary_of("vault-pack").unwrap().secrets[0].secret_version;
+    let wanted = to.synced_snapshot()["vault-pack"].secrets["TOKEN"].secret_version;
+    if held(to) >= wanted || held(from) < wanted {
+        return false;
+    }
+    let item = PluginSecretRef { plugin: "vault-pack".into(), key: "TOKEN".into() };
+    to.import_secrets(&from.export_secrets(&[item])).unwrap()
+}
+
+fn token_of(on: &PluginManager) -> Option<String> {
+    on.secrets.get("vault-pack", "TOKEN").unwrap()
+}
+
+#[tokio::test]
+async fn a_secret_cleared_and_set_again_replaces_the_old_one_on_a_computer_that_was_away() {
+    let tmp = std::env::temp_dir().join(format!("icebow-plugin-sync-again-{}", std::process::id()));
+    let (mac, pc) = secret_on_two(&tmp).await;
+    mac.set_secret("vault-pack", "TOKEN", None).unwrap();
+    mac.set_secret("vault-pack", "TOKEN", Some("new")).unwrap();
+    assert!(relay(&mac, &pc), "it holds the old one still");
+    assert_eq!(token_of(&pc).as_deref(), Some("new"));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn a_secret_changed_on_both_computers_ends_up_the_same_on_both() {
+    let tmp = std::env::temp_dir().join(format!("icebow-plugin-sync-both-{}", std::process::id()));
+    let (mac, pc) = secret_on_two(&tmp).await;
+    mac.set_secret("vault-pack", "TOKEN", Some("of the mac")).unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    pc.set_secret("vault-pack", "TOKEN", Some("of the pc")).unwrap();
+    assert!(!relay(&mac, &pc));
+    assert!(relay(&pc, &mac), "the later one wins");
+    assert_eq!(token_of(&mac).as_deref(), Some("of the pc"));
+    assert_eq!(token_of(&pc).as_deref(), Some("of the pc"));
     let _ = std::fs::remove_dir_all(&tmp);
 }

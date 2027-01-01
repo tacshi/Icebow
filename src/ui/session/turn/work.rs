@@ -1,5 +1,5 @@
 use crate::ui::room;
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use icebow_proto::{StepStatus, session_error::parse_executor_error};
 use nsh_base::{ButtonElement, theme};
@@ -110,7 +110,7 @@ fn gathered(work_at: usize, shown: Vec<(usize, Entry)>, live: bool) -> Vec<(usiz
     let mut lines: Vec<(usize, Line)> = Vec::with_capacity(shown.len());
     for (at, entry) in shown {
         if let Entry::Step { ref text, ref detail, .. } = entry
-            && let Some(run) = extract_subagent_run(work_at, at, text, detail.as_ref(), live)
+            && let Some(run) = extract_subagent_run(work_at, at, text, detail.as_deref(), live)
         {
             match lines.last_mut() {
                 Some((_, Line::Subagents(cluster))) => cluster.push(run),
@@ -165,7 +165,7 @@ fn lines(
                     .z_index(move || raised.z_index())
                     .bind_motion(&arrives)
                     .py_1p5()
-                    .child(note(words, move |q| acts.ask(q), move |c| acts.run(c)))
+                    .child(note(words, live, move |q| acts.ask(q), move |c| acts.run(c)))
                     .into_element();
             }
             Look::Error => {
@@ -240,11 +240,14 @@ fn lines(
         let detail = move || {
             line.with(|(_, line)| match line {
                 Line::Entry(entry) => match entry.as_ref() {
-                    Entry::Step { detail, .. } => detail.clone().map(|mut d| {
+                    Entry::Step { detail, .. } => detail.as_ref().map(|d| {
                         if !live.get() && d.status == StepStatus::Running {
-                            d.status = StepStatus::Done;
+                            let mut settled = (**d).clone();
+                            settled.status = StepStatus::Done;
+                            Arc::new(settled)
+                        } else {
+                            Arc::clone(d)
                         }
-                        d
                     }),
                     Entry::Moment { detail, .. } => detail.clone(),
                     _ => None,
@@ -255,13 +258,16 @@ fn lines(
         let is_moment = line.with_untracked(
             |(_, line)| matches!(line, Line::Entry(entry) if matches!(entry.as_ref(), Entry::Moment { .. })),
         );
-        let key = move || step_key(work_at, entry_at, detail().as_ref());
+        let key = move || step_key(work_at, entry_at, detail().as_deref());
         let expanded = move || unfolded.step_open(&key());
         let on_toggle = move || unfolded.fold_step(untracked(key));
         let pictures = move || {
-            let Some(id) = detail().map(|detail| detail.id).filter(|id| !id.is_empty()) else { return Vec::new() };
+            let Some(det) = detail() else { return Vec::new() };
+            if det.id.is_empty() {
+                return Vec::new();
+            }
             seen.with(|all| {
-                all.iter().filter(|(of, _)| of.as_deref() == Some(id.as_str())).map(|(_, p)| p.clone()).collect()
+                all.iter().filter(|(of, _)| of.as_deref() == Some(det.id.as_str())).map(|(_, p)| p.clone()).collect()
             })
         };
         on_rail(seen_step_row(
@@ -357,7 +363,18 @@ fn summed_by(stretches: &[&Work], now_ms: Option<u64>) -> Option<SharedString> {
     let last = stretches.last()?;
     let timed = |work: &&Work| (work.from_ms > 0 && work.to_ms >= work.from_ms).then(|| work.to_ms - work.from_ms);
     let took = stretches.iter().filter_map(timed).reduce(|all, one| all + one).map(lasted);
-    let so_far = now_ms.filter(|_| last.from_ms > 0).map(|now| lasted(now.saturating_sub(last.from_ms)));
+    let so_far = now_ms
+        .and_then(|now| {
+            let work_ms = (last.from_ms > 0).then(|| now.saturating_sub(last.from_ms));
+            let step_ms = last.doing_took_ms(now);
+            match (work_ms, step_ms) {
+                (Some(w), Some(s)) => Some(w.max(s)),
+                (Some(w), None) => Some(w),
+                (None, Some(s)) => Some(s),
+                (None, None) => None,
+            }
+        })
+        .map(lasted);
     let head = match (last.stands, took) {
         (Stands::Live, _) => match so_far {
             Some(took) => tr_args_string("sessions.turn.work.working_for", &[("took", &took)]),
@@ -409,7 +426,7 @@ fn failed_steps(work: &Work) -> u32 {
                 Entry::Moment { text, detail } => (text, detail, 1),
                 _ => return 0,
             };
-            if step_status(text, detail.as_ref()) == StepStatus::Failed { count } else { 0 }
+            if step_status(text, detail.as_deref()) == StepStatus::Failed { count } else { 0 }
         })
         .sum()
 }
@@ -503,7 +520,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
     };
     let doing = move || stretch().doing().unwrap_or_else(|| tr("sessions.turn.work.working_ellipsis"));
     let detail = move || stretch().doing_detail().map(|(_, detail)| detail);
-    let summary = computed(move || command_summary(&doing(), detail().as_ref()));
+    let summary = computed(move || command_summary(&doing(), detail().as_deref()));
     let base = move || {
         if let Some((_, label)) = summary.get() {
             return label;
@@ -519,7 +536,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
         let work = stretch();
         let text = work.doing().unwrap_or_else(|| tr("sessions.turn.work.working_ellipsis"));
         let det = work.doing_detail().map(|(_, d)| d);
-        let classified = classify_step(&text, det.as_ref(), false);
+        let classified = classify_step(&text, det.as_deref(), false);
         if classified == StepGlyphKind::Other && work.doing_is_todo() { StepGlyphKind::Plan } else { classified }
     };
     let live_line_h = live_line_height();
@@ -541,8 +558,9 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
         let spoken = move || {
             let text = base();
             let where_on = detail()
-                .and_then(|d| d.computer)
-                .map(|c| c.trim().to_owned())
+                .as_deref()
+                .and_then(|d| d.computer.as_deref())
+                .map(str::trim)
                 .filter(|c| !c.is_empty())
                 .map(|c| format!(" on {c}"))
                 .unwrap_or_default();
@@ -711,6 +729,20 @@ pub(super) mod tests {
         let live = work(Stands::Live, 1_000, 0, 2);
         assert_eq!(summed(&live), "Working \u{00b7} 2 steps");
         assert_eq!(summed_by(&[&live], Some(1_196_000)).unwrap(), "Working for 19m 55s \u{00b7} 2 steps");
+
+        // Even if a live work's `from_ms` lags behind its active step's `started_ms`, the header
+        // duration never reports shorter than `doing_took_ms`.
+        let mut skew = work(Stands::Live, 361_000, 0, 0);
+        skew.entries.push(Entry::Step {
+            text: "Waiting".into(),
+            times: 1,
+            detail: Some(Arc::new(icebow_proto::StepDetail {
+                status: StepStatus::Running,
+                started_ms: Some(1_000),
+                ..Default::default()
+            })),
+        });
+        assert_eq!(summed_by(&[&skew], Some(545_000)).unwrap(), "Working for 9m 4s \u{00b7} 1 step");
     }
 
     #[test]
@@ -721,7 +753,7 @@ pub(super) mod tests {
             of: Some(of.to_owned().into()),
             own,
         };
-        let detail = icebow_proto::StepDetail { id: "a".into(), ..Default::default() };
+        let detail = Arc::new(icebow_proto::StepDetail { id: "a".into(), ..Default::default() });
         let step = Entry::Step { text: "View shot.png".into(), times: 1, detail: Some(detail) };
         let shot = looked("shot.png", "a", false);
         let entries = vec![step.clone(), Entry::Picture(shot.clone()), Entry::Picture(looked("own.png", "a", true))];

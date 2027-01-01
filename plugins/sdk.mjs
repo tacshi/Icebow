@@ -1,11 +1,182 @@
 // What Icebow's built-in plugins share: the `icebow-plugin/1` conversation with the host over
 // stdin and stdout. `icebowd` puts a copy beside each plugin's `server.mjs` when it installs it.
-import { createInterface } from 'node:readline';
 
 const HOST_CALL_TIMEOUT_MS = 30000;
+const BRIDGE_STORAGE_BUDGET_BYTES = 240 * 1024;
 
 /** What every plugin answers, with or without a handler of its own. */
 const DEFAULT_REPLIES = { initialize: { protocol: 'icebow-plugin/1' }, shutdown: { ok: true } };
+
+/** Promise-based delay helper shared by built-in plugins. */
+export function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Returns whether an `auth.get_token` failure means no account is connected (vs a transient failure). */
+export function isNotConnectedError(err, notConnectedMsg = '') {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return Boolean((notConnectedMsg && msg === notConnectedMsg) || msg.includes('No connected '));
+}
+
+/**
+ * Slices `text` to at most `maxUnits` UTF-16 code units without splitting a UTF-16 surrogate pair.
+ */
+export function safeSlice(text, maxUnits) {
+  const str = String(text ?? '');
+  if (maxUnits <= 0) return '';
+  if (str.length <= maxUnits) return str;
+  let end = maxUnits;
+  const prev = str.charCodeAt(end - 1);
+  const next = str.charCodeAt(end);
+  if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+    end -= 1;
+  }
+  return str.slice(0, end);
+}
+
+/**
+ * Splits `text` into chunks of at most `maxUnits` UTF-16 code units without splitting surrogate pairs.
+ */
+export function splitTextChunks(text, maxUnits) {
+  const str = String(text ?? '');
+  if (!str) return [];
+  const cap = Math.max(2, Number(maxUnits) || 2000);
+  if (str.length <= cap) return [str];
+  const out = [];
+  let offset = 0;
+  while (offset < str.length) {
+    let end = Math.min(str.length, offset + cap);
+    if (end < str.length) {
+      const prev = str.charCodeAt(end - 1);
+      const next = str.charCodeAt(end);
+      if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+        end -= 1;
+      }
+    }
+    if (end <= offset) end = Math.min(str.length, offset + 2);
+    out.push(str.slice(offset, end));
+    offset = end;
+  }
+  return out;
+}
+
+/**
+ * Splits a readable stream strictly on LF (`0x0a`) bytes (stripping a preceding CR `0x0d`),
+ * never splitting on Unicode U+2028 / U+2029 line separators that JSON payloads may contain raw.
+ */
+export function splitNewlineStream(stream, onLine, onClose) {
+  let pending = [];
+  let pendingLen = 0;
+  let closed = false;
+
+  const emitLine = (buf) => {
+    const end = buf.length > 0 && buf[buf.length - 1] === 0x0d ? buf.length - 1 : buf.length;
+    const line = buf.subarray(0, end).toString('utf8');
+    if (line.length > 0) onLine(line);
+  };
+
+  stream.on('data', (chunk) => {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+    let start = 0;
+    for (;;) {
+      const nl = buf.indexOf(0x0a, start);
+      if (nl === -1) break;
+      const piece = buf.subarray(start, nl);
+      if (pendingLen > 0) {
+        pending.push(piece);
+        emitLine(Buffer.concat(pending, pendingLen + piece.length));
+        pending = [];
+        pendingLen = 0;
+      } else {
+        emitLine(piece);
+      }
+      start = nl + 1;
+    }
+    if (start < buf.length) {
+      const tail = buf.subarray(start);
+      pending.push(tail);
+      pendingLen += tail.length;
+    }
+  });
+
+  const finish = () => {
+    if (closed) return;
+    closed = true;
+    if (pendingLen > 0) {
+      emitLine(Buffer.concat(pending, pendingLen));
+      pending = [];
+      pendingLen = 0;
+    }
+    onClose?.();
+  };
+
+  stream.on('end', finish);
+  stream.on('close', finish);
+  stream.on('error', finish);
+}
+
+/**
+ * Performs an HTTP `fetch` returning `{ resp, data }` (JSON-parsed when possible) with bounded
+ * retries on HTTP 429 rate limits, HTTP 5xx server errors, and transient network failures.
+ */
+export async function fetchJsonWithRetry(
+  url,
+  init,
+  {
+    timeoutMs = 10000,
+    retryRateLimit = false,
+    retryTransient = false,
+    retryNetwork = retryTransient,
+    maxRateLimitRetries = 6,
+    maxTransientRetries = 3,
+    baseDelayMs = 200,
+  } = {},
+) {
+  let rateLimitAttempts = 0;
+  let transientAttempts = 0;
+  for (;;) {
+    let resp;
+    let rawText = '';
+    try {
+      resp = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+      rawText = await resp.text();
+    } catch (err) {
+      if (retryNetwork && transientAttempts < maxTransientRetries) {
+        const delay = Math.min(5000, baseDelayMs * 2 ** transientAttempts);
+        transientAttempts += 1;
+        await sleep(delay);
+        continue;
+      }
+      throw err;
+    }
+    let data = null;
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        // Non-JSON response body (e.g. gateway HTML 502/503 or plain text).
+      }
+    }
+    if (resp.status === 429 && retryRateLimit && rateLimitAttempts < maxRateLimitRetries) {
+      const headerRetry = Number(resp.headers.get('retry-after') || 0);
+      const bodyRetry = Number(data?.retry_after || 0);
+      const retrySecs = Math.max(0.05, bodyRetry || headerRetry || 1);
+      rateLimitAttempts += 1;
+      await sleep(Math.min(60000, Math.ceil(retrySecs * 1000) + 100));
+      continue;
+    }
+    if (resp.status >= 500 && resp.status < 600 && retryTransient && transientAttempts < maxTransientRetries) {
+      const headerRetry = Number(resp.headers.get('retry-after') || 0);
+      const delay = headerRetry > 0
+        ? Math.min(10000, Math.ceil(headerRetry * 1000))
+        : Math.min(5000, baseDelayMs * 2 ** transientAttempts);
+      transientAttempts += 1;
+      await sleep(delay);
+      continue;
+    }
+    return { resp, data };
+  }
+}
 
 const pendingHostCalls = new Map();
 let nextCallId = 1;
@@ -87,7 +258,8 @@ async function answer(frame, handlers, strict) {
  * nothing replies that all went well. For work to do once the reply is out, use `setImmediate`.
  *
  * `strict` fails requests without a handler, which otherwise get the same reply. `onExit` lets go
- * of what must not outlive the plugin, such as programs it started, however the plugin ends.
+ * of what must not outlive the plugin, such as programs it started, on shutdown, stdin close, or
+ * SIGTERM/SIGINT.
  */
 export function serve(handlers, { strict = false, onExit } = {}) {
   if (onExit) {
@@ -97,50 +269,86 @@ export function serve(handlers, { strict = false, onExit } = {}) {
   }
   // The host may go in the middle of a reply.
   process.stdout.on('error', exit);
-  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  lines.on('line', async (line) => {
-    let frame;
-    try {
-      frame = JSON.parse(line);
-    } catch {
-      return;
-    }
-    if (!frame?.method) {
-      if (frame) settleHostCall(frame);
-      return;
-    }
-    inFlight += 1;
-    try {
-      await answer(frame, handlers, strict);
-    } finally {
-      inFlight -= 1;
+  splitNewlineStream(
+    process.stdin,
+    async (line) => {
+      let frame;
+      try {
+        frame = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (!frame?.method) {
+        if (frame) settleHostCall(frame);
+        return;
+      }
+      inFlight += 1;
+      try {
+        await answer(frame, handlers, strict);
+      } finally {
+        inFlight -= 1;
+        exitIfDone();
+      }
+    },
+    () => {
+      hostGone = true;
+      for (const settle of [...pendingHostCalls.values()]) settle(new Error('Host stdin closed'));
       exitIfDone();
-    }
-  });
-  lines.on('close', () => {
-    hostGone = true;
-    for (const settle of [...pendingHostCalls.values()]) settle(new Error('Host stdin closed'));
-    exitIfDone();
-  });
+    },
+  );
 }
 
 // Shared helpers for chat-bridge plugins (Discord, Slack, and similar bots).
 
+function adjustSurrogateSplit(str, index) {
+  if (index <= 0 || index >= str.length) return index;
+  const prev = str.charCodeAt(index - 1);
+  const next = str.charCodeAt(index);
+  if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+    return index > 1 ? index - 1 : 2;
+  }
+  return index;
+}
+
 export function chunkMessage(text, maxLen = 1950, hardMax = maxLen + 50) {
   const clean = String(text || '').trim();
   if (!clean) return [];
-  if (clean.length <= maxLen) return [clean];
+  const limit = Math.max(8, Number.isFinite(Number(maxLen)) ? Math.floor(Number(maxLen)) : 1950);
+  const hardLimit = Math.max(limit + 4, Number.isFinite(Number(hardMax)) ? Math.floor(Number(hardMax)) : limit + 50);
+  if (clean.length <= limit) return [clean];
   const chunks = [];
   let rest = clean;
-  while (rest.length > maxLen) {
-    let splitAt = rest.lastIndexOf('\n\n', maxLen);
-    if (splitAt < maxLen * 0.4) splitAt = rest.lastIndexOf('\n', maxLen);
-    if (splitAt < maxLen * 0.4) splitAt = rest.lastIndexOf(' ', maxLen);
-    if (splitAt < maxLen * 0.2) splitAt = maxLen;
-    let piece = rest.slice(0, splitAt).trimEnd();
-    rest = rest.slice(splitAt).trimStart();
+  while (rest.length > limit) {
+    let splitMode = 'hard';
+    let splitAt = rest.lastIndexOf('\n\n', limit);
+    if (splitAt >= limit * 0.4) {
+      splitMode = 'paragraph';
+    } else {
+      splitAt = rest.lastIndexOf('\n', limit);
+      if (splitAt >= limit * 0.4) {
+        splitMode = 'line';
+      } else {
+        splitAt = rest.lastIndexOf(' ', limit);
+        if (splitAt >= limit * 0.2) {
+          splitMode = 'space';
+        } else {
+          splitAt = adjustSurrogateSplit(rest, limit);
+          splitMode = 'hard';
+        }
+      }
+    }
+    let piece = splitMode === 'hard' ? rest.slice(0, splitAt) : rest.slice(0, splitAt).trimEnd();
+    if (splitMode === 'paragraph') {
+      rest = rest.slice(splitAt).replace(/^(?:\r?\n)+/, '');
+    } else if (splitMode === 'line') {
+      rest = rest.slice(splitAt + 1);
+    } else if (splitMode === 'space') {
+      rest = rest.slice(splitAt).replace(/^ +/, '');
+    } else {
+      rest = rest.slice(splitAt);
+    }
     const fenceCount = (piece.match(/```/g) || []).length;
-    if (fenceCount % 2 === 1 && piece.length + 4 <= hardMax) {
+    if (fenceCount % 2 === 1 && piece.length + 4 <= hardLimit) {
       piece += '\n```';
       rest = '```\n' + rest;
     }
@@ -756,65 +964,137 @@ export function formatApprovalNotice(payload, { bold = '**' }) {
 
 export function createBridgeStore({ targetMapKey, maxBindings = 200, maxHandledSeqs = 256, label = 'bridge' }) {
   let loading = null;
+  let loadedBindings = false;
+  let loadedSeqs = false;
   let bindings = { mainSessionId: '', [targetMapKey]: {}, bySession: {} };
   const handledSeqs = new Set();
 
-  /** Reads what is kept, once: whoever asks while it is read waits for it too. */
+  /** Reads what is kept, once: whoever asks while it is read waits for it too. Retries after failure. */
   function ensureLoaded() {
-    loading ??= load();
+    if (loadedBindings && loadedSeqs) return Promise.resolve();
+    if (!loading) {
+      loading = load().finally(() => {
+        if (!loadedBindings || !loadedSeqs) loading = null;
+      });
+    }
     return loading;
   }
 
   async function load() {
-    try {
-      const saved = await hostCall('storage.get', { key: 'bindings' });
-      if (saved?.value && typeof saved.value === 'object') {
-        bindings = {
-          mainSessionId: typeof saved.value.mainSessionId === 'string' ? saved.value.mainSessionId : '',
-          [targetMapKey]:
-            saved.value[targetMapKey] && typeof saved.value[targetMapKey] === 'object' ? saved.value[targetMapKey] : {},
-          bySession: saved.value.bySession && typeof saved.value.bySession === 'object' ? saved.value.bySession : {},
-        };
-      }
-    } catch {
-      bindings = { mainSessionId: '', [targetMapKey]: {}, bySession: {} };
-    }
-    try {
-      const seqs = await hostCall('storage.get', { key: 'handled_seqs' });
-      if (Array.isArray(seqs?.value)) {
-        for (const s of seqs.value) {
-          if (typeof s === 'number') handledSeqs.add(s);
+    if (!loadedBindings) {
+      try {
+        const saved = await hostCall('storage.get', { key: 'bindings' });
+        if (saved?.value && typeof saved.value === 'object') {
+          bindings = {
+            mainSessionId: typeof saved.value.mainSessionId === 'string' ? saved.value.mainSessionId : '',
+            [targetMapKey]:
+              saved.value[targetMapKey] && typeof saved.value[targetMapKey] === 'object' ? saved.value[targetMapKey] : {},
+            bySession: saved.value.bySession && typeof saved.value.bySession === 'object' ? saved.value.bySession : {},
+          };
+        } else {
+          bindings = { mainSessionId: '', [targetMapKey]: {}, bySession: {} };
         }
+        loadedBindings = true;
+      } catch (err) {
+        process.stderr.write(`Could not load ${label} thread bindings: ${err?.message || err}\n`);
       }
-    } catch {
-      // Ignore missing seq log.
+    }
+    if (!loadedSeqs) {
+      try {
+        const seqs = await hostCall('storage.get', { key: 'handled_seqs' });
+        if (Array.isArray(seqs?.value)) {
+          for (const s of seqs.value) {
+            if (typeof s === 'number') handledSeqs.add(s);
+          }
+        }
+        loadedSeqs = true;
+      } catch (err) {
+        process.stderr.write(`Could not load ${label} handled seqs: ${err?.message || err}\n`);
+      }
+    }
+  }
+
+  function sortNewestFirst(recordMap) {
+    return Object.entries(recordMap)
+      .reverse()
+      .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+  }
+
+  function mapFromNewestFirst(entries) {
+    // Store oldest-first so repeated trims preserve insertion-order tie-breaking.
+    const out = {};
+    for (const [k, v] of entries.slice().reverse()) {
+      out[k] = v;
+    }
+    return out;
+  }
+
+  function trimBindings() {
+    let nextBySession = bindings.bySession;
+    let nextTargets = bindings[targetMapKey];
+    const sessionEntries = sortNewestFirst(nextBySession);
+    if (sessionEntries.length > maxBindings) {
+      const kept = sessionEntries.slice(0, maxBindings);
+      if (
+        bindings.mainSessionId &&
+        nextBySession[bindings.mainSessionId] &&
+        !kept.some(([sid]) => sid === bindings.mainSessionId)
+      ) {
+        kept.push([bindings.mainSessionId, nextBySession[bindings.mainSessionId]]);
+      }
+      const keptIds = new Set(kept.map(([sid]) => sid));
+      nextBySession = mapFromNewestFirst(kept);
+      const filteredTargets = {};
+      for (const [tk, info] of Object.entries(nextTargets)) {
+        if (info?.sessionId && keptIds.has(info.sessionId)) filteredTargets[tk] = info;
+      }
+      nextTargets = filteredTargets;
+    }
+
+    const targetEntries = sortNewestFirst(nextTargets);
+    if (targetEntries.length > maxBindings) {
+      nextTargets = mapFromNewestFirst(targetEntries.slice(0, maxBindings));
+    }
+
+    bindings = { mainSessionId: bindings.mainSessionId, [targetMapKey]: nextTargets, bySession: nextBySession };
+
+    // Safety cap: keep the serialized payload comfortably under the host's 256 KB storage limit.
+    let bytes = Buffer.byteLength(JSON.stringify(bindings), 'utf8');
+    if (bytes > BRIDGE_STORAGE_BUDGET_BYTES) {
+      const sortedTargets = sortNewestFirst(bindings[targetMapKey]);
+      while (sortedTargets.length > 1 && bytes > BRIDGE_STORAGE_BUDGET_BYTES) {
+        sortedTargets.pop();
+        bindings[targetMapKey] = mapFromNewestFirst(sortedTargets);
+        bytes = Buffer.byteLength(JSON.stringify(bindings), 'utf8');
+      }
+    }
+    if (bytes > BRIDGE_STORAGE_BUDGET_BYTES) {
+      const sortedSessions = sortNewestFirst(bindings.bySession);
+      while (sortedSessions.length > 1 && bytes > BRIDGE_STORAGE_BUDGET_BYTES) {
+        let evictIdx = -1;
+        for (let i = sortedSessions.length - 1; i >= 0; i -= 1) {
+          if (sortedSessions[i][0] !== bindings.mainSessionId) {
+            evictIdx = i;
+            break;
+          }
+        }
+        if (evictIdx === -1) break;
+        const [evictedId] = sortedSessions.splice(evictIdx, 1)[0];
+        bindings.bySession = mapFromNewestFirst(sortedSessions);
+        for (const [tk, info] of Object.entries(bindings[targetMapKey])) {
+          if (info?.sessionId === evictedId) delete bindings[targetMapKey][tk];
+        }
+        bytes = Buffer.byteLength(JSON.stringify(bindings), 'utf8');
+      }
     }
   }
 
   async function save() {
-    const entries = Object.entries(bindings.bySession).sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
-    if (entries.length > maxBindings) {
-      const kept = entries.slice(0, maxBindings);
-      if (
-        bindings.mainSessionId &&
-        bindings.bySession[bindings.mainSessionId] &&
-        !kept.some(([sid]) => sid === bindings.mainSessionId)
-      ) {
-        kept.push([bindings.mainSessionId, bindings.bySession[bindings.mainSessionId]]);
-      }
-      const nextBySession = {};
-      const nextTargets = {};
-      const keptIds = new Set(kept.map(([sid]) => sid));
-      for (const [sid, info] of kept) {
-        nextBySession[sid] = info;
-      }
-      for (const [tk, info] of Object.entries(bindings[targetMapKey])) {
-        if (info?.sessionId && keptIds.has(info.sessionId)) {
-          nextTargets[tk] = info;
-        }
-      }
-      bindings = { mainSessionId: bindings.mainSessionId, [targetMapKey]: nextTargets, bySession: nextBySession };
+    if (!loadedBindings) {
+      process.stderr.write(`Skipping ${label} thread bindings save because initial load failed.\n`);
+      return;
     }
+    trimBindings();
     try {
       await hostCall('storage.set', { key: 'bindings', value: bindings });
     } catch (err) {
@@ -831,6 +1111,7 @@ export function createBridgeStore({ targetMapKey, maxBindings = 200, maxHandledS
       if (oldest === undefined) break;
       handledSeqs.delete(oldest);
     }
+    if (!loadedSeqs) return true;
     try {
       await hostCall('storage.set', { key: 'handled_seqs', value: [...handledSeqs] });
     } catch {
@@ -845,8 +1126,10 @@ export function createBridgeStore({ targetMapKey, maxBindings = 200, maxHandledS
     const prevSession = bindings.bySession[sessionId] || {};
     const sessionRecord = { ...prevSession, ...extra, ...targetMeta, sessionId, updatedAt };
     delete sessionRecord.replyQueue;
+    delete bindings.bySession[sessionId];
     bindings.bySession[sessionId] = sessionRecord;
     if (bindTarget) {
+      delete bindings[targetMapKey][targetKey];
       bindings[targetMapKey][targetKey] = { ...prevTarget, ...extra, ...targetMeta, sessionId, updatedAt };
     }
   }

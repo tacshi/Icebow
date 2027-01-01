@@ -18,6 +18,7 @@ use icebow_proto::{
     Bytes, DeviceId, Event, HostId, ProxySettings, PushKind, SessionId, SessionState, SessionSummary, THIS_COMPUTER,
     notice::{self, News, Notice, Opens, Seen},
 };
+use reqwest::header::{HeaderMap, RETRY_AFTER};
 use ring::{
     aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey},
     hmac,
@@ -26,12 +27,17 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::host::shared::{Change, Settings, Shared};
+use crate::{
+    host::shared::{Change, Settings, Shared, Tallied, Tally},
+    machine::screen::Prompts,
+};
 
 /// Icebow's push service, which `ICEBOW_PUSH` replaces, or turns off with `off`.
 const SERVICE: &str = "https://push.icebow.dev/v1/push";
 const SENDING: Duration = Duration::from_secs(20);
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+/// How long a notice is kept for a push service that says when it takes more. Later, it is no news.
+const LONGEST_KEPT: Duration = Duration::from_mins(2);
 /// What Apple shows of a notice, and what a phone shows of one it cannot open.
 const SEALED: [&str; 2] = ["Icebow", "A session has news."];
 
@@ -54,26 +60,7 @@ pub(in crate::host) struct Pushes {
     token: Option<String>,
     http: Mutex<Option<(ProxySettings, reqwest::Client)>>,
     done_hold: Duration,
-    active_errands: Mutex<HashMap<SessionId, usize>>,
-}
-
-/// Keeps `parent` marked as having an in-flight delegated child session (local or remote) while
-/// the errand task runs, so `parent` does not push a premature `Done` notice.
-pub(crate) struct ActiveErrand {
-    pushes: Arc<Pushes>,
-    parent: SessionId,
-}
-
-impl Drop for ActiveErrand {
-    fn drop(&mut self) {
-        let mut active = self.pushes.active_errands.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(count) = active.get_mut(&self.parent) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                active.remove(&self.parent);
-            }
-        }
-    }
+    active_errands: Tally,
 }
 
 impl Pushes {
@@ -95,7 +82,7 @@ impl Pushes {
             token: service_token(),
             http: Mutex::new(http),
             done_hold: notice::DONE_HOLD,
-            active_errands: Mutex::new(HashMap::new()),
+            active_errands: Tally::default(),
         })
     }
 
@@ -109,17 +96,16 @@ impl Pushes {
             token: None,
             http: Mutex::new(http),
             done_hold,
-            active_errands: Mutex::new(HashMap::new()),
+            active_errands: Tally::default(),
         })
     }
 
-    pub(in crate::host) fn track_errand(self: &Arc<Self>, parent: &SessionId) -> ActiveErrand {
-        *self.active_errands.lock().unwrap_or_else(|e| e.into_inner()).entry(parent.clone()).or_insert(0) += 1;
-        ActiveErrand { pushes: self.clone(), parent: parent.clone() }
+    pub(in crate::host) fn track_errand(&self, parent: &SessionId) -> Tallied {
+        self.active_errands.hold(parent)
     }
 
     fn has_active_errands(&self, parent: &SessionId) -> bool {
-        self.active_errands.lock().unwrap_or_else(|e| e.into_inner()).get(parent).copied().unwrap_or(0) > 0
+        self.active_errands.of(parent) > 0
     }
 
     /// The session on this computer that `session` is beside, or that asked for it.
@@ -250,92 +236,26 @@ impl Pushes {
         })
     }
 
-    /// Pushes this host's news from now on: what its sessions come to, and its system asking.
-    pub(in crate::host) fn watch(self: &Arc<Self>) {
+    /// Pushes this host's news from now on: what its sessions come to, and what its system asks, which
+    /// `prompts` tells.
+    pub(in crate::host) fn watch(self: &Arc<Self>, prompts: Arc<Prompts>) {
         if self.service.is_none() {
             return;
         }
-        let (pushes, mut changes) = (self.clone(), self.shared.listen());
+        let mut changes = self.shared.listen();
+        let mut told = Told::new(self.clone(), prompts);
         tokio::spawn(async move {
-            let mut seen = pushes.standing();
-            let mut held: HashMap<SessionId, tokio::task::AbortHandle> = HashMap::new();
             loop {
                 match changes.recv().await {
-                    Ok(Change::Shell(Event::Session { session, .. })) => {
-                        if notice::cancel_held_done(&session)
-                            && let Some(handle) = held.remove(&session.id)
-                        {
-                            handle.abort();
-                        }
-                        let parent = pushes.parent_of(&session);
-                        let has_external_child = pushes.has_active_errands(&session.id);
-                        let heard = seen
-                            .heard_with(session.id.clone(), &session, parent, has_external_child)
-                            .filter(|_| !session.archived);
-                        if !session.archived
-                            && (matches!(session.state, SessionState::Running | SessionState::Waiting)
-                                || session.retrying()
-                                || notice::has_background_jobs(&session))
-                        {
-                            for ancestor in seen.ancestors(&session.id) {
-                                if let Some(handle) = held.remove(&ancestor) {
-                                    handle.abort();
-                                }
-                            }
-                        }
-                        if let Some((news, notice)) = heard {
-                            if let Some(handle) = held.remove(&session.id) {
-                                handle.abort();
-                            }
-                            if news == News::Done && notice::should_hold_done(&session) {
-                                let (pushes, session_id, hold) = (pushes.clone(), session.id.clone(), pushes.done_hold);
-                                let handle = tokio::spawn(async move {
-                                    tokio::time::sleep(hold).await;
-                                    let still_clean = !pushes.has_running_children(&session_id)
-                                        && pushes
-                                            .shared
-                                            .store()
-                                            .summary(&session_id)
-                                            .ok()
-                                            .flatten()
-                                            .is_none_or(|latest| !notice::cancel_held_done(&latest));
-                                    if still_clean {
-                                        pushes.tell(notice, |host| Opens::Session {
-                                            host,
-                                            session: session_id,
-                                            answers: None,
-                                        });
-                                    }
-                                })
-                                .abort_handle();
-                                held.insert(session.id.clone(), handle);
-                            } else {
-                                let unlocks = notice::is_to_unlock(news, &session);
-                                let session = session.id.clone();
-                                pushes.tell(notice, |host| match unlocks {
-                                    // The computer is unlocked where its screen shows.
-                                    true => Opens::Screen { host },
-                                    false => Opens::Session { host, session, answers: None },
-                                });
-                            }
-                        }
-                    }
-                    Ok(Change::Shell(Event::Gone { id, .. })) => {
-                        seen.forget(&id);
-                        if let Some(handle) = held.remove(&id) {
-                            handle.abort();
-                        }
-                    }
-                    Ok(Change::Asking(asking)) if asking.is_asking() => {
-                        let name = Settings::host_name(&pushes.shared).unwrap_or_else(|| "Your computer".to_owned());
-                        pushes.tell(notice::asking_for(&name, asking.at_computer()), |host| Opens::Screen { host });
-                    }
+                    Ok(Change::Shell(Event::Session { session, .. })) => told.of_session(&session),
+                    Ok(Change::Shell(Event::Gone { id, .. })) => told.forget(&id),
+                    Ok(Change::Asking) => told.of_prompt(),
                     Ok(_) => {}
                     Err(RecvError::Lagged(_)) => {
-                        for (_, handle) in held.drain() {
-                            handle.abort();
-                        }
-                        seen = pushes.standing();
+                        // What still waits to be heard is older than how things stand by now.
+                        changes = changes.resubscribe();
+                        told.of_sessions_missed();
+                        told.of_prompt();
                     }
                     Err(RecvError::Closed) => break,
                 }
@@ -343,16 +263,18 @@ impl Pushes {
         });
     }
 
-    /// How each session stands now, which what it comes to later is news against.
-    fn standing(&self) -> Seen<SessionId> {
+    /// The sessions there are now.
+    fn sessions(&self) -> Option<Vec<SessionSummary>> {
+        match self.shared.store().snapshot() {
+            Ok(Event::Snapshot { sessions, .. }) => Some(sessions),
+            _ => None,
+        }
+    }
+
+    fn standing_of(&self, sessions: &[SessionSummary]) -> Seen<SessionId> {
         let mut seen = Seen::default();
-        // Bind before `if let` so the `Store` mutex guard drops before `parent_of` locks it again.
-        let snapshot = self.shared.store().snapshot();
-        if let Ok(Event::Snapshot { sessions, .. }) = snapshot {
-            for session in &sessions {
-                let parent = self.parent_of(session);
-                seen.heard_with(session.id.clone(), session, parent, false);
-            }
+        for session in sessions {
+            seen.heard_with(session.id.clone(), session, self.parent_of(session), false);
         }
         seen
     }
@@ -424,20 +346,21 @@ impl Pushes {
             return;
         }
         let opens = opens(host);
-        let (pushes, bearer) = (self.clone(), self.token.clone());
-        tokio::spawn(async move {
-            for Phone { token, sandbox, key, kind } in phones {
-                let collapse = collapse_mode.for_phone(&opens, key.as_ref());
-                let wire = match kind {
-                    PushKind::Apns => {
-                        let payload = payload(&notice, &opens, key.as_ref());
-                        json!({ "token": token, "sandbox": sandbox, "payload": payload, "collapse": collapse })
-                    }
-                    PushKind::Fcm => {
-                        let payload = fcm_payload(&notice, &opens, key.as_ref());
-                        json!({ "kind": "fcm", "token": token, "payload": payload, "collapse": collapse })
-                    }
-                };
+        for Phone { token, sandbox, key, kind } in phones {
+            let collapse = collapse_mode.for_phone(&opens, key.as_ref());
+            let wire = match kind {
+                PushKind::Apns => {
+                    let payload = payload(&notice, &opens, key.as_ref());
+                    json!({ "token": token, "sandbox": sandbox, "payload": payload, "collapse": collapse })
+                }
+                PushKind::Fcm => {
+                    let payload = fcm_payload(&notice, &opens, key.as_ref());
+                    json!({ "kind": "fcm", "token": token, "payload": payload, "collapse": collapse })
+                }
+            };
+            let (pushes, client, url, bearer) = (self.clone(), client.clone(), url.clone(), self.token.clone());
+            // On its own, as the service may have one phone wait and not another.
+            tokio::spawn(async move {
                 match post(&client, &url, bearer.as_deref(), &wire).await {
                     Ok(answer) if answer["gone"] == true => pushes.forget(&token),
                     Ok(answer) if answer["status"] != 200 => {
@@ -450,8 +373,8 @@ impl Pushes {
                     Ok(_) => {}
                     Err(why) => crate::host_log!("a notice was not pushed: {why:#}"),
                 }
-            }
-        });
+            });
+        }
     }
 
     /// The phones of the devices this host still trusts.
@@ -483,6 +406,114 @@ impl Pushes {
         if let Err(why) = dropped {
             crate::host_log!("a phone's push token that no longer works was not forgotten: {why:#}");
         }
+    }
+}
+
+/// What phones know by the notices pushed to them, so that news is told of once.
+struct Told {
+    pushes: Arc<Pushes>,
+    seen: Seen<SessionId>,
+    /// The sessions that `seen` tells of.
+    known: HashSet<SessionId>,
+    /// Turns that ended and may go on by themselves at once, told of a little later.
+    held: HashMap<SessionId, tokio::task::AbortHandle>,
+    prompts: Arc<Prompts>,
+    /// Which of `prompts` they were told of last.
+    prompt: u64,
+}
+
+impl Told {
+    /// What each session comes to from now on is news against how it stands.
+    fn new(pushes: Arc<Pushes>, prompts: Arc<Prompts>) -> Self {
+        let sessions = pushes.sessions().unwrap_or_default();
+        let seen = pushes.standing_of(&sessions);
+        let known = sessions.into_iter().map(|session| session.id).collect();
+        Self { pushes, seen, known, held: HashMap::new(), prompts, prompt: 0 }
+    }
+
+    fn of_session(&mut self, session: &SessionSummary) {
+        if notice::cancel_held_done(session) {
+            self.let_go(&session.id);
+        }
+        let parent = self.pushes.parent_of(session);
+        let has_external_child = self.pushes.has_active_errands(&session.id);
+        self.known.insert(session.id.clone());
+        let heard = self.seen.heard_with(session.id.clone(), session, parent, has_external_child);
+        if session.archived {
+            return;
+        }
+        if matches!(session.state, SessionState::Running | SessionState::Waiting)
+            || session.retrying()
+            || notice::has_background_jobs(session)
+        {
+            for ancestor in self.seen.ancestors(&session.id) {
+                self.let_go(&ancestor);
+            }
+        }
+        let Some((news, notice)) = heard else { return };
+        self.let_go(&session.id);
+        if news == News::Done && notice::should_hold_done(session) {
+            return self.hold(session.id.clone(), notice);
+        }
+        let (unlocks, session) = (notice::is_to_unlock(news, session), session.id.clone());
+        self.pushes.tell(notice, |host| match unlocks {
+            // The computer is unlocked where its screen shows.
+            true => Opens::Screen { host },
+            false => Opens::Session { host, session, answers: None },
+        });
+    }
+
+    /// Tells of the end of a turn once it has lasted a while.
+    fn hold(&mut self, session: SessionId, notice: Notice) {
+        let (pushes, id) = (self.pushes.clone(), session.clone());
+        let holds = tokio::spawn(async move {
+            tokio::time::sleep(pushes.done_hold).await;
+            let latest = || pushes.shared.store().summary(&id).ok().flatten();
+            if !pushes.has_running_children(&id) && latest().is_none_or(|latest| !notice::cancel_held_done(&latest)) {
+                pushes.tell(notice, |host| Opens::Session { host, session: id, answers: None });
+            }
+        });
+        self.held.insert(session, holds.abort_handle());
+    }
+
+    fn let_go(&mut self, session: &SessionId) {
+        if let Some(held) = self.held.remove(session) {
+            held.abort();
+        }
+    }
+
+    fn forget(&mut self, session: &SessionId) {
+        self.known.remove(session);
+        self.seen.forget(session);
+        self.let_go(session);
+    }
+
+    /// Tells of what sessions came to in changes this was too slow to hear of.
+    fn of_sessions_missed(&mut self) {
+        let Some(mut sessions) = self.pushes.sessions() else { return };
+        let standing = self.pushes.standing_of(&sessions);
+        // A turn that ended is no news while a session beneath it still works, so those come first.
+        sessions.sort_by_cached_key(|session| std::cmp::Reverse(standing.ancestors(&session.id).len()));
+        for session in &sessions {
+            self.of_session(session);
+        }
+        let mut gone = self.known.clone();
+        for session in &sessions {
+            gone.remove(&session.id);
+        }
+        for session in gone {
+            self.forget(&session);
+        }
+    }
+
+    /// Tells of what the system asks now, unless they were told of that very prompt.
+    fn of_prompt(&mut self) {
+        let (asking, prompt) = self.prompts.now();
+        if !asking.is_asking() || std::mem::replace(&mut self.prompt, prompt) == prompt {
+            return;
+        }
+        let name = Settings::host_name(&self.pushes.shared).unwrap_or_else(|| "Your computer".to_owned());
+        self.pushes.tell(notice::asking_for(&name, asking.at_computer()), |host| Opens::Screen { host });
     }
 }
 
@@ -521,11 +552,10 @@ fn aad_of(opens: &Opens) -> String {
 /// buttons give.
 fn payload(notice: &Notice, opens: &Opens, key: Option<&[u8; 32]>) -> Value {
     let mut payload = serde_json::to_value(opens).unwrap_or_else(|_| json!({}));
-    let (host, of) = of(opens);
     payload["aps"] = json!({
         "alert": { "title": SEALED[0], "body": SEALED[1] },
         "sound": "default",
-        "thread-id": format!("{of}@{}", host.0),
+        "thread-id": "icebow",
     });
     let aad = aad_of(opens);
     if let Some(sealed) = key.and_then(|key| seal(key, aad.as_bytes(), &told(notice))) {
@@ -540,8 +570,7 @@ fn payload(notice: &Notice, opens: &Opens, key: Option<&[u8; 32]>) -> Value {
 /// Android opens locally in `PushReceiver`.
 fn fcm_payload(notice: &Notice, opens: &Opens, key: Option<&[u8; 32]>) -> Value {
     let mut payload = serde_json::to_value(opens).unwrap_or_else(|_| json!({}));
-    let (host, of) = of(opens);
-    payload["thread"] = json!(format!("{of}@{}", host.0));
+    payload["thread"] = json!("icebow");
     let aad = aad_of(opens);
     if let Some(sealed) = key.and_then(|key| seal(key, aad.as_bytes(), &told(notice))) {
         payload["sealed"] = json!(sealed);
@@ -652,7 +681,40 @@ fn is_transient(err: &reqwest::Error) -> bool {
         || err.is_connect()
         || err.is_request()
         || err.is_body()
-        || err.status().is_some_and(|status| status.is_server_error() || status.as_u16() == 429)
+        || err.status().is_some_and(|status| passes(status.as_u16()))
+}
+
+/// Whether what an answer with `status` refuses may be taken a moment later.
+fn passes(status: u16) -> bool {
+    status == 429 || (500..600).contains(&status)
+}
+
+/// Whether Apple or Google, whose `answer` Icebow's push service passes on, may take it a moment later.
+fn takes_it_later(answer: &Value) -> bool {
+    answer["status"].as_u64().and_then(|status| u16::try_from(status).ok()).is_some_and(passes)
+}
+
+/// Why the push service did not take a notice, and after how long it may, if it says so.
+#[derive(Debug)]
+struct Refused {
+    why: reqwest::Error,
+    after: Option<Duration>,
+}
+
+impl From<reqwest::Error> for Refused {
+    fn from(why: reqwest::Error) -> Self {
+        Self { why, after: None }
+    }
+}
+
+/// How long an answer with these `headers` has one wait before the next try: seconds, or a date.
+fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let after = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(seconds) = after.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let date = chrono::DateTime::parse_from_rfc2822(after).ok()?;
+    Some(date.signed_duration_since(chrono::Utc::now()).to_std().unwrap_or_default())
 }
 
 async fn post_once(
@@ -660,12 +722,15 @@ async fn post_once(
     url: &str,
     bearer: Option<&str>,
     notice: &Value,
-) -> std::result::Result<Value, reqwest::Error> {
+) -> std::result::Result<Value, Refused> {
     let mut request = client.post(url).json(notice);
     if let Some(bearer) = bearer {
         request = request.bearer_auth(bearer);
     }
-    request.send().await?.error_for_status()?.json().await
+    let response = request.send().await?;
+    let after = retry_after(response.headers());
+    let taken = response.error_for_status().map_err(|why| Refused { why, after })?;
+    Ok(taken.json().await?)
 }
 
 async fn post_with_retry(
@@ -675,16 +740,15 @@ async fn post_with_retry(
     notice: &Value,
     delays: &[Duration],
 ) -> Result<Value> {
-    let mut attempt = 0;
+    let mut delays = delays.iter();
     loop {
-        match post_once(client, url, bearer, notice).await {
-            Ok(answer) => return Ok(answer),
-            Err(err) if is_transient(&err) && attempt < delays.len() => {
-                tokio::time::sleep(delays[attempt]).await;
-                attempt += 1;
-            }
-            Err(err) => return Err(err.into()),
-        }
+        let (passes, after, answer) = match post_once(client, url, bearer, notice).await {
+            Ok(answer) => (takes_it_later(&answer), None, Ok(answer)),
+            Err(Refused { why, after }) => (is_transient(&why), after, Err(why.into())),
+        };
+        let wait = delays.next().filter(|_| passes).map(|delay| after.unwrap_or_default().max(*delay));
+        let Some(wait) = wait.filter(|wait| *wait <= LONGEST_KEPT) else { return answer };
+        tokio::time::sleep(wait).await;
     }
 }
 
@@ -694,6 +758,8 @@ async fn post(client: &reqwest::Client, url: &str, bearer: Option<&str>, notice:
 
 #[cfg(test)]
 pub(in crate::host::devices) mod tests {
+    use std::time::Instant;
+
     use icebow_proto::notice::Seen;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -702,6 +768,7 @@ pub(in crate::host::devices) mod tests {
     };
 
     use super::{super::pairing::Devices, *};
+    use crate::machine::screen::Asking;
 
     fn summary(state: &str) -> icebow_proto::SessionSummary {
         let wire = json!({"id": "w7", "title": "Ship the push service", "state": state, "says": "Deployed it."});
@@ -796,7 +863,7 @@ pub(in crate::host::devices) mod tests {
         assert!(try_open(&KEY, &spliced_session).is_none(), "splicing ciphertext onto another session must fail AAD");
         assert_eq!(Opens::read(&done), Some(opens.clone()));
         assert!(!done.to_string().contains("Deployed"), "nothing it says is in the clear");
-        assert_eq!(done["aps"]["thread-id"], format!("w7@{}", host.0));
+        assert_eq!(done["aps"]["thread-id"], "icebow");
         let unkeyed = payload(&words, &opens, None);
         assert_eq!(unkeyed["aps"]["alert"]["body"], "A session has news.");
         assert_eq!((unkeyed.get("sealed"), unkeyed["aps"].get("mutable-content")), (None, None));
@@ -871,7 +938,7 @@ pub(in crate::host::devices) mod tests {
         let (url, mut heard) = service(false).await;
         let pushes = Pushes::with_done_hold(shared.clone(), Some(url), Duration::from_millis(80));
         assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32)), PushKind::Apns).unwrap());
-        pushes.watch();
+        watched(&pushes);
 
         let pr_event = |state: &str, says: &str| {
             let summary: icebow_proto::SessionSummary = serde_json::from_value(json!({
@@ -911,7 +978,7 @@ pub(in crate::host::devices) mod tests {
         let (url, mut heard) = service(false).await;
         let pushes = Pushes::new(shared.clone(), Some(url));
         assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32)), PushKind::Apns).unwrap());
-        pushes.watch();
+        watched(&pushes);
 
         let event = |state: &str, says: &str, tasks: Value| {
             let summary: icebow_proto::SessionSummary = serde_json::from_value(json!({
@@ -997,7 +1064,7 @@ pub(in crate::host::devices) mod tests {
         let (url, mut heard) = service(false).await;
         let pushes = Pushes::new(shared.clone(), Some(url));
         assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32)), PushKind::Apns).unwrap());
-        pushes.watch();
+        watched(&pushes);
 
         let send = |wire: Value| {
             let summary: icebow_proto::SessionSummary = serde_json::from_value(wire).unwrap();
@@ -1055,7 +1122,7 @@ pub(in crate::host::devices) mod tests {
         let (url, mut heard) = service(true).await;
         let pushes = Pushes::new(shared.clone(), Some(url));
         assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32)), PushKind::Apns).unwrap());
-        pushes.watch();
+        watched(&pushes);
         let event = |state: &str| {
             Change::Shell(Event::Session { seq: icebow_proto::Seq(1), session: Box::new(summary(state)) })
         };
@@ -1177,8 +1244,6 @@ pub(in crate::host::devices) mod tests {
 
     #[tokio::test]
     async fn system_asking_pushes_distinguish_remote_and_at_computer_prompts() {
-        use crate::machine::screen::Asking;
-
         let home = std::env::temp_dir().join(format!("icebow-pushed-asking-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         let shared = host(&home);
@@ -1187,16 +1252,16 @@ pub(in crate::host::devices) mod tests {
         let (url, mut heard) = service(false).await;
         let pushes = Pushes::new(shared.clone(), Some(url));
         assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32)), PushKind::Apns).unwrap());
-        pushes.watch();
+        let prompts = watched(&pushes);
 
-        shared.tell(Change::Asking(Asking::AtComputer));
+        asks(&pushes, &prompts, Asking::AtComputer);
         let pushed = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.unwrap().unwrap();
         let body = opened(&KEY, &pushed["payload"])["body"].as_str().unwrap().to_owned();
         assert!(body.contains("at the computer"), "{body}");
         assert_eq!(pushed["payload"]["opens"].as_str(), Some("screen"));
 
-        shared.tell(Change::Asking(Asking::No));
-        shared.tell(Change::Asking(Asking::Remote));
+        asks(&pushes, &prompts, Asking::No);
+        asks(&pushes, &prompts, Asking::Remote);
         let pushed = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.unwrap().unwrap();
         let body = opened(&KEY, &pushed["payload"])["body"].as_str().unwrap().to_owned();
         assert!(body.contains("answer from here"), "{body}");
@@ -1204,6 +1269,166 @@ pub(in crate::host::devices) mod tests {
         drop(pushes);
         drop(shared);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A host with a phone to push to, and what its push service hears.
+    async fn with_phone(name: &str) -> (std::path::PathBuf, Arc<Pushes>, mpsc::UnboundedReceiver<Value>) {
+        let home = std::env::temp_dir().join(format!("icebow-pushed-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = host(&home);
+        let phone = DeviceId("phone".into());
+        Devices::new(shared.clone()).trust(&phone, "iPhone").unwrap();
+        let (url, heard) = service(false).await;
+        let pushes = Pushes::new(shared, Some(url));
+        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32)), PushKind::Apns).unwrap());
+        (home, pushes, heard)
+    }
+
+    /// Has `pushes` tell of its host's news, and returns what its system asks.
+    fn watched(pushes: &Arc<Pushes>) -> Arc<Prompts> {
+        let prompts = Arc::new(Prompts::default());
+        pushes.watch(prompts.clone());
+        prompts
+    }
+
+    /// The system of the host of `pushes` comes to ask `asking`.
+    fn asks(pushes: &Pushes, prompts: &Prompts, asking: Asking) {
+        assert!(prompts.note(asking));
+        pushes.shared.tell(Change::Asking);
+    }
+
+    /// More changes at once than the one who listens can still be told of, as when agents stream.
+    fn flood(shared: &Shared) {
+        for _ in 0..600 {
+            shared.tell(Change::Activity);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_prompt_that_comes_up_among_more_changes_than_can_be_kept_is_pushed_once() {
+        let (home, pushes, mut heard) = with_phone("prompt-lag").await;
+        let prompts = watched(&pushes);
+        tokio::task::yield_now().await;
+        asks(&pushes, &prompts, Asking::AtComputer);
+        flood(&pushes.shared);
+        let pushed = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.expect("pushed").unwrap();
+        assert_eq!(pushed["payload"]["opens"].as_str(), Some("screen"));
+        flood(&pushes.shared);
+        pushes.shared.tell(Change::Asking);
+        let again = tokio::time::timeout(Duration::from_millis(300), heard.recv()).await;
+        assert!(again.is_err(), "the same prompt calls them once: {again:?}");
+
+        asks(&pushes, &prompts, Asking::No);
+        asks(&pushes, &prompts, Asking::AtComputer);
+        flood(&pushes.shared);
+        let next = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await;
+        next.expect("the next prompt is another, though nobody heard that the first one went").unwrap();
+        drop(pushes);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_ends_among_more_changes_than_can_be_kept_is_pushed() {
+        use crate::store::Taken;
+
+        let (home, pushes, mut heard) = with_phone("turn-lag").await;
+        let taken = Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 };
+        let begun = pushes.shared.store().start("Count the tides", "Starting", &[], taken, None).unwrap();
+        let Event::Session { session, .. } = begun else { panic!("expected a session") };
+        watched(&pushes);
+        tokio::task::yield_now().await;
+        let ended = pushes.shared.store().settle(&session.id, SessionState::Done, "Counted them.").unwrap();
+        pushes.shared.tell(Change::Shell(ended.expect("it ran")));
+        flood(&pushes.shared);
+        let pushed = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.expect("pushed").unwrap();
+        assert_eq!(pushed["payload"]["session"].as_str(), Some(session.id.0.as_str()));
+        drop(pushes);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A message that was to go on with the session went with the changes nobody could keep, and then
+    /// could not be sent.
+    #[tokio::test]
+    async fn a_turn_that_was_to_go_on_and_could_not_is_pushed_though_changes_were_missed() {
+        use crate::store::Taken;
+
+        let (home, pushes, mut heard) = with_phone("held-lag").await;
+        let taken = Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 };
+        let begun = pushes.shared.store().start("Count the tides", "Starting", &[], taken, None).unwrap();
+        let Event::Session { session, .. } = begun else { panic!("expected a session") };
+        let request = serde_json::from_value(json!({ "id": "r1", "title": "Go on?", "choices": [] }));
+        pushes.shared.store().ask(&session.id, &request.unwrap(), "Go on?").unwrap().expect("it ran");
+        watched(&pushes);
+        tokio::task::yield_now().await;
+        let sent = json!({ "session": session.id.0, "text": "Count them again" });
+        let (held, _) = pushes.shared.store().hold(&session.id, "Count them again", sent).unwrap().unwrap();
+        pushes.shared.store().settle(&session.id, SessionState::Done, "Counted them.").unwrap().expect("it waited");
+        flood(&pushes.shared);
+        let early = tokio::time::timeout(Duration::from_millis(300), heard.recv()).await;
+        assert!(early.is_err(), "it goes on by itself: {early:?}");
+
+        let failed = pushes.shared.store().held_error(&session.id, &json!({ "id": held }), None, "No agent.").unwrap();
+        pushes.shared.tell(Change::Shell(failed.expect("it was held").1));
+        let pushed = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.expect("pushed").unwrap();
+        assert_eq!(pushed["payload"]["session"].as_str(), Some(session.id.0.as_str()));
+        drop(pushes);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn a_notice_waits_as_long_as_the_push_service_asks_unless_it_is_no_news_by_then() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}/v1/push", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for (status, after) in [("429 Too Many Requests", "1"), ("200 OK", "0"), ("429 Too Many Requests", "3600")]
+            {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0; 4096]).await;
+                let answer = r#"{"status":200,"gone":false}"#;
+                let head = format!("HTTP/1.1 {status}\r\nRetry-After: {after}\r\nContent-Length: {}", answer.len());
+                let _ = stream.write_all(format!("{head}\r\nConnection: close\r\n\r\n{answer}").as_bytes()).await;
+            }
+        });
+        let client = client().unwrap();
+        let (delays, begun) = ([Duration::from_millis(1); 2], Instant::now());
+        let taken = post_with_retry(&client, &url, None, &json!({}), &delays).await.unwrap();
+        assert_eq!(taken["status"], 200);
+        assert!(begun.elapsed() >= Duration::from_secs(1), "{:?}", begun.elapsed());
+        let nothing = json!({});
+        let late = post_with_retry(&client, &url, None, &nothing, &delays);
+        let late = tokio::time::timeout(Duration::from_secs(5), late).await;
+        assert!(late.expect("no wait for what is too late").is_err());
+    }
+
+    #[test]
+    fn a_push_service_may_say_when_to_come_back_by_the_clock() {
+        let after = |value: &str| retry_after(&HeaderMap::from_iter([(RETRY_AFTER, value.parse().unwrap())]));
+        let date = (chrono::Utc::now() + chrono::TimeDelta::seconds(90)).to_rfc2822();
+        assert!(after(&date).is_some_and(|wait| (80..=90).contains(&wait.as_secs())), "{date}");
+        assert_eq!(after("Wed, 21 Oct 2015 07:28:00 GMT"), Some(Duration::ZERO));
+        assert_eq!((after(" 7 "), after("soon")), (Some(Duration::from_secs(7)), None));
+    }
+
+    #[tokio::test]
+    async fn a_notice_apple_or_google_has_no_time_for_is_sent_again() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}/v1/push", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for status in [429, 503, 200, 400] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0; 4096]).await;
+                let answer = json!({ "status": status, "gone": false }).to_string();
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len());
+                let _ = stream.write_all(format!("{head}{answer}").as_bytes()).await;
+            }
+        });
+        let client = client().unwrap();
+        let delays = [Duration::from_millis(1); 2];
+        let taken = post_with_retry(&client, &url, None, &json!({}), &delays).await.unwrap();
+        assert_eq!(taken["status"], 200, "what Icebow\u{2019}s service passes on is no less passing than its own");
+        let refused = post_with_retry(&client, &url, None, &json!({}), &delays).await.unwrap();
+        assert_eq!(refused["status"], 400, "one they refuse is not sent again");
     }
 
     #[tokio::test]
@@ -1227,7 +1452,7 @@ pub(in crate::host::devices) mod tests {
         let (url, mut heard) = service(false).await;
         let pushes = Pushes::new(shared.clone(), Some(url));
         assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32)), PushKind::Apns).unwrap());
-        pushes.watch();
+        watched(&pushes);
 
         let asks = |id: &str| {
             let mut asking = session.clone();
@@ -1305,9 +1530,10 @@ pub(in crate::host::devices) mod tests {
         let pushes_bg = pushes.clone();
         let (tx, rx) = std_mpsc::channel();
         let handle = std::thread::spawn(move || {
-            let _ = tx.send(pushes_bg.standing());
+            let sessions = pushes_bg.sessions().unwrap();
+            let _ = tx.send(pushes_bg.standing_of(&sessions));
         });
-        let seen = rx.recv_timeout(Duration::from_secs(2)).expect("Pushes::standing deadlocked on Shared::store()");
+        let seen = rx.recv_timeout(Duration::from_secs(2)).expect("standing_of deadlocked on Shared::store()");
         handle.join().unwrap();
         assert_eq!(seen.ancestors(&child_id), vec![SessionId("w1".into())]);
 
@@ -1409,7 +1635,7 @@ pub(in crate::host::devices) mod tests {
             vec![Phone { token: fcm_token.clone(), sandbox: false, key: Some(KEY), kind: PushKind::Fcm }]
         );
 
-        pushes.watch();
+        watched(&pushes);
         let event = |state: &str| {
             Change::Shell(Event::Session { seq: icebow_proto::Seq(1), session: Box::new(summary(state)) })
         };
@@ -1423,7 +1649,7 @@ pub(in crate::host::devices) mod tests {
         assert!(pushed["payload"].get("aps").is_none());
         assert_eq!(pushed["payload"]["opens"].as_str(), Some("session"));
         assert_eq!(pushed["payload"]["session"].as_str(), Some("w7"));
-        assert!(pushed["payload"]["thread"].as_str().is_some_and(|t| t.starts_with("w7@")));
+        assert_eq!(pushed["payload"]["thread"].as_str(), Some("icebow"));
         assert!(!pushed["payload"].to_string().contains("Deployed"), "FCM payload must stay sealed");
         assert_eq!(opened(&KEY, &pushed["payload"])["body"], "Done \u{b7} Deployed it.");
 

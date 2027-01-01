@@ -13,10 +13,10 @@
 		<string>_icebow._udp</string>
 	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Icebow connects to your Bluetooth TV remote microphone so you can dictate prompts into the Line.</string>
+	<string>Icebow connects to your Bluetooth TV remote microphone so you can dictate prompts into the message box.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Icebow listens while you dictate into the Line.</string>
+	<string>Icebow listens while you dictate into the message box.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Icebow turns your speech into text in the Line.</string>
+	<string>Icebow turns your speech into text in the message box.</string>
 </dict>
 </plist>

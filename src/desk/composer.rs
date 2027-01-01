@@ -14,8 +14,8 @@ use std::{
 };
 
 use icebow_proto::{
-    AgentCommand, AgentOffer, ArtifactFile, FoundFile, HostId, OptionKind, Quote, SessionId, SessionSummary,
-    SidecarAccess, SidecarContextMode, provider_handles,
+    AgentCommand, AgentOffer, ArtifactFile, FoundFile, HostId, OptionKind, SessionId, SessionSummary, SidecarAccess,
+    SidecarContextMode, provider_handles,
 };
 #[cfg(not(target_os = "ios"))]
 use nsh_core::file_dialog::FileFilter;
@@ -298,7 +298,7 @@ pub(super) fn found_by(command: &AgentCommand, asked: &str) -> Option<u8> {
 /// historical session was last active.
 const BARE_SESSION_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 
-/// Picks the best host+session candidate for an unqualified session ID (`w191`) across all
+/// Picks the best host+session candidate for an unqualified session ID (`w-4k9m2x`) across all
 /// connected hosts.
 ///
 /// Rules:
@@ -310,8 +310,8 @@ const BARE_SESSION_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 /// 4. Within an active tier (working or done/unsettled), prefer the words' own host, then most
 ///    recently updated.
 /// 5. Within settled (tier 2), prefer the most recently updated session first, then own host on a
-///    tie — so a recent remote session that just settled still beats an old local session with the
-///    same numeric ID.
+///    tie — so a session that was moved to another computer and settled there still beats the old
+///    one left here.
 pub(super) fn pick_bare_session<H>(
     mut candidates: Vec<(H, SessionSummary, bool)>,
     context_updated_ms: Option<u64>,
@@ -453,43 +453,27 @@ pub(super) fn merge_non_empty_offers<T>(
     all.into_iter().map(|(_, item)| item).take(limit).collect()
 }
 
-/// Matches an `@` query against a session's id (`w-4k9m2x` or legacy `w1208`) only — never its
-/// title, since titles often look alike. Accepts empty queries (listing recent sessions), `w` /
-/// `w-`, full or prefixed IDs (`@w-4k9`, `@w1208`), and shorthand without the `w` prefix (`@4k9`,
-/// `@1208`). Exact matches rank ahead of prefix matches.
+/// Matches an `@` query against a session's id (`w-4k9m2x`) only — never its title, since titles
+/// often look alike. Accepts empty queries (listing recent sessions), `w` / `w-`, full or prefixed
+/// IDs (`@w-4k9`), and shorthand without the `w-` prefix (`@4k9`). Exact matches rank ahead of
+/// prefix matches.
 pub(super) fn session_mention_rank(id: &str, asked: &str) -> Option<u8> {
     let id = id.to_ascii_lowercase();
     let asked = asked.trim().to_ascii_lowercase();
-    if let Some(code) = id.strip_prefix("w-").filter(|_| icebow_proto::is_generated_session_id(&id)) {
-        if asked.is_empty() || asked == "w" || asked == "w-" {
-            return Some(1);
-        }
-        let wanted = asked.strip_prefix("w-").or_else(|| asked.strip_prefix('w')).unwrap_or(&asked);
-        if wanted.is_empty()
-            || wanted.len() > icebow_proto::SESSION_ID_RANDOM_LEN
-            || !wanted.bytes().all(icebow_proto::is_session_id_char)
-        {
-            return None;
-        }
-        return if code == wanted {
-            Some(0)
-        } else if code.starts_with(wanted) {
-            Some(1)
-        } else {
-            None
-        };
-    }
-    let digits = id.strip_prefix('w').filter(|_| icebow_proto::is_legacy_session_id(&id))?;
-    if asked.is_empty() || asked == "w" {
+    let code = id.strip_prefix("w-").filter(|_| icebow_proto::valid_session_id(&id))?;
+    if asked.is_empty() || asked == "w" || asked == "w-" {
         return Some(1);
     }
-    let wanted = asked.strip_prefix('w').unwrap_or(&asked);
-    if wanted.is_empty() || !wanted.bytes().all(|b| b.is_ascii_digit()) {
+    let wanted = asked.strip_prefix("w-").or_else(|| asked.strip_prefix('w')).unwrap_or(&asked);
+    if wanted.is_empty()
+        || wanted.len() > icebow_proto::SESSION_ID_RANDOM_LEN
+        || !wanted.bytes().all(icebow_proto::is_session_id_char)
+    {
         return None;
     }
-    if digits == wanted {
+    if code == wanted {
         Some(0)
-    } else if digits.starts_with(wanted) {
+    } else if code.starts_with(wanted) {
         Some(1)
     } else {
         None
@@ -514,7 +498,7 @@ pub(super) fn asked_for(draft: &str) -> Option<&str> {
     (begins && !after.contains(char::is_whitespace)).then_some(after)
 }
 
-/// Strips the active autocomplete `token` (`@w1`, or a bare `w-4k9m2x`) from `draft` so an
+/// Strips the active autocomplete `token` (`@w-4k9m2x`, or a bare `w-4k9m2x`) from `draft` so an
 /// in-progress query does not mark that session as already taken before the person picks it.
 pub(super) fn without_active_query(draft: &str, token: &str) -> String {
     if token.is_empty() || token == "@" {
@@ -649,8 +633,8 @@ impl Desk {
 
     /// Resolves session `id` (with optional explicit computer `on`) for words written on `own`.
     /// When `on` is explicit, only the matching computer is consulted. When `on` is omitted,
-    /// searches across all paired computers so an active or much more recent remote session (e.g.
-    /// working `w191` on ROCKYPC) wins over an old settled local session with the same numeric ID.
+    /// searches across all paired computers so an active or much more recent remote session wins
+    /// over an old settled local session with the same ID, as one that was moved leaves behind.
     pub(crate) fn resolve_session(
         &self,
         id: &SessionId,
@@ -685,8 +669,8 @@ impl Desk {
         pick_bare_session(candidates, context_updated_ms)
     }
 
-    /// The sessions the words `said` on `own` name by their ids (`w4`, `w7 on The studio PC`), each
-    /// once, but the session open there: those its agent is told about with them.
+    /// The sessions the words `said` on `own` name by their ids (`w-4k9m2x`, `w-4k9m2x on The
+    /// studio PC`), each once, but the session open there: those its agent is told about with them.
     fn pointed_in<'a>(&self, said: impl IntoIterator<Item = &'a str>, own: Host) -> Vec<Pointed> {
         let open = own.open_session().map(|s| s.id);
         let computers = self.computers();
@@ -923,7 +907,7 @@ impl Desk {
                 }
             }
         }
-        let (text, pointed) = untracked(|| self.with_sessions_named(&text, host));
+        let pointed = untracked(|| self.sessions_named(&text, host));
         host.send_with_team(text, pointed, mentioned_ids);
     }
 
@@ -1049,40 +1033,17 @@ impl Desk {
     /// Sends what was said about the plan open on `host`, which sends its agent back to planning
     /// with it. It goes to that agent whatever it names: a plan is no other's to change.
     pub(crate) fn revise(&self, host: Host) {
-        let (text, pointed) = untracked(|| self.with_sessions_named(&self.drafts.draft().get_untracked(), host));
+        let text = self.drafts.draft().get_untracked();
+        let pointed = untracked(|| self.sessions_named(&text, host));
         host.revise(text, pointed);
     }
 
-    /// `text` as it goes to `host`, and the sessions named in it and in what the person said about
-    /// each quote going with it. A legacy id that means a session on another computer is given that
-    /// computer's name, in the quotes' replies too.
-    pub(super) fn with_sessions_named(&self, text: &str, host: Host) -> (String, Vec<Pointed>) {
-        let computers = self.computers();
-        let open = host.open_session().map(|s| s.id);
-        let own_home = host.place().home().clone();
-        let qualified = |words: &str| {
-            naming::qualify_sessions(words, &computers, |name| {
-                let id = SessionId(name.id.clone());
-                if !id.is_legacy() {
-                    return None;
-                }
-                let (resolved, _) = self.resolve_session(&id, None, host, open.as_ref())?;
-                let elsewhere = *resolved.place().home() != own_home;
-                (elsewhere && (!resolved.elsewhere() || resolved.host_name().is_some()))
-                    .then(|| resolved.called().to_string())
-            })
-        };
-        let text = qualified(text);
-        let quotes = self.drafts.quotes();
-        let about = quotes.get_untracked();
-        let named: Vec<Quote> =
-            about.iter().map(|quote| Quote { words: quote.words.clone(), reply: qualified(&quote.reply) }).collect();
-        let said = std::iter::once(text.as_str()).chain(named.iter().map(|quote| quote.reply.as_str()));
-        let pointed = self.pointed_in(said, host);
-        if named != about {
-            quotes.set(named);
-        }
-        (text, pointed)
+    /// The sessions named in `text`, which goes to `host`, and in what the person said about each
+    /// quote going with it.
+    pub(super) fn sessions_named(&self, text: &str, host: Host) -> Vec<Pointed> {
+        let quotes = self.drafts.quotes().get_untracked();
+        let said = std::iter::once(text).chain(quotes.iter().map(|quote| quote.reply.as_str()));
+        self.pointed_in(said, host)
     }
 
     /// Runs one of Icebow's own commands, `asked` being what follows its name in `text`.
@@ -1545,19 +1506,15 @@ impl Desk {
         }
     }
 
-    /// The computer name to qualify `offered` with when a legacy `w<n>` session runs on a
-    /// different computer than the Line speaks to, or when an unqualified reference to its id
-    /// would resolve to a different computer (e.g. picking an older local `w191` while another
-    /// computer has a working `w191`). Globally unique `w-<6ch>` sessions stay unqualified unless
-    /// an actual cross-host collision occurs.
+    /// The computer name to qualify `offered` with when its id alone would resolve to a different
+    /// computer, as for a session that was moved and is on both. Ids are made to be unique, so most
+    /// sessions stay unqualified.
     pub(crate) fn session_on(&self, offered: &Listed) -> Option<SharedString> {
         let current = self.current();
         let open = current.open_session().map(|s| s.id);
-        let elsewhere = offered.host.place().home() != current.place().home();
-        let needs_qualifier = (elsewhere && offered.session.id.is_legacy())
-            || self
-                .resolve_session(&offered.session.id, None, current, open.as_ref())
-                .is_some_and(|(resolved, _)| resolved.place().home() != offered.host.place().home());
+        let needs_qualifier = self
+            .resolve_session(&offered.session.id, None, current, open.as_ref())
+            .is_some_and(|(resolved, _)| resolved.place().home() != offered.host.place().home());
         needs_qualifier.then(|| untracked(|| offered.host.called()))
     }
 

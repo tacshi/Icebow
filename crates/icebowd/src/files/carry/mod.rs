@@ -14,7 +14,13 @@ use std::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use super::{bundle, fed, files_of, git, git_output, is_repository, objects, on_branch, out, trunk};
+use super::{
+    branch::{on_branch, trunk},
+    bundle,
+    git::{fed, git, git_output, is_object_id, objects, out, status::loose},
+    is_repository,
+    snapshot::{files_of, keep_after},
+};
 
 /// The most a file git leaves out may hold to be brought along: settings and keys do, builds do not.
 const MOST_LEFT_OUT: u64 = 1024 * 1024;
@@ -66,7 +72,7 @@ pub(crate) fn look(folder: &Path) -> Along {
     if !is_repository(folder) {
         return Along::default();
     }
-    let files = super::loose(folder).map_or(0, |files| files.len() as u32);
+    let files = loose(folder).map_or(0, |files| files.len() as u32);
     Along { files, commits: commits_only_here(folder), left_out: left_out(folder) }
 }
 
@@ -85,7 +91,7 @@ pub(crate) fn pack(
     let mut names = vec!["HEAD^{commit}".to_owned()];
     names.push(branch.as_ref().map(|branch| format!("refs/remotes/origin/{branch}")).unwrap_or_default());
     names.extend(snapshots.iter().map(|commit| format!("{commit}^{{tree}}")));
-    let have = have.iter().filter(|commit| bundle::is_valid_commit_hash(commit));
+    let have = have.iter().filter(|commit| is_object_id(commit));
     names.extend(have.map(|commit| format!("{commit}^{{commit}}")));
     let mut found = objects(folder, &names)?.into_iter();
     let head = found.next().flatten().context("It has no commit yet, so there is nothing to send.")?;
@@ -98,9 +104,9 @@ pub(crate) fn pack(
     // other computer has of that is not sent again.
     let all: BTreeSet<&String> = std::iter::once(&files).chain(trees.values()).collect();
     let listed: String = all.iter().enumerate().map(|(n, tree)| format!("040000 tree {tree}\t{n}\n")).collect();
-    let tree = String::from_utf8_lossy(&fed(folder, &["mktree"], &listed)?).trim().to_owned();
+    let tree = String::from_utf8_lossy(&fed(git(folder).arg("mktree"), listed.as_bytes())?).trim().to_owned();
     let name = carrier(session);
-    let sent = super::keep_after(folder, &tree, &name, Some(&head))?;
+    let sent = keep_after(folder, &tree, &name, Some(&head))?;
 
     let mut make = git(folder);
     make.args(["bundle", "create", "--quiet"]).arg(bundle).arg(&name);

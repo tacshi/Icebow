@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use icebow_proto::{Call, HostId, PushKind, SessionId, notice::Opens};
+use icebow_proto::{Call, HostId, PushKind, SessionId};
 use nsh::{
     jni::{
         JNIEnv,
@@ -25,7 +25,7 @@ use tokio::sync::{
     watch,
 };
 
-use super::{Answers, Heard, Of, constant_time_eq_hex, local_notice_token, picture, push_token::Token};
+use super::{Answers, Heard, constant_time_eq_hex, local_notice_token, picture, push_token::Token};
 
 const BRIDGE_CLASS: &str = "dev/icebow/app/notices/NoticeBridge";
 /// Android `BroadcastReceiver.goAsync()` permits ~10 seconds before ANR; cap delivery retries below it.
@@ -152,29 +152,14 @@ fn on_ui_thread() -> bool {
     .unwrap_or(false)
 }
 
-fn pressed_heard(extras: &serde_json::Value) -> Option<Heard> {
-    match Opens::read(extras) {
-        Some(Opens::Session { host, session, .. }) => return Some(Heard::Open { of: Of::Host(host), session }),
-        Some(Opens::Screen { host }) => return Some(Heard::Look { of: Of::Host(host) }),
-        Some(Opens::Rex { host }) => return Some(Heard::Rex { of: Of::Host(host) }),
-        Some(Opens::App { .. }) => return Some(Heard::Reveal),
-        None => {}
-    }
-    if extras.get("icebow_local_open").and_then(|v| v.as_str()) == Some("session") {
-        let home = extras.get("home").and_then(|v| v.as_str())?;
-        let session = extras.get("session").and_then(|v| v.as_str())?;
-        if !home.is_empty() && !session.is_empty() {
-            return Some(Heard::Open { of: Of::Home(PathBuf::from(home)), session: SessionId(session.to_owned()) });
-        }
-    }
-    None
-}
-
 struct Hears;
 
 impl ForeignNotificationHandler for Hears {
     fn pressed(&self, notification: &ForeignNotification) {
-        if let Some(heard) = pressed_heard(&notification.extras) {
+        let tag = notification.extras.get("icebow_notice_tag").and_then(|v| v.as_str());
+        let nonce = notification.extras.get("icebow_notice_nonce").and_then(|v| v.as_str());
+        reconcile_group_summary(tag, nonce);
+        if let Some(heard) = super::android_pressed_heard(&notification.extras) {
             tell(heard);
         }
     }
@@ -228,9 +213,91 @@ pub(super) fn heard() -> (UnboundedSender<Heard>, UnboundedReceiver<Heard>) {
 pub(super) fn set_foreground(active: bool) {
     let _ = nsh::with_env(|env| {
         let cls = bridge_class(env)?;
-        env.call_static_method(&cls, "setForeground", "(Z)V", &[JValue::Bool(u8::from(active))])?;
+        let ctx = app_context(env)?;
+        env.call_static_method(
+            &cls,
+            "setForeground",
+            "(Landroid/content/Context;Z)V",
+            &[JValue::Object(&ctx), JValue::Bool(u8::from(active))],
+        )?;
         Ok(())
     });
+}
+
+fn reconcile_group_summary(tag: Option<&str>, nonce: Option<&str>) {
+    let _ = nsh::with_env(|env| {
+        let cls = bridge_class(env)?;
+        let ctx = app_context(env)?;
+        let tag_j = match tag {
+            Some(t) if !t.is_empty() => JObject::from(env.new_string(t)?),
+            _ => JObject::null(),
+        };
+        let nonce_j = match nonce {
+            Some(n) if !n.is_empty() => JObject::from(env.new_string(n)?),
+            _ => JObject::null(),
+        };
+        env.call_static_method(
+            &cls,
+            "reconcileGroupSummary",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V",
+            &[JValue::Object(&ctx), JValue::Object(&tag_j), JValue::Object(&nonce_j)],
+        )?;
+        Ok(())
+    });
+}
+
+pub(super) fn show(notice: &Notification) -> bool {
+    let res = nsh::with_env(|env| {
+        let cls = bridge_class(env)?;
+        let ctx = app_context(env)?;
+        let id = env.new_string(&notice.id)?;
+        let title = env.new_string(&notice.title)?;
+        let body = env.new_string(&notice.body)?;
+        let picture = match picture(notice) {
+            Some(png) => JObject::from(env.byte_array_from_slice(png)?),
+            None => JObject::null(),
+        };
+        let posted = env
+            .call_static_method(
+                &cls,
+                "postLocalNotice",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)Z",
+                &[
+                    JValue::Object(&ctx),
+                    JValue::Object(&id),
+                    JValue::Object(&title),
+                    JValue::Object(&body),
+                    JValue::Object(&picture),
+                ],
+            )?
+            .z()?;
+        Ok(posted)
+    });
+    match res {
+        Ok(posted) => posted,
+        Err(err) => {
+            log::warn!("notices: could not show Android local notification: {err}");
+            false
+        }
+    }
+}
+
+pub(super) fn close(id: &str) {
+    let res = nsh::with_env(|env| {
+        let cls = bridge_class(env)?;
+        let ctx = app_context(env)?;
+        let id_j = env.new_string(id)?;
+        env.call_static_method(
+            &cls,
+            "closeLocalNotice",
+            "(Landroid/content/Context;Ljava/lang/String;)V",
+            &[JValue::Object(&ctx), JValue::Object(&id_j)],
+        )?;
+        Ok(())
+    });
+    if let Err(err) = res {
+        log::warn!("notices: could not close Android local notification: {err}");
+    }
 }
 
 pub(crate) fn ask_token() {

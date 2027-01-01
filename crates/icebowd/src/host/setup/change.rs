@@ -104,7 +104,7 @@ impl Setup {
             }
             KEEP_AWAKE | KEEP_DISPLAY_AWAKE => {
                 self.keep(&key, kept)?;
-                self.sync_wake();
+                self.awake.settle();
             }
             NAME | MACHINE_NOTE | GITHUB | ALLOW_TUNNELS | BRING_IN_NEW | ERRAND_DEFAULTS_ONLY | TEAM_MAX_LIVE
             | TEAM_MAX_WAKES => self.keep(&key, kept)?,

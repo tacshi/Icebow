@@ -81,7 +81,7 @@ impl Preset {
 
     pub(crate) fn from_key(key: &str) -> Self {
         match key.trim() {
-            "" | "default" | "gamepad" => Self::Default,
+            "" | "default" => Self::Default,
             other => Self::Plugin(other.to_owned()),
         }
     }

@@ -14,6 +14,8 @@ use ring::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::host::plugins::triggers::DeclaredWebhook;
+
 pub(crate) const WEBHOOK_INBOX_SECRET_KEY: &str = "__icebow_webhook_inbox";
 const SEAL_VERSION: u8 = 0x01;
 const MIN_SEALED_LEN: usize = 1 + 32 + 12 + 16;
@@ -123,23 +125,27 @@ impl InboxKeys {
         out
     }
 
-    /// Reconciles `tokens` against the plugin's currently declared webhook IDs, keeping existing
-    /// tokens intact, minting tokens for newly added IDs, and dropping removed IDs.
-    /// Returns `true` if `tokens` changed.
-    pub(crate) fn reconcile_webhook_ids(&mut self, webhook_ids: &[&str]) -> Result<bool> {
-        let mut changed = false;
+    /// Makes a token for each of `webhook_ids` that has none yet, and gives whether any had none. Those
+    /// of other webhooks stay: a paired computer with another version of the plugin may have them.
+    pub(crate) fn add_webhook_ids(&mut self, webhook_ids: &[&str]) -> Result<bool> {
         let before = self.tokens.len();
-        self.tokens.retain(|id, _| webhook_ids.contains(&id.as_str()));
-        if self.tokens.len() != before {
-            changed = true;
-        }
         for id in webhook_ids {
             if !self.tokens.contains_key(*id) {
                 self.tokens.insert((*id).to_owned(), generate_token()?);
-                changed = true;
             }
         }
-        Ok(changed)
+        Ok(self.tokens.len() != before)
+    }
+
+    /// Adds the tokens that only `held` has, if it is the same inbox, and gives whether there were any.
+    pub(crate) fn add_tokens_of(&mut self, held: &Self) -> bool {
+        let before = self.tokens.len();
+        if held.sign_seed == self.sign_seed {
+            for (id, token) in &held.tokens {
+                self.tokens.entry(id.clone()).or_insert_with(|| token.clone());
+            }
+        }
+        self.tokens.len() != before
     }
 
     pub(crate) fn sign_seed_bytes(&self) -> Result<[u8; 32]> {
@@ -176,9 +182,11 @@ impl InboxKeys {
         Ok(compute_inbox_id(&self.sign_pub_bytes()?, &self.seal_pub_bytes()?))
     }
 
-    pub(crate) fn token_hashes(&self) -> Result<Vec<String>> {
+    /// What the relay knows the webhooks by that the plugin declares here.
+    pub(crate) fn token_hashes(&self, declared: &[DeclaredWebhook]) -> Result<Vec<String>> {
         let inbox_id = self.inbox_id()?;
-        Ok(self.tokens.values().map(|tok| compute_token_hash(&inbox_id, tok)).collect())
+        let tokens = self.tokens.iter().filter(|(id, _)| declared.iter().any(|webhook| webhook.id == **id));
+        Ok(tokens.map(|(_, token)| compute_token_hash(&inbox_id, token)).collect())
     }
 
     pub(crate) fn sign_auth(&self, origin: &str, action: &str, nonce_b64u: &str) -> Result<String> {

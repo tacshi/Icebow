@@ -219,12 +219,12 @@ mod desktop {
                 return Err(format!("Could not read local terminal output: {why}."));
             }
 
-            let terminals = self.clone();
+            let terminals = Arc::downgrade(self);
             let wait_id = id.clone();
             let wait_pty = pty.clone();
             if let Err(why) = std::thread::Builder::new()
                 .name(format!("local terminal {} exit", id.0))
-                .spawn(move || terminals.wait_exit(child, &wait_id, &wait_pty, &read_done_rx))
+                .spawn(move || LocalTerminals::wait_exit(terminals, child, &wait_id, &wait_pty, &read_done_rx))
             {
                 held(&self.all).remove(&id);
                 pty.end();
@@ -247,7 +247,7 @@ mod desktop {
         }
 
         fn wait_exit(
-            &self,
+            terminals: std::sync::Weak<Self>,
             mut child: Box<dyn Child + Send + Sync>,
             id: &TerminalId,
             pty: &LocalPty,
@@ -256,8 +256,10 @@ mod desktop {
             let _ = child.wait();
             let _ = drained.recv_timeout(DRAINS);
             pty.finish_io();
-            held(&self.all).remove(id);
-            let _ = self.events.send(LocalEvent::Exited { id: id.clone() });
+            if let Some(terminals) = terminals.upgrade() {
+                held(&terminals.all).remove(id);
+                let _ = terminals.events.send(LocalEvent::Exited { id: id.clone() });
+            }
         }
 
         pub(crate) fn replay(&self, id: &TerminalId) -> Option<Vec<u8>> {
@@ -356,6 +358,25 @@ mod desktop {
             let text = String::from_utf8_lossy(&collected);
             assert!(text.contains("icebow-local-ok"), "expected output to contain marker, got: {text:?}");
             assert!(exited, "expected local pty to emit Exited event");
+        }
+
+        #[test]
+        fn dropping_local_terminals_kills_running_pty_without_arc_cycle() {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let locals = LocalTerminals::new(tx);
+            let weak = Arc::downgrade(&locals);
+            let (program, args): (&Path, &[&str]) = if cfg!(windows) {
+                (Path::new("cmd.exe"), &["/C", "ping -n 30 127.0.0.1 >nul"])
+            } else {
+                (Path::new("/bin/sh"), &["-c", "sleep 30"])
+            };
+            let _shell = locals.open_command(program, args, None, Cells { cols: 80, rows: 24 }).unwrap();
+            drop(locals);
+            assert_eq!(
+                weak.strong_count(),
+                0,
+                "wait_exit thread must hold Weak<LocalTerminals> so dropping the owner runs Drop::close_all"
+            );
         }
 
         #[test]

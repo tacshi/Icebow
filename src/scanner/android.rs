@@ -164,15 +164,15 @@ impl Shared {
             .spawn(move || read(receive, context, reading))
             .map_err(|_| nsh::jni::errors::Error::JavaException)?;
         let (reading, size) = (Arc::clone(&self.reading), Arc::clone(&self.size));
-        let last_decode = std::sync::Mutex::new(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        let last_decode: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
         let proxy = proxy::implement(env, &["android.hardware.Camera$PreviewCallback"], move |env, method, args| {
             if method == "onPreviewFrame" && !reading.load(Ordering::Acquire) {
                 let now = std::time::Instant::now();
                 let ready = last_decode
                     .lock()
                     .map(|mut prev| {
-                        if now.duration_since(*prev) >= std::time::Duration::from_millis(125) {
-                            *prev = now;
+                        if prev.is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_millis(125)) {
+                            *prev = Some(now);
                             true
                         } else {
                             false

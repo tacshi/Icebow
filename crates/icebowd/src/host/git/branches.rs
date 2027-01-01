@@ -2,73 +2,26 @@
 //! every few seconds and kept in the store, which tells every device again when one is switched or
 //! renamed, by the person in a terminal or by an agent.
 
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::{Duration, SystemTime},
-};
-
-use icebow_proto::ForgeRemote;
+use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 use crate::files::{self, forge::ForgeRegistry};
 use crate::host::shared::{Change, Shared};
 
 const EVERY_ACTIVE: Duration = Duration::from_secs(2);
 const EVERY_IDLE: Duration = Duration::from_secs(5);
-/// Coalesce bursts of `Change::Settings` (pairing, Rex, Tailscale) before clearing remote cache.
+/// How long after the settings change the folders are looked at again: a code host may have been
+/// connected, and several changes (pairing, Rex, Tailscale) often come at once.
 const SETTINGS_DEBOUNCE: Duration = Duration::from_secs(3);
 
-#[derive(Default)]
-struct RemoteCache(HashMap<PathBuf, (SystemTime, Option<SystemTime>, Option<ForgeRemote>)>);
-
-impl RemoteCache {
-    fn detect_with(
-        &mut self,
-        path: &Path,
-        global_mtime: Option<SystemTime>,
-        probe: impl FnOnce(&Path) -> Option<ForgeRemote>,
-    ) -> Option<ForgeRemote> {
-        // Only cache when `.git/config` exists at `path` (projects in a subfolder of a repo have no
-        // direct `.git` file/dir here, so caching `None` would pin a stale result).
-        let Some(config_mtime) = files::git_config_path(path).and_then(|p| std::fs::metadata(p).ok()?.modified().ok())
-        else {
-            self.0.remove(path);
-            return probe(path);
-        };
-        if let Some((seen_mtime, seen_global, cached)) = self.0.get(path)
-            && *seen_mtime == config_mtime
-            && *seen_global == global_mtime
-        {
-            return cached.clone();
-        }
-        let detected = probe(path);
-        self.0.insert(path.to_path_buf(), (config_mtime, global_mtime, detected.clone()));
-        detected
-    }
-
-    fn detect(&mut self, path: &Path, forge: &ForgeRegistry, global_mtime: Option<SystemTime>) -> Option<ForgeRemote> {
-        self.detect_with(path, global_mtime, |p| forge.detect_remote(p))
-    }
-
-    fn clear(&mut self) {
-        self.0.clear();
-    }
-
-    fn retain_paths(&mut self, paths: &[PathBuf]) {
-        self.0.retain(|k, _| paths.iter().any(|p| p == k));
-    }
-}
-
 /// Waits until the next branch/worktree poll, coalescing `Change::Settings` bursts without
-/// letting continuous settings events starve the regular check. Returns `None` when the channel
-/// closes, or `Some(settings_dirty)` when it is time to run the next poll.
-async fn wait_next_tick(heard: &mut tokio::sync::broadcast::Receiver<Change>, delay: Duration) -> Option<bool> {
+/// letting continuous settings events starve the regular check. Says whether there is one: not once
+/// the channel closes.
+async fn wait_next_tick(heard: &mut tokio::sync::broadcast::Receiver<Change>, delay: Duration) -> bool {
     let mut deadline = tokio::time::Instant::now() + delay;
     let mut settings_dirty = false;
     loop {
         tokio::select! {
-            () = tokio::time::sleep_until(deadline) => return Some(settings_dirty),
+            () = tokio::time::sleep_until(deadline) => return true,
             res = heard.recv() => match res {
                 Ok(Change::Settings) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     if !settings_dirty {
@@ -77,7 +30,7 @@ async fn wait_next_tick(heard: &mut tokio::sync::broadcast::Receiver<Change>, de
                     }
                 }
                 Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return false,
             }
         }
     }
@@ -87,53 +40,47 @@ pub(in crate::host) fn watch(shared: &Arc<Shared>, forge: Arc<ForgeRegistry>) {
     let mut heard = shared.listen();
     let shared = Arc::downgrade(shared);
     tokio::spawn(async move {
-        let mut cache = RemoteCache::default();
         loop {
             let Some(now) = shared.upgrade() else { return };
             let forge = forge.clone();
-            let (next_cache, changed) = tokio::task::spawn_blocking(move || {
-                let c1 = look_cached(&now, &forge, &mut cache);
-                let c2 = follow_worktrees(&now);
-                (cache, c1 || c2)
-            })
-            .await
-            .unwrap_or_else(|_| (RemoteCache::default(), false));
-            cache = next_cache;
-            let delay = if changed { EVERY_ACTIVE } else { EVERY_IDLE };
-            match wait_next_tick(&mut heard, delay).await {
-                Some(true) => cache.clear(),
-                Some(false) => {}
-                None => return,
+            let changed = tokio::task::spawn_blocking(move || {
+                let switched = look(&now, &forge);
+                follow_worktrees(&now) || switched
+            });
+            let delay = if changed.await.unwrap_or(false) { EVERY_ACTIVE } else { EVERY_IDLE };
+            if !wait_next_tick(&mut heard, delay).await {
+                return;
             }
         }
     });
 }
 
-#[cfg(test)]
-fn look(shared: &Shared, forge: &ForgeRegistry) {
-    let mut cache = RemoteCache::default();
-    look_cached(shared, forge, &mut cache);
-}
-
-fn look_cached(shared: &Shared, forge: &ForgeRegistry, cache: &mut RemoteCache) -> bool {
+/// What each project's repository has checked out, and which code host it is pushed to.
+fn look(shared: &Shared, forge: &ForgeRegistry) -> bool {
     let Ok(projects) = shared.store().projects() else { return false };
-    let repositories: Vec<_> = projects
+    let seen: HashMap<_, _> = projects
         .into_iter()
         .filter(|project| project.repository || files::is_repository(Path::new(&project.path)))
-        .collect();
-    let keep: Vec<PathBuf> = repositories.iter().map(|p| PathBuf::from(&p.path)).collect();
-    cache.retain_paths(&keep);
-    let global_mtime = files::global_git_config_mtime();
-    let seen: HashMap<_, _> = repositories
-        .into_iter()
         .map(|project| {
             let path = Path::new(&project.path);
             let branch = files::checked_out(path);
-            let remote = cache.detect(path, forge, global_mtime);
-            let slug = remote.as_ref().map(|r| r.repo.clone());
-            let forge = remote.as_ref().map(|r| r.kind);
-            let forge_host = remote.map(|r| r.host);
-            (project.path, crate::store::Repository { branch, slug, forge, forge_host })
+            let seen = match files::origin_as_kept(path).map(|origin| forge.parse_remote_url(&origin?)) {
+                Ok(Some(remote)) => crate::store::Repository {
+                    branch,
+                    slug: Some(remote.repo),
+                    forge: Some(remote.kind),
+                    forge_host: Some(remote.host),
+                },
+                Ok(None) => crate::store::Repository { branch, ..Default::default() },
+                // It stays on the code host it was last seen on until that can be told again.
+                Err(_) => crate::store::Repository {
+                    branch,
+                    slug: project.forge_repo,
+                    forge: project.forge,
+                    forge_host: project.forge_host,
+                },
+            };
+            (project.path, seen)
         })
         .collect();
     match shared.store().branches_seen(seen) {
@@ -258,68 +205,71 @@ mod tests {
     }
 
     #[test]
-    fn remote_cache_skips_missing_git_config_and_invalidates_on_settings_or_global_config_change() {
-        let root = std::env::temp_dir().join(format!(
-            "icebow-remote-cache-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        let repo = root.join("repo");
-        let subfolder = repo.join("packages/app");
-        std::fs::create_dir_all(&subfolder).unwrap();
+    fn a_remote_that_moved_is_seen_at_the_next_look_from_a_folder_within_the_repository_too() {
+        let root = std::env::temp_dir().join(format!("icebow-branches-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (repo, home) = (root.join("repo"), root.join("home"));
+        let within = repo.join("packages/app");
+        std::fs::create_dir_all(&within).unwrap();
         git(&repo, &["init", "-b", "main"]);
-        let gh = ForgeRemote { kind: ForgeKind::GitHub, host: "github.com".into(), repo: "tacshi/Icebow".into() };
-        let gl = ForgeRemote { kind: ForgeKind::GitLab, host: "git.corp.local".into(), repo: "team/app".into() };
+        let forge = ForgeRegistry::open(&home);
+        assert_eq!(forge.detect_remote(&within), None);
+        git(&repo, &["remote", "add", "origin", "gh:tacshi/Icebow.git"]);
+        git(&repo, &["config", "url.git@github.com:.insteadOf", "gh:"]);
+        for folder in [&repo, &within] {
+            let remote = forge.detect_remote(folder).unwrap();
+            assert_eq!((remote.kind, remote.repo.as_str()), (ForgeKind::GitHub, "tacshi/Icebow"));
+        }
+        git(&repo, &["config", "url.git@gitlab.com:.insteadOf", "gh:"]);
+        git(&repo, &["config", "--unset", "url.git@github.com:.insteadOf"]);
+        for folder in [&repo, &within] {
+            assert_eq!(forge.detect_remote(folder).unwrap().kind, ForgeKind::GitLab);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
-        let mut cache = RemoteCache::default();
-        let mut calls = 0usize;
-        let t1 = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
-        let t2 = SystemTime::UNIX_EPOCH + Duration::from_secs(200);
-
-        // Cache hit for repo root when mtimes are unchanged.
-        let r1 = cache.detect_with(&repo, Some(t1), |_| {
-            calls += 1;
-            Some(gh.clone())
-        });
-        assert_eq!(r1, Some(gh.clone()));
-        assert_eq!(calls, 1);
-        let r2 = cache.detect_with(&repo, Some(t1), |_| {
-            calls += 1;
-            Some(gl.clone())
-        });
-        assert_eq!(r2, Some(gh.clone()));
-        assert_eq!(calls, 1, "unchanged config mtimes must hit cache");
-
-        // Changing global git config mtime invalidates cached entry (e.g., new `insteadOf` rule).
-        let r3 = cache.detect_with(&repo, Some(t2), |_| {
-            calls += 1;
-            Some(gl.clone())
-        });
-        assert_eq!(r3, Some(gl.clone()));
-        assert_eq!(calls, 2, "global git config change must re-probe");
-
-        // Clearing cache (as on `Change::Settings` when a self-hosted/plugin forge is connected) re-probes.
-        cache.clear();
-        let r4 = cache.detect_with(&repo, Some(t2), |_| {
-            calls += 1;
-            Some(gh.clone())
-        });
-        assert_eq!(r4, Some(gh.clone()));
-        assert_eq!(calls, 3, "cache.clear() must force re-probe");
-
-        // Subfolder without direct `.git/config` must NEVER be pinned in the cache.
-        let mut sub_calls = 0usize;
-        let _ = cache.detect_with(&subfolder, Some(t2), |_| {
-            sub_calls += 1;
-            None
-        });
-        let s2 = cache.detect_with(&subfolder, Some(t2), |_| {
-            sub_calls += 1;
-            Some(gl.clone())
-        });
-        assert_eq!(sub_calls, 2, "subfolder with no `.git/config` must not cache None permanently");
-        assert_eq!(s2, Some(gl));
-
+    #[test]
+    fn a_remote_that_is_gone_or_of_no_code_host_is_forgotten_and_one_that_cannot_be_read_is_not() {
+        let root = std::env::temp_dir().join(format!("icebow-branches-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (repo, home) = (root.join("repo"), root.join("home"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["remote", "add", "origin", "git@gitlab.com:tacshi/icebow.git"]);
+        let forge = ForgeRegistry::open(&home);
+        let folder =
+            Folder { path: repo.clone(), repository: true, branch: None, slug: None, forge: None, forge_host: None };
+        Shared::open(&home).unwrap().store().add_project("Icebow", &folder).unwrap();
+        // Each time as the host starts anew, and then once more as it goes on.
+        let seen = || {
+            let shared = Shared::open(&home).unwrap();
+            look(&shared, &forge);
+            let of = |shared: &Shared| {
+                let project = shared.store().projects().unwrap().remove(0);
+                assert_eq!(project.github, project.github_repo.is_some());
+                (project.forge, project.forge_host, project.forge_repo)
+            };
+            let found = of(&shared);
+            look(&shared, &forge);
+            assert_eq!(of(&shared), found);
+            drop(shared);
+            assert_eq!(of(&Shared::open(&home).unwrap()), found, "it is kept so");
+            found
+        };
+        let gitlab = (Some(ForgeKind::GitLab), Some("gitlab.com".to_owned()), Some("tacshi/icebow".to_owned()));
+        assert_eq!(seen(), gitlab);
+        let config = repo.join(".git/config");
+        let kept = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, format!("{kept}[broken\n")).unwrap();
+        assert_eq!(seen(), gitlab, "nobody can tell where it is now");
+        std::fs::write(&config, &kept).unwrap();
+        git(&repo, &["remote", "set-url", "origin", "https://git.example.com/tacshi/icebow.git"]);
+        assert_eq!(seen(), (None, None, None), "it is on no code host");
+        git(&repo, &["remote", "set-url", "origin", "git@gitlab.com:tacshi/icebow.git"]);
+        assert_eq!(seen(), gitlab);
+        git(&repo, &["remote", "remove", "origin"]);
+        assert_eq!(seen(), (None, None, None), "it has no remote");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -327,16 +277,11 @@ mod tests {
     async fn continuous_settings_events_do_not_starve_branch_checks() {
         let (tx, mut rx) = tokio::sync::broadcast::channel(32);
         let ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let clears = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let ticks_task = ticks.clone();
-        let clears_task = clears.clone();
 
         let watcher = tokio::spawn(async move {
-            while let Some(dirty) = wait_next_tick(&mut rx, EVERY_IDLE).await {
+            while wait_next_tick(&mut rx, EVERY_IDLE).await {
                 ticks_task.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if dirty {
-                    clears_task.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                }
             }
         });
 
@@ -354,12 +299,10 @@ mod tests {
         watcher.await.unwrap();
 
         let seen_ticks = ticks.load(std::sync::atomic::Ordering::SeqCst);
-        let seen_clears = clears.load(std::sync::atomic::Ordering::SeqCst);
         assert!(
             seen_ticks >= 2,
             "1 Hz Change::Settings over 10s must not starve branch ticks (got {seen_ticks} ticks)"
         );
-        assert_eq!(seen_clears, seen_ticks, "each coalesced tick should mark the remote cache dirty");
         assert!(
             seen_ticks <= 4,
             "SETTINGS_DEBOUNCE should coalesce 10 settings events into at most 4 ticks (got {seen_ticks})"

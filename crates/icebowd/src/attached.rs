@@ -567,7 +567,7 @@ pub(crate) fn started_by(asker: &Asker) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pointed {
-    /// Its id (`w4`), as the person's words name it.
+    /// Its id (`w-4k9m2x`), as the person's words name it.
     pub id: String,
     pub title: String,
     pub folders: Vec<PathBuf>,
@@ -680,15 +680,13 @@ mod tests {
         let climbs = format!("{}/../desk/shot one.png", folder(&home).display());
         assert!(taken(&home, &[climbs], false).is_err());
         assert!(taken(&home, &[named(&folder(&home))], false).is_err());
-        assert!(valid_session(&SessionId("w1".into())));
-        assert!(valid_session(&SessionId("w42".into())));
         assert!(valid_session(&SessionId("w-4k9m2x".into())));
         assert!(!valid_session(&SessionId("..".into())));
         assert!(!valid_session(&SessionId("/etc".into())));
-        assert!(!valid_session(&SessionId("w0".into())));
+        assert!(!valid_session(&SessionId("w42".into())));
         assert!(!valid_session(&SessionId("w-4k9m2".into())));
         assert!(!valid_session(&SessionId("w-4k9m2i".into())));
-        assert!(!valid_session(&SessionId("w1/../w2".into())));
+        assert!(!valid_session(&SessionId("w-4k9m2x/../w-7h2vrc".into())));
         let missing = taken(&home, &[named(&desk.join("gone.png"))], true).unwrap_err();
         assert!(missing.to_string().ends_with("gone.png is not there to attach."), "{missing}");
     }

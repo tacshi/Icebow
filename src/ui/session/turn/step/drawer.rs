@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use std::sync::Arc;
+
 use icebow_proto::{StepDetail, StepKind, StepPromptAnswer, StepStatus};
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -98,12 +100,14 @@ pub(super) fn format_step_output(detail: &StepDetail) -> String {
     raw.to_owned()
 }
 
-pub(in crate::ui::session::turn) fn step_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> View {
+pub(in crate::ui::session::turn) fn step_drawer(detail: impl Fn() -> Option<Arc<StepDetail>> + Copy + 'static) -> View {
     let arrives = motion().entering(motion::line_arrives());
-    let has_command = move || detail().and_then(|d| d.command).is_some_and(|c| !c.trim().is_empty());
+    let has_command =
+        move || detail().as_deref().and_then(|d| d.command.as_deref()).is_some_and(|c| !c.trim().is_empty());
     let tool_name = move || -> SharedString {
         detail()
-            .and_then(|d| d.tool)
+            .as_deref()
+            .and_then(|d| d.tool.as_deref())
             .map(|t| t.display_name())
             .filter(|name| !name.is_empty())
             .unwrap_or_default()
@@ -112,22 +116,30 @@ pub(in crate::ui::session::turn) fn step_drawer(detail: impl Fn() -> Option<Step
     let has_tool = move || !has_command() && !tool_name().is_empty();
     let has_header = move || has_command() || has_tool();
     let tool_input = move || -> SharedString {
-        detail().and_then(|d| d.tool).and_then(|t| t.input).filter(|i| !i.trim().is_empty()).unwrap_or_default().into()
+        detail()
+            .as_deref()
+            .and_then(|d| d.tool.as_deref())
+            .and_then(|t| t.input.as_deref())
+            .filter(|i| !i.trim().is_empty())
+            .unwrap_or_default()
+            .to_owned()
+            .into()
     };
     let has_tool_input = move || !has_command() && !tool_input().is_empty();
-    let has_output = move || detail().and_then(|d| d.output).is_some_and(|o| !o.trim().is_empty());
+    let has_output =
+        move || detail().as_deref().and_then(|d| d.output.as_deref()).is_some_and(|o| !o.trim().is_empty());
     let has_both_tool_sections = move || has_tool_input() && has_output();
     let prompt =
-        move || -> SharedString { detail().as_ref().and_then(format_command_prompt).unwrap_or_default().into() };
+        move || -> SharedString { detail().as_deref().and_then(format_command_prompt).unwrap_or_default().into() };
     let copy_target = move || -> SharedString {
         let Some(d) = detail() else { return SharedString::default() };
-        if let Some(cmd) = d.command.filter(|c| !c.trim().is_empty()) {
-            return cmd.into();
+        if let Some(cmd) = d.command.as_deref().filter(|c| !c.trim().is_empty()) {
+            return cmd.to_owned().into();
         }
-        if let Some(out) = d.output.filter(|o| !o.trim().is_empty()) {
-            return out.into();
+        if let Some(out) = d.output.as_deref().filter(|o| !o.trim().is_empty()) {
+            return out.to_owned().into();
         }
-        if let Some(tool) = d.tool {
+        if let Some(tool) = d.tool.as_deref() {
             if let Some(input) = tool.input.as_deref().filter(|i| !i.trim().is_empty()) {
                 return input.to_owned().into();
             }
@@ -139,7 +151,7 @@ pub(in crate::ui::session::turn) fn step_drawer(detail: impl Fn() -> Option<Step
         SharedString::default()
     };
     let formatted_output =
-        computed(move || -> SharedString { detail().as_ref().map(format_step_output).unwrap_or_default().into() });
+        computed(move || -> SharedString { detail().as_deref().map(format_step_output).unwrap_or_default().into() });
     let output_text = move || formatted_output.get();
     let is_cut = move || detail().is_some_and(|d| d.cut);
     let empty_note = move || -> SharedString {
@@ -346,9 +358,9 @@ pub(in crate::ui::session::turn) fn step_drawer(detail: impl Fn() -> Option<Step
     )
 }
 
-pub(super) fn prompt_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> View {
+pub(super) fn prompt_drawer(detail: impl Fn() -> Option<Arc<StepDetail>> + Copy + 'static) -> View {
     let arrives = motion().entering(motion::line_arrives());
-    let prompt = move || detail().and_then(|d| d.prompt).map(|p| *p);
+    let prompt = move || detail().as_deref().and_then(|d| d.prompt.as_deref().cloned());
     let title = move || -> SharedString { prompt().map(|p| p.title).unwrap_or_default().into() };
     let status_label = move || -> SharedString {
         let Some(p) = prompt() else { return SharedString::default() };

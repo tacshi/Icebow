@@ -70,7 +70,7 @@ pub(super) fn remove_plugin_button(
                 tr("confirm.remove_plugin_about"),
                 tr("common.remove"),
                 move || {
-                    expanded.set(None);
+                    let _ = expanded.try_set(None);
                     on_remove(plugin);
                 },
             );
@@ -1111,7 +1111,9 @@ pub(super) fn plugin_details(
                 })),
         )
         .child(remove_plugin_button(&pid, expanded, move |plugin| {
-            let m = item.get_untracked();
+            let Some(m) = untracked(|| item.try_get()) else {
+                return;
+            };
             if let Some(host) = target_host_for_plugin(desk, &m)
                 && m.any_installed
             {

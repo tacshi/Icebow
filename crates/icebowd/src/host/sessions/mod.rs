@@ -8,9 +8,9 @@ mod canvases;
 pub(in crate::host) use canvases::Stage;
 mod compact;
 use compact::recap;
-mod dev_servers;
 mod gates;
 mod moving;
+mod reached;
 mod recover;
 mod rewind;
 mod settle;
@@ -34,14 +34,15 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
     AGENT_AUTO, Base, Branching, Call, Event, ForgeRemote, HandedFile, Item, OptionKind, Point, Project, ProjectId,
-    Quote, Saying, Seq, SessionId, SessionState, SessionSummary, StepDetail, StepStatus, Task, active_option_name,
+    Quote, Saying, SessionId, SessionState, SessionSummary, StepDetail, StepStatus, Task, active_option_name,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use self::attend::Seats;
 use self::gates::TurnOrigin;
+pub(crate) use self::reached::Awaited;
 use self::rewind::{FileLocks, Rewinds};
+use self::{attend::Seats, reached::Returns};
 use super::{
     activity::Activity,
     asking::{Asking, Ended},
@@ -49,7 +50,7 @@ use super::{
     plugins::PluginManager,
     results::Results,
     setup::Setup,
-    shared::{Awaited, Busy, Change, OneEach, Returns, SaidOnce, Screen, Shared},
+    shared::{Busy, Change, OneEach, SaidOnce, Screen, Shared, Tally},
 };
 use crate::{
     agent::{self, Ask, Start},
@@ -60,7 +61,7 @@ use crate::{
         terminals::{Terminals, run},
     },
     projects,
-    store::{Begun, PendingPrepare, Store, Taken, Timed},
+    store::{Begun, PendingPrepare, Store, Taken},
 };
 
 /// What a new session says while its worktree is made, before its agent starts.
@@ -247,9 +248,14 @@ pub(super) struct Sessions {
     on_done_hook: std::sync::OnceLock<OnDoneHook>,
     /// Team members being woken with what is new on their board.
     wakes: sidecars::Wakes,
+    /// The places kept in each team, by its root, for sessions about to start.
+    team_places: Tally,
     sidecar_returns: sidecars::SidecarReturns,
     /// Monotonic per-host sequence counter for ordered `Call::TeamRemoteSync` peer updates.
     team_remote_sync_seq: AtomicU64,
+    /// The last turn of each member here whose end is reported to the computer its team is led from, until
+    /// that one says it heard.
+    team_unheard: Arc<Mutex<HashMap<SessionId, u64>>>,
     /// Host-managed background watches (GitHub Actions runs or workspace commands) per session.
     watches: watches::SessionWatches,
     /// Per-repository locks serializing concurrent managed clones/fetches.
@@ -309,8 +315,10 @@ impl Sessions {
             board_deliveries: OneEach::default(),
             on_done_hook: std::sync::OnceLock::new(),
             wakes: sidecars::Wakes::default(),
+            team_places: Tally::default(),
             sidecar_returns: sidecars::SidecarReturns::default(),
             team_remote_sync_seq: AtomicU64::new(sync_seed),
+            team_unheard: Arc::default(),
             managed_locks: files::ManagedRepoLocks::default(),
             preparing_cancels: Mutex::new(HashMap::new()),
             moves: moving::Moves::default(),
@@ -454,10 +462,6 @@ impl Sessions {
 
     pub(super) fn hops(&self, session: &SessionId) -> Result<u32> {
         self.store().hops(session)
-    }
-
-    pub(super) fn items_after(&self, session: &SessionId, cursor: Option<Seq>) -> Result<Vec<Timed>> {
-        self.store().items_after(session, cursor)
     }
 
     pub(super) fn add_project(&self, path: &str) -> Result<()> {
@@ -605,7 +609,7 @@ impl Sessions {
             && !has_sidecar_quote
             && !has_files
         {
-            return self.start_team(session, team_start, screen);
+            return self.start_team_with_origin(session, team_start, screen, is_user_turn);
         }
         if text.is_empty() && !replied && !has_sidecar_quote && !has_files {
             bail!("There was nothing to do: the request was empty.")
@@ -643,8 +647,6 @@ impl Sessions {
         let pointed: Vec<Pointed> = said.mentions.iter().map(|session| self.pointed(session)).collect::<Result<_>>()?;
         // Whatever is said to a session goes on in place of Icebow's retries of its turn.
         let is_release = matches!(queue, QueueMode::Release(_));
-        let keep_sidecar_report = is_user_turn
-            && said.session.as_ref().is_some_and(|session| self.sidecar_report_still_unfinished(session, is_release));
         if let Some(session) = &said.session {
             self.forget_recovery(session);
             if is_user_turn {
@@ -741,9 +743,6 @@ impl Sessions {
                             self.tell(Change::Shell(event));
                         }
                         let of = self.again(session, said, hops, release_claim, is_user_turn)?;
-                        if is_user_turn {
-                            self.reconcile_sidecar_report_on_child_turn(session, keep_sidecar_report);
-                        }
                         (session.clone(), Some(of), pending_spec)
                     }
                 }
@@ -865,11 +864,12 @@ impl Sessions {
             self.moment(&session, &format!("Attached {}", attached::listed(&names)));
         }
         let (told_about, quoted) = self.quoted_pictures(said.session.as_ref(), &about);
-        let mut files: Vec<PathBuf> = files.into_iter().chain(quoted).collect();
+        let files: Vec<PathBuf> = files.into_iter().chain(quoted).collect();
         let mut asked = attached::asked_about(&told_about, text);
         if let Some(ref team_start) = said.team {
-            let (team_words, _) =
-                self.apply_team_start(&session, team_start, said.session.is_some(), true).map_err(fail_back)?;
+            let (team_words, _) = self
+                .apply_team_start(&session, team_start, said.session.is_some(), true, is_user_turn)
+                .map_err(fail_back)?;
             if asked.trim().is_empty() {
                 asked = team_words;
             } else {
@@ -951,6 +951,7 @@ impl Sessions {
             let turn = turn.inspect_err(|why| {
                 let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
             })?;
+            let (asked, files) = self.with_owed(&session, asked, files, recover::told_before)?;
             self.ask(&session, &asked, files, Some(of), origin_plugin.clone(), origin_meta.clone()).inspect_err(
                 |why| {
                     let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
@@ -961,17 +962,7 @@ impl Sessions {
             }
             return Ok(Sent { session, turn: Some(turn), held: None });
         }
-        if said.session.is_some()
-            && !agent::is_command(&asked)
-            && let Some((steers_text, steer_files)) = self.unanswered_user_steers(&session).map_err(fail_back)?
-        {
-            for path in steer_files {
-                if !files.contains(&path) {
-                    files.push(path);
-                }
-            }
-            asked = recover::told_before(&steers_text, &asked);
-        }
+        let (asked, files) = self.with_owed(&session, asked, files, recover::told_before).map_err(fail_back)?;
         let turn = self.store().turn(&session);
         let turn = turn.map_err(fail_back)?;
         if let Some(ref spec) = prepare {
@@ -986,7 +977,7 @@ impl Sessions {
             self.store().set_pending_prepare(&session, &pending).map_err(fail_back)?;
         }
         let (turn_of, ask) =
-            self.turn_ask(&session, &asked, files, of, origin_plugin, origin_meta).map_err(fail_back)?;
+            self.turn_ask(&session, asked, files, of, origin_plugin, origin_meta).map_err(fail_back)?;
         self.hand(&session, turn_of, ask, prepare).map_err(fail_back)?;
         if let Some(telling) = &telling {
             self.commit_telling(telling);
@@ -1214,6 +1205,7 @@ impl Sessions {
         let live = self.live().get(session).map(|agent| agent.name.clone()).filter(|name| !name.is_empty());
         let agent = live.or_else(|| self.setup.taking_for(session).map(|(name, _)| name)).unwrap_or_default();
         let taken = Taken { agent: &agent, choice: "", hops };
+        let report_comes_in = self.report_moving_on(session, queued.is_some());
         let begun = {
             let pending = self.rewinds.all();
             if pending.contains_key(session) {
@@ -1225,8 +1217,11 @@ impl Sessions {
             bail!("That session is still going. Stop it first, or wait for it to finish.")
         };
         let place = timed.seq.0;
-        if let (Some(claim), Event::Session { session, .. }) = (queued, &event) {
-            claim.begun = Some(Begun { turn: session.turns, said: place });
+        if let Event::Session { session, .. } = &event {
+            report_comes_in(session.turns);
+            if let Some(claim) = queued {
+                claim.begun = Some(Begun { turn: session.turns, said: place });
+            }
         }
         self.tell(Change::Item { session: session.clone(), timed });
         self.tell(Change::Shell(event));
@@ -1337,6 +1332,8 @@ impl Sessions {
         (told, found)
     }
 
+    /// Asks the agent of `session` for the turn that was just begun: `text` is all it is told, with what
+    /// the person waits to be answered yet.
     fn ask(
         self: &Arc<Self>,
         session: &SessionId,
@@ -1346,14 +1343,14 @@ impl Sessions {
         origin_plugin: Option<String>,
         origin_meta: Option<Value>,
     ) -> Result<()> {
-        let (turn, ask) = self.turn_ask(session, text, files, of, origin_plugin, origin_meta)?;
+        let (turn, ask) = self.turn_ask(session, text.to_owned(), files, of, origin_plugin, origin_meta)?;
         self.hand(session, turn, ask, None)
     }
 
     fn turn_ask(
         &self,
         session: &SessionId,
-        text: &str,
+        text: String,
         files: Vec<PathBuf>,
         of: Option<u64>,
         origin_plugin: Option<String>,
@@ -1362,18 +1359,25 @@ impl Sessions {
         let turn = self.store().turn(session)?;
         let agent = self.setup.taking_for(session).map(|(name, _)| name).unwrap_or_default();
         let chosen = self.chosen(session, &agent)?;
-        Ok((
-            turn,
-            Ask::Turn {
-                turn,
-                of,
-                text: text.to_owned(),
-                files,
-                chosen,
-                origin_plugin,
-                origin_meta: origin_meta.map(Box::new),
-            },
-        ))
+        Ok((turn, Ask::Turn { turn, of, text, files, chosen, origin_plugin, origin_meta: origin_meta.map(Box::new) }))
+    }
+
+    /// The turn that was just begun for something Icebow has to say, `asked`, and not the person.
+    fn turn_of_our_own(
+        &self,
+        session: &SessionId,
+        asked: &str,
+        files: Vec<PathBuf>,
+        of: Option<u64>,
+    ) -> Result<(u64, Ask)> {
+        let (asked, files) = self.with_owed(session, asked.to_owned(), files, attend::told_first)?;
+        self.turn_ask(session, asked, files, of, None, None)
+    }
+
+    /// Asks the agent of `session` for that turn.
+    fn ask_of_our_own(self: &Arc<Self>, session: &SessionId, asked: &str, of: Option<u64>) -> Result<()> {
+        let (turn, ask) = self.turn_of_our_own(session, asked, Vec::new(), of)?;
+        self.hand(session, turn, ask, None)
     }
 
     fn hand(self: &Arc<Self>, session: &SessionId, turn: u64, ask: Ask, prepare: Option<PrepareSpec>) -> Result<()> {
@@ -1443,6 +1447,7 @@ impl Sessions {
             .filter(|sidecar| sidecar.parent_host.is_none())
             .map(|sidecar| self.shared_workspace_conflict_check(sidecar.parent.clone()));
         let start = Start {
+            session: Some(session.clone()),
             folders,
             agent_session,
             outbox,
@@ -1472,10 +1477,6 @@ impl Sessions {
         let seat = self.seats.next(session);
         let leaving = seat.is_taken().then(|| LEAVING.to_owned());
         let initial_busy = prepare.as_ref().map(PrepareSpec::initial_busy).or(leaving);
-        let busy = match &initial_busy {
-            Some(text) => Busy::telling(text),
-            None => Busy::default(),
-        };
         let agent_name = agent.clone();
         live.insert(
             session.clone(),
@@ -1488,7 +1489,7 @@ impl Sessions {
                 outputs: HashMap::new(),
                 agent_tasks: Vec::new(),
                 user_stops: Default::default(),
-                busy,
+                busy: Busy::default(),
                 words,
                 compaction: None,
                 compaction_guard: compact::CompactionGuard::default(),
@@ -1498,7 +1499,7 @@ impl Sessions {
         );
         drop(live);
         if let Some(text) = initial_busy {
-            self.tell(Change::Busy { session: session.clone(), text: Some(text) });
+            self.busy(session, |busy| busy.tell(Some(text)));
         }
         let (host, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
@@ -1705,12 +1706,21 @@ impl Sessions {
             })
             .collect();
         let mut from = 0;
+        let mut updates = Vec::new();
         for (words, point) in said {
             let found = people[from..].iter().position(|(_, text)| !text.is_empty() && words.contains(text.as_str()));
             if let Some(found) = found {
-                self.mark(session, people[from + found].0, point)?;
+                updates.push((people[from + found].0, point.clone()));
                 from += found + 1;
             }
+        }
+        if !updates.is_empty()
+            && let Some((marked, event)) = self.store().mark_points(session, &updates)?
+        {
+            for timed in marked {
+                self.tell(Change::Item { session: session.clone(), timed });
+            }
+            self.tell(Change::Shell(event));
         }
         Ok(())
     }

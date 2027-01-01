@@ -733,7 +733,6 @@ impl Chosen {
                 }
                 (TRAY, "off" | "false" | "0") => chosen.tray_icon = false,
                 (TRAY, "on" | "true" | "1") => chosen.tray_icon = true,
-                (LOCAL_HOST, "ask") => chosen.local_host = Some(LocalHost::Ask),
                 (LOCAL_HOST, "off" | "false" | "0") => chosen.local_host = Some(LocalHost::Off),
                 (LOCAL_HOST, "on" | "true" | "1") => chosen.local_host = Some(LocalHost::On),
                 (REMOTE_EDITOR, editor) => chosen.remote_editor = RemoteEditor::from_key(editor),
@@ -870,13 +869,10 @@ impl Chosen {
         if !self.tray_icon {
             out.push_str(&format!("{TRAY}=off\n"));
         }
-        if let Some(mode) = self.local_host {
-            let value = match mode {
-                LocalHost::Ask => "ask",
-                LocalHost::On => "on",
-                LocalHost::Off => "off",
-            };
-            out.push_str(&format!("{LOCAL_HOST}={value}\n"));
+        match self.local_host {
+            Some(LocalHost::On) => out.push_str(&format!("{LOCAL_HOST}=on\n")),
+            Some(LocalHost::Off) => out.push_str(&format!("{LOCAL_HOST}=off\n")),
+            Some(LocalHost::Ask) | None => {}
         }
         if let Some(editor) = self.remote_editor {
             out.push_str(&format!("{REMOTE_EDITOR}={}\n", editor.key()));
@@ -1032,11 +1028,7 @@ impl Prefs {
     }
 
     pub(crate) fn start_with(folder: PathBuf, isolated: bool) -> Self {
-        let mut chosen = Chosen::read(&folder);
-        // Saving the seen version creates prefs, which otherwise identifies a legacy local install.
-        if resolve_local_host(&folder, chosen.local_host) == LocalHost::Ask {
-            chosen.local_host = Some(LocalHost::Ask);
-        }
+        let chosen = Chosen::read(&folder);
         set_color_scheme(chosen.look);
         i18n::apply_language(chosen.language, isolated);
         set_font_scale(chosen.text_size.scale());
@@ -1522,9 +1514,6 @@ fn infer_local_host(folder: &Path) -> LocalHost {
     if icebow_link::paired(folder) {
         return LocalHost::Off;
     }
-    if folder.join("prefs").is_file() || !icebow_link::others(folder).is_empty() {
-        return LocalHost::On;
-    }
     LocalHost::Ask
 }
 
@@ -1693,6 +1682,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(infer_local_host(&folder), LocalHost::Ask);
         std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("prefs"), "seen_version=0.1.0\n").unwrap();
+        assert_eq!(infer_local_host(&folder), LocalHost::Ask, "until the person says, whatever else was chosen");
         std::fs::write(folder.join("host.json"), "{}").unwrap();
         assert_eq!(infer_local_host(&folder), LocalHost::Off);
         std::fs::write(folder.join("host.key"), "key").unwrap();

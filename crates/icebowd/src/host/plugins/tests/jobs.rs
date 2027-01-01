@@ -423,3 +423,37 @@ async fn plugin_jobs_supports_per_project_config_without_defaults_and_worktree_i
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn a_reloaded_plugin_still_sees_the_jobs_it_runs() {
+    let tmp = std::env::temp_dir().join(format!("icebow-plug-jobs-reload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (home, src) = (tmp.join("home"), tmp.join("src"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&src).unwrap();
+    let manifest = json!({
+        "id": "builder", "name": "Builder", "tier": "declarative", "inject": ["jobs"],
+        "config": [{ "key": "cmd", "label": "Command", "kind": "string", "default_value": "make" }],
+    });
+    std::fs::write(src.join(MANIFEST_FILE), manifest.to_string()).unwrap();
+    let bridge = Arc::new(JobsBridge::default());
+    *bridge.roots.lock().unwrap() = vec![home.join("worktrees"), src.clone()];
+    let shared = Shared::open(&home).unwrap();
+    let mgr = PluginManager::open(&home, bridge.clone(), shared, HostConnectors::open(&home).unwrap()).unwrap();
+    mgr.add_from_dir(&src).await.unwrap();
+    let ask = async |method: &str, params: Value| {
+        let ctx = mgr.get_slot("builder").unwrap().build_host_context(&mgr.bridge, &mgr.triggers);
+        let frame = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        super::subprocess::handle_host_request_async(&ctx, &frame).await.unwrap()
+    };
+    let started = ask("jobs.start", json!({ "command_key": "cmd", "folder": src.to_string_lossy() })).await;
+    let job = started["result"]["job_id"].as_str().unwrap_or_else(|| panic!("{started}")).to_owned();
+
+    mgr.reload("builder").await.unwrap();
+    let seen = ask("jobs.status", json!({ "job_id": job })).await;
+    assert_eq!(seen["result"]["state"], "running", "{seen}");
+    mgr.set_enabled("builder", false).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(*bridge.stopped_jobs.lock().unwrap(), [job], "one it started before is stopped with it");
+    let _ = std::fs::remove_dir_all(&tmp);
+}

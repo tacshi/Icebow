@@ -13,13 +13,13 @@ plugins.
 Plugins run on a Node.js that `icebowd` downloads when one that needs it is enabled. Which release is
 in `crates/icebowd/src/host/plugins/runtime/node.rs`, with its hashes: update both together, from the
 `SHASUMS256.txt` of the release once its signature is checked, then run the test that downloads it
-with `cargo test -p icebowd --lib plugins::tests::node -- --ignored`. `ICEBOW_NODE` names another
+with `cargo test -p icebowd --lib plugins::tests::process -- --ignored`. `ICEBOW_NODE` names another
 `node` to run them on.
 
 ```sh
 make daemon   # the host on this machine, in this terminal. It runs the agent chosen in
               # Settings, else the one ICEBOW_AGENT names, else claude-agent-acp, codex-acp or
-              # agy (Antigravity) from your path, or a stand-in if there is none
+              # agy from your path, or a stand-in if there is none
 make run      # the app on this machine: it starts a host itself when it finds none
 make test     # unit tests and the headless flows
 make check    # formatting, lints and deslop-please
@@ -78,6 +78,10 @@ scripts\build-windows.ps1 release  # build\Icebow-<version>-windows-<arch>-setup
 | `crates/icebow-client` | A device's view of its hosts. Draws nothing |
 | `crates/icebow-link` | How a device reaches a host: pairing, the local network, relays, Tailscale |
 | `crates/icebow-relay` | A relay of one's own, for a server |
+| `crates/icebow-ground` | What the app stands on where it runs: threads, files and a process of its own, or a page in a browser |
+| `crates/icebow-haptics` | Rumble and adaptive triggers of game controllers, for plugins that ask for `haptics` |
+| `crates/icebow-tv-remote` | The buttons and microphone of a TV remote, on macOS and Windows |
+| `crates/icebow-android` | The Android app's entry point, which `scripts/run-apk.sh` builds for a debug APK |
 | `tailscale-bridge/` | The built-in Tailscale helper, in Go |
 | `plugins/` | The plugins that come with Icebow, and `sdk.mjs`, which `icebowd` copies into each as it installs it |
 | `services/push`, `services/auth`, `services/hooks` | The Cloudflare Workers: notices to phones, browser sign-in for connectors, and webhooks to plugins |

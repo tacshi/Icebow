@@ -1,6 +1,6 @@
 //! What a step looked at: its thumbnail on the row, and the card a resting pointer shows above it.
 
-use std::{rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use nsh_base::{ButtonElement, HoverCardEvent, hover_card, theme};
 use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
@@ -93,6 +93,12 @@ pub(super) fn previewed(
     if !is_desktop() {
         return trigger.into_element();
     }
+    let hover_owner = Owner::current();
+    let row_held = Rc::new(Cell::new(0_u32));
+    let row_held_cleanup = Rc::clone(&row_held);
+    cleanup(move || {
+        release_row_warm(warm, &row_held_cleanup);
+    });
     view()
         .min_w(px(0.0))
         .flex_shrink(1.0)
@@ -105,20 +111,45 @@ pub(super) fn previewed(
                 .close_delay(LEAVES_MS)
                 .on_open_change(move |event: &HoverCardEvent| {
                     if let HoverCardEvent::OpenChange(opens, _) = event {
-                        if *opens {
-                            warm.update(|open| *open += 1);
-                        } else {
-                            spawn(async move {
-                                timer(WARM).await;
-                                warm.update(|open| *open = open.saturating_sub(1));
-                            });
-                        }
+                        handle_hover_open_change(warm, &row_held, &hover_owner, *opens);
                     }
                 })
                 .trigger(trigger)
                 .child(dynamic(move || card(sight, path, on_look))),
         )
         .into_element()
+}
+
+fn handle_hover_open_change(warm: Signal<u32>, row_held: &Rc<Cell<u32>>, hover_owner: &Owner, opens: bool) {
+    if opens {
+        if let Some(open) = untracked(|| warm.try_get()) {
+            let _ = warm.try_set(open + 1);
+            row_held.set(row_held.get() + 1);
+        }
+    } else {
+        let row_held = Rc::clone(row_held);
+        hover_owner.run(|| {
+            drop(spawn(async move {
+                timer(WARM).await;
+                let held = row_held.get();
+                if held > 0 {
+                    row_held.set(held - 1);
+                    if let Some(open) = untracked(|| warm.try_get()) {
+                        let _ = warm.try_set(open.saturating_sub(1));
+                    }
+                }
+            }));
+        });
+    }
+}
+
+fn release_row_warm(warm: Signal<u32>, row_held: &Cell<u32>) {
+    let remaining = row_held.replace(0);
+    if remaining > 0
+        && let Some(open) = untracked(|| warm.try_get())
+    {
+        let _ = warm.try_set(open.saturating_sub(remaining));
+    }
 }
 
 fn card(
@@ -177,4 +208,76 @@ fn card(
                     move || mono(path_text, Type::Micro).text_color(crate::ui::paint::MUTED_FG),
                 )),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size};
+    use nsh_testing::Headless;
+
+    use super::*;
+
+    #[test]
+    fn hover_preview_unmount_during_cooldown_releases_warm_counter() {
+        #[component]
+        fn HoverWarmHarness() -> impl IntoElement {
+            let warm = signal(0_u32);
+            let mounted = signal(true);
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .child(when(
+                        move || mounted.get(),
+                        move || {
+                            let hover_owner = Owner::current();
+                            let row_held = Rc::new(Cell::new(0_u32));
+                            let row_held_cleanup = Rc::clone(&row_held);
+                            cleanup(move || {
+                                release_row_warm(warm, &row_held_cleanup);
+                            });
+                            nsh_base::button()
+                                .test_id("hover-row-trigger")
+                                .on_press(move || {
+                                    handle_hover_open_change(warm, &row_held, &hover_owner, true);
+                                    handle_hover_open_change(warm, &row_held, &hover_owner, false);
+                                })
+                                .child(text("Row"))
+                        },
+                    ))
+                    .child(
+                        nsh_base::button()
+                            .test_id("unmount-row")
+                            .on_press(move || mounted.set(false))
+                            .child(text("Unmount")),
+                    )
+                    .child(text(move || format!("warm:{}", warm.get())))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<HoverWarmHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(320.0), Points(200.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:hover-row-trigger").unwrap();
+        app.wait_for("text:warm:0").unwrap();
+
+        // Enter open -> close cooldown on the mounted row.
+        app.press("id:hover-row-trigger").unwrap();
+        app.wait_for("text:warm:1").expect("entering cooldown must keep warm at 1 while mounted");
+
+        // Unmounting during cooldown (well before 400ms) must immediately release the row's warm
+        // contribution so `warm` never leaks permanently > 0.
+        let started = std::time::Instant::now();
+        app.press("id:unmount-row").unwrap();
+        app.wait_for("text:warm:0").expect("unmounting preview row during cooldown must release warm counter");
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "warm must drop immediately on unmount cleanup, not wait for the 400ms timer (took {:?})",
+            started.elapsed()
+        );
+
+        // Waiting past the 400ms cooldown window must keep warm at 0 with no panics or underflow.
+        app.wait(Duration::from_millis(480)).unwrap();
+        app.wait_for("text:warm:0").unwrap();
+    }
 }

@@ -17,7 +17,7 @@ use self::format::{
     parse_background_task_id, patches_file, skill_uri_name, strip_child_prefix, strip_skill_content_tags,
     with_child_prefix, writes_whole_file,
 };
-pub(in crate::agent) use self::format::{call_title, is_mcp_call, mcp_tool_identity};
+pub(in crate::agent) use self::format::{call_paths, call_title, is_mcp_call, mcp_tool_identity};
 #[cfg(test)]
 use self::format::{format_diff_preview, line_changes, strip_ansi};
 pub(in crate::agent) use self::timing::StepTimes;

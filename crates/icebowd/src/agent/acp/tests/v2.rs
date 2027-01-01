@@ -15,6 +15,7 @@ async fn acp_v2_prompt_waits_for_idle_state_update_and_handles_cancel_request() 
         step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
+            session: None,
             folders: Vec::new(),
             agent_session: None,
             outbox: std::path::PathBuf::new(),
@@ -75,6 +76,7 @@ async fn acp_v2_prompt_waits_for_idle_state_update_and_handles_cancel_request() 
         stopping: None,
         allowed_while_planning: false,
         read_only_denied: None,
+        acts_unasked: None,
         read_only_continuations: 0,
         plan_answered: false,
         confirm_model: false,
@@ -177,6 +179,7 @@ async fn acp_v2_steered_prompt_ignores_stale_idle_before_ack_and_merges_pre_turn
         step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
+            session: None,
             folders: Vec::new(),
             agent_session: None,
             outbox: std::path::PathBuf::new(),
@@ -228,6 +231,7 @@ async fn acp_v2_steered_prompt_ignores_stale_idle_before_ack_and_merges_pre_turn
         stopping: None,
         allowed_while_planning: false,
         read_only_denied: None,
+        acts_unasked: None,
         read_only_continuations: 0,
         plan_answered: false,
         confirm_model: false,
@@ -309,6 +313,7 @@ async fn acp_v2_quota_error_notice_before_idle_end_turn_emits_out_with_reset_tim
         step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
+            session: None,
             folders: Vec::new(),
             agent_session: None,
             outbox: std::path::PathBuf::new(),
@@ -364,6 +369,7 @@ async fn acp_v2_quota_error_notice_before_idle_end_turn_emits_out_with_reset_tim
         stopping: None,
         allowed_while_planning: false,
         read_only_denied: None,
+        acts_unasked: None,
         read_only_continuations: 0,
         plan_answered: false,
         confirm_model: false,
@@ -617,6 +623,7 @@ async fn main_thread_long_foreground_sleep_is_interrupted_and_continues_with_use
         step_times: Arc::default(),
         command: Vec::new(),
         start: Start {
+            session: None,
             folders: Vec::new(),
             agent_session: None,
             outbox: std::path::PathBuf::new(),
@@ -672,6 +679,7 @@ async fn main_thread_long_foreground_sleep_is_interrupted_and_continues_with_use
         stopping: None,
         allowed_while_planning: false,
         read_only_denied: None,
+        acts_unasked: None,
         read_only_continuations: 0,
         plan_answered: false,
         confirm_model: false,
@@ -799,6 +807,7 @@ async fn pre_sleep_accepted_steers_and_background_subagents_survive_sleep_interr
         let sink = Arc::clone(&emitted);
         let record = move |_turn: u64, did: Did| sink.lock().unwrap().push(did);
         let start = Start {
+            session: None,
             folders: Vec::new(),
             agent_session: None,
             outbox: std::path::PathBuf::new(),
@@ -867,6 +876,7 @@ async fn pre_sleep_accepted_steers_and_background_subagents_survive_sleep_interr
             stopping: None,
             allowed_while_planning: false,
             read_only_denied: None,
+            acts_unasked: None,
             read_only_continuations: 0,
             plan_answered: false,
             confirm_model: false,

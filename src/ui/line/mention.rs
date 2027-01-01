@@ -26,9 +26,6 @@ pub struct Named {
     pub title: SharedString,
     pub folders: Vec<SharedString>,
     pub state: SessionState,
-    /// The computer this session lives on when an unqualified mention (`w191`) resolved to a
-    /// different computer than the words' own host.
-    pub on: Option<SharedString>,
 }
 
 /// What the words of one session, or of the Line, can name, as the app knows it.
@@ -166,41 +163,26 @@ pub fn session_chip(id: &str, on: Option<&str>, titled: bool, fill: Fill, naming
     };
     let copy = match (&on_trimmed, pressed) {
         (Some(host), false) => SharedString::from(format!("{written} on {host}")),
-        (None, _) => match untracked(|| named.with(|named| named.as_ref().and_then(|named| named.on.clone()))) {
-            Some(host) => SharedString::from(format!("{written} on {host}")),
-            None => written.clone(),
-        },
         _ => written.clone(),
     };
     let title = move || named.with(|named| named.as_ref().map(|named| named.title.clone()).unwrap_or_default());
     let folders = move || named.with(|named| named.as_ref().map(|named| named.folders.clone()).unwrap_or_default());
     let state = move || named.with(|named| named.as_ref().map_or(SessionState::Done, |named| named.state));
-    let resolved_on = move || named.with(|named| named.as_ref().and_then(|named| named.on.clone()));
     let spoken = {
-        let (id, explicit) = (id.clone(), on_trimmed.clone());
-        move || match explicit.clone().or_else(resolved_on) {
+        let (id, on) = (id.clone(), on_trimmed.clone());
+        move || match &on {
             Some(host) => tr_args(
                 "app.line_mention.session_id_on_host_title",
-                &[("id", &id), ("host", &host), ("title", &title())],
+                &[("id", &id), ("host", host), ("title", &title())],
             ),
             None => tr_args("app.line_mention.session_id_title", &[("id", &id), ("title", &title())]),
         }
     };
-    let chip_on = {
-        let explicit = on_trimmed.clone();
-        computed(move || match &explicit {
-            Some(host) => (!pressed).then(|| tr_args("i18n_fixes.on_host", &[("host", host)])),
-            None => resolved_on().map(|host| tr_args("i18n_fixes.on_host", &[("host", &host)])),
-        })
-    };
-    let on_label = when(
-        move || chip_on.with(Option::is_some),
-        move || {
-            label(move || chip_on.get().unwrap_or_default(), Type::Step)
-                .flex_shrink_0()
-                .text_color(crate::ui::paint::MUTED_FG)
-        },
-    );
+    let on_label = on_trimmed.filter(|_| !pressed).map(|host| {
+        label(move || tr_args("i18n_fixes.on_host", &[("host", &host)]), Type::Step)
+            .flex_shrink_0()
+            .text_color(crate::ui::paint::MUTED_FG)
+    });
     let titled = titled.then(|| {
         when(
             move || !title().is_empty(),
@@ -312,22 +294,12 @@ mod tests {
             vec!["ROCKYPC".into()]
         }
 
-        fn named(&self, id: &str, on: Option<&str>) -> Option<Named> {
-            match id {
-                "w173" => Some(Named {
-                    title: "Debug Screen Recording Issue".into(),
-                    folders: vec!["Icebow".into()],
-                    state: SessionState::Running,
-                    on: None,
-                }),
-                "w191" if on.is_none() => Some(Named {
-                    title: "Debating Subagent Roles and Models".into(),
-                    folders: vec!["Icebow".into()],
-                    state: SessionState::Running,
-                    on: Some("ROCKYPC".into()),
-                }),
-                _ => None,
-            }
+        fn named(&self, id: &str, _: Option<&str>) -> Option<Named> {
+            (id == "w-7h2vrc").then(|| Named {
+                title: "Debug Screen Recording Issue".into(),
+                folders: vec!["Icebow".into()],
+                state: SessionState::Running,
+            })
         }
 
         fn open(&self, _: &str, _: Option<&str>) {}
@@ -346,8 +318,10 @@ mod tests {
                 view()
                     .p_2()
                     .gap_2()
-                    .child(session_chip("w173", Some("ROCKYPC"), true, Fill::Page, &naming, false).test_id("composer"))
-                    .child(session_chip("w173", Some("ROCKYPC"), true, Fill::Page, &naming, true).test_id("feed"))
+                    .child(
+                        session_chip("w-7h2vrc", Some("ROCKYPC"), true, Fill::Page, &naming, false).test_id("composer"),
+                    )
+                    .child(session_chip("w-7h2vrc", Some("ROCKYPC"), true, Fill::Page, &naming, true).test_id("feed"))
             })
         }
 
@@ -366,24 +340,6 @@ mod tests {
     }
 
     #[test]
-    fn bare_cross_machine_feed_chip_shows_resolved_computer() {
-        #[component]
-        fn BareRemoteHarness() -> impl IntoElement {
-            let naming: Naming = Rc::new(StubMentions);
-            nsh_core::element::desktop::window().id("main").open(true).content(move || {
-                view().p_2().child(session_chip("w191", None, true, Fill::Bubble, &naming, true).test_id("feed"))
-            })
-        }
-
-        let mut config = EngineConfig::new(Root::of::<BareRemoteHarness>());
-        config.environment.os = Os::Windows;
-        config.viewport = Size::new(Points(480.0), Points(200.0));
-        let mut app = Headless::start(config).unwrap();
-        app.wait_for("id:feed").unwrap();
-        app.wait_for("text:/^on ROCKYPC$/").unwrap();
-    }
-
-    #[test]
     fn inline_session_chip_keeps_children_visible_after_hidden_update_round_trip() {
         struct LiveMentions {
             state: Signal<SessionState>,
@@ -396,11 +352,10 @@ mod tests {
             }
 
             fn named(&self, id: &str, _: Option<&str>) -> Option<Named> {
-                (id == "w1413").then(|| Named {
+                (id == "w-4k9m2x").then(|| Named {
                     title: self.title.get(),
                     folders: vec!["Icebow".into()],
                     state: self.state.get(),
-                    on: None,
                 })
             }
 
@@ -450,7 +405,8 @@ mod tests {
                             view().on_layout(chip_layout).child(
                                 text("")
                                     .child(
-                                        session_chip("w1413", None, true, Fill::Bubble, &naming, true).test_id("chip"),
+                                        session_chip("w-4k9m2x", None, true, Fill::Bubble, &naming, true)
+                                            .test_id("chip"),
                                     )
                                     .child(text(" found a deadlock, that maybe helpful")),
                             ),
@@ -464,7 +420,7 @@ mod tests {
         config.viewport = Size::new(Points(480.0), Points(240.0));
         let mut app = Headless::start(config).unwrap();
         app.wait_for("id:chip").unwrap();
-        let initial_id = app.screen().layout("text:/^w1413$/").unwrap().unwrap().bounds.size;
+        let initial_id = app.screen().layout("text:/^w-4k9m2x$/").unwrap().unwrap().bounds.size;
         let initial_title = app.screen().layout("text:/^Fix Icebowd Deadlock$/").unwrap().unwrap().bounds.size;
         assert!(initial_id.width.0 > 0.0 && initial_id.height.0 > 0.0, "initial id visible: {initial_id:?}");
         assert!(
@@ -476,10 +432,10 @@ mod tests {
         app.press("id:toggle-hidden").unwrap();
         app.press("id:settle-session").unwrap();
         app.press("id:toggle-hidden").unwrap();
-        app.wait_for("text:/^w1413$/").unwrap();
+        app.wait_for("text:/^w-4k9m2x$/").unwrap();
 
         let chip_size = app.screen().layout("id:chip").unwrap().unwrap().bounds.size;
-        let id_size = app.screen().layout("text:/^w1413$/").unwrap().unwrap().bounds.size;
+        let id_size = app.screen().layout("text:/^w-4k9m2x$/").unwrap().unwrap().bounds.size;
         let title_size = app.screen().layout("text:/^Fix Icebowd Deadlock$/").unwrap().unwrap().bounds.size;
         assert!(chip_size.width.0 > 60.0 && chip_size.height.0 >= 18.0, "chip bounds: {chip_size:?}");
         assert!(id_size.width.0 > 0.0 && id_size.height.0 > 0.0, "id bounds after 1st round-trip: {id_size:?}");
@@ -491,7 +447,7 @@ mod tests {
         app.press("id:toggle-hidden").unwrap();
         app.wait_for("text:/^Settled Deadlock Fix$/").unwrap();
 
-        let id_size2 = app.screen().layout("text:/^w1413$/").unwrap().unwrap().bounds.size;
+        let id_size2 = app.screen().layout("text:/^w-4k9m2x$/").unwrap().unwrap().bounds.size;
         let title_size2 = app.screen().layout("text:/^Settled Deadlock Fix$/").unwrap().unwrap().bounds.size;
         assert!(id_size2.width.0 > 0.0 && id_size2.height.0 > 0.0, "id bounds after 2nd round-trip: {id_size2:?}");
         assert!(title_size2.width.0 > 0.0 && title_size2.height.0 > 0.0, "title bounds after 2nd: {title_size2:?}");
@@ -516,7 +472,8 @@ mod tests {
                             view().on_layout(chip_layout).child(
                                 text("")
                                     .child(
-                                        session_chip("w173", None, true, Fill::Bubble, &naming, true).test_id("chip"),
+                                        session_chip("w-7h2vrc", None, true, Fill::Bubble, &naming, true)
+                                            .test_id("chip"),
                                     )
                                     .child(text(" found a deadlock")),
                             ),
@@ -532,9 +489,9 @@ mod tests {
         app.wait_for("id:show-pane").unwrap();
 
         app.press("id:show-pane").unwrap();
-        app.wait_for("text:/^w173$/").unwrap();
+        app.wait_for("text:/^w-7h2vrc$/").unwrap();
 
-        let id_size = app.screen().layout("text:/^w173$/").unwrap().unwrap().bounds.size;
+        let id_size = app.screen().layout("text:/^w-7h2vrc$/").unwrap().unwrap().bounds.size;
         let title_size = app.screen().layout("text:/^Debug Screen Recording Issue$/").unwrap().unwrap().bounds.size;
         assert!(id_size.width.0 > 0.0 && id_size.height.0 > 0.0, "id bounds: {id_size:?}");
         assert!(title_size.width.0 > 0.0 && title_size.height.0 > 0.0, "title bounds: {title_size:?}");
@@ -553,11 +510,10 @@ mod tests {
             }
 
             fn named(&self, id: &str, _: Option<&str>) -> Option<Named> {
-                (id == "w1413").then(|| Named {
+                (id == "w-4k9m2x").then(|| Named {
                     title: self.title.get(),
                     folders: vec!["Icebow".into()],
                     state: self.state.get(),
-                    on: None,
                 })
             }
 
@@ -602,7 +558,9 @@ mod tests {
                     view().style_when(move || !active_memo.get(), |s| s.hidden()).child(
                         view().on_layout(chip_layout).child(
                             text("")
-                                .child(session_chip("w1413", None, true, Fill::Bubble, &naming, true).test_id("chip"))
+                                .child(
+                                    session_chip("w-4k9m2x", None, true, Fill::Bubble, &naming, true).test_id("chip"),
+                                )
                                 .child(text(" found a deadlock")),
                         ),
                     )
@@ -623,7 +581,7 @@ mod tests {
         app.press("id:toggle-active").unwrap();
         app.wait_for("text:/^Deadlock Settled$/").unwrap();
 
-        let id_size = app.screen().layout("text:/^w1413$/").unwrap().unwrap().bounds.size;
+        let id_size = app.screen().layout("text:/^w-4k9m2x$/").unwrap().unwrap().bounds.size;
         let title_size = app.screen().layout("text:/^Deadlock Settled$/").unwrap().unwrap().bounds.size;
         assert!(id_size.width.0 > 0.0 && id_size.height.0 > 0.0, "id bounds: {id_size:?}");
         assert!(title_size.width.0 > 0.0 && title_size.height.0 > 0.0, "title bounds: {title_size:?}");
@@ -639,7 +597,7 @@ mod tests {
                 view().p_2().items_end().child(
                     view().test_id("bubble").max_w(relative(0.8)).px_4().py_3().on_layout(chip_layout).child(
                         text("")
-                            .child(session_chip("w173", None, true, Fill::Bubble, &naming, true).test_id("chip"))
+                            .child(session_chip("w-7h2vrc", None, true, Fill::Bubble, &naming, true).test_id("chip"))
                             .child(text(" review")),
                     ),
                 )

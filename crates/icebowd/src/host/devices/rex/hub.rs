@@ -1177,12 +1177,14 @@ mod tests {
         for i in 0..(WATCHER_CHANNEL_CAP + 8) {
             backend.push_chunk(0, format!("burst-{i}").into_bytes());
         }
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        {
-            let blocks = hub.blocks.lock().unwrap();
-            let entry = blocks.get(&key).expect("entry retained while guard lives");
-            assert!(entry.upstream.is_none(), "orphaned upstream must be stopped when all watchers lag out");
-        }
+        let is_stopped =
+            || hub.blocks.lock().unwrap().get(&key).expect("entry retained while guard lives").upstream.is_none();
+        let stopped = tokio::time::timeout(Duration::from_secs(10), async {
+            while !is_stopped() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        stopped.await.expect("orphaned upstream must be stopped when all watchers lag out");
 
         // Drain the buffered frames until `recv()` yields `None`, then `resubscribe` on the same
         // `watcher_id` and verify a fresh `GHOSTSNP` snapshot is opened and delivered.

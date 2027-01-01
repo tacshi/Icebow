@@ -67,8 +67,7 @@ impl ForgeRegistry {
 
     /// Detects the [`ForgeRemote`] of `folder`'s `origin` remote across all supported forges.
     pub(crate) fn detect_remote(&self, folder: &Path) -> Option<ForgeRemote> {
-        let origin = files::git_output(folder, &["remote", "get-url", "origin"])?;
-        self.parse_remote_url(&origin)
+        self.parse_remote_url(&files::origin_address(folder)?)
     }
 
     /// Parses a git remote URL into a [`ForgeRemote`] across all registered forges.
@@ -112,13 +111,14 @@ impl ForgeRegistry {
     }
 
     fn provider_for_folder(&self, folder: &Path) -> Arc<dyn ForgeProvider> {
-        if self.gitlab.detect_remote(folder).is_some() {
+        let origin = files::origin_address(folder).unwrap_or_default();
+        if self.gitlab.parse_remote(&origin).is_some() {
             self.gitlab.clone()
-        } else if self.forgejo.detect_remote(folder).is_some() {
+        } else if self.forgejo.parse_remote(&origin).is_some() {
             self.forgejo.clone()
-        } else if self.bitbucket.detect_remote(folder).is_some() {
+        } else if self.bitbucket.parse_remote(&origin).is_some() {
             self.bitbucket.clone()
-        } else if self.plugin.detect_remote(folder).is_some() {
+        } else if self.plugin.parse_remote(&origin).is_some() {
             self.plugin.clone()
         } else {
             self.github.clone()

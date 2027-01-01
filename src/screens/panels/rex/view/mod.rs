@@ -248,15 +248,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     });
 
     let adding_pane = computed(move || host.rex_cache().with(|c| c.adding_pane));
-    let cwd_for_target = move |target: &RexTarget| -> Option<String> {
-        let key = target.key();
-        host.rex_cache().with_untracked(|c| {
-            c.panes
-                .get(&key)
-                .or(c.pane.as_ref())
-                .and_then(|snap| snap.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()))
-        })
-    };
+    let cwd_for_target = move |target: &RexTarget| -> Option<String> { super::cwd_for_target(host, target) };
 
     let do_add_window: Rc<dyn Fn()> = Rc::new(move || {
         let cur = active_target.get_untracked();
@@ -448,7 +440,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             };
             let kind = snap.program_kind.as_deref();
             let detail = snap.program_detail.as_deref();
-            let live_text = host.rex_terminal_text_for(&key);
+            let live_text = host.rex_terminal_tail_text_for(&key, 80);
             let snap_output = (!snap.output.is_empty()).then_some(snap.output.as_str());
             blocked_stabilizer.borrow_mut().resolve(&key, kind, detail, live_text.as_deref(), snap_output)
         })

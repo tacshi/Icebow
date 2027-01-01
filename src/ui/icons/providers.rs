@@ -11,6 +11,8 @@
 //! over `provider_tile`'s muted surface (Notion keeps its white tile so its black mark reads
 //! in dark themes).
 
+use std::sync::OnceLock;
+
 use super::data_url;
 
 /// A service provider shown as a connection (code host or app).
@@ -77,15 +79,27 @@ impl ProviderLogo {
 
     /// Full-bleed `24x24` app-badge tile SVG `data:` URL for a connection row's leading slot.
     pub fn badge_source(self) -> String {
-        let Artwork { ground, mark } = self.artwork();
-        data_url(&format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{ground}{mark}</svg>"##))
+        static CACHE: [OnceLock<String>; 15] = [const { OnceLock::new() }; 15];
+        CACHE[self as usize]
+            .get_or_init(|| {
+                let Artwork { ground, mark } = self.artwork();
+                data_url(&format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{ground}{mark}</svg>"##
+                ))
+            })
+            .clone()
     }
 
     /// The mark without its tile, for a system's menu: that tints an image's shape in one colour,
     /// which would make the tile a plain square. Cropped to be about as large as the glyphs beside it.
     pub fn menu_symbol(self) -> String {
-        let mark = self.artwork().mark;
-        format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="2 2 20 20">{mark}</svg>"##)
+        static CACHE: [OnceLock<String>; 15] = [const { OnceLock::new() }; 15];
+        CACHE[self as usize]
+            .get_or_init(|| {
+                let mark = self.artwork().mark;
+                format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="2 2 20 20">{mark}</svg>"##)
+            })
+            .clone()
     }
 
     fn artwork(self) -> Artwork {

@@ -6,6 +6,21 @@ use icebow_proto::{MoveStage, SessionMatch};
 
 use super::*;
 
+/// Lightweight active-session workload counters for fleet routing, avoiding cloning all
+/// `SessionSummary` rows on every keystroke or routing preview.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct HostLoad {
+    pub(crate) total: usize,
+    pub(crate) per_agent: HashMap<String, usize>,
+}
+
+impl HostLoad {
+    pub(crate) fn from_sessions(sessions: &[SessionSummary]) -> Self {
+        let (total, per_agent) = icebow_proto::routing::active_session_load(sessions);
+        Self { total, per_agent }
+    }
+}
+
 /// Where the words searched for were said, as the host found.
 #[derive(Clone, Copy)]
 pub(super) struct WordsSaid {
@@ -23,6 +38,12 @@ impl WordsSaid {
 
     pub(super) fn hear_can(&self, can: bool) {
         self.can.set(can);
+    }
+
+    pub(super) fn forget(&self) {
+        self.can.set(false);
+        self.asked.replace(None);
+        self.matches.set(Vec::new());
     }
 }
 
@@ -867,7 +888,6 @@ mod read_only_block_tests {
             let mut stalled = running.clone();
             stalled.stall_warning = Some(icebow_proto::StallWarning {
                 since_ms: 1_000,
-                retry_at_ms: 0,
                 step: "Wait for CI".into(),
                 steered: false,
                 checked_in: false,

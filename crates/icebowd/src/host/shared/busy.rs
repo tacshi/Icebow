@@ -15,10 +15,6 @@ pub(in crate::host) struct Busy {
 }
 
 impl Busy {
-    pub(in crate::host) fn telling(text: &str) -> Self {
-        Self { told: Some(text.to_owned()), since_ms: now_ms(), ..Self::default() }
-    }
-
     /// Makes `change`, and gives what it shows from now on if that is something else.
     pub(in crate::host) fn change(&mut self, change: impl FnOnce(&mut Self)) -> Option<Option<String>> {
         let before = self.shown();

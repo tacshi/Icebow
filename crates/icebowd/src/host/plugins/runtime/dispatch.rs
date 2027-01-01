@@ -32,7 +32,10 @@ use super::super::{
 use super::{
     actions::{COMMAND_TIMEOUT, cut_utf8_bytes},
     calls::CallGuard,
-    mcp_bridge::{self, McpBridgeProcess, McpToolUi, StreamableHttpMcpClient},
+    mcp::{
+        self, McpBridgeProcess, StreamableHttpMcpClient,
+        tools::{read_call, ui_resource_of},
+    },
     subprocess::{CALL_TIMEOUT, CanvasUpsert, HOOK_TIMEOUT, RpcCallError, sanitize_plugin_link},
 };
 
@@ -45,63 +48,20 @@ enum ActiveMcpClient {
 }
 
 impl ActiveMcpClient {
-    fn resolve_app_tool(&self, name: &str) -> Option<String> {
+    async fn request(&self, method: &str, params: Value) -> std::result::Result<Value, RpcCallError> {
         match self {
-            Self::Stdio(m) => m.resolve_app_tool(name),
-            Self::Http(m) => m.resolve_app_tool(name),
+            Self::Stdio(server) => server.request(method, params, CALL_TIMEOUT).await,
+            Self::Http(server) => server.request(method, params, CALL_TIMEOUT).await,
         }
     }
 
-    async fn call_tool_raw(
-        &self,
-        wire_name: &str,
-        arguments: Value,
-        timeout: Duration,
-    ) -> std::result::Result<Value, RpcCallError> {
-        match self {
-            Self::Stdio(m) => m.call_tool_raw(wire_name, arguments, timeout).await,
-            Self::Http(m) => m.call_tool_raw(wire_name, arguments, timeout).await,
-        }
+    /// Calls the tool the server itself names `wire_name`.
+    async fn call(&self, wire_name: &str, arguments: Value) -> std::result::Result<Value, RpcCallError> {
+        self.request("tools/call", json!({ "name": wire_name, "arguments": arguments })).await
     }
 
-    async fn read_resource_raw(&self, uri: &str, timeout: Duration) -> std::result::Result<Value, RpcCallError> {
-        match self {
-            Self::Stdio(m) => m.read_resource_raw(uri, timeout).await,
-            Self::Http(m) => m.read_resource_raw(uri, timeout).await,
-        }
-    }
-
-    async fn call_tool(
-        &self,
-        tool: &str,
-        arguments: Value,
-        timeout: Duration,
-    ) -> std::result::Result<Value, RpcCallError> {
-        match self {
-            Self::Stdio(m) => m.call_tool(tool, arguments, timeout).await,
-            Self::Http(m) => m.call_tool(tool, arguments, timeout).await,
-        }
-    }
-
-    fn tool_ui(&self, slug: &str) -> Option<McpToolUi> {
-        match self {
-            Self::Stdio(m) => m.tool_ui(slug),
-            Self::Http(m) => m.tool_ui(slug),
-        }
-    }
-
-    fn wire_tool_name(&self, slug: &str) -> String {
-        match self {
-            Self::Stdio(m) => m.wire_tool_name(slug),
-            Self::Http(m) => m.wire_tool_name(slug),
-        }
-    }
-
-    fn server_name(&self) -> Option<String> {
-        match self {
-            Self::Stdio(m) => m.server_name(),
-            Self::Http(m) => m.server_name(),
-        }
+    async fn read_resource(&self, uri: &str) -> std::result::Result<Value, RpcCallError> {
+        self.request("resources/read", json!({ "uri": uri })).await
     }
 }
 
@@ -196,11 +156,11 @@ impl PluginManager {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .ok_or_else(|| RpcCallError::App("`tools/call` requires a non-empty `name`.".into()))?;
-                    let wire_name = mcp.resolve_app_tool(raw_name).ok_or_else(|| {
+                    let wire_name = slot.mcp_tools.for_app(raw_name).ok_or_else(|| {
                         RpcCallError::App(format!("MCP plugin `{id}` does not allow app tool `{raw_name}`."))
                     })?;
                     let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                    mcp.call_tool_raw(&wire_name, arguments, CALL_TIMEOUT).await
+                    mcp.call(&wire_name, arguments).await
                 }
                 "resources/read" => {
                     let uri = params["uri"]
@@ -208,7 +168,7 @@ impl PluginManager {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .ok_or_else(|| RpcCallError::App("`resources/read` requires a non-empty `uri`.".into()))?;
-                    mcp.read_resource_raw(uri, CALL_TIMEOUT).await
+                    mcp.read_resource(uri).await
                 }
                 other => Err(RpcCallError::App(format!("Unsupported MCP App method `{other}`."))),
             }
@@ -249,7 +209,7 @@ impl PluginManager {
                 if !is_registered {
                     return Err(RpcCallError::App(format!("MCP plugin `{id}` does not expose a tool named `{tool}`.")));
                 }
-                let res = mcp.call_tool(tool, call_args, CALL_TIMEOUT).await?;
+                let res = read_call(mcp.call(&slot.mcp_tools.wire_name(tool), call_args).await?)?;
                 Ok((mcp, res))
             };
             return match tokio::time::timeout(CALL_TIMEOUT, fut).await {
@@ -309,15 +269,14 @@ impl PluginManager {
         wrapped_res: &Value,
     ) {
         let raw_result = wrapped_res.get("raw").unwrap_or(wrapped_res);
-        let declared_ui = mcp.tool_ui(tool);
-        let resolved = if let Some(embedded) = mcp_bridge::extract_embedded_ui_resource(raw_result) {
+        let declared_ui = slot.mcp_tools.shown_by(tool);
+        let resolved = if let Some(embedded) = mcp::extract_embedded_ui_resource(raw_result) {
             Some(embedded)
         } else {
-            let uri = mcp_bridge::extract_meta_resource_uri(raw_result)
-                .or_else(|| declared_ui.as_ref().map(|u| u.resource_uri.clone()));
+            let uri = ui_resource_of(raw_result).or_else(|| declared_ui.as_ref().map(|u| u.resource_uri.clone()));
             if let Some(uri) = uri {
-                match mcp.read_resource_raw(&uri, CALL_TIMEOUT).await {
-                    Ok(fetched) => mcp_bridge::parse_mcp_app_resource(&uri, &fetched).map(|parsed| (uri, parsed)),
+                match mcp.read_resource(&uri).await {
+                    Ok(fetched) => mcp::parse_mcp_app_resource(&uri, &fetched).map(|parsed| (uri, parsed)),
                     Err(why) => {
                         crate::host_log!("mcp-app {}: failed reading UI resource `{uri}`: {why}", slot.manifest.id);
                         None
@@ -339,12 +298,13 @@ impl PluginManager {
             );
             return;
         }
-        let wire_name = declared_ui.as_ref().map(|u| u.wire_name.clone()).unwrap_or_else(|| mcp.wire_tool_name(tool));
+        let wire_name =
+            declared_ui.as_ref().map(|u| u.wire_name.clone()).unwrap_or_else(|| slot.mcp_tools.wire_name(tool));
         let fallback_title =
             declared_ui.as_ref().map(|u| u.title.as_str()).filter(|s| !s.is_empty()).unwrap_or(wire_name.as_str());
-        let title = mcp_bridge::extract_mcp_app_title(raw_result, arguments, fallback_title);
-        let app_name = mcp.server_name().unwrap_or_else(|| slot.manifest.name.clone());
-        let view_url = mcp_bridge::extract_view_url(raw_result);
+        let title = mcp::extract_mcp_app_title(raw_result, arguments, fallback_title);
+        let app_name = slot.mcp_tools.server_name().unwrap_or_else(|| slot.manifest.name.clone());
+        let view_url = mcp::extract_view_url(raw_result);
         let (tool_input, tool_result) = bound_mcp_app_payload(arguments.clone(), raw_result.clone());
         let mcp_app = CanvasMcpApp {
             app_name,
@@ -701,6 +661,7 @@ impl PluginManager {
         out
     }
 
+    #[cfg(test)]
     pub(crate) async fn intercept_turn_before(
         &self,
         session: &SessionId,
@@ -710,9 +671,23 @@ impl PluginManager {
         origin_plugin: Option<&str>,
     ) -> TurnInterceptPatch {
         let mut out = TurnInterceptPatch::default();
+        self.add_interceptors(&mut out, session, turn, text, folders, origin_plugin).await;
+        out
+    }
+
+    /// Adds to `out` what the plugins that look at each turn say of this one, each as it says it.
+    async fn add_interceptors(
+        &self,
+        out: &mut TurnInterceptPatch,
+        session: &SessionId,
+        turn: u64,
+        text: &str,
+        folders: &[PathBuf],
+        origin_plugin: Option<&str>,
+    ) {
         let slots = self.interceptor_slots("session.turn.before");
         if slots.is_empty() {
-            return out;
+            return;
         }
         let folders_str: Vec<String> = folders.iter().map(|f| f.to_string_lossy().into_owned()).collect();
         let projects = self.bridge.session_projects(session);
@@ -742,7 +717,6 @@ impl PluginManager {
                 out.merge_response(&slot.manifest.id, &res);
             }
         }
-        out
     }
 
     pub(crate) async fn intercept_compact_before(
@@ -950,16 +924,14 @@ impl PluginManager {
         origin_plugin: Option<&str>,
     ) -> String {
         let expanded = self.expand_leading_spell(session, text).await;
-        let context = async {
-            let mut patch = self.resolve_source_mentions(session, &expanded).await;
-            let intercept_patch = self.intercept_turn_before(session, turn, &expanded, folders, origin_plugin).await;
-            patch.blocks.extend(intercept_patch.blocks);
-            patch
-        };
-        match tokio::time::timeout(PREPARE_TURN_DEADLINE, context).await {
-            Ok(patch) => patch.apply_to_prompt(expanded),
-            Err(_) => expanded,
-        }
+        let mut patch = TurnInterceptPatch::default();
+        // Past the deadline the turn goes ahead with what is there by then.
+        let _ = tokio::time::timeout(PREPARE_TURN_DEADLINE, async {
+            self.add_source_mentions(&mut patch, session, &expanded).await;
+            self.add_interceptors(&mut patch, session, turn, &expanded, folders, origin_plugin).await;
+        })
+        .await;
+        patch.apply_to_prompt(expanded)
     }
 
     pub(in crate::host) async fn expand_leading_spell(&self, session: &SessionId, text: String) -> String {
@@ -1010,8 +982,8 @@ impl PluginManager {
         }
     }
 
-    async fn resolve_source_mentions(&self, session: &SessionId, text: &str) -> TurnInterceptPatch {
-        let mut out = TurnInterceptPatch::default();
+    /// Adds to `out` what the plugins give for each `@<prefix>:<id>` the text names.
+    async fn add_source_mentions(&self, out: &mut TurnInterceptPatch, session: &SessionId, text: &str) {
         let prefix_map: BTreeMap<String, Arc<PluginSlot>> = {
             let guard = self.slots.read().unwrap_or_else(|p| p.into_inner());
             let mut map = BTreeMap::new();
@@ -1023,7 +995,7 @@ impl PluginManager {
             map
         };
         if prefix_map.is_empty() {
-            return out;
+            return;
         }
         let known_prefixes: BTreeSet<String> = prefix_map.keys().cloned().collect();
         for (prefix, item_id) in extract_source_refs(text, &known_prefixes) {
@@ -1057,7 +1029,6 @@ impl PluginManager {
                 let _ = self.bridge.session_link_item(session, &link);
             }
         }
-        out
     }
 }
 

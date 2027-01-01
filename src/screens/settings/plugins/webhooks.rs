@@ -94,7 +94,7 @@ pub(super) fn webhooks_section(desk: Desk, item: ReadSignal<MergedPlugin>, pid: 
                 (tr("settings.plugins.webhooks.replace_title"), tr("settings.plugins.webhooks.replace_about"))
             };
             crate::ui::confirm_destructive(title, about, tr("settings.plugins.webhooks.replace"), move || {
-                if let Some(host) = item.with_untracked(|m| webhook_host_for_plugin(desk, m)) {
+                if let Some(host) = untracked(|| item.try_get()).and_then(|m| webhook_host_for_plugin(desk, &m)) {
                     host.command(Call::ReplacePluginWebhook { plugin });
                 }
             });
@@ -138,7 +138,9 @@ pub(super) fn webhooks_section(desk: Desk, item: ReadSignal<MergedPlugin>, pid: 
                 }
                 drop(set_clipboard_text(addr));
                 copied.set(true);
-                set_timeout(COPIED_FOR, move || copied.set(false));
+                set_timeout(COPIED_FOR, move || {
+                    let _ = copied.try_set(false);
+                });
             };
             let copy_action_nav = copy_action;
 

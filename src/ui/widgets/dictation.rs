@@ -24,39 +24,44 @@ pub(crate) type MicEdge = Rc<dyn Fn() -> bool>;
 pub(crate) struct Dictating {
     own_next: Stored<bool>,
     own_now: Stored<bool>,
+    owner: Owner,
 }
 
 impl Dictating {
     pub(crate) fn new() -> Self {
-        Self { own_next: stored(false), own_now: stored(false) }
+        Self { own_next: stored(false), own_now: stored(false), owner: Owner::current() }
     }
 
     pub(crate) fn start(self, source: voice::Source) -> voice::Dictation {
-        self.own_now.replace(self.own_next.replace(false));
+        let next = self.own_next.try_with(|v| std::mem::replace(v, false)).unwrap_or(false);
+        let _ = self.own_now.try_with(|v| *v = next);
         self.start_over(source)
     }
 
     /// Starts the last one over from another `source`, made out by the same.
     pub(crate) fn start_over(self, source: voice::Source) -> voice::Dictation {
-        if self.own_now.with(|own| *own) { voice::start_own(source) } else { voice::start(source) }
+        if self.own_now.try_with(|own| *own).unwrap_or(false) { voice::start_own(source) } else { voice::start(source) }
     }
 
     /// Says why the chosen recognizer, called `by`, failed. Once the person wants this device's own in
     /// its place, the next dictation is made out by that, and `then` is called.
     pub(crate) fn offer_own(self, by: &str, why: String, then: impl FnOnce() + 'static) {
         let title = tr_args("app.dictation.failed_title", &[("name", &by)]);
-        spawn(async move {
-            let answer = nsh_base::alert_dialog()
-                .title(title)
-                .description(why)
-                .cancel("cancel", tr("common.cancel"))
-                .action("own", tr("app.dictation.use_own"))
-                .show()
-                .await;
-            if answer.is_ok_and(|answer| answer.action.as_deref() == Some("own")) {
-                self.own_next.replace(true);
-                then();
-            }
+        self.owner.run(|| {
+            drop(spawn(async move {
+                let answer = nsh_base::alert_dialog()
+                    .title(title)
+                    .description(why)
+                    .cancel("cancel", tr("common.cancel"))
+                    .action("own", tr("app.dictation.use_own"))
+                    .show()
+                    .await;
+                if answer.is_ok_and(|answer| answer.action.as_deref() == Some("own"))
+                    && self.own_next.try_with(|v| *v = true).is_some()
+                {
+                    then();
+                }
+            }));
         });
     }
 }
@@ -80,65 +85,79 @@ pub(crate) fn held_mic(
     kb: Keybindings,
     into: impl Fn() -> Option<Heard> + 'static,
 ) -> (MicEdge, MicEdge, ReadSignal<bool>) {
+    let owner = Owner::current();
     let holding = signal(false);
     let holds = stored(0_u64);
     // Whether the last press was taken here, so that its release is too.
     let taken = stored(false);
     let dictating = Dictating::new();
     let drive = move |mut events: voice::Dictation, hold: u64, heard: Heard| {
-        spawn(async move {
-            while let Some(event) = events.recv().await {
-                if holds.with(|latest| *latest != hold) {
-                    break;
-                }
-                match event {
-                    voice::Event::Partial(spoken) | voice::Event::Final(spoken) => {
-                        if !spoken.trim().is_empty() {
-                            heard(spoken.trim());
+        owner.run(|| {
+            drop(spawn(async move {
+                while let Some(event) = events.recv().await {
+                    if holds.try_with(|latest| *latest != hold).unwrap_or(true) {
+                        break;
+                    }
+                    match event {
+                        voice::Event::Partial(spoken) | voice::Event::Final(spoken) => {
+                            if !spoken.trim().is_empty() {
+                                heard(spoken.trim());
+                            }
                         }
+                        voice::Event::ChosenFailed { by, why } => {
+                            dictating.offer_own(&by, why, || {});
+                            break;
+                        }
+                        voice::Event::Error(why) => {
+                            drop(
+                                nsh_base::alert_dialog().title(why.words()).cancel("close", tr("common.close")).show(),
+                            );
+                            break;
+                        }
+                        voice::Event::Stopped => break,
+                        voice::Event::Started | voice::Event::Downloading { .. } | voice::Event::Level(_) => {}
                     }
-                    voice::Event::ChosenFailed { by, why } => {
-                        dictating.offer_own(&by, why, || {});
-                        break;
-                    }
-                    voice::Event::Error(why) => {
-                        drop(nsh_base::alert_dialog().title(why.words()).cancel("close", tr("common.close")).show());
-                        break;
-                    }
-                    voice::Event::Stopped => break,
-                    voice::Event::Started | voice::Event::Downloading { .. } | voice::Event::Level(_) => {}
                 }
-            }
-            if holds.with(|latest| *latest == hold) {
-                // It may have ended by itself, with the remote still listening.
-                kb.stop_external_mic_pcm();
-            }
+                if holds.try_with(|latest| *latest == hold).unwrap_or(false) {
+                    // It may have ended by itself, with the remote still listening; reset `holding`
+                    // so subsequent push-to-talk presses are never permanently blocked.
+                    let _ = holding.try_set(false);
+                    kb.stop_external_mic_pcm();
+                }
+            }));
         });
     };
     let press: MicEdge = Rc::new(move || {
         let Some(heard) = into() else {
             return false;
         };
-        taken.replace(true);
-        if !voice::available() || holding.get_untracked() {
+        if taken.try_with(|v| *v = true).is_none() {
+            return false;
+        }
+        if !voice::available() || untracked(|| holding.try_get()).unwrap_or(true) {
             return true;
         }
-        holding.set(true);
-        let hold = holds.with(|latest| {
+        if !holding.try_set(true) {
+            return false;
+        }
+        let Some(hold) = holds.try_with(|latest| {
             *latest = latest.wrapping_add(1);
             *latest
-        });
+        }) else {
+            let _ = holding.try_set(false);
+            return false;
+        };
         let source =
             kb.start_external_mic_pcm().map_or(voice::Source::Microphone, |(sound, _)| voice::Source::Remote(sound));
         drive(dictating.start(source), hold, heard);
         true
     });
     let release: MicEdge = Rc::new(move || {
-        if !taken.replace(false) {
+        if !taken.try_with(|v| std::mem::replace(v, false)).unwrap_or(false) {
             return false;
         }
-        if holding.get_untracked() {
-            holding.set(false);
+        if untracked(|| holding.try_get()).unwrap_or(false) {
+            let _ = holding.try_set(false);
             kb.stop_external_mic_pcm();
             voice::finish();
         }

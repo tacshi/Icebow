@@ -79,7 +79,7 @@ pub(super) fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow
         AgentRow {
             key: agent.id.clone().into(),
             glyph: Icon::of_agent(&agent.name),
-            name: agent.called().to_owned().into(),
+            name: agent.name.clone().into(),
             version: if active == AgentSource::Managed {
                 agent.version.clone().into()
             } else {
@@ -310,7 +310,7 @@ fn merged_catalog_rows(desk: Desk, hosts: &[Host]) -> Vec<AgentRow> {
                 .unwrap_or(&[]);
             let synced_model = prefs
                 .options
-                .get(&format!("{}:model", rep.called()))
+                .get(&format!("{}:model", rep.name))
                 .filter(|v| v.updated_ms > 0 && !v.text.is_empty())
                 .map(|v| {
                     model_opt
@@ -332,7 +332,7 @@ fn merged_catalog_rows(desk: Desk, hosts: &[Host]) -> Vec<AgentRow> {
             Some(AgentRow {
                 key: id.clone().into(),
                 glyph: Icon::of_agent(&rep.name),
-                name: rep.called().to_owned().into(),
+                name: rep.name.clone().into(),
                 version: SharedString::default(),
                 says: merged_agent_says(&entries).into(),
                 usual: default_id == id && any_found_enabled,
@@ -609,7 +609,7 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                             AgentTeamAccess::Ask => tr("settings.agents.failover.skipped_ask"),
                             AgentTeamAccess::ManualOnly => tr("settings.agents.failover.skipped_manual_only"),
                         };
-                        listed(Icon::of_agent(&agent.name), agent.called().to_owned(), under, || false, controls)
+                        listed(Icon::of_agent(&agent.name), agent.name.clone(), under, || false, controls)
                             .into_element()
                     })
                     .collect();
@@ -621,7 +621,7 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                             let id = agent.id.clone();
                             let ids_nav = ids.clone();
                             let id_nav = id.clone();
-                            let name = agent.called().to_owned();
+                            let name = agent.name.clone();
                             row_button(move || tr_args("settings.agents.failover.include", &[("name", &name)]), false)
                                 .on_press(move || set_order(add_to_order(&ids, &id)))
                                 .nav_focus_in_trap(2, 35, false, move || {
@@ -830,7 +830,7 @@ fn available_to_add(desk: Desk, hosts: &[Host], pinned: &[String]) -> Vec<Availa
                 .any(|(h, hs)| h.connected() && hs.agents.iter().any(|a| a.id == agent.id && a.installable));
             out.push(AvailableAgent {
                 id: agent.id.clone(),
-                name: agent.called().to_owned(),
+                name: agent.name.clone(),
                 install_host,
                 installable_anywhere,
             });
@@ -1007,7 +1007,7 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
             .filter_map(|h| h.settings())
             .flat_map(|s| s.agents)
             .find(|a| *a.id == *key.get())
-            .map(|a| a.called().to_owned())
+            .map(|a| a.name.clone())
             .unwrap_or_default()
     };
     let startable_anywhere = move || {
@@ -1455,7 +1455,7 @@ fn install_source_section(host: Host, key: Stored<SharedString>, changes: bool) 
 fn managed_copy_section(host: Host, key: Stored<SharedString>, changes: bool) -> AnyElement {
     let settings = move || host.settings().unwrap_or_default();
     let offer = move || settings().agents.into_iter().find(|agent| *agent.id == *key.get());
-    let named = move || offer().map(|agent| agent.called().to_owned()).unwrap_or_default();
+    let named = move || offer().map(|agent| agent.name.clone()).unwrap_or_default();
     let confirming_uninstall = signal(false);
     let show_managed_copy = move || {
         changes
@@ -1612,7 +1612,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
         if custom {
             settings().taking.filter(|_| usual()).unwrap_or_else(|| tr_string("app.settings_sessions.it"))
         } else {
-            offer().map(|agent| agent.called().to_owned()).unwrap_or_default()
+            offer().map(|agent| agent.name.clone()).unwrap_or_default()
         }
     };
     let disabled = move || !custom && offer().is_some_and(|agent| agent.disabled);
@@ -1794,7 +1794,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                         let name = if agent.name.is_empty() {
                             tr_string("settings.agents.this_agent")
                         } else {
-                            agent.called().to_owned()
+                            agent.name.clone()
                         };
                         note(move || tr_args("settings.agents.quota.unsupported", &[("name", &name)])).into_element()
                     }

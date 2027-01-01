@@ -1,5 +1,11 @@
+mod coalesce;
 mod teams;
 
+#[cfg(not(test))]
+use coalesce::read_file_path_matches;
+#[cfg(test)]
+pub(super) use coalesce::read_file_path_matches;
+pub(super) use coalesce::{coalesce_updates, is_coalescable_streaming_update};
 pub(super) use teams::Teams;
 
 use crate::i18n::{tr, tr_args_string};
@@ -96,8 +102,9 @@ fn enqueue_client_controller_op(op: ClientControllerOp) {
 }
 
 use super::pending::{
-    has_settled_pending_sends, promote_pending_attachments, reconcile_pending_follow_up_messages_with_sessions,
-    reconcile_pending_follow_up_messages_with_steps, reconcile_pending_roles_with_steps, reconcile_pending_sends,
+    has_settled_pending_send_for, has_settled_pending_sends, promote_pending_attachments,
+    reconcile_pending_follow_up_messages_with_sessions, reconcile_pending_follow_up_messages_with_steps,
+    reconcile_pending_roles_with_steps, reconcile_pending_send_for, reconcile_pending_sends,
     reconcile_pending_sidecar_messages_with_steps, resolve_started,
 };
 use super::*;
@@ -273,8 +280,11 @@ impl Host {
             Update::BoardPost { root, post } => self.teams.update(|teams| teams.hear_post(&root, post)),
             Update::TeamReadFailed { root, why } => self.hear_team_read_failed(root, why),
             Update::Sessions(sessions) => self.hear_sessions(sessions),
+            Update::SessionUpdated(summary) => self.hear_session_updated(*summary),
+            Update::SessionGone(id) => self.hear_session_gone(id),
             Update::Projects(projects) => self.heard_projects(projects),
             Update::Steps { session, steps } => self.hear_steps(session, steps),
+            Update::StepDelta { session, delta } => self.hear_step_delta(session, delta),
             Update::Message { session, .. } => {
                 if let Some(sig) = self.fleeting.with(|all| all.get(&session).copied())
                     && sig.with_untracked(|f| f.saying.is_some() || f.busy.is_some())
@@ -322,7 +332,7 @@ impl Host {
             Update::PictureRefused(why) => self.hear_picture_refused(why),
             Update::RemoteClipboard(content) => self.hear_remote_clipboard(content),
             Update::Asking { asking, at_computer, password } => {
-                self.asking.set(asking);
+                self.asking.set(Some(asking));
                 self.asking_at_computer.set(asking && at_computer);
                 self.password_ask.set(password);
             }
@@ -403,7 +413,7 @@ impl Host {
             | Update::JobFiles { .. } => {}
             Update::Computers(computers) => self.computers.set(computers),
             Update::Files { session, from, files } => self.hear_session_files(session, from, files),
-            Update::FileRead { session, file, from } => self.hear_file_read(session, *file, from),
+            Update::FileRead { session, requested, file, from } => self.hear_file_read(session, requested, *file, from),
             Update::Artifacts { session, artifacts } => self.hear_artifacts(session, artifacts),
             Update::Attached { session, from, files } => self.hear_attached(session, from, files),
             Update::AnswerRefused { session, request, why } => self.hear_answer_refused(session, request, why),
@@ -529,7 +539,7 @@ impl Host {
             state.searching_remote = false;
         });
         // Whatever the computer's system was asking may be answered before the link is back.
-        self.asking.set(false);
+        self.asking.set(None);
         self.asking_at_computer.set(false);
         self.password_ask.set(None);
         self.git.let_go();
@@ -541,7 +551,7 @@ impl Host {
         self.answering.let_go();
         self.pending_artifact_open.replace(None);
         self.pending_picture_file.replace(None);
-        self.read_file_in_flight.replace(0);
+        self.read_file_target.replace(None);
         self.browse_queue.with(VecDeque::clear);
         self.tree.update(FileTree::clear_inflight);
         if self.github.with_untracked(GitHubCache::waits_for_an_answer) {
@@ -565,9 +575,9 @@ impl Host {
         }
         if let Some(opened) = self.opened_file.get_untracked()
             && opened.loaded.is_none()
-            && self.ask(Call::ReadFile { session: opened.session, path: opened.path })
+            && self.ask(Call::ReadFile { session: opened.session.clone(), path: opened.path.clone() })
         {
-            self.read_file_in_flight.with(|n| *n = n.saturating_add(1));
+            self.read_file_target.replace(Some((opened.session, opened.path)));
         }
         if let Some(files) = self.files.get_untracked() {
             self.ask(files.asks());
@@ -804,6 +814,207 @@ impl Host {
         }
     }
 
+    fn hear_session_updated(&self, summary: SessionSummary) {
+        let existing_idx = self.sessions.with_untracked(|prev| prev.iter().position(|s| s.id == summary.id));
+        if let Some(idx) = existing_idx {
+            let same = self.sessions.with_untracked(|prev| prev[idx] == summary);
+            if same {
+                if self.connected() && self.flush_drafts_after_snapshot.replace(false) {
+                    self.flush_dirty_drafts();
+                }
+                return;
+            }
+            const NOW_MS_MIN_STEP: f64 = 5_000.0;
+            let now = self.clock().now_ms();
+            if self.now_ms.with_untracked(|&prev| (now - prev).abs() >= NOW_MS_MIN_STEP) {
+                self.now_ms.set(now);
+            }
+            let (structure_changed, sidecars_changed, ended_more, stopped_running, request_changed, refresh_artifacts) =
+                self.sessions.with_untracked(|prev| {
+                    let old = &prev[idx];
+                    let structure = !sessions::is_streaming_only_summary_change(old, &summary);
+                    let sidecars = sessions::is_sidecar_relevant_change(old, &summary);
+                    let was_ended = matches!(old.state, SessionState::Done | SessionState::Stopped);
+                    let now_ended = matches!(summary.state, SessionState::Done | SessionState::Stopped);
+                    let stopped = old.state == SessionState::Running && summary.state != SessionState::Running;
+                    let req_changed = old.request != summary.request || old.state != summary.state;
+                    let refresh = self.open.with_untracked(|o| o.as_ref() == Some(&summary.id))
+                        && (old.state, old.turns, old.request.is_some())
+                            != (summary.state, summary.turns, summary.request.is_some());
+                    (structure, sidecars, now_ended && !was_ended, stopped, req_changed, refresh)
+                });
+            if stopped_running {
+                self.hush(|id| *id == summary.id);
+            }
+            let started_known = self.starting.with_untracked(|starting| {
+                starting.as_ref().and_then(|pending| pending.session.as_ref()) == Some(&summary.id)
+            });
+            let id = summary.id.clone();
+            batch(|| {
+                if started_known {
+                    self.starting.set(None);
+                }
+                let one = std::slice::from_ref(&summary);
+                if self.pending_sends.with_untracked(|pending| has_settled_pending_send_for(pending, &summary)) {
+                    self.pending_sends.update(|pending| reconcile_pending_send_for(pending, &summary));
+                }
+                if self.pending_follow_up_messages.with_untracked(|all| all.contains_key(&id)) {
+                    let mut reconciled = Vec::new();
+                    self.pending_follow_up_messages.update(|all| {
+                        reconciled = reconcile_pending_follow_up_messages_with_sessions(all, one);
+                    });
+                    for rid in reconciled {
+                        self.bump_timeline_rev(&rid);
+                    }
+                }
+                if summary.draft.as_ref().is_some_and(|d| d.rev > 0) {
+                    self.drafts.apply_remote_one(self.place().home(), &summary);
+                }
+                let sig = self.session_by_id.with(|all| all.get(&id).copied());
+                let timeline_changed = sig.is_some_and(|sig| {
+                    sig.with_untracked(|prev| sessions::session_timeline_inputs_changed(prev.as_ref(), Some(&summary)))
+                });
+                self.sessions.update(|all| {
+                    if idx < all.len() && all[idx].id == id {
+                        all[idx] = summary.clone();
+                    }
+                });
+                if request_changed {
+                    self.sessions.with_untracked(|all| self.answering.keep_asked(all));
+                }
+                if let Some(sig) = sig {
+                    sig.set(Some(summary));
+                    if timeline_changed {
+                        self.bump_timeline_rev(&id);
+                    }
+                }
+                if structure_changed {
+                    self.sessions_structure_rev.update(|v| *v = v.wrapping_add(1));
+                }
+                if sidecars_changed {
+                    self.sidecars_rev.update(|v| *v = v.wrapping_add(1));
+                }
+                self.sessions_heard.set(true);
+            });
+            self.mark_cache_dirty();
+            if self.connected() && self.flush_drafts_after_snapshot.replace(false) {
+                self.flush_dirty_drafts();
+            }
+            if refresh_artifacts {
+                self.load_artifacts(&id);
+            }
+            if ended_more {
+                self.ask(Call::Settings {});
+            }
+            return;
+        }
+        // Brand-new session: insert at the top and reuse `hear_sessions` for full structural sync.
+        let mut next = self.sessions.get_untracked();
+        next.insert(0, summary);
+        self.hear_sessions(next);
+    }
+
+    fn hear_session_gone(&self, id: SessionId) {
+        let mut next = self.sessions.get_untracked();
+        let before = next.len();
+        next.retain(|s| s.id != id);
+        if next.len() != before {
+            self.hear_sessions(next);
+        }
+    }
+
+    fn hear_step_delta(&self, session: SessionId, delta: StepDelta) {
+        let steps_sig = self.steps_signal(&session);
+        let (clear_saying, changed) = steps_sig.with_untracked(|prev| match &delta {
+            StepDelta::Push(step) => {
+                let clear = matches!(step.by, By::Person | By::Answer | By::AgentSaid | By::Compacted);
+                (clear, true)
+            }
+            StepDelta::Replace { index, step } => {
+                let prev_len = prev.as_deref().map_or(0, Vec::len);
+                let same =
+                    prev.as_deref().and_then(|list| list.get(*index)).is_some_and(|existing| existing == step.as_ref());
+                // Only clear live `saying` if this replacement appends beyond `prev_len`; in-place
+                // metadata updates (such as `Item::Point` on an existing `By::Person` step) must
+                // preserve active streaming prose just like `should_clear_saying_on_steps`.
+                let clear = !same
+                    && *index >= prev_len
+                    && matches!(step.by, By::Person | By::Answer | By::AgentSaid | By::Compacted);
+                (clear, !same)
+            }
+            StepDelta::Rewind { before_seq } => {
+                let drops = prev.as_deref().is_some_and(|list| list.iter().any(|s| s.seq >= *before_seq));
+                (drops, drops)
+            }
+        });
+        if !changed {
+            return;
+        }
+        batch(|| {
+            if clear_saying
+                && let Some(fleeting_sig) = self.fleeting.with(|all| all.get(&session).copied())
+                && fleeting_sig.with_untracked(|now| now.saying.is_some())
+            {
+                fleeting_sig.update(|now| now.saying = None);
+            }
+            steps_sig.update(|slot| {
+                let arc = slot.get_or_insert_with(|| Arc::new(Vec::new()));
+                let list = Arc::make_mut(arc);
+                match delta {
+                    StepDelta::Push(step) => list.push(*step),
+                    StepDelta::Replace { index, step } => {
+                        if index < list.len() {
+                            list[index] = *step;
+                        } else {
+                            list.push(*step);
+                        }
+                    }
+                    StepDelta::Rewind { before_seq } => list.retain(|s| s.seq < before_seq),
+                }
+            });
+            let has_pending = self.pending_roles.with_untracked(|all| all.contains_key(&session))
+                || self.pending_sidecar_messages.with_untracked(|all| all.contains_key(&session))
+                || self.pending_follow_up_messages.with_untracked(|all| all.contains_key(&session));
+            if has_pending {
+                steps_sig.with_untracked(|slot| {
+                    let Some(steps) = slot.as_deref() else { return };
+                    if self.pending_roles.with_untracked(|all| all.contains_key(&session)) {
+                        self.pending_roles.update(|all| {
+                            if let Some(entries) = all.get_mut(&session) {
+                                reconcile_pending_roles_with_steps(entries, steps);
+                                if entries.is_empty() {
+                                    all.remove(&session);
+                                }
+                            }
+                        });
+                    }
+                    if self.pending_sidecar_messages.with_untracked(|all| all.contains_key(&session)) {
+                        self.pending_sidecar_messages.update(|all| {
+                            if let Some(entries) = all.get_mut(&session) {
+                                reconcile_pending_sidecar_messages_with_steps(entries, steps);
+                                if entries.is_empty() {
+                                    all.remove(&session);
+                                }
+                            }
+                        });
+                    }
+                    if self.pending_follow_up_messages.with_untracked(|all| all.contains_key(&session)) {
+                        self.pending_follow_up_messages.update(|all| {
+                            if let Some(entries) = all.get_mut(&session) {
+                                reconcile_pending_follow_up_messages_with_steps(entries, steps);
+                                if entries.is_empty() {
+                                    all.remove(&session);
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+            self.bump_timeline_rev(&session);
+        });
+        self.mark_cache_dirty();
+    }
+
     fn hear_steps(&self, session: SessionId, steps: Vec<Step>) {
         let steps_sig = self.steps_signal(&session);
         if steps_sig.with_untracked(|prev| prev.as_deref().is_some_and(|cur| *cur == steps)) {
@@ -962,11 +1173,10 @@ impl Host {
                 }
             } else if let Some((sidecar_host, sidecar_id, seq)) = outgoing.pending_sidecar_message {
                 sidecar_host.mark_pending_sidecar_message_taken(sidecar_id, seq);
-            } else if let Some(session) = outgoing.line.1 {
-                if let Some(seq) = outgoing.pending_follow_up_message {
-                    self.mark_pending_follow_up_message_taken(session.clone(), seq);
-                }
-                self.quiet_sends.with(|all| all.push(session));
+            } else if let Some(session) = outgoing.line.1
+                && let Some(seq) = outgoing.pending_follow_up_message
+            {
+                self.mark_pending_follow_up_message_taken(session, seq);
             }
         }
     }
@@ -1156,7 +1366,7 @@ impl Host {
                 });
             }
         }
-        if prev_forges.is_some() && prev_forges.as_ref() != Some(&next_forges) {
+        if prev_forges.as_ref() != Some(&next_forges) {
             self.invalidate_forge_repos();
         }
         if self.elsewhere && !allow_tunnels {
@@ -1315,28 +1525,34 @@ impl Host {
         self.heard_files(Files { session, from: Some(from), files, attached: false });
     }
 
-    fn hear_file_read(&self, session: SessionId, file: ShownFile, from: Option<String>) {
-        let superseded = self.read_file_in_flight.with(|in_flight| {
-            if *in_flight > 1 {
-                *in_flight -= 1;
-                true
+    fn hear_file_read(&self, session: SessionId, requested: Option<String>, file: ShownFile, from: Option<String>) {
+        let host_home = self.home.with_untracked(|h| h.as_ref().map(|s| s.to_string()));
+        let matches_target = |target_path: &str| {
+            if let Some(req) = requested.as_deref() {
+                req == target_path
             } else {
-                *in_flight = 0;
+                read_file_path_matches(target_path, &file, host_home.as_deref())
+            }
+        };
+        let matched = self.read_file_target.with(|slot| {
+            if slot.as_ref().is_some_and(|(s, p)| *s == session && matches_target(p)) {
+                slot.take().is_some()
+            } else {
                 false
             }
         });
-        if superseded {
+        if !matched {
             return;
         }
-        let pending_picture = self
-            .pending_picture_file
-            .with(|slot| if slot.as_ref().is_some_and(|(of, _)| *of == session) { slot.take() } else { None });
+        let pending_picture = self.pending_picture_file.with(|slot| {
+            if slot.as_ref().is_some_and(|(of, p)| *of == session && matches_target(p)) { slot.take() } else { None }
+        });
         if pending_picture.is_some() {
             let name = SharedString::from(file.name.clone());
             let path = file.path.clone();
             let candidate = OpenedFile { session: session.clone(), path, name: name.clone(), loaded: Some(file), from };
             let within_limit = candidate.loaded.as_ref().is_some_and(|loaded| loaded.bytes <= MAX_AUTO_IMAGE_PREVIEW);
-            if within_limit && let Some(url) = self.image_preview_url(&candidate) {
+            if within_limit && let Some(url) = super::image_preview_url(&candidate) {
                 self.show_pictures(vec![(name, SharedString::from(url))], 0, Some(session));
                 return;
             }
@@ -1349,7 +1565,9 @@ impl Host {
             self.opened_file.set(Some(candidate));
             return;
         }
-        let matches = self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.session == session));
+        let matches = self.opened_file.with_untracked(|open| {
+            open.as_ref().is_some_and(|open| open.session == session && matches_target(&open.path))
+        });
         if matches {
             if from.is_none()
                 && icebow_proto::shows_kept_pictures(&file.text)
@@ -1433,11 +1651,11 @@ impl Host {
             cleared = true;
         }
         if self.pending_picture_file.replace(None).is_some() {
-            self.read_file_in_flight.with(|n| *n = n.saturating_sub(1));
+            self.read_file_target.replace(None);
             cleared = true;
         }
         if self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.loaded.is_none())) {
-            self.read_file_in_flight.with(|n| *n = n.saturating_sub(1));
+            self.read_file_target.replace(None);
             self.opened_file.set(None);
             cleared = true;
         }
@@ -1449,8 +1667,11 @@ impl Host {
     }
 
     fn hear_preview_command(&self, request_id: String, session: SessionId, command: icebow_proto::PreviewCommand) {
+        let next_seq = self.preview_command_seq.with(|seq| {
+            *seq = seq.saturating_add(1);
+            *seq
+        });
         self.preview_commands.update(|all| {
-            let next_seq = all.last().map_or(1, |entry| entry.seq + 1);
             all.push(IncomingPreviewCommand { seq: next_seq, request_id, session, command });
             if all.len() > 32 {
                 let drop_count = all.len() - 32;
@@ -1746,66 +1967,4 @@ impl Host {
         }
         self.say(why);
     }
-}
-
-/// Collapses superseded snapshot updates within a drained batch while preserving causal ordering
-/// across connection and session-start barriers (`Link`, `Started`).
-pub(super) fn coalesce_updates(updates: Vec<Update>) -> Vec<Update> {
-    if updates.len() <= 1 {
-        return updates;
-    }
-    let mut keep = vec![true; updates.len()];
-    let mut seen_sessions = false;
-    let mut seen_projects = false;
-    let mut seen_settings = false;
-    let mut seen_activity = false;
-    let mut seen_steps: HashSet<&SessionId> = HashSet::new();
-    let mut seen_saying: HashSet<&SessionId> = HashSet::new();
-    let mut seen_busy: HashSet<&SessionId> = HashSet::new();
-    for (idx, update) in updates.iter().enumerate().rev() {
-        match update {
-            Update::Link(_) | Update::Started { .. } => {
-                seen_sessions = false;
-                seen_projects = false;
-                seen_settings = false;
-                seen_activity = false;
-                seen_steps.clear();
-                seen_saying.clear();
-                seen_busy.clear();
-            }
-            Update::Sessions(_) => {
-                if seen_sessions {
-                    keep[idx] = false;
-                } else {
-                    seen_sessions = true;
-                }
-            }
-            Update::Projects(_) => {
-                if seen_projects {
-                    keep[idx] = false;
-                } else {
-                    seen_projects = true;
-                }
-            }
-            Update::Settings(_) => {
-                if seen_settings {
-                    keep[idx] = false;
-                } else {
-                    seen_settings = true;
-                }
-            }
-            Update::Activity(_) => {
-                if seen_activity {
-                    keep[idx] = false;
-                } else {
-                    seen_activity = true;
-                }
-            }
-            Update::Steps { session, .. } if !seen_steps.insert(session) => keep[idx] = false,
-            Update::Saying { session, .. } if !seen_saying.insert(session) => keep[idx] = false,
-            Update::Busy { session, .. } if !seen_busy.insert(session) => keep[idx] = false,
-            _ => {}
-        }
-    }
-    updates.into_iter().zip(keep).filter_map(|(update, keep)| keep.then_some(update)).collect()
 }

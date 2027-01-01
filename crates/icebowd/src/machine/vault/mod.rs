@@ -287,8 +287,8 @@ impl SecretVault {
     fn write_file_secret(&self, plugin_id: &str, key: &str, value: Option<&str>) -> Result<()> {
         ensure_private_dir(&self.root)?;
         let dst = self.plugin_vault_path(plugin_id);
-        let mut map: BTreeMap<String, String> =
-            std::fs::read_to_string(&dst).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+        // Written over unread, it would lose the plugin's other secrets.
+        let mut map: BTreeMap<String, String> = super::try_read_json_or_set_aside(&dst)?;
         match value {
             Some(v) => {
                 #[cfg(target_os = "windows")]
@@ -321,6 +321,7 @@ impl SecretVault {
     fn save_index(&self, map: &BTreeMap<String, BTreeSet<String>>) -> Result<()> {
         ensure_private_dir(&self.root)?;
         let dst = self.root.join(INDEX_FILE);
+        super::may_write_over(&dst)?;
         let seq = VAULT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = self.root.join(format!("index.json.tmp.{}.{seq}", std::process::id()));
         let text = serde_json::to_string_pretty(map)?;
@@ -746,6 +747,21 @@ fn os_keychain_delete(_plugin_id: &str, _key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machine::tests::Shut;
+
+    #[test]
+    fn what_says_which_secrets_there_are_is_not_written_over_unread() {
+        let tmp = std::env::temp_dir().join(format!("icebow-secrets-shut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let one = |plugin: &str| BTreeMap::from([(plugin.to_owned(), BTreeSet::from(["KEY".to_owned()]))]);
+        SecretVault::open(&tmp).unwrap().save_index(&one("linear")).unwrap();
+        let shut = Shut::new(&tmp.join("secrets").join(INDEX_FILE));
+        let vault = SecretVault::open(&tmp).unwrap();
+        drop(shut);
+        assert!(vault.save_index(&one("notion")).is_err());
+        assert!(SecretVault::open(&tmp).unwrap().is_configured("linear", "KEY"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn secret_vault_persists_with_0600_permissions_and_tracks_configured_keys() {
@@ -791,6 +807,28 @@ mod tests {
         assert_eq!(vault.read_file_secret_state("linear", "LINEAR_API_KEY"), SecretRead::Absent);
         assert_eq!(vault.read_state("linear", "LINEAR_API_KEY"), SecretRead::Absent);
         assert!(vault.configured_values_for_scrubbing("linear").is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_vault_that_cannot_be_read_is_never_written_over_as_an_empty_one() {
+        let tmp = std::env::temp_dir().join(format!("icebow-secrets-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let vault = SecretVault::open(&tmp).unwrap();
+        let path = vault.plugin_vault_path("linear");
+
+        std::fs::write(&path, "{\"OTHER\": \"kept for years").unwrap();
+        vault.write_file_secret("linear", "KEY", Some("new")).unwrap();
+        assert_eq!(vault.read_file_secret_state("linear", "KEY"), SecretRead::Present("new".into()));
+        let mut aside = path.clone().into_os_string();
+        aside.push(".unreadable");
+        assert!(std::fs::read_to_string(aside).unwrap().contains("kept for years"));
+
+        // Nothing tells what a folder in its place holds.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(vault.write_file_secret("linear", "KEY", Some("new")).is_err());
+        assert!(path.is_dir());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

@@ -92,7 +92,6 @@ fn a_row_says_how_long_a_turn_has_run_and_how_long_ago_it_ended() {
         settled: false,
         stall_warning: Some(icebow_proto::StallWarning {
             since_ms: since(5.0),
-            retry_at_ms: 0,
             step: "Run single hung CI test".into(),
             steered: false,
             checked_in: false,
@@ -834,6 +833,175 @@ fn a_team_row_unfolds_to_its_sessions_and_opens_one_in_main() {
     app.wait_for("text:Main: w-far").unwrap();
     app.press("id:session-w-alone").unwrap();
     app.wait_for("text:Main: w-alone").unwrap();
+}
+
+#[test]
+fn a_teammate_moves_from_its_row_and_stays_below_its_lead_wherever_it_goes_on() {
+    use icebow_client::{Link, Update};
+    use icebow_proto::{Asker, HostId, MoveStage, SessionMove, SessionTeam};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root};
+    use nsh_testing::Headless;
+
+    fn of_team(id: &str, is_root: bool, led_from: Option<HostId>) -> SessionSummary {
+        let root = SessionId("w-lead".into());
+        let led_from = led_from.map(|host| (host, "RockyMac".to_owned()));
+        let team = SessionTeam { is_root, total_members: 2, ..SessionTeam::member(root.clone(), led_from.clone()) };
+        let asker = Asker {
+            session: root,
+            title: String::new(),
+            on: if led_from.is_some() { "RockyMac".into() } else { String::new() },
+            hops: 1,
+            team_root: None,
+            team_host: None,
+            team_computer: None,
+            report: true,
+        };
+        SessionSummary {
+            state: SessionState::Running,
+            settled: false,
+            turns: 1,
+            from: (!is_root).then_some(asker),
+            team: Some(team),
+            ..gone(&SessionId(id.into()))
+        }
+    }
+
+    #[component]
+    fn MovingTeamHarness() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("icebow-inbox-moving-team-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let homes = ["mac", "pc", "attic"].map(|home| root.join(home));
+        let [mac_id, pc_id, attic_id] = ["a", "b", "c"].map(|id| HostId(id.repeat(64)));
+        std::fs::create_dir_all(&homes[0]).unwrap();
+        for (home, id) in homes[1..].iter().zip([&pc_id, &attic_id]) {
+            std::fs::create_dir_all(home).unwrap();
+            let paired = serde_json::json!({ "host": id.0, "reach": [] });
+            std::fs::write(home.join("host.json"), paired.to_string()).unwrap();
+        }
+        let desk = Desk::test_with_homes(&homes);
+        let (mac, pc, attic) = (desk.hosts()[0], desk.hosts()[1], desk.hosts()[2]);
+        attic.hear_for_test(Update::Host("Attic".into()));
+        attic.hear_for_test(Update::Link(Link::Unreachable));
+        for (host, name) in [(mac, "RockyMac"), (pc, "ROCKYPC")] {
+            host.hear_for_test(Update::Link(Link::Connected));
+            host.hear_for_test(Update::Host(name.into()));
+            host.hear_for_test(Update::SupportsBoard(true));
+            host.hear_for_test(Update::MovesSessions(true));
+        }
+        let moved = |stage, host: &HostId, computer: &str, at_ms| SessionMove {
+            stage,
+            host: host.clone(),
+            computer: computer.into(),
+            agent: "Claude Code".into(),
+            sent: 0,
+            total: 0,
+            why: None,
+            at_ms,
+        };
+        let here = move |fe: Option<SessionMove>| {
+            let fe = SessionSummary { moving: fe, ..of_team("w-fe", false, None) };
+            mac.hear_for_test(Update::Sessions(vec![
+                of_team("w-lead", true, None),
+                fe,
+                of_team("w-docs", false, None),
+            ]));
+        };
+        here(None);
+        pc.hear_for_test(Update::Sessions(Vec::new()));
+        // Each computer tells of the move by itself, the one it goes on at first.
+        let (on_pc, on_mac) = (mac_id.clone(), pc_id.clone());
+        let arrives = move || {
+            let moving = Some(moved(MoveStage::Came, &on_pc, "RockyMac", 1));
+            let fe = SessionSummary { moving, ..of_team("w-fe", false, Some(on_pc.clone())) };
+            pc.hear_for_test(Update::Sessions(vec![fe]));
+        };
+        let leaves = move || here(Some(moved(MoveStage::Left, &on_mac, "ROCKYPC", 2)));
+        // On to a third that is offline, which leaves a copy on each of the other two.
+        let lead_on = mac_id.clone();
+        let goes_on = move || {
+            let moving = Some(moved(MoveStage::Left, &attic_id, "Attic", 3));
+            let fe = SessionSummary { moving, ..of_team("w-fe", false, Some(lead_on.clone())) };
+            pc.hear_for_test(Update::Sessions(vec![fe]));
+        };
+        let returns = move || {
+            let left = Some(moved(MoveStage::Left, &mac_id, "RockyMac", 4));
+            let fe = SessionSummary { moving: left, ..of_team("w-fe", false, Some(mac_id.clone())) };
+            pc.hear_for_test(Update::Sessions(vec![fe]));
+            here(Some(moved(MoveStage::Came, &pc_id, "ROCKYPC", 4)));
+        };
+        let moves = move || {
+            let open = desk.moving_open().map_or_else(|| "none".to_owned(), |(_, session)| session.id.0);
+            SharedString::from(format!("Moves: {open}"))
+        };
+        let open = move || {
+            let host = desk.current();
+            let open = host.open_session().map_or_else(|| "none".to_owned(), |session| session.id.0);
+            SharedString::from(format!("Open: {open} on {}", host.computer_name()))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let (groups, _folds) = inbox(desk, rex::Open::new());
+            let press = |id: &'static str, act: Rc<dyn Fn()>| {
+                nsh_base::button().test_id(id).on_press(move || act()).child(text(id))
+            };
+            let acts = view()
+                .flex_row()
+                .child(press("arrives", Rc::new(arrives.clone())))
+                .child(press("leaves", Rc::new(leaves.clone())))
+                .child(press("goes-on", Rc::new(goes_on.clone())))
+                .child(press("returns", Rc::new(returns.clone())))
+                .child(press("next", Rc::new(move || assert!(desk.step_session(1)))));
+            view().flex_1().child(acts).child(text(moves)).child(text(open)).child(groups)
+        })
+    }
+
+    let gone_in = std::time::Duration::from_secs(5);
+    let mut config = EngineConfig::new(Root::of::<MovingTeamHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = nsh_core::Size::new(Points(360.0), Points(720.0));
+    let mut app = Headless::start(config).unwrap();
+    let left = |app: &Headless, id: &str| app.screen().layout(id).unwrap().unwrap().bounds.origin.x;
+    let rows = |app: &Headless| {
+        let count = |id: &str| app.screen().count(id).unwrap();
+        (count("id:session-w-lead"), count("id:session-w-fe"), count("id:session-w-fe-on-rockypc"))
+    };
+
+    app.wait_for("id:session-w-fe").unwrap();
+    app.right_click("id:session-w-lead").unwrap();
+    app.wait_for("text:/^Pin$/").unwrap();
+    assert_eq!(app.screen().count("text:Move to\u{2026}").unwrap(), 0, "the lead stays where the board is");
+    app.press("text:/^Pin$/").unwrap();
+    app.right_click("id:session-w-fe").unwrap();
+    app.wait_for("text:Move to\u{2026}").unwrap();
+    app.press("text:Move to\u{2026}").unwrap();
+    app.wait_for("text:Moves: w-fe").unwrap();
+
+    // It has one row throughout, below its lead and beside the other teammate.
+    let nested = left(&app, "id:session-w-docs");
+    assert!(nested > left(&app, "id:session-w-lead"));
+    app.press("id:arrives").unwrap();
+    app.press("id:leaves").unwrap();
+    app.wait_for("id:session-w-fe-on-rockypc").unwrap();
+    app.wait_for_gone("id:session-w-fe", gone_in).unwrap();
+    assert_eq!((rows(&app), left(&app, "id:session-w-fe-on-rockypc")), ((1, 0, 1), nested));
+    // So it has while it is where nobody hears of it: the copy that it left last stands for it, and
+    // the keyboard comes by it once.
+    app.press("id:goes-on").unwrap();
+    let here = crate::host::this_computer();
+    for stop in [
+        format!("w-lead on {here}"),
+        format!("w-docs on {here}"),
+        "w-fe on ROCKYPC".to_owned(),
+        format!("w-lead on {here}"),
+    ] {
+        app.press("id:next").unwrap();
+        app.wait_for(&format!("text:Open: {stop}")).unwrap();
+        assert_eq!((rows(&app), left(&app, "id:session-w-fe-on-rockypc")), ((1, 0, 1), nested));
+    }
+    app.press("id:returns").unwrap();
+    app.wait_for("id:session-w-fe").unwrap();
+    app.wait_for_gone("id:session-w-fe-on-rockypc", gone_in).unwrap();
+    assert_eq!((rows(&app), left(&app, "id:session-w-fe")), ((1, 1, 0), nested));
 }
 
 #[test]

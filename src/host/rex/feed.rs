@@ -1038,6 +1038,12 @@ impl RexTerminalFeed {
         (!trimmed.is_empty()).then_some(trimmed)
     }
 
+    pub(crate) fn terminal_tail_text_for(&self, key: &RexKey, max_lines: usize) -> Option<String> {
+        let text = self.pane_for(key)?.mounted_screen()?.tail_text(max_lines);
+        let trimmed = text.trim_end_matches('\n').to_owned();
+        (!trimmed.is_empty()).then_some(trimmed)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn take(
         &mut self,

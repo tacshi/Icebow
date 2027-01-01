@@ -1941,7 +1941,36 @@ fn color(c: TerminalColor, ansi: &[u32; 16]) -> Hsla {
 /// saturation that keeps [`LEAST_CONTRAST`] with it: darker or lighter,
 /// whichever needs the smaller change, else black or white, whichever
 /// reads better.
+///
+/// Results are cached per thread by `(fg, bg)` bit patterns so terminal
+/// repaints avoid repeating the 32-iteration WCAG binary search twice per
+/// styled run on every frame.
 fn readable(fg: Hsla, bg: Hsla) -> Hsla {
+    type Key = ([u32; 4], [u32; 4]);
+    const MAX_CACHE: usize = 512;
+    thread_local! {
+        static CACHE: std::cell::RefCell<std::collections::HashMap<Key, Hsla>> =
+            std::cell::RefCell::new(std::collections::HashMap::with_capacity(128));
+    }
+    let key: Key = (
+        [fg.h.to_bits(), fg.s.to_bits(), fg.l.to_bits(), fg.a.to_bits()],
+        [bg.h.to_bits(), bg.s.to_bits(), bg.l.to_bits(), bg.a.to_bits()],
+    );
+    if let Some(hit) = CACHE.with(|c| c.borrow().get(&key).copied()) {
+        return hit;
+    }
+    let resolved = readable_uncached(fg, bg);
+    CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= MAX_CACHE {
+            map.clear();
+        }
+        map.insert(key, resolved);
+    });
+    resolved
+}
+
+fn readable_uncached(fg: Hsla, bg: Hsla) -> Hsla {
     if fg.contrast_ratio(bg) >= LEAST_CONTRAST {
         return fg;
     }

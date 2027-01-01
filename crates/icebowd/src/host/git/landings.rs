@@ -96,7 +96,7 @@ impl Landings {
                             settle(&item.session);
                         }
                         Looked::Waiting { open } => {
-                            watched.entry(item.session).or_insert_with(|| Watched::new(now)).looked(now, open);
+                            watched.entry(item.session).or_insert_with(|| Watched::new(now)).looked(now, github, open);
                         }
                     }
                 }
@@ -308,11 +308,14 @@ impl Watched {
         (self.here + HERE_EVERY).min(self.next_github())
     }
 
-    /// A look at `now`, which asked GitHub when `open` says whether a pull request is open.
-    fn looked(&mut self, now: Instant, open: Option<bool>) {
+    /// A look at `now`, which was GitHub's turn too or not, and whether GitHub said a pull request is
+    /// open: nothing when it was not asked, or did not answer. Its turn is over all the same.
+    fn looked(&mut self, now: Instant, github: bool, open: Option<bool>) {
         self.here = now;
-        if let Some(open) = open {
+        if github {
             self.github = now;
+        }
+        if let Some(open) = open {
             self.open_since = if open { self.open_since.or(Some(now)) } else { None };
         }
     }
@@ -325,21 +328,31 @@ mod tests {
     const SECOND: Duration = Duration::from_secs(1);
 
     #[test]
+    fn github_that_does_not_answer_is_asked_again_in_its_own_time() {
+        let start = Instant::now();
+        let mut watched = Watched::new(start);
+        let at = start + GITHUB_EVERY;
+        assert_eq!(watched.due(at, false), Some(true));
+        watched.looked(at, true, None);
+        assert!(watched.next() > at, "what was just done is not due again at once");
+    }
+
+    #[test]
     fn an_open_pull_request_is_asked_about_every_half_minute_for_an_hour_and_rarely_after() {
         let start = Instant::now();
         let mut watched = Watched::new(start);
-        watched.looked(start, Some(true));
+        watched.looked(start, true, Some(true));
         assert_eq!(watched.due(start + 29 * SECOND, false), None);
         assert_eq!(watched.due(start + OPEN_EVERY, false), Some(true));
         let mut at = start;
         while at < start + OPEN_FOR {
             at += OPEN_EVERY;
-            watched.looked(at, Some(true));
+            watched.looked(at, true, Some(true));
         }
         assert_eq!(watched.due(at + OPEN_EVERY, false), None, "after an hour GitHub is asked rarely");
         assert_eq!(watched.due(at + HERE_EVERY, false), Some(false), "while here is looked at each minute");
         assert_eq!(watched.due(at + GITHUB_EVERY, false), Some(true));
-        watched.looked(at, Some(false));
+        watched.looked(at, true, Some(false));
         assert_eq!(watched.next(), at + HERE_EVERY);
         assert_eq!(watched.due(at + HERE_EVERY, false), Some(false), "with none open, GitHub waits ten minutes");
     }
@@ -348,7 +361,7 @@ mod tests {
     fn coming_to_icebow_asks_github_at_once_unless_it_was_asked_moments_ago() {
         let start = Instant::now();
         let mut watched = Watched::new(start);
-        watched.looked(start, Some(false));
+        watched.looked(start, true, Some(false));
         assert_eq!(watched.due(start + 2 * SECOND, true), None, "asked moments ago");
         assert_eq!(watched.due(start + LOOKED_EVERY, true), Some(true));
         assert_eq!(watched.due(start + LOOKED_EVERY, false), None);

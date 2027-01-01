@@ -21,7 +21,7 @@ pub(crate) use list::{moving, order, settling};
 
 use crate::i18n::tr;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -1638,7 +1638,12 @@ impl Desk {
                 .into_iter()
                 .find(|entry| order::needs_you(&entry.session))
         {
-            self.stage.open_beside(target.host, &waiting_sidecar.host, &waiting_sidecar.session.id);
+            self.open_sidecar_for_parent(
+                target.host,
+                &target.session.id,
+                &waiting_sidecar.host,
+                &waiting_sidecar.session.id,
+            );
         }
         true
     }
@@ -1663,6 +1668,7 @@ impl Desk {
         let list = untracked(|| self.sessions());
         let hosts = untracked(|| self.hosts());
         let include_settled = self.settled_open.get_untracked();
+        let keys: HashSet<order::SessionKey> = list.iter().map(Listed::key).collect();
         let Some(target) = order::pick_step_session_with_plugins(
             &list,
             current.as_ref(),
@@ -1670,7 +1676,11 @@ impl Desk {
             include_settled,
             Listed::key,
             |l| &l.session,
-            |child_key, asker| order::resolve_asker_parent(child_key, asker, &hosts),
+            |child_key, asker| {
+                let asked_from = order::resolve_asker_parent(child_key, asker, &hosts);
+                let moved = || list.iter().find(|listed| listed.session.id == asker.session).map(Listed::key);
+                asked_from.filter(|key| keys.contains(key)).or_else(moved)
+            },
             |child_key, role| order::resolve_sidecar_parent(child_key, role, &hosts),
             |key, session| order::resolve_bot_plugin_group(key, session, &hosts),
             |root, children| untracked(|| self.is_unfolded(root, children.iter().copied())),

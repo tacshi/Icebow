@@ -148,6 +148,16 @@ pub enum By {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Said(pub(crate) u64);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepDelta {
+    /// A new step was appended to the end of the session timeline.
+    Push(Box<Step>),
+    /// An existing step at `index` was updated in place (e.g. running tool progress, plugin card, compaction, point).
+    Replace { index: usize, step: Box<Step> },
+    /// The timeline was rewound, removing all steps with `seq >= before_seq`.
+    Rewind { before_seq: u64 },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     Link(Link),
@@ -160,10 +170,16 @@ pub enum Update {
     ChoosesBranches(bool),
     RunsJobs(bool),
     Sessions(Vec<SessionSummary>),
+    SessionUpdated(Box<SessionSummary>),
+    SessionGone(SessionId),
     Projects(Vec<Project>),
     Steps {
         session: SessionId,
         steps: Vec<Step>,
+    },
+    StepDelta {
+        session: SessionId,
+        delta: StepDelta,
     },
     Message {
         session: SessionId,
@@ -271,6 +287,10 @@ pub enum Update {
     },
     FileRead {
         session: SessionId,
+        /// The exact `path` originally sent in `Call::ReadFile`, correlated by JSON-RPC request
+        /// `id` in `icebow-client` so origin→worktree remaps, symlinks, `file://` URLs,
+        /// percent-encoding, and `#L...` fragments match unambiguously without wire changes.
+        requested: Option<String>,
         file: Box<icebow_proto::ShownFile>,
         from: Option<String>,
     },

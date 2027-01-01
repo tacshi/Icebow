@@ -22,6 +22,7 @@ use icebow_proto::{ForgeCliStatus, ForgeConnectionSummary, ForgeKind, ForgeSecre
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::rest::SignIn;
 use crate::machine::vault::SecretVault;
 
 const CONNECTIONS_FILE: &str = "connections.json";
@@ -43,10 +44,22 @@ struct StoredForgeHost {
     account: String,
     #[serde(default)]
     updated_ms: u64,
+    /// When the newest of its keys was given, here or on another computer: 0 for none.
     #[serde(default)]
     secret_version: u64,
+    /// The same of the key kept here.
     #[serde(default)]
     local_secret_version: u64,
+}
+
+impl StoredForgeHost {
+    /// Notes that its key was given here at `now_ms`, or taken away. A key's version is its time, so
+    /// that one given after another was removed is newer than that one wherever it still is.
+    fn key_given(&mut self, now_ms: u64, given: bool) {
+        let newer = now_ms.max(self.secret_version.max(self.local_secret_version).saturating_add(1));
+        self.secret_version = if given { newer } else { 0 };
+        self.local_secret_version = self.secret_version;
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -55,20 +68,6 @@ struct ForgeRegistry {
     hosts: Vec<StoredForgeHost>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     tombstones: BTreeMap<String, u64>,
-}
-
-/// Accepts both the current `{ hosts, tombstones }` format and legacy JSON array registries.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum ForgeRegistryFile {
-    Current(ForgeRegistry),
-    Legacy(Vec<StoredForgeHost>),
-}
-
-impl Default for ForgeRegistryFile {
-    fn default() -> Self {
-        Self::Current(ForgeRegistry::default())
-    }
 }
 
 fn now_ms() -> u64 {
@@ -159,21 +158,7 @@ impl ForgeConnectors {
         let dir = home.join("forges");
         std::fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
         let vault = SecretVault::open(&dir)?;
-        let parsed: ForgeRegistryFile = crate::machine::read_json_or_set_aside(&dir.join(CONNECTIONS_FILE));
-        let mut registry = match parsed {
-            ForgeRegistryFile::Current(reg) => reg,
-            ForgeRegistryFile::Legacy(hosts) => ForgeRegistry { hosts, tombstones: BTreeMap::new() },
-        };
-        for entry in &mut registry.hosts {
-            if entry.updated_ms == 0 {
-                entry.updated_ms = 1;
-            }
-            let has_vault = vault.is_configured(&vault_namespace(entry.kind), &host_secret_key(&entry.host));
-            if has_vault && entry.local_secret_version == 0 {
-                entry.local_secret_version = 1;
-                entry.secret_version = entry.secret_version.max(1);
-            }
-        }
+        let registry: ForgeRegistry = crate::machine::read_json_or_set_aside(&dir.join(CONNECTIONS_FILE));
         Ok(Arc::new(Self {
             dir,
             vault,
@@ -233,37 +218,28 @@ impl ForgeConnectors {
                 if before != kind {
                     let _ = self.vault.set(&vault_namespace(before), &key, None);
                     if token.is_none() {
-                        existing.local_secret_version = 0;
-                        existing.secret_version = 0;
+                        existing.key_given(ts, false);
                     }
                 }
                 existing.updated_ms = ts;
                 if let Some(acc) = account {
                     existing.account = acc.trim().to_owned();
                 }
-                match token_written {
-                    Some(true) => {
-                        let next_v = existing.secret_version.max(existing.local_secret_version).saturating_add(1);
-                        existing.secret_version = next_v;
-                        existing.local_secret_version = next_v;
-                    }
-                    Some(false) => {
-                        existing.local_secret_version = 0;
-                        existing.secret_version = 0;
-                    }
-                    None => {}
+                if let Some(given) = token_written {
+                    existing.key_given(ts, given);
                 }
             } else {
                 let ts = bump_ms(prev_tomb);
-                let sv = if token_written == Some(true) { 1 } else { 0 };
-                guard.hosts.push(StoredForgeHost {
+                let mut added = StoredForgeHost {
                     kind,
                     host,
                     account: account.map(|a| a.trim().to_owned()).unwrap_or_default(),
                     updated_ms: ts,
-                    secret_version: sv,
-                    local_secret_version: sv,
-                });
+                    secret_version: 0,
+                    local_secret_version: 0,
+                };
+                added.key_given(ts, token_written == Some(true));
+                guard.hosts.push(added);
                 guard.hosts.sort_by(|a, b| a.kind.as_str().cmp(b.kind.as_str()).then(a.host.cmp(&b.host)));
             }
             self.save_locked(&guard)?;
@@ -507,7 +483,10 @@ impl ForgeConnectors {
             let Some(local) = guard.hosts.iter_mut().find(|h| h.host == host && h.kind == entry.kind) else {
                 continue;
             };
-            if local.local_secret_version >= entry.secret_version {
+            // One taken away since, by who did so on any computer, does not come back from another, nor does
+            // one that another is known to have taken the place of.
+            let is_here = entry.secret_version <= local.local_secret_version;
+            if local.secret_version == 0 || is_here || entry.secret_version < local.secret_version {
                 continue;
             }
             self.vault.set(&vault_namespace(entry.kind), &host_secret_key(&host), Some(entry.token.trim()))?;
@@ -539,26 +518,15 @@ impl ForgeConnectors {
             None => self.token_for(kind, &host).context("No sign-in key is saved for this service.")?,
         };
         let client = crate::http::client(VERIFY_TIMEOUT)?;
-        let req = match kind {
-            ForgeKind::GitLab => {
-                client.get(format!("https://{host}/api/v4/user")).header("User-Agent", "Icebow").bearer_auth(&tok)
-            }
-            ForgeKind::Codeberg | ForgeKind::Gitea => client
-                .get(format!("https://{host}/api/v1/user"))
-                .header("User-Agent", "Icebow")
-                .header("Authorization", format!("token {tok}")),
-            ForgeKind::Bitbucket => {
-                let base = client.get("https://api.bitbucket.org/2.0/user").header("User-Agent", "Icebow");
-                if let Some((user, pass)) = tok.split_once(':') {
-                    base.basic_auth(user, Some(pass))
-                } else {
-                    base.bearer_auth(&tok)
-                }
-            }
+        let (at, sign_in) = match kind {
+            ForgeKind::GitLab => (format!("https://{host}/api/v4/user"), SignIn::Bearer(tok)),
+            ForgeKind::Codeberg | ForgeKind::Gitea => (format!("https://{host}/api/v1/user"), SignIn::Token(tok)),
+            ForgeKind::Bitbucket => ("https://api.bitbucket.org/2.0/user".to_owned(), SignIn::pair_or_bearer(&tok)),
             ForgeKind::GitHub | ForgeKind::Plugin | ForgeKind::Unknown => {
                 bail!("Icebow cannot verify {} keys here.", kind.display_name());
             }
         };
+        let req = sign_in.on(client.get(at).header("User-Agent", "Icebow"));
         let resp = req
             .send()
             .await
@@ -978,7 +946,7 @@ mod tests {
         assert_eq!(list[0].host, "git.corp.internal");
         assert_eq!(list[0].account, "alice");
         assert!(list[0].configured);
-        assert_eq!(list[0].secret_version, 1);
+        assert!(list[0].secret_version > 0);
         assert_eq!(conns.kind_for_host("git.corp.internal"), Some(ForgeKind::GitLab));
         assert_eq!(conns.token_for(ForgeKind::GitLab, "git.corp.internal").as_deref(), Some("glpat-secret-123"));
 
@@ -1006,13 +974,6 @@ mod tests {
         assert!(reloaded.set(ForgeKind::Gitea, "gitlab.com", Some("t"), None).is_err());
         assert!(reloaded.set(ForgeKind::Bitbucket, "git.corp.internal", Some("t"), None).is_err());
 
-        // Legacy JSON array format still loads cleanly.
-        std::fs::write(home.join("forges/connections.json"), r#"[{"kind":"gitlab","host":"gitlab.com"}]"#).unwrap();
-        let migrated = ForgeConnectors::open(&home).unwrap();
-        assert_eq!(migrated.list().len(), 1);
-        assert_eq!(migrated.list()[0].host, "gitlab.com");
-        assert!(migrated.synced_snapshot()["gitlab.com"].updated_ms >= 1);
-
         // A registry that cannot be read is kept aside, not overwritten by the next save.
         std::fs::write(home.join("forges/connections.json"), "{ not json").unwrap();
         assert!(ForgeConnectors::open(&home).unwrap().list().is_empty());
@@ -1022,6 +983,82 @@ mod tests {
         assert!(normalize_host("https://bad host/path").is_err());
         assert!(normalize_host("../etc").is_err());
 
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_key_put_in_the_place_of_another_reaches_a_computer_that_missed_the_one_being_removed() {
+        let home = std::env::temp_dir().join(format!("icebow-forge-replaced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let [here, there] = ["here", "there"].map(|name| ForgeConnectors::open(&home.join(name)).unwrap());
+        let host = "git.corp.internal";
+        let tell = || {
+            there.apply_synced(&here.synced_snapshot()).unwrap();
+            there.import_secrets(&here.export_secrets(&[host.to_owned()])).unwrap();
+            there.token_for(ForgeKind::GitLab, host)
+        };
+        here.set(ForgeKind::GitLab, host, Some("first"), None).unwrap();
+        here.set(ForgeKind::GitLab, host, Some("second"), None).unwrap();
+        assert_eq!(tell().as_deref(), Some("second"));
+
+        here.remove(ForgeKind::GitLab, host).unwrap();
+        here.set(ForgeKind::GitLab, host, Some("third"), None).unwrap();
+        assert_eq!(tell().as_deref(), Some("third"), "added again");
+        here.set(ForgeKind::GitLab, host, Some(""), None).unwrap();
+        here.set(ForgeKind::GitLab, host, Some("fourth"), None).unwrap();
+        assert_eq!(tell().as_deref(), Some("fourth"), "cleared and given again");
+
+        there.set(ForgeKind::GitLab, host, Some("theirs"), None).unwrap();
+        here.set(ForgeKind::GitLab, host, Some("newest"), None).unwrap();
+        assert_eq!(tell().as_deref(), Some("newest"), "given on both");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_key_that_comes_late_is_not_taken_for_the_one_put_in_its_place() {
+        let home = std::env::temp_dir().join(format!("icebow-forge-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let [here, there] = ["here", "there"].map(|name| ForgeConnectors::open(&home.join(name)).unwrap());
+        let (kind, host) = (ForgeKind::GitLab, "git.corp.internal");
+        let keys = || here.export_secrets(&[host.to_owned()]);
+        here.set(kind, host, Some("first"), None).unwrap();
+        there.apply_synced(&here.synced_snapshot()).unwrap();
+        there.import_secrets(&keys()).unwrap();
+        here.set(kind, host, Some("second"), None).unwrap();
+        let late = keys();
+        here.remove(kind, host).unwrap();
+        there.apply_synced(&here.synced_snapshot()).unwrap();
+        here.set(kind, host, Some("third"), None).unwrap();
+        there.apply_synced(&here.synced_snapshot()).unwrap();
+
+        assert!(!there.import_secrets(&late).unwrap(), "a newer one is known to be there");
+        assert_eq!(there.token_for(kind, host), None);
+        assert!(there.import_secrets(&keys()).unwrap());
+        assert_eq!(there.token_for(kind, host).as_deref(), Some("third"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_key_of_the_highest_version_there_is_comes_once_and_nothing_takes_its_place() {
+        let home = std::env::temp_dir().join(format!("icebow-forge-highest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let [here, there] = ["here", "there"].map(|name| ForgeConnectors::open(&home.join(name)).unwrap());
+        let (kind, host) = (ForgeKind::GitLab, "git.corp.internal");
+        here.set(kind, host, Some("highest"), None).unwrap();
+        let mut told = here.synced_snapshot();
+        told.values_mut().for_each(|forge| forge.secret_version = u64::MAX);
+        there.apply_synced(&told).unwrap();
+        let key = |secret_version: u64, token: &str| ForgeSecretEntry {
+            secret_version,
+            token: token.into(),
+            ..here.export_secrets(&[host.to_owned()]).remove(0)
+        };
+        assert!(!there.import_secrets(&[key(u64::MAX - 1, "older")]).unwrap());
+        assert!(there.import_secrets(&[key(u64::MAX, "highest")]).unwrap());
+        for late in [key(u64::MAX, "again"), key(u64::MAX - 1, "older"), key(1, "first")] {
+            assert!(!there.import_secrets(&[late]).unwrap());
+        }
+        assert_eq!(there.token_for(kind, host).as_deref(), Some("highest"));
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1077,7 +1114,7 @@ mod tests {
         assert_eq!(exported[0].token, "glpat-mac");
         assert!(pc.import_secrets(&exported).unwrap());
         assert!(!pc.import_secrets(&exported).unwrap());
-        assert_eq!(pc.list()[0].secret_version, 1);
+        assert_eq!(pc.list()[0].secret_version, mac.list()[0].secret_version);
         assert_eq!(pc.token_for(ForgeKind::GitLab, "gitlab.com").as_deref(), Some("glpat-mac"));
 
         // Removing on PC removes host and wipes vault on Mac via tombstone.

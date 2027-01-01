@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 pub(crate) use self::calls::cap_step_output;
 use self::calls::{Call, EmittedStep};
-pub(super) use self::calls::{StepTimes, call_title, is_mcp_call, mcp_tool_identity};
+pub(super) use self::calls::{StepTimes, call_paths, call_title, is_mcp_call, mcp_tool_identity};
 pub(crate) use self::directives::{Piece as DirectivePiece, split_complete as split_directives};
 #[cfg(test)]
 use self::requests::KEEP_PLANNING;
@@ -753,6 +753,11 @@ impl Turn {
         self.message.snapshot()
     }
 
+    /// Whether [`Self::saying`] gives any, which every chunk of a long message asks.
+    pub(super) fn is_saying(&self) -> bool {
+        self.message.has_prose()
+    }
+
     fn steps_as_todos(&mut self, update: &Value) -> Option<Value> {
         let id = update["toolCallId"].as_str();
         let known = id.is_some_and(|id| self.todo_calls.contains(id));
@@ -883,7 +888,7 @@ impl Turn {
         let busy = match kind {
             "agent_message_chunk" | "agent_message" => {
                 self.titled = false;
-                if self.saying().is_some() || self.message.pending_starts_with(directives::PROPOSED_PLAN_OPEN) {
+                if self.is_saying() || self.message.pending_starts_with(directives::PROPOSED_PLAN_OPEN) {
                     Some(WRITING.to_owned())
                 } else if stepped {
                     None

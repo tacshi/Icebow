@@ -1,6 +1,6 @@
 //! Which provider, model and effort an errand starts with, and when that is the person's to say.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, bail};
 use icebow_proto::{
@@ -23,20 +23,139 @@ pub(super) struct Launch {
     non_default: bool,
     low_quota: Option<(String, u8)>,
     team_access: AgentTeamAccess,
+    explicit_request: bool,
     enabled_agents: Vec<AgentOffer>,
     routed_provider: bool,
     routing_note: Option<String>,
 }
 
-fn merge_caller_team_access(agents: &mut [AgentOffer], caller_access: &HashMap<String, AgentTeamAccess>) {
-    if caller_access.is_empty() {
-        return;
+fn caller_access_for(caller_access: &HashMap<String, AgentTeamAccess>, agent_id: &str) -> Option<AgentTeamAccess> {
+    if let Some(&access) = caller_access.get(agent_id) {
+        return Some(access);
     }
+    let canonical = crate::agent::KnownAgent::canonical_id(agent_id)?;
+    caller_access.get(canonical).copied()
+}
+
+fn global_team_access(target: AgentTeamAccess, caller: Option<AgentTeamAccess>) -> AgentTeamAccess {
+    caller.map_or(target, |c| target.max(c))
+}
+
+/// Whether `target_id` is explicitly granted by `team_allowed`, matching both canonical IDs and
+/// built-in/advertised aliases (e.g. `"codex"` matching `"codex-acp"` on a remote host).
+fn is_team_allowed_pairs(pairs: &[(String, String)], target_id: &str, team_allowed: &HashSet<String>) -> bool {
+    if team_allowed.is_empty() {
+        return false;
+    }
+    let target_canonical = crate::agent::KnownAgent::canonical_id(target_id).unwrap_or(target_id);
+    team_allowed.iter().any(|entry| {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            return false;
+        }
+        if entry.eq_ignore_ascii_case(target_id) || entry.eq_ignore_ascii_case(target_canonical) {
+            return true;
+        }
+        if let Some(entry_canonical) = crate::agent::KnownAgent::canonical_id(entry)
+            && (entry_canonical.eq_ignore_ascii_case(target_id)
+                || entry_canonical.eq_ignore_ascii_case(target_canonical))
+        {
+            return true;
+        }
+        find_provider(pairs, entry, |(id, name)| (id.as_str(), name.as_str()))
+            .is_some_and(|(id, _)| id.eq_ignore_ascii_case(target_id))
+    })
+}
+
+fn is_team_allowed(agents: &[AgentOffer], target_id: &str, team_allowed: &HashSet<String>) -> bool {
+    if team_allowed.is_empty() {
+        return false;
+    }
+    let pairs: Vec<(String, String)> = agents.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
+    is_team_allowed_pairs(&pairs, target_id, team_allowed)
+}
+
+/// Effective team access for an explicitly requested concrete provider.
+///
+/// When `in_team_roster` is true, relaxes ONLY `ManualOnly` -> `Allowed` on each side BEFORE
+/// taking `.max()` so `Ask` approval pauses on either computer are always preserved.
+pub(super) fn explicit_team_access(
+    target: AgentTeamAccess,
+    caller: Option<AgentTeamAccess>,
+    in_team_roster: bool,
+) -> AgentTeamAccess {
+    if !in_team_roster {
+        return global_team_access(target, caller);
+    }
+    let relax_manual_only = |access: AgentTeamAccess| match access {
+        AgentTeamAccess::ManualOnly => AgentTeamAccess::Allowed,
+        other => other,
+    };
+    let target = relax_manual_only(target);
+    match caller {
+        Some(c) => target.max(relax_manual_only(c)),
+        None => target,
+    }
+}
+
+fn merge_caller_team_access(agents: &mut [AgentOffer], caller_access: &HashMap<String, AgentTeamAccess>) {
     for agent in agents {
-        if let Some(&access) = caller_access.get(&agent.id) {
-            agent.team_access = agent.team_access.max(access);
+        agent.team_access = global_team_access(agent.team_access, caller_access_for(caller_access, &agent.id));
+    }
+}
+
+/// Applies caller policy and, ONLY when a concrete provider was explicitly named (never for
+/// `None` or `"auto"`), relaxes `ManualOnly` -> `Allowed` for providers in `team_allowed` while
+/// preserving `Ask` on both caller and target computers.
+pub(super) fn apply_survey_team_access(
+    computers: &mut [icebow_proto::Described],
+    requested_agent: Option<&str>,
+    caller_access: &HashMap<String, AgentTeamAccess>,
+    team_allowed: &HashSet<String>,
+) {
+    let explicit_concrete =
+        requested_agent.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(AGENT_AUTO)).is_some();
+    for comp in computers {
+        let pairs: Vec<(String, String)> = comp.agent_details.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
+        for agent in &mut comp.agent_details {
+            let caller = caller_access_for(caller_access, &agent.id);
+            let in_roster = explicit_concrete && is_team_allowed_pairs(&pairs, &agent.id, team_allowed);
+            agent.team_access = explicit_team_access(agent.team_access, caller, in_roster);
         }
     }
+}
+
+/// Revalidates team roster grants and global access policy immediately before launch (after any
+/// approval pause or computer selection), failing closed if a grant was removed or policy
+/// tightened while waiting.
+pub(super) fn revalidate_prelaunch_access(
+    launch: Option<&Launch>,
+    settings: &HostSettings,
+    caller_access: &HashMap<String, AgentTeamAccess>,
+    team_allowed: &HashSet<String>,
+    asked_person: bool,
+) -> Result<()> {
+    let Some(launch) = launch else { return Ok(()) };
+    let Some(offer) = settings.agents.iter().find(|a| a.id.eq_ignore_ascii_case(&launch.agent_id)) else {
+        bail!("{} is no longer available on this computer.", launch.agent_name);
+    };
+    if !offer.found || offer.disabled {
+        bail!("{} is no longer available on this computer.", offer.name);
+    }
+    let caller = caller_access_for(caller_access, &offer.id);
+    let access = if launch.explicit_request {
+        let in_roster = is_team_allowed(&settings.agents, &offer.id, team_allowed);
+        explicit_team_access(offer.team_access, caller, in_roster)
+    } else {
+        global_team_access(offer.team_access, caller)
+    };
+    if access == AgentTeamAccess::ManualOnly {
+        bail!("{} is set to manual-only and cannot be started by agents.", offer.name);
+    }
+    if access == AgentTeamAccess::Ask && !asked_person {
+        bail!("{} asks for your approval in Teams before starting; try again.", offer.name);
+    }
+    Ok(())
 }
 
 fn healthy_alternatives(enabled: &[&AgentOffer], skip_id: &str) -> String {
@@ -72,12 +191,14 @@ fn healthy_alternatives(enabled: &[&AgentOffer], skip_id: &str) -> String {
 }
 
 /// What `aim` would start with on a computer with these settings, or nothing when that is left to it.
-/// The stricter of its and the asking computer's (`caller_access`) say on a provider holds.
+/// The stricter of its and the asking computer's (`caller_access`) say on a provider holds, except
+/// for canonical provider IDs in `team_allowed` that the person explicitly chose for this team.
 pub(super) fn resolve(
     aim: &Aim,
     settings: &HostSettings,
     active_load: &HashMap<String, usize>,
     caller_access: &HashMap<String, AgentTeamAccess>,
+    team_allowed: &HashSet<String>,
 ) -> Result<Option<Launch>> {
     let mut effective_settings = settings.clone();
     merge_caller_team_access(&mut effective_settings.agents, caller_access);
@@ -102,17 +223,22 @@ pub(super) fn resolve(
         return Ok(None);
     }
 
-    let (offer, routed_provider, routing_note) = match explicit_agent {
+    let (offer, effective_access, explicit_request, routed_provider, routing_note) = match explicit_agent {
         Some(wanted) if !explicit_auto => {
             if let Some(found) = find_provider(enabled.iter().copied(), wanted, |a| (&a.id, &a.name)) {
-                if found.team_access == AgentTeamAccess::ManualOnly {
+                let target_access =
+                    settings.agents.iter().find(|a| a.id == found.id).map_or(found.team_access, |a| a.team_access);
+                let caller = caller_access_for(caller_access, &found.id);
+                let in_roster = is_team_allowed(&settings.agents, &found.id, team_allowed);
+                let access = explicit_team_access(target_access, caller, in_roster);
+                if access == AgentTeamAccess::ManualOnly {
                     bail!(
                         "{} is set to manual-only and cannot be started by agents. {}",
                         found.name,
                         healthy_alternatives(&enabled, &found.id)
                     );
                 }
-                (found, false, None)
+                (found, access, true, false, None)
             } else if let Some(known) = find_provider(&effective_settings.agents, wanted, |a| (&a.id, &a.name))
                 // Counted among all, a handle can be that of one which can be used under another.
                 .filter(|a| !a.found || a.disabled)
@@ -133,7 +259,7 @@ pub(super) fn resolve(
                     let routed =
                         explicit_auto || route.diverted_from.is_some() || effective_settings.agent == AGENT_AUTO;
                     let note = routing::diversion_moment(&route);
-                    (found, routed, note)
+                    (found, found.team_access, false, routed, note)
                 }
                 routing::ErrandRoute::AllRestricted => bail!(
                     "No provider is allowed for automatic or agent-started sessions on {}. Allow a provider in \
@@ -160,7 +286,7 @@ pub(super) fn resolve(
                     healthy_alternatives(&enabled, &fallback.id)
                 );
             }
-            (fallback, true, None)
+            (fallback, fallback.team_access, false, true, None)
         }
     };
 
@@ -276,7 +402,8 @@ pub(super) fn resolve(
         default_model,
         non_default,
         low_quota,
-        team_access: offer.team_access,
+        team_access: effective_access,
+        explicit_request,
         enabled_agents: enabled.into_iter().cloned().collect(),
         routed_provider,
         routing_note,
@@ -284,6 +411,10 @@ pub(super) fn resolve(
 }
 
 impl Launch {
+    pub(super) fn agent_id(&self) -> &str {
+        &self.agent_id
+    }
+
     pub(super) fn agent_name(&self) -> &str {
         &self.agent_name
     }
@@ -417,7 +548,7 @@ mod tests {
     use super::{super::tests::aim, *};
 
     fn resolve_launch(aim: &Aim, settings: &HostSettings, load: &HashMap<String, usize>) -> Result<Option<Launch>> {
-        resolve(aim, settings, load, &HashMap::new())
+        resolve(aim, settings, load, &HashMap::new(), &HashSet::new())
     }
 
     fn sample_settings() -> HostSettings {
@@ -485,8 +616,8 @@ mod tests {
                     ..AgentOffer::default()
                 },
                 AgentOffer {
-                    id: "antigravity".into(),
-                    name: "Antigravity".into(),
+                    id: "agy".into(),
+                    name: "agy".into(),
                     found: true,
                     disabled: true,
                     ..AgentOffer::default()
@@ -548,7 +679,7 @@ mod tests {
         let mut off = aim(Place::Here, None);
         off.agent = Some("@agy".into());
         let err = resolve_launch(&off, &settings, &empty).unwrap_err().to_string();
-        assert!(err.contains("Antigravity is turned off"), "{err}");
+        assert!(err.contains("agy is turned off"), "{err}");
 
         // Trigger 2 fires only when agents are kept to the defaults.
         assert!(resolved.pause_reason(AgentModelChoice::Any).is_none());
@@ -672,14 +803,15 @@ mod tests {
 
         let empty = HashMap::new();
         let no_caller = HashMap::new();
+        let no_team = HashSet::new();
         let mut req_codex = aim(Place::Here, None);
         req_codex.agent = Some("codex".into());
-        let err = resolve(&req_codex, &settings, &empty, &no_caller).unwrap_err().to_string();
+        let err = resolve(&req_codex, &settings, &empty, &no_caller, &no_team).unwrap_err().to_string();
         assert!(err.contains("manual-only") && err.contains("Claude Code"), "{err}");
 
         // Ask succeeds launch resolution and triggers a non-bypassable pause reason.
         settings.agents[1].team_access = AgentTeamAccess::Ask;
-        let resolved = resolve(&req_codex, &settings, &empty, &no_caller).unwrap().unwrap();
+        let resolved = resolve(&req_codex, &settings, &empty, &no_caller, &no_team).unwrap().unwrap();
         assert_eq!(resolved.team_access, AgentTeamAccess::Ask);
         let reason = resolved.pause_reason(AgentModelChoice::Any).unwrap();
         assert!(reason.contains("Codex") && reason.contains("approval"), "{reason}");
@@ -687,7 +819,7 @@ mod tests {
         // Caller's stricter ManualOnly policy overrides target's Ask/Allowed policy.
         let mut caller_access = HashMap::new();
         caller_access.insert("codex".into(), AgentTeamAccess::ManualOnly);
-        let err = resolve(&req_codex, &settings, &empty, &caller_access).unwrap_err().to_string();
+        let err = resolve(&req_codex, &settings, &empty, &caller_access, &no_team).unwrap_err().to_string();
         assert!(err.contains("manual-only"), "{err}");
 
         // Auto routing refuses cleanly when every enabled provider is restricted.
@@ -696,7 +828,7 @@ mod tests {
         settings.agents[1].team_access = AgentTeamAccess::Ask;
         let mut auto_req = aim(Place::Here, None);
         auto_req.agent = Some("auto".into());
-        let err = resolve(&auto_req, &settings, &empty, &no_caller).unwrap_err().to_string();
+        let err = resolve(&auto_req, &settings, &empty, &no_caller, &no_team).unwrap_err().to_string();
         assert!(err.contains("Settings \u{2192} Teams"), "{err}");
 
         // Custom default agent passes through untouched even when other built-in providers exist.
@@ -704,6 +836,186 @@ mod tests {
         custom.agent = icebow_proto::AGENT_CUSTOM.into();
         custom.command = "my-custom-agent".into();
         let req_default = aim(Place::Here, None);
-        assert!(resolve(&req_default, &custom, &empty, &no_caller).unwrap().is_none());
+        assert!(resolve(&req_default, &custom, &empty, &no_caller, &no_team).unwrap().is_none());
+    }
+
+    #[test]
+    fn team_allowed_agents_override_manual_only_for_listed_providers_only() {
+        let mut settings = sample_settings();
+        settings.agents[0].team_access = AgentTeamAccess::ManualOnly;
+        settings.agents[1].signed_in = Some(true);
+        settings.agents[1].team_access = AgentTeamAccess::ManualOnly;
+
+        let empty = HashMap::new();
+        let mut caller_access = HashMap::new();
+        caller_access.insert("codex".into(), AgentTeamAccess::ManualOnly);
+        caller_access.insert("claude-agent-acp".into(), AgentTeamAccess::ManualOnly);
+
+        let team_allowed = HashSet::from(["codex".to_owned()]);
+
+        // Listed provider is treated as Allowed even when both target and caller mark it ManualOnly.
+        let mut req_codex = aim(Place::Here, None);
+        req_codex.agent = Some("codex".into());
+        let resolved = resolve(&req_codex, &settings, &empty, &caller_access, &team_allowed).unwrap().unwrap();
+        assert_eq!(resolved.agent_id, "codex");
+        assert_eq!(resolved.team_access, AgentTeamAccess::Allowed);
+        assert!(resolved.pause_reason(AgentModelChoice::Any).is_none());
+
+        // Non-listed ManualOnly provider remains strictly blocked even within the same team.
+        let mut req_claude = aim(Place::Here, None);
+        req_claude.agent = Some("claude-agent-acp".into());
+        let err = resolve(&req_claude, &settings, &empty, &caller_access, &team_allowed).unwrap_err().to_string();
+        assert!(err.contains("manual-only"), "{err}");
+
+        // Without team_allowed (solo / non-team session), codex stays strictly blocked.
+        let err_solo = resolve(&req_codex, &settings, &empty, &caller_access, &HashSet::new()).unwrap_err().to_string();
+        assert!(err_solo.contains("manual-only"), "{err_solo}");
+
+        // Signed-out safety still holds even when listed in team_allowed.
+        settings.agents[1].signed_in = Some(false);
+        let err_signed_out =
+            resolve(&req_codex, &settings, &empty, &caller_access, &team_allowed).unwrap_err().to_string();
+        assert!(err_signed_out.contains("signed out"), "{err_signed_out}");
+    }
+
+    #[test]
+    fn team_allowed_preserves_ask_and_excludes_manual_only_from_auto_routing_and_failover() {
+        let mut settings = sample_settings();
+        settings.agent = AGENT_AUTO.into();
+        settings.agents[0].team_access = AgentTeamAccess::ManualOnly;
+        settings.agents[1].signed_in = Some(true);
+        settings.agents[1].team_access = AgentTeamAccess::Ask;
+
+        let empty = HashMap::new();
+        let no_caller = HashMap::new();
+        let team_allowed = HashSet::from(["claude-agent-acp".to_owned(), "codex-acp".to_owned()]);
+
+        // 1. Listed Ask provider still requires mandatory approval pause.
+        let mut req_codex = aim(Place::Here, None);
+        req_codex.agent = Some("codex".into());
+        let resolved = resolve(&req_codex, &settings, &empty, &no_caller, &team_allowed).unwrap().unwrap();
+        assert_eq!(resolved.team_access, AgentTeamAccess::Ask);
+        assert!(resolved.pause_reason(AgentModelChoice::Any).is_some_and(|r| r.contains("approval")));
+
+        // 2. Mixed caller/target policies: Ask on either side MUST be preserved even when the
+        //    other side is ManualOnly and the provider is in team_allowed.
+        let mut caller_manual = HashMap::new();
+        caller_manual.insert("codex-acp".into(), AgentTeamAccess::ManualOnly);
+        let resolved_target_ask =
+            resolve(&req_codex, &settings, &empty, &caller_manual, &team_allowed).unwrap().unwrap();
+        assert_eq!(resolved_target_ask.team_access, AgentTeamAccess::Ask);
+
+        settings.agents[1].team_access = AgentTeamAccess::ManualOnly;
+        let mut caller_ask = HashMap::new();
+        caller_ask.insert("codex-acp".into(), AgentTeamAccess::Ask);
+        let resolved_caller_ask = resolve(&req_codex, &settings, &empty, &caller_ask, &team_allowed).unwrap().unwrap();
+        assert_eq!(resolved_caller_ask.team_access, AgentTeamAccess::Ask);
+
+        // 3. `agent: "auto"` and omitted `agent` MUST NOT unlock listed ManualOnly or Ask providers!
+        settings.agents[0].team_access = AgentTeamAccess::ManualOnly;
+        settings.agents[1].team_access = AgentTeamAccess::ManualOnly;
+        let mut auto_req = aim(Place::Here, None);
+        auto_req.agent = Some("auto".into());
+        let err_auto = resolve(&auto_req, &settings, &empty, &no_caller, &team_allowed).unwrap_err().to_string();
+        assert!(err_auto.contains("Settings \u{2192} Teams"), "auto must exclude listed ManualOnly: {err_auto}");
+
+        let omitted_req = aim(Place::Here, None);
+        let err_omitted = resolve(&omitted_req, &settings, &empty, &no_caller, &team_allowed).unwrap_err().to_string();
+        assert!(
+            err_omitted.contains("Settings \u{2192} Teams"),
+            "omitted must exclude listed ManualOnly: {err_omitted}"
+        );
+
+        // 4. Automatic failover from a spent Allowed provider must NOT fail over to a listed ManualOnly provider.
+        settings.agents[0].team_access = AgentTeamAccess::Allowed;
+        settings.agents[0].quota.as_mut().unwrap().windows[0].remaining_pct = 0;
+        settings.agents[0].quota.as_mut().unwrap().spent = true;
+        settings.agents[1].team_access = AgentTeamAccess::ManualOnly;
+        let err_failover = resolve(&omitted_req, &settings, &empty, &no_caller, &team_allowed).unwrap_err().to_string();
+        assert!(err_failover.contains("no quota left"), "must not fail over to listed ManualOnly: {err_failover}");
+    }
+
+    #[test]
+    fn team_allowed_matches_canonical_remote_aliases_and_revalidates_before_launch() {
+        let mut settings = sample_settings();
+        settings.agents[1].id = "codex-acp".into();
+        settings.agents[1].signed_in = Some(true);
+        settings.agents[1].team_access = AgentTeamAccess::ManualOnly;
+
+        let empty = HashMap::new();
+        let no_caller = HashMap::new();
+        // Saved alias "codex" matches remote canonical ID "codex-acp".
+        let alias_allowed = HashSet::from(["codex".to_owned()]);
+        let mut req_codex = aim(Place::Here, None);
+        req_codex.agent = Some("codex".into());
+        let resolved = resolve(&req_codex, &settings, &empty, &no_caller, &alias_allowed).unwrap().unwrap();
+        assert_eq!(resolved.agent_id, "codex-acp");
+        assert_eq!(resolved.team_access, AgentTeamAccess::Allowed);
+
+        // Pre-launch revalidation succeeds while the grant still exists.
+        assert!(revalidate_prelaunch_access(Some(&resolved), &settings, &no_caller, &alias_allowed, false).is_ok());
+
+        // If the roster grant is removed before launch, pre-launch revalidation fails closed!
+        let err = revalidate_prelaunch_access(Some(&resolved), &settings, &no_caller, &HashSet::new(), false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("manual-only"), "{err}");
+
+        // If global policy tightened to Ask without an approval pause, pre-launch revalidation fails closed!
+        settings.agents[1].team_access = AgentTeamAccess::Ask;
+        let err_ask = revalidate_prelaunch_access(Some(&resolved), &settings, &no_caller, &alias_allowed, false)
+            .unwrap_err()
+            .to_string();
+        assert!(err_ask.contains("approval"), "{err_ask}");
+        // If the person already answered the approval prompt, Ask passes revalidation.
+        assert!(revalidate_prelaunch_access(Some(&resolved), &settings, &no_caller, &alias_allowed, true).is_ok());
+
+        // If the provider disappeared from fresh settings altogether, revalidation MUST fail closed!
+        let mut vanished = settings.clone();
+        vanished.agents.retain(|a| !a.id.eq_ignore_ascii_case("codex-acp"));
+        let err_vanished = revalidate_prelaunch_access(Some(&resolved), &vanished, &no_caller, &alias_allowed, true)
+            .unwrap_err()
+            .to_string();
+        assert!(err_vanished.contains("no longer available"), "{err_vanished}");
+    }
+
+    #[test]
+    fn survey_team_access_only_relaxes_manual_only_for_explicit_concrete_requests() {
+        let make_described = |access: AgentTeamAccess| icebow_proto::Described {
+            name: "Peer".into(),
+            here: false,
+            agent_details: vec![icebow_proto::DescribedAgent {
+                id: "codex-acp".into(),
+                name: "Codex".into(),
+                team_access: access,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let team_allowed = HashSet::from(["codex".to_owned()]);
+        let no_caller = HashMap::new();
+
+        // Explicit concrete request relaxes ManualOnly -> Allowed (via alias match).
+        let mut explicit = vec![make_described(AgentTeamAccess::ManualOnly)];
+        apply_survey_team_access(&mut explicit, Some("codex"), &no_caller, &team_allowed);
+        assert_eq!(explicit[0].agent_details[0].team_access, AgentTeamAccess::Allowed);
+
+        // Explicit concrete request preserves Ask on target or caller.
+        let mut explicit_ask = vec![make_described(AgentTeamAccess::Ask)];
+        apply_survey_team_access(&mut explicit_ask, Some("codex"), &no_caller, &team_allowed);
+        assert_eq!(explicit_ask[0].agent_details[0].team_access, AgentTeamAccess::Ask);
+
+        let mut caller_ask = HashMap::new();
+        caller_ask.insert("codex-acp".into(), AgentTeamAccess::Ask);
+        let mut mixed = vec![make_described(AgentTeamAccess::ManualOnly)];
+        apply_survey_team_access(&mut mixed, Some("codex"), &caller_ask, &team_allowed);
+        assert_eq!(mixed[0].agent_details[0].team_access, AgentTeamAccess::Ask);
+
+        // `agent: "auto"` and `None` do NOT relax ManualOnly even when listed in team_allowed!
+        for auto_req in [None, Some("auto")] {
+            let mut auto_comps = vec![make_described(AgentTeamAccess::ManualOnly)];
+            apply_survey_team_access(&mut auto_comps, auto_req, &no_caller, &team_allowed);
+            assert_eq!(auto_comps[0].agent_details[0].team_access, AgentTeamAccess::ManualOnly);
+        }
     }
 }

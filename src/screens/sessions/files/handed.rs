@@ -137,7 +137,8 @@ impl Surface for HandedSurface {
     }
 
     fn body(&self, ctx: SurfaceContext) -> AnyElement {
-        let stage = self.desk.stage();
+        let desk = self.desk;
+        let stage = desk.stage();
         let is_full = move || ctx.presentation.get() == Presentation::Full;
         let current = computed(move || {
             let (host, open) = stage.opened_handed_files()?;
@@ -150,6 +151,7 @@ impl Surface for HandedSurface {
                 return view().into_element();
             };
             untracked(|| {
+                let session = current.get_untracked().map(|(_, session, _, _)| session);
                 let open = move || host.files();
                 let files = move || open().map(|open| open.files).unwrap_or_default();
                 let phone = cfg!(any(target_os = "ios", target_os = "android"));
@@ -163,8 +165,26 @@ impl Surface for HandedSurface {
                             .into_element();
                     }
                     let key = stored(file.with_untracked(icebow_client::asked_by));
+                    let video_quote = (attached && crate::timeline::is_video(&name.get())).then(|| {
+                        let quote = file.with_untracked(|f| Quote::picture(&f.name, &f.in_words()));
+                        let session = session.clone();
+                        small_icon_button(Icon::Quote, || tr("sessions.turn.prose.quote"))
+                            .accessibility_label(move || {
+                                Some(SharedString::from(format!("{}: {}", tr("sessions.turn.prose.quote"), name.get())))
+                            })
+                            .on_press(move || {
+                                let Some(session) = session.as_ref() else { return };
+                                match desk.main_chat_of(host, session) {
+                                    Ok((target_host, target_session)) => {
+                                        desk.ask_about(&target_host, &target_session, quote.clone());
+                                        desk.stage().reveal_main_composer();
+                                    }
+                                    Err(why) => host.say(why),
+                                }
+                            })
+                    });
                     let state = computed(move || host.saved(&key.get()));
-                    let end = dynamic(move || {
+                    let end = view().flex_row().items_center().gap_1p5().child(video_quote).child(dynamic(move || {
                         let state = state.get();
                         untracked(|| {
                             if let Some(Saved::At(ref place)) = state
@@ -230,7 +250,7 @@ impl Surface for HandedSurface {
                                 })
                                 .into_element()
                         })
-                    });
+                    }));
                     let under = move || {
                         let bytes = file_size(file.with(|file| file.bytes));
                         SharedString::from(match state.get() {

@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use icebow_proto::{ChoiceKind, Chosen, Item, QuestionAnswer, Request, Saying, SessionId, SessionState};
 use tokio::sync::oneshot;
 
@@ -18,7 +18,7 @@ use super::super::Sessions;
 use crate::{
     agent::Ask,
     host::{
-        asking::{ALL_WHILE_PLANNING, Answer, Answered, CallerAnswer, CallerSink, Given},
+        asking::{ALL_WHILE_PLANNING, Answer, Answered, CallerAnswer, CallerSink, Given, Reply},
         shared::Screen,
     },
 };
@@ -87,7 +87,7 @@ impl Sessions {
         let req_id = format!("pveval-{}", PREVIEW_EVAL_APPROVALS.fetch_add(1, Ordering::Relaxed));
         let preview: String = script.trim().chars().take(600).collect();
         let request = Request {
-            id: req_id.clone(),
+            id: req_id,
             title: "Run JavaScript in live preview?".into(),
             what: Some(if preview.is_empty() { "(empty script)".into() } else { preview }),
             choices: vec![
@@ -100,34 +100,38 @@ impl Sessions {
             errand: None,
             url: None,
         };
-        struct OnDrop<F: FnOnce()>(Option<F>);
-        impl<F: FnOnce()> Drop for OnDrop<F> {
+        match self.ask_person(session, request, Duration::from_secs(60)).await? {
+            Reply::Chose(choice) if choice == "allow" => Ok(()),
+            Reply::Chose(_) => bail!("The person declined running JavaScript in the live preview."),
+            Reply::Expired => bail!("Preview eval approval expired after 60s."),
+            Reply::Ended => bail!("Preview eval approval was cancelled."),
+        }
+    }
+
+    /// Asks the person on a card in `session`, for as long as `time` and as whoever asks waits for
+    /// the answer: the card goes with either.
+    pub(in crate::host) async fn ask_person(
+        self: &Arc<Self>,
+        session: &SessionId,
+        request: Request,
+        time: Duration,
+    ) -> Result<Reply> {
+        struct Leaves<F: Fn()>(F);
+        impl<F: Fn()> Drop for Leaves<F> {
             fn drop(&mut self) {
-                if let Some(f) = self.0.take() {
-                    f();
-                }
+                (self.0)();
             }
         }
-        let expire_id = req_id.clone();
-        let pending = OnDrop(Some(|| {
-            let _ = self.expire_approval(session, &expire_id);
-        }));
+        let card = request.id.clone();
+        let _leaves = Leaves(|| drop(self.expire_approval(session, &card)));
         let mut answered = self.raise(session, request)?;
-        let choice = match tokio::time::timeout(Duration::from_secs(60), &mut answered).await {
-            Ok(Ok(choice)) => choice,
-            Ok(Err(_)) => bail!("Preview eval approval was cancelled."),
-            Err(_) => {
-                if self.expire_approval(session, &req_id)? {
-                    bail!("Preview eval approval expired after 60s.");
-                }
-                answered.await.context("Preview eval approval was cancelled.")?
-            }
+        let answer = match tokio::time::timeout(time, &mut answered).await {
+            Ok(answer) => answer,
+            Err(_) if self.expire_approval(session, &card)? => return Ok(Reply::Expired),
+            // They answered just then, and it is on its way.
+            Err(_) => answered.await,
         };
-        drop(pending);
-        if choice != "allow" {
-            bail!("The person declined running JavaScript in the live preview.");
-        }
-        Ok(())
+        Ok(answer.map_or(Reply::Ended, Reply::Chose))
     }
 
     pub(in crate::host) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
@@ -444,6 +448,53 @@ mod tests {
         let now = sessions.summary(session).unwrap().unwrap();
         assert_eq!((now.state, now.request, now.held), (SessionState::Running, None, Vec::new()));
         news
+    }
+
+    fn card(id: &str) -> Request {
+        let choice = |id: &str, kind| Choice { id: id.into(), name: id.into(), kind };
+        Request {
+            id: id.into(),
+            title: "Install the plugin?".into(),
+            what: None,
+            choices: vec![choice("allow", ChoiceKind::AllowOnce), choice("decline", ChoiceKind::RejectOnce)],
+            plan: None,
+            questions: Vec::new(),
+            details: Vec::new(),
+            errand: None,
+            url: None,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_on_its_way_as_the_time_runs_out_still_counts() {
+        let scene = Scene::new("ask-last-moment", Reviewed::Runs);
+        let (sessions, session) = (scene.host.sessions.clone(), scene.session.clone());
+        let time = Duration::from_secs(5);
+        let asked = tokio::spawn({
+            let (sessions, session) = (sessions.clone(), session.clone());
+            async move { sessions.ask_person(&session, card("late"), time).await }
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let given = Given::Choice { choice: "allow", override_agent: None, override_chosen: &[] };
+        let answered = sessions.asking.answer(&session, "late", given).unwrap();
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        sessions.hand_over(&session, "late", given, answered).unwrap();
+        assert_eq!(asked.await.unwrap().unwrap(), Reply::Chose("allow".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_card_goes_once_its_time_is_over_or_nobody_waits_for_it() {
+        let scene = Scene::new("ask-expires", Reviewed::Runs);
+        let (sessions, session) = (&scene.host.sessions, &scene.session);
+        let shown = || sessions.summary(session).unwrap().unwrap().request;
+        assert_eq!(sessions.ask_person(session, card("a"), Duration::from_secs(5)).await.unwrap(), Reply::Expired);
+        assert_eq!(shown(), None);
+        let gone = tokio::time::timeout(
+            Duration::from_secs(1),
+            sessions.ask_person(session, card("b"), Duration::from_secs(5)),
+        );
+        assert!(gone.await.is_err());
+        assert_eq!(shown(), None);
     }
 
     #[tokio::test(start_paused = true)]

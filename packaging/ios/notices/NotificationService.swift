@@ -10,6 +10,11 @@ final class NotificationService: UNNotificationServiceExtension {
     /// The group whose folder holds the master key, shared with the app (`notices.key`).
     static let group = "group.dev.icebow.app"
 
+    /// Shared thread identifier so all Icebow notifications stack into one group on iOS Lock
+    /// Screen and Notification Center while per-session `apns-collapse-id` still replaces updates
+    /// for the same session.
+    static let groupThreadID = "icebow"
+
     private static let strippedActionKeys = [
         "sealed", "request", "allow", "deny", "verified", "icebow_local", "home",
     ]
@@ -62,6 +67,7 @@ final class NotificationService: UNNotificationServiceExtension {
 
         content.title = told["title"] as? String ?? "Icebow"
         content.body = told["body"] as? String ?? "A session has news."
+        content.threadIdentifier = Self.groupThreadID
         var info = request.content.userInfo
         for key in Self.strippedActionKeys {
             info.removeValue(forKey: key)
@@ -109,6 +115,7 @@ final class NotificationService: UNNotificationServiceExtension {
     static func stripped(_ content: UNMutableNotificationContent, hasMasterKey: Bool) -> UNMutableNotificationContent {
         let hasSealed = content.userInfo["sealed"] != nil
         content.categoryIdentifier = ""
+        content.threadIdentifier = Self.groupThreadID
         var info = content.userInfo
         for key in strippedActionKeys {
             info.removeValue(forKey: key)

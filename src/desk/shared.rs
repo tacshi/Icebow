@@ -317,30 +317,33 @@ impl Desk {
         for (_, (src_host, dst_host, batch)) in batches {
             let src_asker = src_host.asker();
             let dst_asker = dst_host.asker();
-            spawn(async move {
-                let _ = async {
-                    let raw = src_asker
-                        .answer(
-                            Call::ExportConnectorSecrets {
-                                forges: batch.forges,
-                                oauth_apps: batch.oauth_apps,
-                                accounts: batch.accounts,
-                                plugins: batch.plugins,
-                                webhook_inboxes: batch.webhook_inboxes,
-                            },
-                            Duration::from_secs(15),
-                        )
-                        .await?;
-                    let bundle_val = raw.get("bundle").cloned().unwrap_or(raw);
-                    let bundle: ConnectorSecretBundle =
-                        serde_json::from_value(bundle_val).map_err(|e| format!("bad secret bundle: {e}"))?;
-                    if !bundle.is_empty() {
-                        let _ =
-                            dst_asker.answer(Call::ImportConnectorSecrets { bundle }, Duration::from_secs(15)).await?;
+            self.owner.run(|| {
+                drop(spawn(async move {
+                    let _ = async {
+                        let raw = src_asker
+                            .answer(
+                                Call::ExportConnectorSecrets {
+                                    forges: batch.forges,
+                                    oauth_apps: batch.oauth_apps,
+                                    accounts: batch.accounts,
+                                    plugins: batch.plugins,
+                                    webhook_inboxes: batch.webhook_inboxes,
+                                },
+                                Duration::from_secs(15),
+                            )
+                            .await?;
+                        let bundle_val = raw.get("bundle").cloned().unwrap_or(raw);
+                        let bundle: ConnectorSecretBundle =
+                            serde_json::from_value(bundle_val).map_err(|e| format!("bad secret bundle: {e}"))?;
+                        if !bundle.is_empty() {
+                            let _ = dst_asker
+                                .answer(Call::ImportConnectorSecrets { bundle }, Duration::from_secs(15))
+                                .await?;
+                        }
+                        Ok::<(), String>(())
                     }
-                    Ok::<(), String>(())
-                }
-                .await;
+                    .await;
+                }));
             });
         }
     }
@@ -428,21 +431,27 @@ impl Desk {
                 let dst_asker = dst_h.asker();
                 let pid = plugin_id.clone();
                 let expected_hash = meta.installed_hash.clone();
-                spawn(async move {
-                    let _ = async {
-                        let raw = src_asker
-                            .answer(Call::ExportPluginBundle { plugin: pid, expected_hash }, Duration::from_secs(20))
-                            .await?;
-                        let bundle_val = raw.get("bundle").cloned().unwrap_or(raw);
-                        let bundle: PluginBundle =
-                            serde_json::from_value(bundle_val).map_err(|e| format!("bad plugin bundle: {e}"))?;
-                        if !bundle.files.is_empty() {
-                            let _ =
-                                dst_asker.answer(Call::ImportPluginBundle { bundle }, Duration::from_secs(30)).await?;
+                self.owner.run(|| {
+                    drop(spawn(async move {
+                        let _ = async {
+                            let raw = src_asker
+                                .answer(
+                                    Call::ExportPluginBundle { plugin: pid, expected_hash },
+                                    Duration::from_secs(20),
+                                )
+                                .await?;
+                            let bundle_val = raw.get("bundle").cloned().unwrap_or(raw);
+                            let bundle: PluginBundle =
+                                serde_json::from_value(bundle_val).map_err(|e| format!("bad plugin bundle: {e}"))?;
+                            if !bundle.files.is_empty() {
+                                let _ = dst_asker
+                                    .answer(Call::ImportPluginBundle { bundle }, Duration::from_secs(30))
+                                    .await?;
+                            }
+                            Ok::<(), String>(())
                         }
-                        Ok::<(), String>(())
-                    }
-                    .await;
+                        .await;
+                    }));
                 });
             }
         }

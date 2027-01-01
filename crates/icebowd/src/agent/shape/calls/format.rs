@@ -472,34 +472,23 @@ fn diff_paths(call: &Value) -> impl Iterator<Item = &str> {
     parts.filter(|part| part["type"] == "diff").filter_map(|part| part["path"].as_str())
 }
 
-/// First file or directory path carried by a tool call's `rawInput`, `locations`, `patchText`, or
-/// diffs.
+/// The keys agents name a file or folder by in what they give a tool.
+const PATH_KEYS: &[&str] =
+    &["file_path", "Path", "path", "filePath", "filepath", "TargetFile", "AbsolutePath", "DirectoryPath", "SearchPath"];
+
+/// Every file and folder a tool call names: in what it is given, where it says it works, in its patch
+/// and its diffs, each in turn.
+pub(in crate::agent) fn call_paths(call: &Value) -> Vec<String> {
+    let given = PATH_KEYS.iter().filter_map(|key| call["rawInput"][key].as_str());
+    let places = call["locations"].as_array().into_iter().flatten().filter_map(|place| place["path"].as_str());
+    let named = given.chain(places).map(str::trim).filter(|path| !path.is_empty()).map(str::to_owned);
+    let patched = call["rawInput"]["patchText"].as_str().map(patch_text_files).unwrap_or_default();
+    named.chain(patched).chain(diff_paths(call).map(str::to_owned)).collect()
+}
+
+/// The first of [`call_paths`].
 pub(super) fn call_path(call: &Value) -> Option<String> {
-    const KEYS: &[&str] = &[
-        "file_path",
-        "Path",
-        "path",
-        "filePath",
-        "filepath",
-        "TargetFile",
-        "AbsolutePath",
-        "DirectoryPath",
-        "SearchPath",
-    ];
-    if let Some(path) =
-        KEYS.iter().find_map(|key| call["rawInput"][key].as_str().map(str::trim).filter(|path| !path.is_empty()))
-    {
-        return Some(path.to_owned());
-    }
-    if let Some(path) = call["locations"].as_array().and_then(|locs| {
-        locs.iter().find_map(|loc| loc["path"].as_str().map(str::trim).filter(|path| !path.is_empty()))
-    }) {
-        return Some(path.to_owned());
-    }
-    if let Some(patch) = call["rawInput"]["patchText"].as_str() {
-        return patch_text_files(patch).into_iter().next();
-    }
-    diff_paths(call).next().map(str::to_owned)
+    call_paths(call).into_iter().next()
 }
 
 pub(super) fn call_file_count(call: &Value) -> usize {

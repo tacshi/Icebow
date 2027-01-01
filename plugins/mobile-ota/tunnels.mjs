@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -15,22 +15,27 @@ const PROVIDER_CACHE_MS = 15000;
 const authNsCache = new Map();
 let cachedProviders = { tailscale: false, tailscaleDnsName: '', cloudflared: false, lan: false, lanIp: '' };
 let cachedProvidersAt = 0;
+let detectInFlight = null;
 
-function hasBinary(bin) {
-  const probe = process.platform === 'win32' ? 'where' : 'which';
-  const res = spawnSync(probe, [bin], { stdio: 'ignore', timeout: 1500 });
-  return res.status === 0;
+function execFileAsync(command, args, options = {}) {
+  return new Promise((resolve) => {
+    execFile(command, args, { encoding: 'utf8', ...options }, (err, stdout) => {
+      resolve({ ok: !err, stdout: typeof stdout === 'string' ? stdout : '' });
+    });
+  });
 }
 
-function probeTailscale() {
-  if (!hasBinary('tailscale')) return { ready: false, dnsName: '' };
+async function hasBinary(bin) {
+  const probe = process.platform === 'win32' ? 'where' : 'which';
+  const res = await execFileAsync(probe, [bin], { timeout: 1500 });
+  return res.ok;
+}
+
+async function probeTailscale() {
+  if (!(await hasBinary('tailscale'))) return { ready: false, dnsName: '' };
   try {
-    const res = spawnSync('tailscale', ['status', '--json'], {
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 2000,
-      encoding: 'utf8',
-    });
-    if (res.status !== 0 || !res.stdout) return { ready: false, dnsName: '' };
+    const res = await execFileAsync('tailscale', ['status', '--json'], { timeout: 2000, maxBuffer: 8 * 1024 * 1024 });
+    if (!res.ok || !res.stdout) return { ready: false, dnsName: '' };
     const parsed = JSON.parse(res.stdout);
     const ready = Boolean(parsed && parsed.BackendState === 'Running');
     const rawDns = String(parsed?.Self?.DNSName || '').replace(/\.$/, '');
@@ -38,6 +43,10 @@ function probeTailscale() {
   } catch {
     return { ready: false, dnsName: '' };
   }
+}
+
+export function stopTailscalePort(subcmd, httpsPort) {
+  return execFileAsync('tailscale', [subcmd, `--https=${httpsPort}`, 'off'], { timeout: 2000 });
 }
 
 function isTailscaleCgnat(ip) {
@@ -83,22 +92,31 @@ export function detectLanAddress() {
   return candidates[0]?.ip || '';
 }
 
-export function detectProviders({ force = false } = {}) {
+export async function detectProviders({ force = false } = {}) {
   const now = Date.now();
   if (!force && cachedProvidersAt > 0 && now - cachedProvidersAt < PROVIDER_CACHE_MS) {
     return cachedProviders;
   }
-  const ts = probeTailscale();
-  const lanIp = detectLanAddress();
-  cachedProviders = {
-    tailscale: ts.ready,
-    tailscaleDnsName: ts.dnsName,
-    cloudflared: hasBinary('cloudflared'),
-    lan: Boolean(lanIp),
-    lanIp,
-  };
-  cachedProvidersAt = now;
-  return cachedProviders;
+  if (!force && detectInFlight) {
+    return detectInFlight;
+  }
+  const run = (async () => {
+    const [ts, cloudflared] = await Promise.all([probeTailscale(), hasBinary('cloudflared')]);
+    const lanIp = detectLanAddress();
+    cachedProviders = {
+      tailscale: ts.ready,
+      tailscaleDnsName: ts.dnsName,
+      cloudflared,
+      lan: Boolean(lanIp),
+      lanIp,
+    };
+    cachedProvidersAt = Date.now();
+    return cachedProviders;
+  })().finally(() => {
+    if (detectInFlight === run) detectInFlight = null;
+  });
+  detectInFlight = run;
+  return run;
 }
 
 export function getCachedProviders() {
@@ -118,14 +136,13 @@ export function tailscalePortsIn(config, ports = new Set()) {
   return ports;
 }
 
-function probeBusyTailscalePorts() {
-  const res = spawnSync('tailscale', ['serve', 'status', '--json'], {
-    stdio: ['ignore', 'pipe', 'ignore'],
+async function probeBusyTailscalePorts() {
+  const res = await execFileAsync('tailscale', ['serve', 'status', '--json'], {
     timeout: 3000,
-    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
   });
   try {
-    if (res.status === 0) return tailscalePortsIn(JSON.parse(res.stdout || '{}'));
+    if (res.ok) return tailscalePortsIn(JSON.parse(res.stdout || '{}'));
   } catch {
     // Said below.
   }
@@ -134,8 +151,8 @@ function probeBusyTailscalePorts() {
   );
 }
 
-export function pickUnusedTailscalePort(shares) {
-  const used = probeBusyTailscalePorts();
+export async function pickUnusedTailscalePort(shares) {
+  const used = await probeBusyTailscalePorts();
   for (const entry of shares.values()) {
     if (entry.tailscaleHttpsPort) used.add(entry.tailscaleHttpsPort);
   }

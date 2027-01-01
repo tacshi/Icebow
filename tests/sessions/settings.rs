@@ -19,7 +19,7 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
     let chosen = |appearance: &str, icon: &str| {
         let version = env!("CARGO_PKG_VERSION");
         format!(
-            "appearance={appearance}\nicon={icon}\nwelcomed=role,agents,history,permissions,phone\nseen_version={version}\n"
+            "appearance={appearance}\nicon={icon}\nlocal_host=on\nwelcomed=role,agents,history,permissions,phone\nseen_version={version}\n"
         )
     };
     assert_eq!(kept(), chosen("dark", "glacier"));

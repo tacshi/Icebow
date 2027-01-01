@@ -2,6 +2,7 @@ mod account;
 mod codex;
 mod install;
 mod known;
+mod on_path;
 pub mod profiles;
 mod quota;
 pub(crate) mod routing;

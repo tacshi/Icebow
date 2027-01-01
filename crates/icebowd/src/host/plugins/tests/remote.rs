@@ -375,7 +375,11 @@ async fn a_remote_mcp_server_is_followed_through_ended_sessions_and_open_streams
                     )
                 }
                 "tools/list" => {
-                    plain("200 OK", answer(json!({ "tools": [{ "name": "look", "inputSchema": {} }] })).to_string())
+                    let page = match parsed["params"]["cursor"].as_str() {
+                        None => json!({ "tools": [{ "name": "look", "inputSchema": {} }], "nextCursor": "more" }),
+                        Some(_) => json!({ "tools": [{ "name": "listen", "inputSchema": {} }] }),
+                    };
+                    plain("200 OK", answer(page).to_string())
                 }
                 "tools/call" => {
                     calls += 1;
@@ -417,6 +421,8 @@ async fn a_remote_mcp_server_is_followed_through_ended_sessions_and_open_streams
     let mgr = PluginManager::open(&home, Arc::new(FakeBridge::default()), shared, HostConnectors::open(&home).unwrap())
         .unwrap();
     mgr.add_from_dir(&src).await.unwrap();
+    let named: Vec<String> = mgr.tools().into_iter().map(|tool| tool.name).collect();
+    assert_eq!(named, ["listen", "look"]);
     let session = SessionId("w1".into());
     let call = || tokio::time::timeout(Duration::from_secs(8), mgr.call_tool(&session, "remote", "look", json!({})));
     assert_eq!(call().await.expect("an open stream is not waited out").unwrap()["text"], json!("seen"));
@@ -770,7 +776,7 @@ async fn bundled_notion_and_figma_plugins_use_connector_auth() {
                     })
                     .to_string(),
                 ),
-                "/v1/blocks/page-123/children?page_size=50" => (
+                "/v1/blocks/page-123/children?page_size=100" => (
                     "200 OK",
                     json!({
                         "results": [{

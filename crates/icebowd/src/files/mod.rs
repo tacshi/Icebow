@@ -1,10 +1,7 @@
-use std::{
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
-};
+//! A session's folders and the repositories they are: what git says of them, what changed there,
+//! and the code hosts they are pushed to.
 
-use anyhow::{Context, Result, bail};
+use std::path::{Path, PathBuf};
 
 mod branch;
 pub(crate) mod bundle;
@@ -12,48 +9,45 @@ pub(crate) mod carry;
 pub(crate) mod ci;
 mod find;
 pub(crate) mod forge;
+mod git;
 pub(crate) mod github;
-mod hooks;
 mod logo;
 pub(crate) mod managed;
-mod put_back;
 mod remote;
 mod ship;
+mod snapshot;
 mod worktree;
 
 pub(crate) use branch::{
-    Branch, RepoRefs, branch_created_since, branches, checked_out, delete_left, fast_forward_trunk, first_commit,
-    git_state, git_work, has_commits, is_managed_origin, is_trunk, left_of, on_branch, on_trunk, schedule_head_commit,
-    sync_trunk, trunk,
+    Branch, Busy, RepoRefs, Standing, branch_created_since, branches, checked_out, delete_left, fast_forward_trunk,
+    first_commit, git_state, git_work, git_work_seen, has_commits, is_managed_origin, is_trunk, left_of, on_branch,
+    on_trunk, schedule_head_commit, sync_trunk, trunk,
 };
 pub(crate) use carry::repath::Repath;
 pub(crate) use find::{changed_within, find};
 pub(crate) use forge::pr_detect::is_pr_create_command;
+pub(crate) use git::{
+    git_output,
+    settings::{ORIGIN, origin_address, origin_as_kept},
+};
 pub(crate) use github::{BranchPr, PrLinkMeta, repo_slug};
 pub(crate) use logo::Logos;
 pub(crate) use managed::{
     ManagedRepoLocks, managed_default_branch, repo_display_name, worktree_has_skipped_setup_hooks,
 };
-pub(crate) use put_back::{Repository, Span, has_snapshot, laid_over, put_back, what_is_left};
 pub(crate) use remote::{Pushed, Remotes, other_worktree_branches};
-pub(crate) use ship::{ORIGIN, aside, commit, destination, discard, loose, push, stash, stashed, unstash};
-pub(crate) use worktree::{Worktree, tidy_landed_branch};
+pub(crate) use ship::{aside, commit, destination, discard, push, stash, stashed, unstash};
+pub(crate) use snapshot::{
+    Changed, How, PLAIN_DIFF, Repository, Span, changed, compared, diff, has_snapshot, how_many_changed, laid_over,
+    look, prune_turn_refs, put_back, what_is_left,
+};
+pub(crate) use worktree::{Start, Worktree, tidy_landed_branch};
 
-const MOST: usize = 400_000;
+use git::{git, word};
 
 pub(crate) fn is_repository(folder: &Path) -> bool {
     let git = folder.join(".git");
     git.is_file() || git.join("HEAD").is_file()
-}
-
-/// Resolves the `.git` directory for `folder`, following a worktree's `.git` file pointer.
-pub(super) fn git_dir(folder: &Path) -> Option<PathBuf> {
-    let dot_git = folder.join(".git");
-    if dot_git.is_dir() {
-        return Some(dot_git);
-    }
-    let pointer = std::fs::read_to_string(&dot_git).ok()?;
-    Some(folder.join(pointer.strip_prefix("gitdir:")?.trim()))
 }
 
 /// Strips Windows extended-length verbatim prefixes (`\\?\` / `\\?\UNC\`) from a path string.
@@ -216,38 +210,6 @@ pub(crate) fn worktree_git_dirs(folder: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// Resolves the repository's `config` file path (following `commondir` for linked worktrees).
-pub(crate) fn git_config_path(folder: &Path) -> Option<PathBuf> {
-    let dir = git_dir(folder)?;
-    let commondir = dir.join("commondir");
-    if let Ok(rel) = std::fs::read_to_string(&commondir) {
-        let trimmed = rel.trim();
-        if !trimmed.is_empty() {
-            return Some(dir.join(trimmed).join("config"));
-        }
-    }
-    Some(dir.join("config"))
-}
-
-/// Latest modified time of user-level git config files (`~/.gitconfig`, `$XDG_CONFIG_HOME/git/config`),
-/// used to invalidate cached remote detection when `insteadOf` or global git settings change.
-pub(crate) fn global_git_config_mtime() -> Option<std::time::SystemTime> {
-    let mut latest: Option<std::time::SystemTime> = None;
-    let mut consider = |path: PathBuf| {
-        if let Ok(modified) = std::fs::metadata(path).and_then(|m| m.modified()) {
-            latest = Some(latest.map_or(modified, |cur| cur.max(modified)));
-        }
-    };
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) {
-        consider(home.join(".gitconfig"));
-        consider(home.join(".config").join("git").join("config"));
-    }
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
-        consider(xdg.join("git").join("config"));
-    }
-    latest
-}
-
 /// Returns the git repository root containing `folder`, when `folder` is inside a git worktree.
 pub(crate) fn git_root(folder: &Path) -> Option<PathBuf> {
     if !folder.is_dir() {
@@ -325,289 +287,6 @@ fn scan_nested_repos(dir: &Path, depth: usize, visited: &mut usize, found: &mut 
     }
 }
 
-fn git_program() -> std::ffi::OsString {
-    #[cfg(windows)]
-    {
-        if let Some(path) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&path) {
-                let candidate = dir.join("git.exe");
-                if candidate.is_file() {
-                    return candidate.into_os_string();
-                }
-            }
-        }
-        let mut fallbacks = Vec::new();
-        if let Some(pf) = std::env::var_os("ProgramFiles") {
-            fallbacks.push(PathBuf::from(pf).join("Git").join("cmd").join("git.exe"));
-        }
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            fallbacks.push(PathBuf::from(local).join("Programs").join("Git").join("cmd").join("git.exe"));
-        }
-        if let Some(found) = fallbacks.into_iter().find(|p| p.is_file()) {
-            return found.into_os_string();
-        }
-    }
-    "git".into()
-}
-
-pub(super) fn git_bare() -> Command {
-    let mut git = Command::new(git_program());
-    icebow_link::active_subprocess_env().apply_std(&mut git);
-    for inherited in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"] {
-        git.env_remove(inherited);
-    }
-    git.env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .stdin(Stdio::null());
-    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
-        git.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
-    }
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut git, 0x0800_0000);
-    git
-}
-
-fn git(folder: &Path) -> Command {
-    let mut git = git_bare();
-    git.arg("-C").arg(folder).args(["-c", "core.quotePath=false", "--literal-pathspecs"]);
-    git
-}
-
-fn out(git: &mut Command) -> Result<Vec<u8>> {
-    let done = git.output().context("git could not be run")?;
-    if !done.status.success() {
-        bail!("git said: {}", String::from_utf8_lossy(&done.stderr).trim());
-    }
-    Ok(done.stdout)
-}
-
-fn word(git: &mut Command) -> Result<String> {
-    Ok(String::from_utf8_lossy(&out(git)?).trim().to_owned())
-}
-
-/// What git says to `args` when told `input`.
-fn fed(folder: &Path, args: &[&str], input: &str) -> Result<Vec<u8>> {
-    let mut child = git(folder)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("git could not be run")?;
-    let mut stdin = child.stdin.take().context("git takes what it is told")?;
-    let input = input.to_owned();
-    // Told from beside: git may answer before it has heard it all.
-    let telling = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, input.as_bytes()));
-    let done = child.wait_with_output().context("git could not be run")?;
-    let _ = telling.join();
-    if !done.status.success() {
-        bail!("git said: {}", String::from_utf8_lossy(&done.stderr).trim());
-    }
-    Ok(done.stdout)
-}
-
-/// The object each of `names` stands for in `folder`, if it is there. They are asked for together: on
-/// Windows it takes git far longer to start than to answer.
-fn objects(folder: &Path, names: &[String]) -> Result<Vec<Option<String>>> {
-    if names.is_empty() {
-        return Ok(Vec::new());
-    }
-    // A name is a line of its own, and none that git knows holds a space.
-    let asked = |name: &String| if name.contains(char::is_whitespace) { "\n".to_owned() } else { format!("{name}\n") };
-    let told = fed(folder, &["cat-file", "--batch-check=%(objectname)"], &names.iter().map(asked).collect::<String>())?;
-    let told = String::from_utf8_lossy(&told).into_owned();
-    let found = |line: &str| bundle::is_valid_commit_hash(line).then(|| line.to_owned());
-    let found: Vec<_> = told.lines().map(found).collect();
-    if found.len() != names.len() {
-        bail!("git did not say what each name is in {}", folder.display());
-    }
-    Ok(found)
-}
-
-fn tree(folder: &Path, index: &Path) -> Result<String> {
-    out(git(folder).env("GIT_INDEX_FILE", index).args(["add", "--all", "--", "."]))?;
-    word(git(folder).env("GIT_INDEX_FILE", index).arg("write-tree"))
-}
-
-/// A name in `scratch` for an index of our own, so the repository's stays as it is.
-fn scratch_index(scratch: &Path) -> Result<PathBuf> {
-    static MADE: AtomicU64 = AtomicU64::new(0);
-    std::fs::create_dir_all(scratch).with_context(|| format!("could not make {}", scratch.display()))?;
-    Ok(scratch.join(format!("index-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed))))
-}
-
-/// Keeps the files of `folder` as they are, committed or not, at `name`, and says which commit holds them.
-pub(crate) fn record(scratch: &Path, folder: &Path, name: &str) -> Result<String> {
-    keep(folder, &files_of(scratch, folder)?, name)
-}
-
-/// The tree that names the files of `folder` as they are, committed or not.
-fn files_of(scratch: &Path, folder: &Path) -> Result<String> {
-    let git_dir = PathBuf::from(word(git(folder).args(["rev-parse", "--absolute-git-dir"]))?);
-    let index = scratch_index(scratch)?;
-    let seeded = std::fs::copy(git_dir.join("index"), &index).is_ok();
-    let made = tree(folder, &index).or_else(|why| {
-        if !seeded {
-            return Err(why);
-        }
-        let _ = std::fs::remove_file(&index);
-        tree(folder, &index)
-    });
-    let _ = std::fs::remove_file(&index);
-    made
-}
-
-/// Keeps the files `tree` names at `name`, and says which commit holds them.
-fn keep(folder: &Path, tree: &str, name: &str) -> Result<String> {
-    keep_after(folder, tree, name, None)
-}
-
-/// Keeps the files `tree` names at `name`, in a commit that follows `parent`, and says which it is.
-fn keep_after(folder: &Path, tree: &str, name: &str, parent: Option<&str>) -> Result<String> {
-    let follows = parent.map(|parent| ["-p", parent]);
-    let commit = word(
-        git(folder)
-            .args(["commit-tree", tree, "-m", name])
-            .args(follows.iter().flatten())
-            .env("GIT_AUTHOR_NAME", "Icebow")
-            .env("GIT_AUTHOR_EMAIL", "icebow@localhost")
-            .env("GIT_COMMITTER_NAME", "Icebow")
-            .env("GIT_COMMITTER_EMAIL", "icebow@localhost"),
-    )?;
-    out(git(folder).args(["update-ref", name, &commit]))?;
-    Ok(commit)
-}
-
-/// Removes `refs/icebow/turns/<session>/*` snapshot refs recorded for an archived session.
-pub(crate) fn prune_turn_refs(folder: &Path, session: &str) {
-    if !is_repository(folder) || session.is_empty() {
-        return;
-    }
-    let prefix = format!("refs/icebow/turns/{session}/");
-    let Ok(listed) = out(git(folder).args(["for-each-ref", "--format=%(refname)", &prefix])) else {
-        return;
-    };
-    let text = String::from_utf8_lossy(&listed);
-    let mut stdin_buf = String::new();
-    for line in text.lines().map(str::trim).filter(|l| l.starts_with(&prefix)) {
-        stdin_buf.push_str("delete ");
-        stdin_buf.push_str(line);
-        stdin_buf.push('\n');
-    }
-    if stdin_buf.is_empty() {
-        return;
-    }
-    if let Ok(mut child) = git(folder)
-        .args(["update-ref", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = std::io::Write::write_all(&mut stdin, stdin_buf.as_bytes());
-        }
-        let _ = child.wait();
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum How {
-    Added,
-    Changed,
-    Removed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Changed {
-    pub path: String,
-    pub how: How,
-    pub lines: Option<(u32, u32)>,
-}
-
-pub(crate) fn changed(folder: &Path, before: &str, after: &str) -> Result<Vec<Changed>> {
-    let between = |what: &str| out(git(folder).args(["diff", "--no-renames", what, "-z", before, after]));
-    let named = between("--name-status")?;
-    let counted = between("--numstat")?;
-    let lines: std::collections::HashMap<String, Option<(u32, u32)>> = counted
-        .split(|byte| *byte == 0)
-        .filter_map(|file| {
-            let file = String::from_utf8_lossy(file);
-            let mut parts = file.splitn(3, '\t');
-            let (added, removed, path) = (parts.next()?, parts.next()?, parts.next()?);
-            Some((path.to_owned(), added.parse().ok().zip(removed.parse().ok())))
-        })
-        .collect();
-    let mut fields = named.split(|byte| *byte == 0).map(String::from_utf8_lossy);
-    let mut files = Vec::new();
-    while let (Some(letter), Some(path)) = (fields.next(), fields.next()) {
-        let how = match letter.as_ref() {
-            "A" => How::Added,
-            "D" => How::Removed,
-            _ => How::Changed,
-        };
-        let lines = lines.get(path.as_ref()).and_then(|lines| *lines);
-        files.push(Changed { path: path.into_owned(), how, lines });
-    }
-    Ok(files)
-}
-
-/// What `git <args>` prints in `dir`, trimmed: none when it fails or prints nothing.
-pub(crate) fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = git(dir).args(args).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (!text.is_empty()).then_some(text)
-}
-
-pub(crate) fn diff(folder: &Path, before: &str, after: &str, path: &str) -> Result<(String, bool)> {
-    shown(folder, before, after, Some(path))
-}
-
-pub(crate) fn patch(folder: &Path, before: &str, after: &str) -> Result<(String, bool)> {
-    shown(folder, before, after, None)
-}
-
-/// Asks Git for a diff to be read line by line, whatever the person's own diff settings are: no
-/// colours, no programs of theirs run, and an unchanged blank line keeps the space it starts with.
-pub(crate) const PLAIN_DIFF: [&str; 6] =
-    ["-c", "diff.suppressBlankEmpty=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv"];
-
-fn shown(folder: &Path, before: &str, after: &str, only: Option<&str>) -> Result<(String, bool)> {
-    let mut asked = git(folder);
-    asked.args(PLAIN_DIFF).args(["--no-renames", "--unified=3", before, after]);
-    if let Some(path) = only {
-        asked.args(["--", path]);
-    }
-    let shown = out(&mut asked)?;
-    let cut = shown.len() > MOST;
-    let kept = if cut {
-        shown[..MOST].iter().rposition(|byte| *byte == b'\n').map_or(MOST, |end| end + 1)
-    } else {
-        shown.len()
-    };
-    Ok((String::from_utf8_lossy(&shown[..kept]).into_owned(), cut))
-}
-
-pub(crate) fn first_change(diff: &str) -> Option<u32> {
-    let mut lines = diff.lines();
-    let place = loop {
-        let line = lines.next()?;
-        if line.starts_with("@@") {
-            break line;
-        }
-        if line.starts_with("Binary files ") {
-            return None;
-        }
-    };
-    let start: u32 = place.split('+').nth(1)?.split([',', ' ']).next()?.parse().ok()?;
-    let same = lines.take_while(|line| line.is_empty() || line.starts_with(' ')).count() as u32;
-    Some((start + same).max(1))
-}
-
 /// A test repository's `.gitattributes`: its files are checked out as written, whatever line endings the
 /// Git of this computer is set to use.
 #[cfg(test)]
@@ -615,7 +294,7 @@ const EXACT_BYTES: &str = "* -text\n";
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
+    use super::{git::out, snapshot::record, *};
 
     /// Runs git in `at` as a person with a name, and gives what it said.
     pub(crate) fn run(at: &Path, args: &[&str]) -> String {
@@ -630,7 +309,7 @@ pub(crate) mod tests {
         String::from_utf8_lossy(&done.stdout).trim().to_owned()
     }
 
-    pub(super) fn repository(name: &str) -> (PathBuf, PathBuf) {
+    pub(crate) fn repository(name: &str) -> (PathBuf, PathBuf) {
         let home = std::env::temp_dir().join(format!("mf-files-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
@@ -645,90 +324,6 @@ pub(crate) mod tests {
         (home, repo)
     }
 
-    fn said(repo: &Path, args: &[&str]) -> String {
-        word(git(repo).args(args)).unwrap()
-    }
-
-    #[test]
-    fn a_snapshot_holds_the_files_as_they_are_and_leaves_the_repository_as_it_was() {
-        let (home, repo) = repository("holds");
-        std::fs::write(repo.join("README.md"), "# tide-tables\n\nFor Whitby.\n").unwrap();
-        out(git(&repo).args(["add", "README.md"])).unwrap();
-        std::fs::write(repo.join("tides.csv"), "day,high\nmon,04:12\ntue,05:03\nwed,05:51\n").unwrap();
-        std::fs::write(repo.join("notes.txt"), "spring tide on the 3rd\n").unwrap();
-        std::fs::create_dir_all(repo.join("build")).unwrap();
-        std::fs::write(repo.join("build/out.bin"), "not kept").unwrap();
-        let (head, status) = (said(&repo, &["rev-parse", "HEAD"]), said(&repo, &["status", "--porcelain"]));
-
-        let kept = record(&home.join("tmp"), &repo, "refs/icebow/turns/w1/1/before").unwrap();
-        assert_eq!(said(&repo, &["rev-parse", "refs/icebow/turns/w1/1/before"]), kept);
-        let files = said(&repo, &["ls-tree", "-r", "--name-only", &kept]);
-        assert_eq!(files.lines().collect::<Vec<_>>(), [".gitignore", "README.md", "notes.txt", "tides.csv"]);
-        assert_eq!(said(&repo, &["show", &format!("{kept}:tides.csv")]).lines().count(), 4);
-        assert_eq!(said(&repo, &["rev-parse", "HEAD"]), head);
-        assert_eq!(said(&repo, &["status", "--porcelain"]), status);
-        assert_eq!(said(&repo, &["branch", "--list"]), "* main");
-        assert_eq!(said(&repo, &["log", "--oneline"]).lines().count(), 1);
-        assert_eq!(said(&repo, &["for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags"]), "refs/heads/main");
-        assert_eq!(std::fs::read_dir(home.join("tmp")).unwrap().count(), 0);
-        let _ = std::fs::remove_dir_all(home);
-    }
-
-    #[test]
-    fn names_are_looked_up_together_and_each_that_is_not_there_is_known_as_such() {
-        let (home, repo) = repository("objects");
-        let head = word(git(&repo).args(["rev-parse", "HEAD"])).unwrap();
-        let tree = word(git(&repo).args(["rev-parse", "HEAD^{tree}"])).unwrap();
-        let none = "0123456789abcdef0123456789abcdef01234567";
-        let asked = ["HEAD^{commit}", "refs/heads/none", "", "HEAD\nHEAD", none, "HEAD^{tree}"].map(str::to_owned);
-        let found = objects(&repo, &asked).unwrap();
-        assert_eq!(found, [Some(head), None, None, None, None, Some(tree)]);
-        assert_eq!(objects(&repo, &[]).unwrap(), []);
-
-        let empty = home.join("empty");
-        std::fs::create_dir_all(&empty).unwrap();
-        run(&empty, &["init", "--quiet"]);
-        assert_eq!(objects(&empty, &asked[..1]).unwrap(), [None], "nothing is committed yet");
-        let _ = std::fs::remove_dir_all(home);
-    }
-
-    #[test]
-    fn two_snapshots_are_compared_file_by_file() {
-        let (home, repo) = repository("compared");
-        let before = record(&home.join("tmp"), &repo, "refs/icebow/turns/w1/1/before").unwrap();
-        std::fs::write(repo.join("tides.csv"), "day,high\nmon,04:12\ntue,05:10\nwed,05:51\n").unwrap();
-        std::fs::write(repo.join("notes.txt"), "spring tide\n").unwrap();
-        std::fs::write(repo.join("chart.png"), [0_u8, 159, 146, 150, 0, 1]).unwrap();
-        std::fs::remove_file(repo.join("README.md")).unwrap();
-        let after = record(&home.join("tmp"), &repo, "refs/icebow/turns/w1/1/after").unwrap();
-
-        let files = changed(&repo, &before, &after).unwrap();
-        let file = |path: &str, how, lines| Changed { path: path.into(), how, lines };
-        assert_eq!(
-            files,
-            [
-                file("README.md", How::Removed, Some((0, 1))),
-                file("chart.png", How::Added, None),
-                file("notes.txt", How::Added, Some((1, 0))),
-                file("tides.csv", How::Changed, Some((2, 1))),
-            ]
-        );
-        let (shown, cut) = diff(&repo, &before, &after, "tides.csv").unwrap();
-        assert!(!cut);
-        assert!(shown.contains("@@ -1,3 +1,4 @@"), "{shown}");
-        assert!(shown.contains("-tue,05:03\n+tue,05:10\n+wed,05:51\n"), "{shown}");
-        out(git(&repo).args(["config", "diff.suppressBlankEmpty", "true"])).unwrap();
-        std::fs::write(repo.join("notes.txt"), "a\n\nb\n").unwrap();
-        let blank = record(&home.join("tmp"), &repo, "refs/icebow/turns/w1/3/before").unwrap();
-        std::fs::write(repo.join("notes.txt"), "a\n\nc\n").unwrap();
-        let past = record(&home.join("tmp"), &repo, "refs/icebow/turns/w1/3/after").unwrap();
-        assert!(diff(&repo, &blank, &past, "notes.txt").unwrap().0.contains("\n a\n \n-b\n+c\n"));
-        std::fs::write(repo.join("notes.txt"), "spring tide\n").unwrap();
-        let same = record(&home.join("tmp"), &repo, "refs/icebow/turns/w1/2/before").unwrap();
-        assert_eq!(changed(&repo, &after, &same).unwrap(), []);
-        let _ = std::fs::remove_dir_all(home);
-    }
-
     #[test]
     fn a_folder_that_only_looks_like_a_repository_is_not_taken_for_one() {
         let home = std::env::temp_dir().join(format!("mf-files-{}-fake", std::process::id()));
@@ -738,18 +333,6 @@ pub(crate) mod tests {
         assert!(is_repository(&home.join("repo")));
         assert!(record(&home.join("tmp"), &home.join("repo"), "refs/icebow/turns/w1/1/before").is_err());
         let _ = std::fs::remove_dir_all(home);
-    }
-
-    #[test]
-    fn first_change_finds_the_first_changed_line_in_a_diff() {
-        let diff = "diff --git a/tides.csv b/tides.csv\nindex 1a2b..3c4d 100644\n--- a/tides.csv\n+++ b/tides.csv\n\
-                    @@ -1,3 +1,3 @@\n day,high\n-tue,05:03\n+tue,05:10\n\n\\ No newline at end of file\n";
-        let picture =
-            "diff --git a/chart.png b/chart.png\nnew file mode 100644\nBinary files /dev/null and b/chart.png differ\n";
-        assert_eq!(first_change(diff), Some(2));
-        assert_eq!(first_change("--- a/x\n+++ b/x\n@@ -0,0 +1,2 @@\n+one\n+two\n"), Some(1));
-        assert_eq!(first_change(picture), None);
-        assert_eq!(first_change(""), None);
     }
 
     #[test]
@@ -789,7 +372,7 @@ pub(crate) mod tests {
         let wt = home.join("wt/linked");
         out(git(&repo).args(["worktree", "add", "--quiet", "-b", "wt-branch", &wt.to_string_lossy(), "main"])).unwrap();
         let common = clean(repo.join(".git"));
-        let wt_gitdir = clean(git_dir(&wt).unwrap());
+        let wt_gitdir = clean(git::refs::git_dir(&wt).unwrap());
         let expected_linked = vec![common.join("objects"), common.join("refs"), common.join("logs"), wt_gitdir.clone()];
         assert_eq!(worktree_git_dirs(&wt), expected_linked);
         // Never returns `.git` itself, `hooks`, or `config`.
@@ -808,7 +391,7 @@ pub(crate) mod tests {
         out(git(&bare).args(["worktree", "add", "--quiet", "-b", "bare-branch", &bare_wt.to_string_lossy(), "main"]))
             .unwrap();
         let clean_bare = clean(bare.clone());
-        let bare_wt_gitdir = clean(git_dir(&bare_wt).unwrap());
+        let bare_wt_gitdir = clean(git::refs::git_dir(&bare_wt).unwrap());
         let mut expected_bare = vec![clean_bare.join("objects"), clean_bare.join("refs")];
         if clean_bare.join("logs").is_dir() {
             expected_bare.push(clean_bare.join("logs"));
@@ -820,7 +403,7 @@ pub(crate) mod tests {
         let rel_wt = home.join("wt/relative");
         out(git(&repo).args(["worktree", "add", "--quiet", "-b", "rel-branch", &rel_wt.to_string_lossy(), "main"]))
             .unwrap();
-        let rel_gitdir = clean(git_dir(&rel_wt).unwrap());
+        let rel_gitdir = clean(git::refs::git_dir(&rel_wt).unwrap());
         let rel_name = rel_gitdir.file_name().unwrap().to_string_lossy();
         std::fs::write(rel_wt.join(".git"), format!("gitdir: ../../repo/.git/worktrees/{rel_name}\n")).unwrap();
         assert_eq!(

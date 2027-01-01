@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, time::Duration};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use futures_util::{StreamExt, stream};
 use icebow_proto::{
     RexBlockInfo, RexFloatingLayerInfo, RexLayoutNode, RexSessionInfo, RexSplitDirection, RexWindowInfo,
@@ -574,6 +574,30 @@ pub(super) fn select_program_status(records: &[Value]) -> (Option<String>, Optio
     (state, kind, detail)
 }
 
+/// The one `query` names `among` sessions or blocks: by its whole `id`, else by its label, else by
+/// how its id starts. What fits several is refused with their ids, so nothing is typed into the
+/// wrong terminal.
+fn named<'a>(among: &[&'a Value], id: &str, query: &str) -> Result<Option<&'a Value>> {
+    let id_of = |one: &Value| one[id].as_str().unwrap_or_default().to_owned();
+    if let Some(exact) = among.iter().find(|one| one[id].as_str() == Some(query)) {
+        return Ok(Some(exact));
+    }
+    let labelled = |one: &&&Value| one["label"].as_str().is_some_and(|label| label.eq_ignore_ascii_case(query));
+    let begun = |one: &&&Value| one[id].as_str().is_some_and(|id| id.starts_with(query));
+    let mut fits: Vec<&Value> = among.iter().filter(labelled).copied().collect();
+    if fits.is_empty() || query.is_empty() {
+        fits = among.iter().filter(begun).copied().collect();
+    }
+    match fits.as_slice() {
+        [] => Ok(None),
+        [only] => Ok(Some(only)),
+        several => {
+            let ids: Vec<String> = several.iter().map(|one| id_of(one)).collect();
+            bail!("`{query}` fits more than one: {}. Give a whole id.", ids.join(", "))
+        }
+    }
+}
+
 pub(super) async fn resolve_rex_block(
     client: &RexClient,
     session_query: &str,
@@ -583,17 +607,11 @@ pub(super) async fn resolve_rex_block(
     let list_val = client.call("session.list", json!({}), REX_RPC_TIMEOUT).await?;
     let sessions = list_val["sessions"].as_array().cloned().unwrap_or_default();
 
-    let matched_session = if sq.is_empty() && sessions.len() == 1 {
-        sessions.first()
-    } else {
-        sessions.iter().find(|s| {
-            s["session_id"].as_str() == Some(sq)
-                || s["label"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(sq))
-                || s["session_id"].as_str().is_some_and(|id| id.starts_with(sq))
-        })
-    };
-    let Some(sess) = matched_session else {
-        bail!("Rex session `{sq}` not found. Call list_rex to see available sessions.");
+    let sessions: Vec<&Value> = sessions.iter().collect();
+    let sess = match sessions.as_slice() {
+        [only] if sq.is_empty() => only,
+        _ => named(&sessions, "session_id", sq)?
+            .with_context(|| format!("Rex session `{sq}` not found. Call list_rex to see available sessions."))?,
     };
     let session_id = sess["session_id"].as_str().unwrap_or_default().to_owned();
     let session_label = sess["label"].as_str().unwrap_or_default().to_owned();
@@ -611,15 +629,8 @@ pub(super) async fn resolve_rex_block(
 
     let bq = block_query.map(str::trim).filter(|s| !s.is_empty());
     let chosen = if let Some(bq) = bq {
-        terminals
-            .iter()
-            .copied()
-            .find(|b| {
-                b["block_id"].as_str() == Some(bq)
-                    || b["label"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(bq))
-                    || b["block_id"].as_str().is_some_and(|id| id.starts_with(bq))
-            })
-            .ok_or_else(|| anyhow::anyhow!("Rex terminal block `{bq}` not found in session `{sq}`."))?
+        named(&terminals, "block_id", bq)?
+            .with_context(|| format!("Rex terminal block `{bq}` not found in session `{sq}`."))?
     } else {
         // Default to the active window's focused block from `session.view`, falling back to the first terminal.
         let focused_id =
@@ -650,6 +661,29 @@ pub(super) async fn resolve_rex_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rex_name_picks_the_one_it_names_and_no_other() {
+        let all = [
+            json!({ "session_id": "session:12", "label": "build" }),
+            json!({ "session_id": "session:1", "label": "notes" }),
+            json!({ "session_id": "session:abc", "label": "session:12" }),
+            json!({ "session_id": "session:abd", "label": "Notes" }),
+        ];
+        let all: Vec<&Value> = all.iter().collect();
+        let id = |query: &str| {
+            named(&all, "session_id", query).map(|one| one.map(|one| one["session_id"].as_str().unwrap().to_owned()))
+        };
+        assert_eq!(id("session:1").unwrap().as_deref(), Some("session:1"), "a whole id before the start of another");
+        assert_eq!(id("session:12").unwrap().as_deref(), Some("session:12"), "an id before a label");
+        assert_eq!(id("BUILD").unwrap().as_deref(), Some("session:12"));
+        assert_eq!(id("session:abc").unwrap().as_deref(), Some("session:abc"));
+        assert_eq!(id("nothing").unwrap(), None);
+        for unclear in ["session:ab", "notes", ""] {
+            let why = id(unclear).expect_err(unclear).to_string();
+            assert!(why.contains("session:abd"), "{unclear:?}: {why}");
+        }
+    }
 
     #[test]
     fn parse_session_view_extracts_nested_splits_zoom_and_prunes_non_terminals() {

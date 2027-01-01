@@ -800,13 +800,19 @@ impl Surface for CanvasSurface {
         let reload_nonce = self.reload_nonce;
 
         // Defer creating and loading the OS WebView until this Canvas is opened for the first time,
-        // then keep it mounted (`keep_alive`) so switching tabs or closing Stage preserves JS state.
-        // Avoiding hidden `0x0` WebView loads prevents iOS WKWebView from initializing viewport layout
-        // before the Stage sheet has real dimensions and saves memory for unopened canvases.
-        let ever_active = signal(untracked(|| ctx.active.get()));
+        // keep it mounted while the Canvas tab remains open in Stage (`is_surface_open`), and
+        // unmount it once closed from Stage so inline and Stage never leak duplicate WebViews.
+        let stage_sid = self.surface_id();
+        let mounted = signal(untracked(|| ctx.active.get()));
         effect(move || {
-            if ctx.active.get() && !ever_active.get_untracked() {
-                ever_active.set(true);
+            let active = ctx.active.get();
+            let open = desk.stage().is_surface_open(&stage_sid);
+            if active {
+                if !mounted.get_untracked() {
+                    mounted.set(true);
+                }
+            } else if !open && mounted.get_untracked() {
+                mounted.set(false);
             }
         });
 
@@ -826,7 +832,7 @@ impl Surface for CanvasSurface {
         };
         let web_sends = sends.clone();
         let mounted_web = when(
-            move || ever_active.get(),
+            move || mounted.get(),
             move || {
                 mount_canvas_webview(CanvasWebViewOpts {
                     desk,
@@ -1236,8 +1242,9 @@ fn inline_canvas_card(
     let view_url = move || canvas_meta.get().and_then(|(_, _, _, _, url)| url);
 
     let stage_sid = surface_id.clone();
-    // Under Glance too: the canvas stays alive on the Stage, and must not load again here.
-    let in_stage = computed(move || desk.stage().is_surface_in_front(&stage_sid));
+    // Mutually exclusive with the Stage WebView: while this Canvas tab stays open in Stage
+    // (including behind another Stage tab or Glance), Stage owns the live WebView.
+    let in_stage = computed(move || desk.stage().is_surface_open(&stage_sid));
 
     let open_stage_id = surface_id.clone();
     let open_stage = Rc::new(move || {

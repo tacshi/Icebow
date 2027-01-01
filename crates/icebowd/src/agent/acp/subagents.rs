@@ -224,14 +224,15 @@ impl Subagent {
 }
 
 impl Subagents {
-    /// What `update` tells of a subagent, in the session of the subagent `of`, or in the agent's own.
-    pub(super) fn hear(&mut self, of: Option<&str>, update: &Value, now_ms: u64) -> Vec<Value> {
+    /// What `update` tells of a subagent, in the session of the subagent `of`, or in the agent's own,
+    /// which is `own`.
+    pub(super) fn hear(&mut self, own: Option<&str>, of: Option<&str>, update: &Value, now_ms: u64) -> Vec<Value> {
         match (update["sessionUpdate"].as_str().unwrap_or_default(), of) {
             ("subagent_update", _) => {
                 let Some(session) = update["sessionId"].as_str() else { return Vec::new() };
                 self.at(session).told_of(of, session, update, now_ms)
             }
-            ("session_message", _) => self.message(of, update),
+            ("session_message", _) => self.message(own, of, update),
             (_, Some(session)) => self.at(session).showed(session, update, now_ms),
             _ => Vec::new(),
         }
@@ -246,11 +247,12 @@ impl Subagents {
 
     /// A message between two sessions, which each of them shows: what a subagent sends the one that
     /// started it is its answer, and any other is what the one it goes to is asked to do.
-    fn message(&mut self, of: Option<&str>, update: &Value) -> Vec<Value> {
+    fn message(&mut self, own: Option<&str>, of: Option<&str>, update: &Value) -> Vec<Value> {
         let Some(said) = words(&update["content"]) else { return Vec::new() };
         let from = update["senderSessionId"].as_str();
         let to = update["recipientSessionId"].as_str().or(of);
-        let to_subagent = to.filter(|to| self.known.contains_key(*to));
+        // It may be one that is not told of yet.
+        let to_subagent = to.filter(|to| own.is_some_and(|own| own != *to) || self.known.contains_key(*to));
         if let Some(sender) = from.and_then(|from| self.known.get_mut(from))
             && sender.answers(to_subagent)
         {
@@ -293,7 +295,7 @@ mod tests {
     impl Shown {
         fn hear(&mut self, of: Option<&str>, update: &Value) {
             self.now_ms += 1;
-            for told in self.subagents.hear(of, update, self.now_ms) {
+            for told in self.subagents.hear(Some("main"), of, update, self.now_ms) {
                 self.tasks.hear(&told, self.now_ms);
                 for shown in self.turn.shown(&told) {
                     let shape::Shown::Step { text, detail: Some(detail), .. } = shown else { continue };
@@ -471,6 +473,24 @@ mod tests {
             [
                 ("Subagent \u{b7} Plan", StepStatus::Running, None),
                 ("Subagent \u{b7} Look it up", StepStatus::Done, Some("Found them.")),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_one_asks_of_another_that_is_not_announced_yet_is_no_answer_of_its_own() {
+        let mut shown = Shown::default();
+        shown.announce(None, "a", "Plan");
+        shown.state(None, "a", &running());
+        shown.message("a", "b", "Find the tables.");
+        shown.announce(Some("a"), "b", "Look it up");
+        shown.state(Some("a"), "b", &running());
+        shown.state(None, "a", &idle());
+        assert_eq!(
+            shown.ends(),
+            [
+                ("Subagent \u{b7} Plan", StepStatus::Done, None),
+                ("Subagent \u{b7} Look it up", StepStatus::Running, Some("Find the tables.")),
             ]
         );
     }

@@ -452,10 +452,6 @@ impl ManagedProjectStatus {
 pub struct StallWarning {
     /// Epoch milliseconds when the quiet stretch began (last heard activity or user steer).
     pub since_ms: u64,
-    /// Deprecated auto-retry deadline (always `0` now that Icebow asks instead of auto-restarting
-    /// live quiet turns). Kept for backward-compatible deserialization.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub retry_at_ms: u64,
     /// Label of the active step that went quiet, if any (e.g. `"Run single hung CI test"`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub step: String,

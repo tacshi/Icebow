@@ -813,7 +813,7 @@ fn unknown_cell(entry: &QuotaEntry, single: bool) -> View {
     view().flex_1().min_w(px(0.0)).gap_1().child(head).child(track)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct RingArc {
     remaining_pct: u8,
     spent: bool,
@@ -859,6 +859,22 @@ fn svg_ring_layer(cx: f32, r: f32, stroke_width: f32, arc: Option<RingArc>) -> S
 /// - `inner`: optional 7-day weekly window drawn concentrically inside `outer`.
 fn provider_ring(glyph: Icon, outer: Option<RingArc>, inner: Option<RingArc>, meter_id: &str) -> View {
     let drawn = move || {
+        type RingKey = (Option<RingArc>, Option<RingArc>, [u32; 4], [u32; 4]);
+        thread_local! {
+            static RING_CACHE: std::cell::RefCell<std::collections::HashMap<RingKey, SharedString>> =
+                std::cell::RefCell::new(std::collections::HashMap::with_capacity(64));
+        }
+        let fg = Rgba::from(color(theme().foreground));
+        let dest = Rgba::from(color(theme().destructive));
+        let key: RingKey = (
+            outer,
+            inner,
+            [fg.r.to_bits(), fg.g.to_bits(), fg.b.to_bits(), fg.a.to_bits()],
+            [dest.r.to_bits(), dest.g.to_bits(), dest.b.to_bits(), dest.a.to_bits()],
+        );
+        if let Some(hit) = RING_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+            return ImageSrc::from(hit);
+        }
         let cx = RING / 2.0;
         let (s1, s2, gap) = (2.2, 1.8, 1.2);
         let r1 = (RING - s1) / 2.0;
@@ -869,7 +885,15 @@ fn provider_ring(glyph: Icon, outer: Option<RingArc>, inner: Option<RingArc>, me
         }
         let markup =
             format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {RING:.0} {RING:.0}">{body}</svg>"#);
-        ImageSrc::from(data_url(&markup))
+        let encoded = SharedString::from(data_url(&markup));
+        RING_CACHE.with(|c| {
+            let mut map = c.borrow_mut();
+            if map.len() >= 256 {
+                map.clear();
+            }
+            map.insert(key, encoded.clone());
+        });
+        ImageSrc::from(encoded)
     };
     view()
         .relative()

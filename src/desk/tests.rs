@@ -395,34 +395,12 @@ fn a_search_finds_a_session_by_every_word_typed_its_title_first() {
 }
 
 #[test]
-fn session_mentions_match_only_by_id_or_numeric_shorthand() {
-    // Empty query and bare `w` list sessions as prefix-rank candidates.
-    assert_eq!(session_mention_rank("w1208", ""), Some(1));
-    assert_eq!(session_mention_rank("w1208", "w"), Some(1));
-    assert_eq!(session_mention_rank("w1208", "W"), Some(1));
-
-    // Exact match ranks 0 for both `w<id>` and `<id>` shorthand (case-insensitive).
-    assert_eq!(session_mention_rank("w1208", "w1208"), Some(0));
-    assert_eq!(session_mention_rank("w1208", "W1208"), Some(0));
-    assert_eq!(session_mention_rank("w1208", "1208"), Some(0));
-
-    // Prefix match ranks 1 for both `w<prefix>` and `<prefix>`.
-    assert_eq!(session_mention_rank("w1208", "w12"), Some(1));
-    assert_eq!(session_mention_rank("w1208", "12"), Some(1));
-    assert_eq!(session_mention_rank("w1208", "1"), Some(1));
-
-    // Non-prefix digits and title words never match.
-    assert_eq!(session_mention_rank("w1208", "208"), None);
-    assert_eq!(session_mention_rank("w1208", "w208"), None);
-    assert_eq!(session_mention_rank("w1208", "fix"), None);
-    assert_eq!(session_mention_rank("w1208", "work"), None);
-    assert_eq!(session_mention_rank("w1208", "w12a"), None);
-
+fn session_mentions_match_only_by_id_or_its_start() {
     // Non-session placeholder ids (e.g. optimistic starting session) are never offered.
     assert_eq!(session_mention_rank("starting", ""), None);
     assert_eq!(session_mention_rank("starting", "w"), None);
 
-    // Generated `w-<6ch>` Crockford Base32 session IDs support empty, `w`, `w-`, exact, and prefix queries.
+    // Nothing asked, `w` and `w-` offer every session; its id, or the start of it, that one.
     assert_eq!(session_mention_rank("w-4k9m2x", ""), Some(1));
     assert_eq!(session_mention_rank("w-4k9m2x", "w"), Some(1));
     assert_eq!(session_mention_rank("w-4k9m2x", "w-"), Some(1));
@@ -437,6 +415,7 @@ fn session_mentions_match_only_by_id_or_numeric_shorthand() {
     assert_eq!(session_mention_rank("w-4k9m2x", "k9m"), None);
     assert_eq!(session_mention_rank("w-4k9m2x", "fix"), None);
     assert_eq!(session_mention_rank("w-4k9m2x", "w-4k9m2i"), None);
+    assert_eq!(session_mention_rank("w4", "w4"), None);
 }
 
 #[test]
@@ -597,21 +576,20 @@ fn session_offer_priority_orders_roles_files_working_done_and_settled() {
         vec!["@p1", "@p2", "@p3", "@p4", "@main", "@linear:", "DESIGN.md", "w1342"]
     );
 
-    // Non-empty `@w17`: a working or done/unsettled prefix match (`w179`, `w178`) must rank ahead
-    // of an old settled exact match (`w17`), while exact still beats prefix within the same tier.
-    let working_w179 = session_offer_tier(&base(icebow_proto::SessionState::Running, false));
-    let done_w178 = session_offer_tier(&base(icebow_proto::SessionState::Done, false));
-    let settled_w17 = session_offer_tier(&base(icebow_proto::SessionState::Done, true));
-    let settled_w177 = session_offer_tier(&base(icebow_proto::SessionState::Done, true));
+    // A working or done/unsettled match of an id's start must rank ahead of an old settled match of
+    // a whole one, while a whole one still beats a start within the same tier.
+    let working = session_offer_tier(&base(icebow_proto::SessionState::Running, false));
+    let done = session_offer_tier(&base(icebow_proto::SessionState::Done, false));
+    let settled = session_offer_tier(&base(icebow_proto::SessionState::Done, true));
     assert_eq!(
         merge_non_empty_offers(
             vec![],
             vec![],
             vec![
-                (working_w179, session_mention_rank("w179", "w17").unwrap(), "ROCKYPC:w179"),
-                (done_w178, session_mention_rank("w178", "w17").unwrap(), "ROCKYPC:w178"),
-                (settled_w177, session_mention_rank("w177", "w17").unwrap(), "ROCKYPC:w177"),
-                (settled_w17, session_mention_rank("w17", "w17").unwrap(), "This Mac:w17"),
+                (working, 1, "ROCKYPC:w179"),
+                (done, 1, "ROCKYPC:w178"),
+                (settled, 1, "ROCKYPC:w177"),
+                (settled, 0, "This Mac:w17"),
             ],
             6,
         ),
@@ -619,30 +597,15 @@ fn session_offer_priority_orders_roles_files_working_done_and_settled() {
     );
 
     // Within the same lifecycle tier (e.g. both working), exact match wins over prefix match.
-    assert_eq!(
-        merge_non_empty_offers(
-            vec![],
-            vec![],
-            vec![
-                (0, session_mention_rank("w179", "w17").unwrap(), "w179"),
-                (0, session_mention_rank("w17", "w17").unwrap(), "w17"),
-            ],
-            6,
-        ),
-        vec!["w17", "w179"]
-    );
+    assert_eq!(merge_non_empty_offers(vec![], vec![], vec![(0, 1, "w179"), (0, 0, "w17"),], 6,), vec!["w17", "w179"]);
 
-    // Exact `@w179` across two computers puts working ahead of old settled, and roles/files ahead
+    // The same id on two computers puts working ahead of old settled, and roles/files ahead
     // of sessions at equal primary priority.
     assert_eq!(
         merge_non_empty_offers(
             vec![(0, "role:prefix"), (1, "role:sub")],
             vec![(0, "file:prefix"), (1, "file:sub"), (2, "file:path")],
-            vec![
-                (0, session_mention_rank("w179", "w179").unwrap(), "ROCKYPC:w179"),
-                (1, session_mention_rank("w179", "w179").unwrap(), "done:w179"),
-                (2, session_mention_rank("w179", "w179").unwrap(), "This Mac:w179"),
-            ],
+            vec![(0, 0, "ROCKYPC:w179"), (1, 0, "done:w179"), (2, 0, "This Mac:w179"),],
             10,
         ),
         vec![
@@ -710,17 +673,17 @@ fn bare_session_reference_prefers_active_or_recent_cross_machine_session() {
     const RECENT_MS: u64 = 1_800_000_000_000;
     const NOW_MS: u64 = 1_800_003_600_000;
 
-    // 1. Working remote w191 beats an old settled local w191.
-    let local_old = make("w191", icebow_proto::SessionState::Done, true, false, OLD_MS, OLD_MS);
-    let remote_working = make("w191", icebow_proto::SessionState::Running, false, false, RECENT_MS, NOW_MS);
+    // 1. Working remote w-191tqa beats an old settled local w-191tqa.
+    let local_old = make("w-191tqa", icebow_proto::SessionState::Done, true, false, OLD_MS, OLD_MS);
+    let remote_working = make("w-191tqa", icebow_proto::SessionState::Running, false, false, RECENT_MS, NOW_MS);
     let picked = pick_bare_session(
         vec![("RockyMac", local_old.clone(), true), ("ROCKYPC", remote_working.clone(), false)],
         None,
     );
     assert_eq!(picked.map(|(h, _)| h), Some("ROCKYPC"));
 
-    // 2. Even after remote w191 finishes and settles, it still beats a months-old local w191.
-    let remote_settled = make("w191", icebow_proto::SessionState::Done, true, false, RECENT_MS, NOW_MS);
+    // 2. Even after remote w-191tqa finishes and settles, it still beats a months-old local w-191tqa.
+    let remote_settled = make("w-191tqa", icebow_proto::SessionState::Done, true, false, RECENT_MS, NOW_MS);
     let picked = pick_bare_session(
         vec![("RockyMac", local_old.clone(), true), ("ROCKYPC", remote_settled, false)],
         Some(NOW_MS),
@@ -728,13 +691,13 @@ fn bare_session_reference_prefers_active_or_recent_cross_machine_session() {
     assert_eq!(picked.map(|(h, _)| h), Some("ROCKYPC"));
 
     // 3. When both hosts have an active working session with the same id, own host wins.
-    let local_working = make("w5", icebow_proto::SessionState::Running, false, false, RECENT_MS, RECENT_MS);
-    let remote_working_newer = make("w5", icebow_proto::SessionState::Running, false, false, RECENT_MS, NOW_MS);
+    let local_working = make("w-5b8eyq", icebow_proto::SessionState::Running, false, false, RECENT_MS, RECENT_MS);
+    let remote_working_newer = make("w-5b8eyq", icebow_proto::SessionState::Running, false, false, RECENT_MS, NOW_MS);
     let picked =
         pick_bare_session(vec![("RockyMac", local_working, true), ("ROCKYPC", remote_working_newer, false)], None);
     assert_eq!(picked.map(|(h, _)| h), Some("RockyMac"));
 
-    // 4. Historical session from OLD_MS cannot resolve bare w191 to a remote session created months later.
+    // 4. Historical session from OLD_MS cannot resolve bare w-191tqa to a remote session created months later.
     let picked = pick_bare_session(
         vec![("RockyMac", local_old.clone(), true), ("ROCKYPC", remote_working.clone(), false)],
         Some(OLD_MS + 60_000),
@@ -746,8 +709,8 @@ fn bare_session_reference_prefers_active_or_recent_cross_machine_session() {
     assert_eq!(picked.map(|(h, _)| h), Some("ROCKYPC"));
 
     // 6. Non-archived remote beats archived local.
-    let local_archived = make("w191", icebow_proto::SessionState::Done, false, true, NOW_MS, NOW_MS);
-    let remote_done = make("w191", icebow_proto::SessionState::Done, true, false, OLD_MS, OLD_MS);
+    let local_archived = make("w-191tqa", icebow_proto::SessionState::Done, false, true, NOW_MS, NOW_MS);
+    let remote_done = make("w-191tqa", icebow_proto::SessionState::Done, true, false, OLD_MS, OLD_MS);
     let picked = pick_bare_session(vec![("RockyMac", local_archived, true), ("ROCKYPC", remote_done, false)], None);
     assert_eq!(picked.map(|(h, _)| h), Some("ROCKYPC"));
 }
@@ -889,8 +852,13 @@ fn connected_host_propagates_fresher_reach_to_already_paired_offline_peers() {
         PeerReachSlot { folder: pc_folder.clone(), host: pc_id.clone(), connected: false, awaiting_vouch: false },
     ];
     let fresh_reach = vec!["203.211.106.43:61880".to_owned(), "https://aps1-1.relay.n0.iroh.link./".to_owned()];
-    let computers =
-        vec![Computer { id: pc_id.clone(), name: "ROCKYPC".into(), unasked: true, reach: fresh_reach.clone() }];
+    let computers = vec![Computer {
+        id: pc_id.clone(),
+        name: "ROCKYPC".into(),
+        unasked: true,
+        moves_unasked: false,
+        reach: fresh_reach.clone(),
+    }];
 
     let mut last_synced = HashMap::new();
     let updates = stale_peer_reach_updates(&peers, &computers, &mut last_synced);
@@ -1932,44 +1900,38 @@ fn sessions_named_in_what_is_said_about_a_quote_go_with_the_message() -> Result<
             done_session("w-bfyy65", "Only quoted", 300),
         ]));
         pc.hear_for_test(Update::Host("ROCKYPC".into()));
-        pc.hear_for_test(Update::Sessions(vec![done_session("w191", "On the PC", 400)]));
+        pc.hear_for_test(Update::Sessions(vec![done_session("w-191tqa", "On the PC", 400)]));
         let open = SessionId("w-7646zm".into());
         let quote = |words: &str, reply: &str| Quote { words: words.into(), reply: reply.into() };
         desk.ask_about(&mac, &open, quote("wake a lead", "w-4k9m2x does that, and w-7646zm is here"));
-        desk.ask_about(&mac, &open, quote("see w-bfyy65", "w191 did"));
+        desk.ask_about(&mac, &open, quote("see w-bfyy65", "w-191tqa did"));
 
-        let (text, pointed) = desk.with_sessions_named("Compare with w-4k9m2x", mac);
+        let pointed = desk.sessions_named("Compare with w-4k9m2x", mac);
         let named: Vec<&str> = pointed.iter().map(|at| at.session.0.as_str()).collect();
-        if text != "Compare with w-4k9m2x" || named != ["w-4k9m2x", "w191"] {
-            return Err(format!(
-                "each session the person names goes along once, not the open one: {text:?}, {named:?}"
-            ));
-        }
-        let replies: Vec<String> = desk.drafts().quotes().get().into_iter().map(|quote| quote.reply).collect();
-        if replies != ["w-4k9m2x does that, and w-7646zm is here", "w191 on ROCKYPC did"] {
-            return Err(format!("a legacy id on another computer gets its name: {replies:?}"));
+        if named != ["w-4k9m2x", "w-191tqa"] {
+            return Err(format!("each session the person names goes along once, not the open one: {named:?}"));
         }
         Ok(())
     })
 }
 
 #[test]
-fn the_session_whose_whole_id_is_written_in_a_quotes_reply_is_offered_first() -> Result<(), String> {
+fn the_session_whose_whole_id_is_written_in_a_quotes_reply_is_offered() -> Result<(), String> {
     use icebow_client::Update;
 
     use crate::ui::Asked;
 
     on_two_computers("quote-offers", |desk| {
         let hosts = desk.hosts();
-        let newer = (170..179).map(|n| done_session(&format!("w{n}"), "Newer", 1000 + n));
+        let newer = (170..179).map(|n| done_session(&format!("w-{n}aaa"), "Newer", 1000 + n));
         hosts[0].hear_for_test(Update::Sessions(newer.collect()));
-        hosts[1].hear_for_test(Update::Sessions(vec![done_session("w17", "The one written", 100)]));
+        hosts[1].hear_for_test(Update::Sessions(vec![done_session("w-17h2vr", "The one written", 100)]));
         for (written, asked) in
-            [("As in w17", Asked::Session("w17".into())), ("As in @w17", Asked::Mention("w17".into()))]
+            [("As in w-17h2vr", Asked::Session("w-17h2vr".into())), ("As in @17h2vr", Asked::Mention("17h2vr".into()))]
         {
             let offered = desk.session_offers(written, &asked);
             let ids: Vec<&str> = offered.iter().map(|listed| listed.session.id.0.as_str()).collect();
-            if ids != ["w17", "w178", "w177", "w176", "w175", "w174"] {
+            if ids != ["w-17h2vr"] {
                 return Err(format!("{written:?} offers {ids:?}"));
             }
         }

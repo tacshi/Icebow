@@ -23,6 +23,14 @@ public final class NoticeBridge {
         appInForeground = active;
     }
 
+    public static void setForeground(Context context, boolean active) {
+        appInForeground = active;
+        if (active && context != null) {
+            NoticePoster.reconcileGroupSummary(
+                    context.getApplicationContext(), null, NoticePoster.NOTIFY_ID, null);
+        }
+    }
+
     public static void markNativeReady() {
         nativeReady = true;
         String token = lastToken;
@@ -100,6 +108,29 @@ public final class NoticeBridge {
                 deny,
                 localToken,
                 picture);
+    }
+
+    public static boolean postLocalNotice(
+            Context context, String id, String title, String body, byte[] picture) {
+        if (context == null) {
+            return false;
+        }
+        return NoticePoster.postLocalNotice(context.getApplicationContext(), id, title, body, picture);
+    }
+
+    public static void closeLocalNotice(Context context, String id) {
+        if (context == null || id == null || id.isEmpty()) {
+            return;
+        }
+        NoticePoster.cancelNotification(context.getApplicationContext(), id, NoticePoster.NOTIFY_ID);
+    }
+
+    public static void reconcileGroupSummary(Context context, String tag, String nonce) {
+        if (context == null) {
+            return;
+        }
+        NoticePoster.reconcileGroupSummary(
+                context.getApplicationContext(), tag, NoticePoster.NOTIFY_ID, nonce);
     }
 
     public static void postSimpleNotice(Context context, String tag, String title, String body) {

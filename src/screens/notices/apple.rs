@@ -14,7 +14,7 @@ use icebow_proto::{
 };
 use nsh_core::notifications::Notification;
 use nsh_platform_apple::notifications::{
-    ForeignNotification, ForeignNotificationHandler, Presentation, set_foreign_handler,
+    ForeignNotification, ForeignNotificationHandler, Presentation, set_default_thread_id, set_foreign_handler,
 };
 use objc2::{
     MainThreadMarker, msg_send,
@@ -28,6 +28,7 @@ use super::{ALLOW, Answers, DENY, Heard, Of, constant_time_eq_hex, local_notice_
 
 const ALLOWS: &str = "dev.icebow.app.allow";
 const DENIES: &str = "dev.icebow.app.deny";
+const GROUP_THREAD_ID: &str = "icebow";
 const UNLOCKED: usize = 1;
 const DESTRUCTIVE: usize = 2;
 const KEYS: [&str; 6] = ["home", "session", "request", "allow", "deny", "icebow_local"];
@@ -66,6 +67,7 @@ fn tell(heard: Heard) {
 /// made.
 pub(super) fn hear() {
     static HEARING: Once = Once::new();
+    set_default_thread_id(GROUP_THREAD_ID);
     if MainThreadMarker::new().is_none() {
         return;
     }
@@ -217,7 +219,7 @@ fn text(words: &str) -> Retained<NSString> {
     NSString::from_str(words)
 }
 
-pub(super) fn ask(notice: &Notification, answers: &Answers) -> bool {
+fn dress_ask(content: &AnyObject, answers: &Answers) {
     let home = answers.home.to_string_lossy();
     let values =
         [home.as_ref(), &answers.session.0, &answers.request, &answers.allow, &answers.deny, local_notice_token()];
@@ -226,14 +228,15 @@ pub(super) fn ask(notice: &Notification, answers: &Answers) -> bool {
     let keys: Vec<&NSString> = keys.iter().map(|key| &**key).collect();
     let values: Vec<&AnyObject> = values.iter().map(|value| value.as_ref()).collect();
     let info = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &values);
-    post(&notice.id, &notice.title, &notice.body, picture(notice), |content| {
-        // SAFETY: documented properties of `UNMutableNotificationContent`.
-        unsafe {
-            let () = msg_send![content, setCategoryIdentifier: &*text(ANSWERED_HERE)];
-            let () = msg_send![content, setThreadIdentifier: &*text(&answers.session.0)];
-            let () = msg_send![content, setUserInfo: &*info];
-        }
-    })
+    // SAFETY: documented properties of `UNMutableNotificationContent`.
+    unsafe {
+        let () = msg_send![content, setCategoryIdentifier: &*text(ANSWERED_HERE)];
+        let () = msg_send![content, setUserInfo: &*info];
+    }
+}
+
+pub(super) fn ask(notice: &Notification, answers: &Answers) -> bool {
+    post(&notice.id, &notice.title, &notice.body, picture(notice), |content| dress_ask(content, answers))
 }
 
 /// The PNG `picture` as an attachment, which shows as a thumbnail beside a notice's words, and its
@@ -278,6 +281,7 @@ fn requests(
         let content: Retained<AnyObject> = msg_send![content, new];
         let () = msg_send![&*content, setTitle: &*text(title)];
         let () = msg_send![&*content, setBody: &*text(body)];
+        let () = msg_send![&*content, setThreadIdentifier: &*text(GROUP_THREAD_ID)];
         let sound: Retained<AnyObject> = msg_send![sound, defaultSound];
         let () = msg_send![&*content, setSound: &*sound];
         content
@@ -348,6 +352,21 @@ mod tests {
         fn dlopen(path: *const std::ffi::c_char, mode: i32) -> *mut std::ffi::c_void;
     }
 
+    fn load_user_notifications_framework() {
+        let framework = c"/System/Library/Frameworks/UserNotifications.framework/UserNotifications";
+        // SAFETY: a path that ends in a nul, of a system framework the app itself has through NSH.
+        assert!(!unsafe { dlopen(framework.as_ptr(), RTLD_LAZY) }.is_null());
+    }
+
+    fn thread_identifier(request: &AnyObject) -> String {
+        // SAFETY: documented properties of `UNNotificationRequest` and `UNNotificationContent`.
+        unsafe {
+            let content: Retained<AnyObject> = msg_send![request, content];
+            let thread: Retained<NSString> = msg_send![&*content, threadIdentifier];
+            thread.to_string()
+        }
+    }
+
     #[test]
     fn a_projects_logo_goes_with_its_notice_as_a_file_of_its_own() {
         let logo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -356,9 +375,7 @@ mod tests {
         let notice = notice.icon(logo.to_owned());
         assert!(picture(&notice).unwrap().starts_with(b"\x89PNG"));
 
-        let framework = c"/System/Library/Frameworks/UserNotifications.framework/UserNotifications";
-        // SAFETY: a path that ends in a nul, of a system framework the app itself has through NSH.
-        assert!(!unsafe { dlopen(framework.as_ptr(), RTLD_LAZY) }.is_null());
+        load_user_notifications_framework();
         let Requests { plain, pictured } = requests("n1", "Tides", "Needs you", picture(&notice), |_| {}).unwrap();
         let (pictured, file) = pictured.unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), picture(&notice).unwrap());
@@ -373,6 +390,72 @@ mod tests {
             }
         };
         assert_eq!((attachments(&plain), attachments(&pictured)), (0, 1));
+    }
+
+    #[test]
+    fn requests_group_all_notices_under_the_shared_icebow_thread() {
+        load_user_notifications_framework();
+        let plain = requests("unanswered", "Icebow", "Could not reach your computer.", None, |_| {}).unwrap().plain;
+        assert_eq!(thread_identifier(&plain), "icebow");
+
+        let answers_a = Answers {
+            home: PathBuf::from("/Users/ada/.icebow/hosts/studio"),
+            session: SessionId("w12".into()),
+            request: "r1".into(),
+            allow: "allow_once".into(),
+            deny: "reject".into(),
+        };
+        let answers_b = Answers {
+            home: PathBuf::from("/Users/ada/.icebow/hosts/studio"),
+            session: SessionId("w99".into()),
+            request: "r2".into(),
+            allow: "allow_once".into(),
+            deny: "reject".into(),
+        };
+        let ask_a = requests("session:w12:/Users/ada", "Tides", "Allow command?", None, |c| dress_ask(c, &answers_a))
+            .unwrap()
+            .plain;
+        let ask_b = requests("session:w99:/Users/ada", "Orbit", "Allow edit?", None, |c| dress_ask(c, &answers_b))
+            .unwrap()
+            .plain;
+        assert_eq!(thread_identifier(&ask_a), "icebow");
+        assert_eq!(thread_identifier(&ask_b), "icebow");
+        let category_and_session = |request: &AnyObject| -> (String, String) {
+            // SAFETY: documented properties of `UNNotificationRequest` and `UNNotificationContent`.
+            unsafe {
+                let content: Retained<AnyObject> = msg_send![request, content];
+                let category: Retained<NSString> = msg_send![&*content, categoryIdentifier];
+                let info: Retained<NSDictionary> = msg_send![&*content, userInfo];
+                let session: Retained<NSString> = msg_send![&*info, objectForKey: &*text("session")];
+                (category.to_string(), session.to_string())
+            }
+        };
+        assert_eq!(category_and_session(&ask_a), (ANSWERED_HERE.to_owned(), "w12".to_owned()));
+        assert_eq!(category_and_session(&ask_b), (ANSWERED_HERE.to_owned(), "w99".to_owned()));
+    }
+
+    #[test]
+    fn ordinary_nsh_local_notices_use_the_shared_icebow_thread() {
+        load_user_notifications_framework();
+        hear();
+        let notices = [
+            Notification::new("session:w12:/Users/ada", "Tides", "Done"),
+            Notification::new("screen:/Users/ada", "RockyMac", "Unlock to continue"),
+            Notification::new("plugin:linear:6:eng-41:/Users/ada", "Linear", "Assigned"),
+        ];
+        for notice in notices {
+            let request = nsh_platform_apple::notifications::build_request(&notice, None).unwrap();
+            assert_eq!(thread_identifier(&request), "icebow");
+            // SAFETY: documented properties of `UNNotificationRequest` and `UNNotificationContent`.
+            unsafe {
+                let id: Retained<NSString> = msg_send![&*request, identifier];
+                assert_eq!(id.to_string(), notice.id);
+                let content: Retained<AnyObject> = msg_send![&*request, content];
+                let info: Retained<NSDictionary> = msg_send![&*content, userInfo];
+                let marker: Option<Retained<AnyObject>> = msg_send![&*info, objectForKey: &*text("nsh")];
+                assert!(marker.is_some(), "NSH own-notification marker must be preserved");
+            }
+        }
     }
 
     #[test]

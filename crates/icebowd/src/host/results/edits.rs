@@ -7,7 +7,11 @@ use anyhow::{Context, Result, bail};
 use icebow_proto::{FileDraft, FileWritten, SessionId};
 use sha2::{Digest, Sha256};
 
-use super::{MAX_READ_FILE, ReadableFile, Results, is_known_binary_file, language_for};
+use super::{
+    Results,
+    kinds::{MAX_READ_FILE, is_known_binary_file, language_for},
+    readable::ReadableFile,
+};
 
 /// Whether `file`, found in one of `folders`, is the session's to change: of a folder it works in
 /// itself, and none of Git's own.

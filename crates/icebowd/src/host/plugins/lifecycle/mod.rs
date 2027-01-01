@@ -231,11 +231,12 @@ impl PluginManager {
         {
             bail!("Plugin `{}` does not declare a secret named `{key}`.", slot.manifest.id);
         }
-        self.secrets.set(&slot.manifest.id, key, value)?;
         let source = self.resolved_source(&slot);
         let own_host_id = self.own_host_id();
         {
+            // One that comes from another computer meanwhile does not take its place.
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            self.secrets.set(&slot.manifest.id, key, value)?;
             if sync::is_sync_owned(&source, st.record(&slot.manifest.id)) {
                 Self::record_local_secret_in(
                     &mut st,

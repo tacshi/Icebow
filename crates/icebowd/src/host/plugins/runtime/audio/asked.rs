@@ -7,7 +7,7 @@ use icebow_proto::{AudioKind, AudioPace, Bytes, MAX_AUDIO_BYTES, SessionId};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::host::plugins::assets::is_safe_relative;
+use crate::host::plugins::folder::is_safe_relative;
 
 /// The most of a title the person is shown.
 const TITLE: usize = 120;

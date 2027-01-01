@@ -29,7 +29,8 @@ use anyhow::{Result, bail};
 use icebow_link::TsnetSupervisor;
 use icebow_proto::{
     ConsultSidecar, DEFAULT_REX_PORT, EmbeddedTailscaleState, JobShell, RexHostConfig, RexHostState, RexHostStatus,
-    Saying, SessionId, SyncedRexHost, TailscalePeer, rex_endpoint_is_local, rex_endpoint_matches_machine,
+    RexListSnapshot, Saying, SessionId, SyncedRexHost, TailscalePeer, rex_endpoint_is_local,
+    rex_endpoint_matches_machine,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast};
@@ -66,7 +67,10 @@ const DEFAULT_REX_READ_LINES: usize = 120;
 const REX_WAKE_WINDOW: Duration = Duration::from_secs(60);
 const REX_WAKE_LIMIT_PER_MIN: usize = 12;
 const REX_SUBMIT_PAUSE: Duration = Duration::from_millis(40);
-const REX_WATCH_TTL: Duration = Duration::from_secs(15 * 60);
+/// How long a pane is watched for the session it is to wake.
+const REX_WATCH_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long the notices of a session are held back while it waits for a pane.
+const REX_WATCH_QUIET: Duration = Duration::from_secs(15 * 60);
 const REX_REPLY_BACK_TTL: Duration = Duration::from_secs(15 * 60);
 const RECENT_OUTBOUND_TTL: Duration = Duration::from_secs(30 * 60);
 const REX_WATCH_TAIL_LINES: usize = 80;
@@ -160,7 +164,7 @@ struct HostRuntime {
     session_count: usize,
     blocked_blocks: HashSet<(String, String)>,
     error: Option<String>,
-    wake_times: VecDeque<Instant>,
+    wake_times: VecDeque<tokio::time::Instant>,
 }
 
 /// Result returned when an inbound Rex action delivers a message or starts an Icebow session.
@@ -264,6 +268,8 @@ pub(in crate::host) struct RexBridge {
     stream_hub: std::sync::OnceLock<Arc<RexStreamHub>>,
     config_notify: Arc<Notify>,
     list_refresh: Arc<Notify>,
+    /// The last list that all clients were told.
+    list_told: Mutex<Option<Box<RexListSnapshot>>>,
     allow_anonymous_requesters: bool,
 }
 
@@ -310,6 +316,7 @@ impl RexBridge {
             stream_hub: std::sync::OnceLock::new(),
             config_notify: Arc::new(Notify::new()),
             list_refresh: Arc::new(Notify::new()),
+            list_told: Mutex::new(None),
             allow_anonymous_requesters: false,
         });
         let _ = bridge.stream_hub.set(RexStreamHub::new(Arc::new(Arc::downgrade(&bridge))));
@@ -345,6 +352,11 @@ impl RexBridge {
             return entry.id;
         }
         query.to_owned()
+    }
+
+    /// What all clients were told last of the Rex computers, if they were.
+    pub(in crate::host) fn list_told(&self) -> Option<Box<RexListSnapshot>> {
+        self.list_told.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Triggers a coalesced Rex session/pane list refresh broadcast to all connected Icebow clients.
@@ -431,7 +443,9 @@ impl RexBridge {
                 refresh_this.list_refresh.notified().await;
                 tokio::time::sleep(REX_LIST_REFRESH_DEBOUNCE).await;
                 if let Ok(snap) = refresh_this.list_snapshot(None).await {
-                    refresh_this.shared.tell(Change::RexList(Box::new(snap)));
+                    let list = Box::new(snap);
+                    *refresh_this.list_told.lock().unwrap_or_else(|e| e.into_inner()) = Some(list.clone());
+                    refresh_this.shared.tell(Change::RexList(list));
                 }
             }
         });
@@ -596,7 +610,7 @@ impl RexBridge {
     }
 
     pub(super) fn check_wake_budget(&self, host_id: &str) -> Result<(), String> {
-        let now = Instant::now();
+        let now = tokio::time::Instant::now();
         let mut runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
         let rt = runtimes.entry(host_id.to_owned()).or_default();
         while rt.wake_times.front().is_some_and(|t| now.duration_since(*t) > REX_WAKE_WINDOW) {
@@ -1372,7 +1386,8 @@ impl RexBridge {
     }
 
     fn restart_host_task(self: &Arc<Self>, id: &str) {
-        self.stop_host_task(id);
+        self.miss_watches_for_host(id);
+        self.end_host_task(id);
         let st = self.tsnet.status();
         let ts_running = st.enabled && st.state == EmbeddedTailscaleState::Running;
         let suffix = self.effective_magic_dns_suffix();
@@ -1383,10 +1398,14 @@ impl RexBridge {
     }
 
     fn stop_host_task(&self, id: &str) {
+        self.clear_watches_for_host(id);
+        self.end_host_task(id);
+    }
+
+    fn end_host_task(&self, id: &str) {
         if let Some(handle) = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).remove(id) {
             handle.abort();
         }
-        self.clear_watches_for_host(id);
         if let Some(hub) = self.stream_hub.get() {
             let label = self.all_hosts().into_iter().find(|h| h.id == id).map(|h| h.label);
             hub.wake_host(id, label.as_deref());
@@ -1911,7 +1930,7 @@ impl RexBridge {
             }
         }
         if state != RexHostState::Connected {
-            self.clear_watches_for_host(id);
+            self.miss_watches_for_host(id);
         }
         self.shared.tell(Change::Settings);
         self.schedule_list_refresh();

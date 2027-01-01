@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::files::{
     branch::{in_its_trunk, on_branch},
-    git, git_dir, out, word,
+    git::{git, out, refs::git_dir, word},
     worktree::listed,
 };
 

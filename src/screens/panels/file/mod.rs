@@ -18,7 +18,7 @@ use nsh_core::{
 
 use crate::{
     desk::Desk,
-    host::{Host, MAX_AUTO_IMAGE_PREVIEW, OpenedFile, Saved, is_image_name, is_safe_os_open},
+    host::{Host, MAX_AUTO_IMAGE_PREVIEW, OpenedFile, Saved, image_preview_url, is_image_name, is_safe_os_open},
     keybindings::NavZone,
     prefs::{Prefs, RemoteEditor},
     stage::{Presentation, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
@@ -52,10 +52,6 @@ const fn supports_inline_pdf_preview() -> bool {
 
 fn is_non_text_file(loaded: &ShownFile) -> bool {
     loaded.binary || is_image_name(&loaded.name)
-}
-
-fn image_preview_url(host: &Host, open: &OpenedFile) -> Option<String> {
-    host.image_preview_url(open)
 }
 
 fn url_with_retry(url: String, retry_gen: u32) -> String {
@@ -355,15 +351,12 @@ fn image_preview_view(
 ) -> impl IntoElement {
     let current_url = move || {
         let retry = retry_gen.get();
-        open()
-            .and_then(|(host, open)| image_preview_url(&host, &open))
-            .map(|url| url_with_retry(url, retry))
-            .unwrap_or_default()
+        open().and_then(|(_, open)| image_preview_url(&open)).map(|url| url_with_retry(url, retry)).unwrap_or_default()
     };
     let name = move || open().map(|(_, open)| open.name).unwrap_or_else(|| tr("app.panels_file.image"));
     let on_zoom = move || {
         if let Some((host, open)) = untracked(open)
-            && let Some(url) = image_preview_url(&host, &open)
+            && let Some(url) = image_preview_url(&open)
         {
             host.show_pictures(vec![(open.name, SharedString::from(url))], 0, Some(open.session));
         }
@@ -721,8 +714,8 @@ fn non_text_file_view(open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'st
         if preview_error.with(Option::is_some) {
             return false;
         }
-        let Some((host, open)) = open() else { return false };
-        if image_preview_url(&host, &open).is_none() {
+        let Some((_, open)) = open() else { return false };
+        if image_preview_url(&open).is_none() {
             return false;
         }
         let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
@@ -740,9 +733,9 @@ fn non_text_file_view(open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'st
         bytes <= MAX_AUTO_PDF_PREVIEW || allow_large.get()
     };
     let preview_opt_in = move || -> Option<(SharedString, Icon)> {
-        let (host, open) = open()?;
+        let (_, open) = open()?;
         let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
-        let max_auto = if image_preview_url(&host, &open).is_some() {
+        let max_auto = if image_preview_url(&open).is_some() {
             MAX_AUTO_IMAGE_PREVIEW
         } else if supports_inline_pdf_preview() && pdf_preview_url(&open).is_some() {
             MAX_AUTO_PDF_PREVIEW
@@ -758,9 +751,9 @@ fn non_text_file_view(open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'st
         if let Some(err) = preview_error.get() {
             return Some(err);
         }
-        let (host, open) = open()?;
+        let (_, open) = open()?;
         let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
-        if image_preview_url(&host, &open).is_some() {
+        if image_preview_url(&open).is_some() {
             return (bytes > MAX_AUTO_IMAGE_PREVIEW)
                 .then(|| tr("app.panels_file.large_images_are_not_loaded_automaticall"));
         }
@@ -866,7 +859,7 @@ impl Surface for FileSurface {
         let can_run =
             !is_non_text_file(loaded) && !loaded.markdown && !loaded.cut && is_shell_language(Some(&loaded.language));
         let can_copy = if is_image_name(&loaded.name) {
-            !cfg!(target_os = "android") && image_preview_url(&host, &open).is_some()
+            !cfg!(target_os = "android") && image_preview_url(&open).is_some()
         } else {
             !loaded.binary && !loaded.text.is_empty()
         };
@@ -929,10 +922,10 @@ impl Surface for FileSurface {
         };
         let copy_btn = when(
             move || {
-                open().is_some_and(|(host, open)| {
+                open().is_some_and(|(_, open)| {
                     open.loaded.as_ref().is_some_and(|loaded| {
                         if is_image_name(&loaded.name) {
-                            !cfg!(target_os = "android") && image_preview_url(&host, &open).is_some()
+                            !cfg!(target_os = "android") && image_preview_url(&open).is_some()
                         } else {
                             !loaded.binary && !loaded.text.is_empty()
                         }
@@ -944,7 +937,7 @@ impl Surface for FileSurface {
                     let Some((host, open)) = untracked(open) else { return };
                     let Some(loaded) = open.loaded.as_ref() else { return };
                     if is_image_name(&loaded.name) {
-                        if let Some(url) = image_preview_url(&host, &open) {
+                        if let Some(url) = image_preview_url(&open) {
                             host.copy_picture(url.into(), Rc::new(flash_copied));
                         }
                         return;
@@ -1621,7 +1614,7 @@ mod tests {
     }
 
     #[test]
-    fn image_preview_url_prefers_files_door_and_falls_back_to_legacy_shown_markdown() {
+    fn a_picture_is_shown_through_the_files_door_and_a_document_is_not() {
         assert!(is_image_name("widgets-dark.png"));
         assert!(is_image_name("PHOTO.JPEG"));
         assert!(is_image_name("clip.webp"));
@@ -1650,10 +1643,7 @@ mod tests {
                 download: "linked/0123456789abcdef0123456789abcdef/widgets-dark.png".into(),
             }),
         };
-        let url = crate::host::image_preview_url_with(&opened, || {
-            panic!("attached_from should not be queried when open.from works")
-        })
-        .expect("image with files_door download should produce preview url");
+        let url = image_preview_url(&opened).expect("image with files_door download should produce preview url");
         assert_eq!(
             url,
             "http://127.0.0.1:41234/get/0123456789abcdef/linked/0123456789abcdef0123456789abcdef/widgets-dark.png"
@@ -1666,22 +1656,18 @@ mod tests {
         large_binary.loaded.as_mut().unwrap().binary = true;
         large_binary.loaded.as_mut().unwrap().markdown = false;
         large_binary.loaded.as_mut().unwrap().text.clear();
-        assert_eq!(crate::host::image_preview_url_with(&large_binary, || None).as_deref(), Some(url.as_str()));
+        assert_eq!(image_preview_url(&large_binary).as_deref(), Some(url.as_str()));
 
-        // Legacy daemon without `download` falls back to the kept markdown URL.
-        let mut legacy = opened.clone();
-        legacy.from = None;
-        legacy.loaded.as_mut().unwrap().download.clear();
-        let legacy_url =
-            crate::host::image_preview_url_with(&legacy, || Some("http://127.0.0.1:41234/get/legacy/".into()))
-                .expect("legacy kept markdown image should resolve via attached_from");
-        assert_eq!(legacy_url, "http://127.0.0.1:41234/get/legacy/shown%2Fwidgets-dark.png");
+        // Without the files door there is no address to show it from.
+        let mut no_door = opened.clone();
+        no_door.from = None;
+        assert_eq!(image_preview_url(&no_door), None);
 
         // Markdown documents with embedded pictures are not hijacked by the standalone image viewer.
         let mut markdown_doc = opened;
         markdown_doc.name = "walkthrough.md".into();
         markdown_doc.loaded.as_mut().unwrap().name = "walkthrough.md".into();
-        assert!(crate::host::image_preview_url_with(&markdown_doc, || None).is_none());
+        assert!(image_preview_url(&markdown_doc).is_none());
     }
 
     #[test]

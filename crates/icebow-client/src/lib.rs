@@ -18,7 +18,8 @@ pub use fetch::{address, asked_by, fetch_bytes, file_url, save};
 pub use icebow_link::{PortProbe, Transport};
 pub use join::{Joined, introduce, introduce_via, join};
 pub use link::{
-    By, CanvasRef, CompactionRef, ForgeItem, Link, PluginCardRef, Printed, RoleRef, Said, SpawnedRef, Step, Update,
+    By, CanvasRef, CompactionRef, ForgeItem, Link, PluginCardRef, Printed, RoleRef, Said, SpawnedRef, Step, StepDelta,
+    Update,
 };
 pub use once::{
     Delivered, ask, ask_once, ask_once_with_timeout, ask_timeout, attach, attach_heard, attach_ids, brief_settings,

@@ -1,6 +1,7 @@
-import { hostCall, serve } from './sdk.mjs';
+import { hostCall, isNotConnectedError, serve } from './sdk.mjs';
 
 const LINEAR_API_URL = process.env.LINEAR_API_URL || 'https://api.linear.app/graphql';
+const MAX_CONNECTION_PAGES = 20;
 const NOT_CONNECTED_MSG = 'Linear is not connected. Connect your Linear account in Settings → Connectors.';
 const NO_WRITE_MSG =
   'Your Linear connection can only read. Reconnect Linear in Settings → Connectors and allow creating and updating issues.';
@@ -155,12 +156,16 @@ function authorizationOf(res) {
   return res.credential === 'api_key' ? token : `Bearer ${token}`;
 }
 
-/** The Linear connector's `Authorization` header, or null when no Linear account is connected. */
+/**
+ * The Linear connector's `Authorization` header, or null when no Linear account is connected.
+ * Propagates transient host/refresh errors so callers do not mistake them for disconnection.
+ */
 async function readAuth() {
   try {
     return authorizationOf(await hostCall('auth.get_token', { auth_id: 'linear', scopes: ['read'] }, 5000));
-  } catch {
-    return null;
+  } catch (err) {
+    if (isNotConnectedError(err, NOT_CONNECTED_MSG)) return null;
+    throw err instanceof Error ? err : new Error(String(err));
   }
 }
 
@@ -172,7 +177,7 @@ async function requireAuth(scope = 'read') {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (scope === 'write' && msg.includes('not granted')) throw new Error(NO_WRITE_MSG);
-    if (msg !== NOT_CONNECTED_MSG && !msg.includes('No connected ')) {
+    if (!isNotConnectedError(err, NOT_CONNECTED_MSG)) {
       throw err instanceof Error ? err : new Error(msg);
     }
   }
@@ -434,21 +439,41 @@ function extractIssueIdentifier(raw) {
   return null;
 }
 
+async function paginateConnection(auth, query, field, variables = {}, maxPages = MAX_CONNECTION_PAGES) {
+  const nodes = [];
+  let after = null;
+  for (let page = 0; page < maxPages; page += 1) {
+    const vars = after ? { ...variables, after } : variables;
+    const data = await linearGraphQL(auth, query, vars);
+    const conn = data?.[field];
+    if (Array.isArray(conn?.nodes)) {
+      nodes.push(...conn.nodes);
+    }
+    const pageInfo = conn?.pageInfo;
+    if (!pageInfo?.hasNextPage || !pageInfo?.endCursor || pageInfo.endCursor === after) {
+      break;
+    }
+    after = pageInfo.endCursor;
+  }
+  return nodes;
+}
+
 async function listTeams(auth, force = false) {
   const now = Date.now();
   if (!force && metaCache.teams.value && now - metaCache.teams.at < META_TTL_MS) {
     return metaCache.teams.value;
   }
-  const data = await linearGraphQL(
+  const teams = await paginateConnection(
     auth,
-    `query ListTeams {
-      teams(first: 50) {
+    `query ListTeams($after: String) {
+      teams(first: 50, after: $after) {
         nodes { id key name }
+        pageInfo { hasNextPage endCursor }
       }
     }`,
+    'teams',
   );
-  const teams = Array.isArray(data?.teams?.nodes) ? data.teams.nodes : [];
-  metaCache.teams = { at: now, value: teams };
+  metaCache.teams = { at: Date.now(), value: teams };
   return teams;
 }
 
@@ -480,19 +505,20 @@ async function listProjectsRaw(auth, force = false) {
   if (!force && metaCache.projects.value && now - metaCache.projects.at < META_TTL_MS) {
     return metaCache.projects.value;
   }
-  const data = await linearGraphQL(
+  const nodes = await paginateConnection(
     auth,
-    `query ListProjects {
-      projects(first: 50, orderBy: updatedAt) {
+    `query ListProjects($after: String) {
+      projects(first: 50, after: $after, orderBy: updatedAt) {
         nodes {
           ${PROJECT_FIELDS}
         }
+        pageInfo { hasNextPage endCursor }
       }
     }`,
+    'projects',
   );
-  const nodes = Array.isArray(data?.projects?.nodes) ? data.projects.nodes : [];
   const projects = nodes.map(normalizeProject);
-  metaCache.projects = { at: now, value: projects };
+  metaCache.projects = { at: Date.now(), value: projects };
   return projects;
 }
 
@@ -517,16 +543,17 @@ async function fetchUsers(auth) {
   if (metaCache.users.value && now - metaCache.users.at < META_TTL_MS) {
     return metaCache.users.value;
   }
-  const data = await linearGraphQL(
+  const users = await paginateConnection(
     auth,
-    `query ListUsers {
-      users(first: 50) {
+    `query ListUsers($after: String) {
+      users(first: 50, after: $after) {
         nodes { id name displayName email active }
+        pageInfo { hasNextPage endCursor }
       }
     }`,
+    'users',
   );
-  const users = Array.isArray(data?.users?.nodes) ? data.users.nodes : [];
-  metaCache.users = { at: now, value: users };
+  metaCache.users = { at: Date.now(), value: users };
   return users;
 }
 
@@ -599,15 +626,16 @@ async function ensureTeamLabels(auth, teamId, force = false) {
     return labelInFlight.get(teamId);
   }
   const p = (async () => {
-    const data = await linearGraphQL(
+    const all = await paginateConnection(
       auth,
-      `query ListLabels {
-        issueLabels(first: 250) {
+      `query ListLabels($after: String) {
+        issueLabels(first: 250, after: $after) {
           nodes { id name color team { id key } }
+          pageInfo { hasNextPage endCursor }
         }
       }`,
+      'issueLabels',
     );
-    const all = Array.isArray(data?.issueLabels?.nodes) ? data.issueLabels.nodes : [];
     const labels = all.filter((l) => !l.team?.id || l.team.id === teamId);
     metaCache.labelsByTeam.set(teamId, { at: Date.now(), value: labels });
     return labels;
@@ -952,29 +980,34 @@ async function listIssues(queryText = '', { strict = false, updateBoard = true, 
   await refreshConfig();
   const q = String(queryText || '').trim();
   const shouldSyncBoard = updateBoard && q === '';
-  if (shouldSyncBoard) {
-    lastBoardFilters = {
-      team_key: filters.team_key,
-      limit: filters.limit || lastBoardFilters.limit || 50,
-    };
-  }
   const teamKey = normalizedTeamKey(filters.team_key);
   let auth = authOverride;
   if (!auth) {
-    auth = strict
-      ? await requireAuth('read').catch((err) => {
-          if (shouldSyncBoard) {
-            const isUnconn = err?.message === NOT_CONNECTED_MSG;
-            void syncBoard({
-              issues: [],
-              mode: isUnconn ? 'unconfigured' : 'error',
-              team_key: teamKey,
-              error: err?.message || String(err),
-            });
-          }
-          throw err;
-        })
-      : await readAuth();
+    try {
+      auth = strict ? await requireAuth('read') : await readAuth();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isUnconn = isNotConnectedError(err, NOT_CONNECTED_MSG);
+      if (shouldSyncBoard) {
+        if (isUnconn) {
+          await syncBoard({ issues: [], mode: 'unconfigured', team_key: teamKey, error: NOT_CONNECTED_MSG });
+        } else {
+          // Preserve existing loaded board items and their matching team_key on transient auth failures.
+          const hasLoaded = lastBoardState.issues.length > 0;
+          await syncBoard({
+            ...(hasLoaded ? {} : { team_key: teamKey }),
+            mode: hasLoaded ? lastBoardState.mode : 'error',
+            error: msg,
+          });
+        }
+      }
+      if (strict) throw err;
+      return {
+        issues: isUnconn ? [] : lastBoardState.issues,
+        mode: isUnconn ? 'unconfigured' : lastBoardState.issues.length > 0 ? lastBoardState.mode : 'error',
+        error: msg,
+      };
+    }
   }
   if (!auth) {
     if (shouldSyncBoard) {
@@ -986,6 +1019,10 @@ async function listIssues(queryText = '', { strict = false, updateBoard = true, 
   try {
     const issues = await fetchIssues(auth, q, filters);
     if (shouldSyncBoard) {
+      lastBoardFilters = {
+        team_key: filters.team_key,
+        limit: filters.limit || lastBoardFilters.limit || 50,
+      };
       const meta = await fetchBoardMetadata(auth, filters.team_key, issues);
       await syncBoard({
         issues,
@@ -1002,7 +1039,12 @@ async function listIssues(queryText = '', { strict = false, updateBoard = true, 
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (shouldSyncBoard) {
-      await syncBoard({ issues: [], mode: 'error', team_key: teamKey, error: msg });
+      const hasLoaded = lastBoardState.issues.length > 0;
+      await syncBoard({
+        ...(hasLoaded ? {} : { issues: [], team_key: teamKey }),
+        mode: hasLoaded ? lastBoardState.mode : 'error',
+        error: msg,
+      });
     }
     throw err;
   }

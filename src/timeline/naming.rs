@@ -1,5 +1,5 @@
-//! How words name what a session's work touches: another session by its id (`w4` for one on the
-//! words' own computer, `w7 on The studio PC` for one on another), and a file of the session's
+//! How words name what a session's work touches: another session by its id (`w-4k9m2x`, or
+//! `w-4k9m2x on The studio PC` for one whose id alone would mean another), and a file of the session's
 //! folders by a link whose words start with `@` (`[@moon.rs](src/moon.rs)`, as ACP agents are
 //! given files). The person's words and an agent's name them alike; the app shows each as a chip
 //! (`ui::line::mention`) and tells the agent of the sessions the person names.
@@ -14,7 +14,7 @@ pub const SESSION: &str = "session";
 pub const FILE: &str = "file";
 pub const ROLE: &str = "role";
 pub const SOURCE: &str = "source";
-/// A session's id (`w4`) and the computer it was named with.
+/// A session's id (`w-4k9m2x`) and the computer it was named with.
 pub const ID: &str = "id";
 pub const ON: &str = "on";
 /// A file's path, as the words give it, and its name.
@@ -28,13 +28,12 @@ pub const PREFIX: &str = "prefix";
 pub const BEFORE: &str = "before";
 pub const AFTER: &str = "after";
 
-/// How words name a session: `w-4k9m2x` or legacy `w4`, and `w7 on The studio PC` for one on
-/// computer The studio PC, one of `computers`. An id joined to the name around it (`icebow/w4`,
-/// `w4/src`, `w3.org`, `w-4k9m2x/src`) is not a name of a session; the pattern matches it with what
+/// How words name a session: `w-4k9m2x`, and `w-4k9m2x on The studio PC` for one on computer The
+/// studio PC, one of `computers`. An id joined to the name around it (`icebow/w-4k9m2x`,
+/// `w-4k9m2x/src`, `w-4k9m2x.org`) is not a name of a session; the pattern matches it with what
 /// joins it, to be read as words.
 pub fn pattern(computers: &[SharedString]) -> String {
-    let id =
-        format!(r"(?P<{BEFORE}>[/\\])?\b(?P<{ID}>w(?:-[0-9a-hjkmnp-tv-z]{{6}}|[1-9][0-9]*))\b(?P<{AFTER}>[/\\]|\.\w)?");
+    let id = format!(r"(?P<{BEFORE}>[/\\])?\b(?P<{ID}>w-[0-9a-hjkmnp-tv-z]{{6}})\b(?P<{AFTER}>[/\\]|\.\w)?");
     let mut ordered: Vec<&str> = computers.iter().map(SharedString::as_str).filter(|name| !name.is_empty()).collect();
     if ordered.is_empty() {
         return id;
@@ -55,6 +54,7 @@ pub fn pattern(computers: &[SharedString]) -> String {
 /// reads names on every space typed and the timeline on every message drawn.
 fn reader(computers: &[SharedString]) -> Option<Regex> {
     thread_local! {
+        #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local))]
         static KEPT: RefCell<Option<(String, Regex)>> = const { RefCell::new(None) };
     }
     let wanted = pattern(computers);
@@ -82,8 +82,8 @@ fn escaped(name: &str) -> String {
     out
 }
 
-/// Whether `words` may name a session: a `w` starting a word, followed by a digit (`w4`) or
-/// `-<crockford>` (`w-4k9m2x`).
+/// Whether `words` may name a session: a `w-` starting a word, followed by a letter or digit of an
+/// id (`w-4k9m2x`).
 pub fn may_name(words: &str) -> bool {
     let bytes = words.as_bytes();
     for (i, &b) in bytes.iter().enumerate() {
@@ -97,10 +97,8 @@ pub fn may_name(words: &str) -> bool {
         if !starts {
             continue;
         }
-        match bytes.get(i + 1) {
-            Some(next) if next.is_ascii_digit() => return true,
-            Some(b'-') if bytes.get(i + 2).is_some_and(|c| icebow_proto::is_session_id_char(*c)) => return true,
-            _ => {}
+        if bytes.get(i + 1) == Some(&b'-') && bytes.get(i + 2).is_some_and(|c| icebow_proto::is_session_id_char(*c)) {
+            return true;
         }
     }
     false
@@ -112,7 +110,7 @@ pub fn may_link(words: &str) -> bool {
 }
 
 /// A session words name: where its name is in them (its id, and the computer named after it), its
-/// id (`w4`), and that computer.
+/// id (`w-4k9m2x`), and that computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameOf {
     pub at: Range<usize>,
@@ -368,40 +366,6 @@ pub fn prose_names_in(words: &str, computers: &[SharedString]) -> Vec<NameOf> {
     found_all
 }
 
-/// Rewrites bare session mentions in Markdown prose when `qualify` returns `Some(computer)` for a
-/// mention, turning `w191` into `w191 on ROCKYPC`. Code blocks, inline code, links, and already
-/// qualified mentions are left untouched.
-pub fn qualify_sessions(
-    words: &str,
-    computers: &[SharedString],
-    qualify: impl Fn(&NameOf) -> Option<String>,
-) -> String {
-    let names = prose_names_in(words, computers);
-    if names.is_empty() {
-        return words.to_owned();
-    }
-    let mut out = String::with_capacity(words.len());
-    let mut cursor = 0;
-    let mut changed = false;
-    for name in &names {
-        if name.on.is_some() {
-            continue;
-        }
-        let Some(host) = qualify(name).filter(|host| !host.trim().is_empty()) else {
-            continue;
-        };
-        out.push_str(&words[cursor..name.at.start]);
-        out.push_str(&session_written(&name.id, Some(host.trim())));
-        cursor = name.at.end;
-        changed = true;
-    }
-    if !changed {
-        return words.to_owned();
-    }
-    out.push_str(&words[cursor..]);
-    out
-}
-
 /// How words name session `id` on computer `on` (`None`: on their own).
 pub fn session_written(id: &str, on: Option<&str>) -> String {
     match on {
@@ -564,16 +528,16 @@ mod tests {
 
     #[test]
     fn sessions_are_named_by_id_and_by_computer_but_not_inside_other_names() {
-        let words = "w4, w-4k9m2x, and w7 on The studio PC, not icebow/w4, worktrees/w-4k9m2x/src or w3.org.";
+        let words = "w-4k9m2x, and w-7h2vrc on The studio PC, not icebow/w-4k9m2x, worktrees/w-4k9m2x/src, \
+                     w-3d7qpe.org or w4.";
         assert_eq!(
             named(words, &["The studio PC"]),
             [
-                ("w4".to_owned(), "w4".to_owned(), None),
                 ("w-4k9m2x".to_owned(), "w-4k9m2x".to_owned(), None),
-                ("w7 on The studio PC".to_owned(), "w7".to_owned(), Some("The studio PC".to_owned())),
+                ("w-7h2vrc on The studio PC".to_owned(), "w-7h2vrc".to_owned(), Some("The studio PC".to_owned())),
             ]
         );
-        assert_eq!(named("new4 and sw3 and row-4k9m2x and w-4k9m2i", &[]), []);
+        assert_eq!(named("row-4k9m2x and w-4k9m2i and w-4k9m2", &[]), []);
     }
 
     #[test]
@@ -594,12 +558,10 @@ mod tests {
     }
 
     #[test]
-    fn words_that_may_name_a_session_have_a_w_and_a_digit_starting_a_word() {
-        assert!(may_name("w4 is done"));
-        assert!(may_name("ask (w12)"));
+    fn words_that_may_name_a_session_have_a_w_and_a_dash_starting_a_word() {
         assert!(may_name("check w-4k9m2x now"));
         assert!(may_name("(w-4k9m2x)"));
-        assert!(!may_name("new4 and sw3"));
+        assert!(!may_name("w4 is done"));
         assert!(!may_name("row-4k9m2x"));
         assert!(!may_name("no session here"));
     }
@@ -647,27 +609,16 @@ mod tests {
     #[test]
     fn prose_names_skip_code_blocks_inline_code_and_links() {
         let computers: Vec<SharedString> = vec!["ROCKYPC".into(), "RockyMac".into()];
-        let text = "Check w191, `w191`, ``w191``, [w191](https://example.com), and [@w191.rs](src/w191.rs).\n```rust\nlet x = w191;\n```\nThen w191 on RockyMac and w192.";
+        let text = "Check w-4k9m2x, `w-4k9m2x`, ``w-4k9m2x``, [w-4k9m2x](https://example.com), and [@w-4k9m2x.rs](src/w-4k9m2x.rs).\n```rust\nlet x = w-4k9m2x;\n```\nThen w-4k9m2x on RockyMac and w-7h2vrc.";
         let found: Vec<(String, Option<String>)> =
             prose_names_in(text, &computers).into_iter().map(|n| (n.id, n.on)).collect();
         assert_eq!(
             found,
             vec![
-                ("w191".to_owned(), None),
-                ("w191".to_owned(), Some("RockyMac".to_owned())),
-                ("w192".to_owned(), None),
+                ("w-4k9m2x".to_owned(), None),
+                ("w-4k9m2x".to_owned(), Some("RockyMac".to_owned())),
+                ("w-7h2vrc".to_owned(), None),
             ]
-        );
-    }
-
-    #[test]
-    fn qualify_sessions_rewrites_only_bare_prose_mentions_that_resolve_elsewhere() {
-        let computers: Vec<SharedString> = vec!["ROCKYPC".into(), "RockyMac".into()];
-        let text = "Something you mentioned is being changed in w191 now (keep `w191`, [w191](https://example.com), w191 on RockyMac, and w1274)";
-        let qualified = qualify_sessions(text, &computers, |name| (name.id == "w191").then(|| "ROCKYPC".to_owned()));
-        assert_eq!(
-            qualified,
-            "Something you mentioned is being changed in w191 on ROCKYPC now (keep `w191`, [w191](https://example.com), w191 on RockyMac, and w1274)"
         );
     }
 }

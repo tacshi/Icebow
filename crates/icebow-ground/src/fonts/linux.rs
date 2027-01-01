@@ -133,8 +133,8 @@ fn pick_names(families_raw: &str, langs_raw: &str, locales: &[String]) -> Option
 }
 
 fn is_english(lang: &str) -> bool {
-    lang.eq_ignore_ascii_case("en")
-        || (lang.len() > 2 && lang[..2].eq_ignore_ascii_case("en") && lang.as_bytes()[2] == b'-')
+    let bytes = lang.as_bytes();
+    lang.eq_ignore_ascii_case("en") || (bytes.len() > 2 && bytes[..2].eq_ignore_ascii_case(b"en") && bytes[2] == b'-')
 }
 
 /// Prefers upright (`slant == 0`) faces nearest fontconfig's regular weight (`80`).
@@ -223,4 +223,21 @@ fn sample_bits(lo: u32, hi: u32, sample: &[char]) -> u16 {
         }
     }
     bits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_ascii_familylang_does_not_panic_in_is_english_or_pick_names() {
+        assert!(!is_english("中文"));
+        assert!(!is_english("日本語"));
+        assert!(is_english("en"));
+        assert!(is_english("en-US"));
+        assert!(is_english("EN-gb"));
+        assert!(!is_english("eng"));
+        let picked = pick_names("Noto Sans CJK\x1f思源黑体", "中文\x1fzh-cn", &["zh-cn".into()]);
+        assert_eq!(picked, Some(("Noto Sans CJK".into(), "思源黑体".into())));
+    }
 }

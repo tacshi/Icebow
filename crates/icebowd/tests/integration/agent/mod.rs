@@ -324,6 +324,45 @@ fn going_back_to_a_message_puts_the_files_back_too_when_asked() {
 }
 
 #[test]
+fn going_back_past_a_turn_that_was_resumed_leaves_what_the_person_wrote_in_between() {
+    let home = home("resumed-back");
+    let repo = folder(&home, "storefront", false);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(repo.to_str().unwrap()));
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    device.send("note this", std::slice::from_ref(&project.id), None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+    let own = home.join("worktrees").join(&session.0).join("storefront");
+    let at = if own.is_dir() { own } else { repo };
+    let notes = || std::fs::read_to_string(at.join("notes.txt")).unwrap();
+    let was = notes();
+
+    device.send("slow note", &[], Some(&session), None);
+    let steps = steps_of(&updates, &session, |s| s.iter().any(|s| s.text == "slow note" && s.point.is_some()));
+    let to = steps.iter().find(|s| s.text == "slow note").unwrap().seq;
+    common::eventually(|| (notes() != was).then_some(()));
+    device.stop(&session);
+    ended(&updates, &session, SessionState::Stopped);
+    // How a turn left the files is looked at once its agent says it stopped, a moment after this.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    std::fs::write(at.join("mine.txt"), "written while it was stopped").unwrap();
+    assert!(device.does(Call::Resume { session: session.clone() }));
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && known.state == SessionState::Done && known.turns >= 3)
+    });
+
+    icebow_client::ask_once(&home, Call::Rewind { session, to, then: None, files: true }).unwrap();
+    assert_eq!(notes(), was);
+    assert!(at.join("mine.txt").is_file(), "what the person wrote is theirs to keep");
+}
+
+#[test]
 fn a_picture_codex_views_by_its_path_is_kept_and_shown_in_the_session() {
     let (home, _host, device, updates, storefront) = bench("viewed");
     device.send("Please view the image", std::slice::from_ref(&storefront.id), None, None);

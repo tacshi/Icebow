@@ -623,7 +623,9 @@ fn embedded_tailscale_panel(
                 .on_press(move || {
                     drop(set_clipboard_text(safe_url.clone()));
                     copied_link.set(true);
-                    set_timeout(Duration::from_secs(2), move || copied_link.set(false));
+                    set_timeout(Duration::from_secs(2), move || {
+                        let _ = copied_link.try_set(false);
+                    });
                 })
                 .nav_focus_in_trap_when(
                     2,
@@ -633,7 +635,9 @@ fn embedded_tailscale_panel(
                     move || {
                         drop(set_clipboard_text(copy_url_nav.clone()));
                         copied_link.set(true);
-                        set_timeout(Duration::from_secs(2), move || copied_link.set(false));
+                        set_timeout(Duration::from_secs(2), move || {
+                            let _ = copied_link.try_set(false);
+                        });
                         true
                     },
                 );

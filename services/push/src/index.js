@@ -323,29 +323,48 @@ function sanitizeOutgoingPayload(payload) {
   return out;
 }
 
+function apnsCacheKey(env) {
+  return `${env.APNS_KEY_ID}:${env.APNS_TEAM_ID}:${env.APNS_KEY ?? ""}`;
+}
+
+function fcmCacheKey(account) {
+  return `${account.clientEmail}:${account.privateKey}`;
+}
+
 async function deliver(env, { token, sandbox, payload, collapse }) {
   const outgoing = sanitizeOutgoingPayload(payload);
-  const jwt = await bearer(env);
-  const headers = {
-    authorization: `bearer ${jwt}`,
-    "apns-topic": TOPIC,
-    "apns-push-type": "alert",
-    "apns-priority": "10",
-  };
-  if (collapse) headers["apns-collapse-id"] = collapse;
   const server = sandbox ? APNS.sandbox : APNS.production;
-  const sent = await fetch(`${server}/3/device/${token}`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(outgoing),
-    signal: AbortSignal.timeout(10_000),
-  });
-  const reason = sent.ok ? undefined : (await sent.json().catch(() => ({}))).reason;
-  if (sent.status === 403 && reason === "ExpiredProviderToken" && signed.token === jwt) {
-    signed = { untilMs: 0, cacheKey: "", token: "", inflight: null };
+  const cacheKey = apnsCacheKey(env);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const jwt = await bearer(env);
+    const headers = {
+      authorization: `bearer ${jwt}`,
+      "apns-topic": TOPIC,
+      "apns-push-type": "alert",
+      "apns-priority": "10",
+    };
+    if (collapse) headers["apns-collapse-id"] = collapse;
+    const sent = await fetch(`${server}/3/device/${token}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(outgoing),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const reason = sent.ok ? undefined : (await sent.json().catch(() => ({}))).reason;
+    if (sent.status === 403 && reason === "ExpiredProviderToken") {
+      const wasCurrent = signed.token === jwt;
+      const hasFresherSameKey =
+        !wasCurrent && signed.cacheKey === cacheKey && Boolean(signed.token || signed.inflight);
+      if (attempt === 0 && (wasCurrent || hasFresherSameKey)) {
+        if (wasCurrent) {
+          signed = { untilMs: 0, cacheKey: "", token: "", inflight: null };
+        }
+        continue;
+      }
+    }
+    if (!sent.ok) console.log(`APNs answered ${sent.status} ${reason ?? ""}`);
+    return { status: sent.status, reason, gone: sent.status === 410 || GONE.has(reason) };
   }
-  if (!sent.ok) console.log(`APNs answered ${sent.status} ${reason ?? ""}`);
-  return { status: sent.status, reason, gone: sent.status === 410 || GONE.has(reason) };
 }
 
 function parseFcmServiceAccount(env) {
@@ -392,23 +411,34 @@ async function deliverFcm(account, { token, payload, collapse }) {
   const data = sanitizeFcmData(payload, collapse);
   const android = { priority: "HIGH" };
   if (collapse) android.collapse_key = collapse;
-  const accessToken = await fcmAccessToken(account);
-  const sent = await fetch(`${FCM_SEND_BASE}/${encodeURIComponent(account.projectId)}/messages:send`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${accessToken}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({ message: { token, data, android } }),
-    signal: AbortSignal.timeout(10_000),
-  });
-  const errBody = sent.ok ? null : await sent.json().catch(() => null);
-  const { reason, message } = sent.ok ? { reason: undefined, message: "" } : fcmErrorDetails(errBody);
-  if (sent.status === 401 && fcmSigned.token === accessToken) {
-    fcmSigned = { untilMs: 0, cacheKey: "", token: "", inflight: null };
+  const cacheKey = fcmCacheKey(account);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const accessToken = await fcmAccessToken(account);
+    const sent = await fetch(`${FCM_SEND_BASE}/${encodeURIComponent(account.projectId)}/messages:send`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ message: { token, data, android } }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const errBody = sent.ok ? null : await sent.json().catch(() => null);
+    const { reason, message } = sent.ok ? { reason: undefined, message: "" } : fcmErrorDetails(errBody);
+    if (sent.status === 401) {
+      const wasCurrent = fcmSigned.token === accessToken;
+      const hasFresherSameKey =
+        !wasCurrent && fcmSigned.cacheKey === cacheKey && Boolean(fcmSigned.token || fcmSigned.inflight);
+      if (attempt === 0 && (wasCurrent || hasFresherSameKey)) {
+        if (wasCurrent) {
+          fcmSigned = { untilMs: 0, cacheKey: "", token: "", inflight: null };
+        }
+        continue;
+      }
+    }
+    if (!sent.ok) console.log(`FCM answered ${sent.status} ${reason ?? ""}`);
+    return { status: sent.status, reason, gone: !sent.ok && isFcmTokenGone(sent.status, reason, message) };
   }
-  if (!sent.ok) console.log(`FCM answered ${sent.status} ${reason ?? ""}`);
-  return { status: sent.status, reason, gone: !sent.ok && isFcmTokenGone(sent.status, reason, message) };
 }
 
 let cachedFcmKey = { pem: "", cryptoKey: null };
@@ -424,7 +454,7 @@ async function fcmSigningKey(pem) {
 
 async function fcmAccessToken(account) {
   const nowMs = Date.now();
-  const cacheKey = `${account.clientEmail}:${account.privateKey}`;
+  const cacheKey = fcmCacheKey(account);
   if (fcmSigned.token && fcmSigned.cacheKey === cacheKey && nowMs < fcmSigned.untilMs) {
     return fcmSigned.token;
   }
@@ -486,7 +516,7 @@ async function signingKey(pem) {
 
 async function bearer(env) {
   const nowMs = Date.now();
-  const cacheKey = `${env.APNS_KEY_ID}:${env.APNS_TEAM_ID}:${env.APNS_KEY ?? ""}`;
+  const cacheKey = apnsCacheKey(env);
   if (signed.token && signed.cacheKey === cacheKey && nowMs < signed.untilMs) {
     return signed.token;
   }

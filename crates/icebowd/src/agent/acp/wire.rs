@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{ChildStdin, ChildStdout, Command},
+    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
 };
 
 use super::process::AgentProcess;
@@ -33,11 +34,40 @@ const STDERR_CAP: usize = 4096;
 const STDERR_HINT: usize = 240;
 const CLI_LOG_TAIL_BYTES: u64 = 32 * 1024;
 const MAX_ACP_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024;
+/// How much is kept of either end of a line that is too long, which say what it was.
+const END_BYTES: usize = 1024;
+/// What the room for a line may hold on to between lines.
+const ROOM_KEPT: usize = 1024 * 1024;
+pub(super) const TOO_LONG: &str = "over 16 MB at once, which is more than Icebow takes";
+/// How long an agent that no longer listens may still talk.
+const LAST_WORDS: Duration = Duration::from_millis(250);
 static CLI_LOG_SEQ: AtomicU64 = AtomicU64::new(1);
 
+fn drop_return(line: &mut Vec<u8>) {
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+}
+
+/// Puts `more` after the line in `buf`, of which only the two ends are kept.
+fn keep_ends(buf: &mut Vec<u8>, more: &[u8]) {
+    buf.extend_from_slice(more);
+    if let Some(between) = buf.len().checked_sub(2 * END_BYTES) {
+        buf.drain(END_BYTES..END_BYTES + between);
+    }
+}
+
+/// Makes `buf` ready for the next line.
+fn clear_line(buf: &mut Vec<u8>) {
+    buf.clear();
+    if buf.capacity() > ROOM_KEPT {
+        buf.shrink_to(4096);
+    }
+}
+
 /// Reads a single `\n`-terminated JSON-RPC line into `buf` up to `max_bytes`, draining oversized
-/// frames without unbounded allocation (`Ok(Some(false))` = oversized frame skipped,
-/// `Ok(Some(true))` = bounded line ready in `buf`, `Ok(None)` = EOF).
+/// frames without unbounded allocation (`Ok(Some(false))` = only the two ends of an oversized frame are
+/// in `buf`, `Ok(Some(true))` = bounded line ready in `buf`, `Ok(None)` = EOF).
 ///
 /// Cancel-safe when `buf` and `overflowed` persist across retries (such as inside `tokio::select!`):
 /// partial chunks stay in `buf` until a complete line or EOF is returned, at which point
@@ -55,36 +85,27 @@ async fn read_bounded_acp_line<R: AsyncRead + Unpin>(
             if buf.is_empty() && !was_overflowed {
                 return Ok(None);
             }
-            if buf.last() == Some(&b'\r') {
-                buf.pop();
-            }
+            drop_return(buf);
             return Ok(Some(!was_overflowed));
         }
         if let Some(nl_pos) = chunk.iter().position(|&b| b == b'\n') {
             let slice = &chunk[..nl_pos];
-            let was_overflowed = std::mem::take(overflowed);
-            if !was_overflowed {
-                if buf.len().saturating_add(slice.len()) <= max_bytes {
-                    buf.extend_from_slice(slice);
-                    if buf.last() == Some(&b'\r') {
-                        buf.pop();
-                    }
-                    reader.consume(nl_pos + 1);
-                    return Ok(Some(true));
-                }
-                buf.clear();
+            let whole = !std::mem::take(overflowed) && buf.len().saturating_add(slice.len()) <= max_bytes;
+            if whole {
+                buf.extend_from_slice(slice);
+            } else {
+                keep_ends(buf, slice);
             }
+            drop_return(buf);
             reader.consume(nl_pos + 1);
-            return Ok(Some(false));
+            return Ok(Some(whole));
         }
         let len = chunk.len();
-        if !*overflowed {
-            if buf.len().saturating_add(len) <= max_bytes {
-                buf.extend_from_slice(chunk);
-            } else {
-                buf.clear();
-                *overflowed = true;
-            }
+        *overflowed |= buf.len().saturating_add(len) > max_bytes;
+        if *overflowed {
+            keep_ends(buf, chunk);
+        } else {
+            buf.extend_from_slice(chunk);
         }
         reader.consume(len);
     }
@@ -205,9 +226,50 @@ pub(super) fn trim_tail(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// Writes `lines` to the agent, by itself: an agent that does not listen until it has said all it has to
+/// must be heard meanwhile. Ends once the agent stops listening, or there is nothing more to say.
+async fn say_all(mut lines: UnboundedReceiver<String>, mut stdin: ChildStdin) {
+    while let Some(line) = lines.recv().await {
+        // Only flushing tells on Windows whether it was written.
+        if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// What a line that is too long would have been, by its two ends.
+enum TooLong {
+    Answer(u64),
+    Asked(Value),
+    Other,
+}
+
+impl TooLong {
+    fn of(ends: &[u8]) -> Self {
+        let (head, tail) = ends.split_at(ends.len().min(END_BYTES));
+        let (head, tail) = (String::from_utf8_lossy(head), String::from_utf8_lossy(tail));
+        let parted = |text: &str| -> Vec<usize> { text.match_indices(",\"").map(|(at, _)| at).collect() };
+        let object = |text: String| serde_json::from_str::<serde_json::Map<String, Value>>(&text).ok();
+        // Only what is of the message itself, and not of something in it, closes along with it.
+        let before = parted(&head).into_iter().rev().find_map(|at| Some((at, object(format!("{}}}", &head[..at]))?)));
+        let after = parted(&tail).into_iter().find_map(|at| object(format!("{{{}", &tail[at + 1..])));
+        let (at, mut said) = before.unwrap_or_default();
+        // What comes next is what is too long.
+        let long = head[at..].trim_start_matches(['{', ',', ' ']).split('"').nth(1).unwrap_or_default().to_owned();
+        said.extend(after.unwrap_or_default());
+        let has = |name: &str| long == name || said.contains_key(name);
+        match said.get("id") {
+            None | Some(Value::Null) => Self::Other,
+            Some(id) if has("method") || has("params") => Self::Asked(id.clone()),
+            Some(id) if has("result") || has("error") => id.as_u64().map_or(Self::Other, Self::Answer),
+            Some(_) => Self::Other,
+        }
+    }
+}
+
 pub(super) struct Wire {
     _process: AgentProcess,
-    stdin: ChildStdin,
+    says: UnboundedSender<String>,
     stdout: BufReader<ChildStdout>,
     line_buf: Vec<u8>,
     line_overflowed: bool,
@@ -320,6 +382,8 @@ pub(super) enum Heard {
         method: String,
         params: Value,
     },
+    /// Something of a greater length than Icebow takes, which was answered if it asked for that.
+    TooLong,
     /// A request of the agent's, with the line it came in, whose order `params` does not keep.
     Asked {
         id: Value,
@@ -347,7 +411,12 @@ impl Wire {
     }
 
     /// Starts the agent with `env` beside Icebow's own variables.
-    pub(super) fn start(command: &[String], folder: Option<&Path>, env: &[(&str, OsString)]) -> Result<Self> {
+    pub(super) fn start(
+        command: &[String],
+        folder: Option<&Path>,
+        env: &[(&str, OsString)],
+        session: Option<&icebow_proto::SessionId>,
+    ) -> Result<Self> {
         let (program, arguments) = command.split_first().context("no agent command was given")?;
         let cli_log = is_agy_acp_command(program, arguments).then(next_agy_cli_log_path);
         let mut child = Command::new(program);
@@ -364,10 +433,12 @@ impl Wire {
         if let Some(folder) = folder {
             child.current_dir(folder);
         }
-        let mut process =
-            AgentProcess::start(&mut child).with_context(|| format!("`{program}` could not be started"))?;
+        let mut process = AgentProcess::start(&mut child, session.cloned())
+            .with_context(|| format!("`{program}` could not be started"))?;
         let (stdin, stdout, err) = process.take_pipes().context("the agent has no input or output")?;
-        let stdout = BufReader::new(stdout);
+        let stdout = BufReader::with_capacity(64 * 1024, stdout);
+        let (says, lines) = unbounded_channel();
+        tokio::spawn(say_all(lines, stdin));
         let stderr = Arc::new(Mutex::new(String::new()));
         if let Some(mut err) = err {
             let buf = Arc::clone(&stderr);
@@ -394,7 +465,7 @@ impl Wire {
             .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok());
         Ok(Self {
             _process: process,
-            stdin,
+            says,
             stdout,
             line_buf: Vec::with_capacity(4096),
             line_overflowed: false,
@@ -429,35 +500,37 @@ impl Wire {
         }
     }
 
-    pub(super) async fn send(&mut self, message: Value) -> Result<()> {
-        let line = message.to_string();
+    /// Has the agent told `message`, after all it was told before, without waiting for it to listen.
+    pub(super) fn send(&mut self, message: Value) -> Result<()> {
+        let mut line = message.to_string();
         self.note("->", &line);
-        self.stdin.write_all(format!("{line}\n").as_bytes()).await.context("the agent stopped listening")
+        line.push('\n');
+        self.says.send(line).ok().context("the agent stopped listening")
     }
 
-    pub(super) async fn request(&mut self, method: &str, params: Value) -> Result<u64> {
+    pub(super) fn request(&mut self, method: &str, params: Value) -> Result<u64> {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await?;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
         Ok(id)
     }
 
     /// Asks for `option` of `session` to be `value`, as this agent's version of ACP says it.
-    pub(super) async fn set_option(&mut self, session: &str, option: &str, value: &str) -> Result<u64> {
+    pub(super) fn set_option(&mut self, session: &str, option: &str, value: &str) -> Result<u64> {
         let mut params = json!({ "sessionId": session, "configId": option, "value": value });
         if self.dialect.is_v2() {
             params["type"] = json!("id");
         }
-        self.request("session/set_config_option", params).await
+        self.request("session/set_config_option", params)
     }
 
     /// Asks for `session` to work with `model`, of an agent that offers its models the older way.
-    pub(super) async fn set_legacy_model(&mut self, session: &str, model: &str) -> Result<u64> {
-        self.request("session/set_model", json!({ "sessionId": session, "modelId": model })).await
+    pub(super) fn set_legacy_model(&mut self, session: &str, model: &str) -> Result<u64> {
+        self.request("session/set_model", json!({ "sessionId": session, "modelId": model }))
     }
 
-    pub(super) async fn notify(&mut self, method: &str, params: Value) -> Result<()> {
-        self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params })).await
+    pub(super) fn notify(&mut self, method: &str, params: Value) -> Result<()> {
+        self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }))
     }
 
     pub(super) async fn hear(&mut self) -> Result<Heard> {
@@ -469,33 +542,38 @@ impl Wire {
 
     async fn read(&mut self) -> Result<Heard> {
         loop {
-            match read_bounded_acp_line(
-                &mut self.stdout,
-                &mut self.line_buf,
-                &mut self.line_overflowed,
-                MAX_ACP_STDOUT_LINE_BYTES,
-            )
-            .await?
-            {
-                None => {
-                    self.line_buf.clear();
-                    if self.stderr_hint().is_none() {
-                        tokio::time::sleep(Duration::from_millis(25)).await;
-                    }
-                    match self.stderr_hint() {
-                        Some(detail) => bail!("The agent stopped unexpectedly: {detail}"),
-                        None => bail!("The agent stopped unexpectedly."),
-                    }
+            let listens_no_more = async {
+                self.says.closed().await;
+                tokio::time::sleep(LAST_WORDS).await;
+            };
+            let read = tokio::select! {
+                biased;
+                read = read_bounded_acp_line(
+                    &mut self.stdout,
+                    &mut self.line_buf,
+                    &mut self.line_overflowed,
+                    MAX_ACP_STDOUT_LINE_BYTES,
+                ) => read?,
+                () = listens_no_more => bail!("The agent stopped listening."),
+            };
+            let Some(whole) = read else {
+                self.line_buf.clear();
+                if self.stderr_hint().is_none() {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
                 }
-                Some(false) => {
-                    self.line_buf.clear();
-                    continue;
+                match self.stderr_hint() {
+                    Some(detail) => bail!("The agent stopped unexpectedly: {detail}"),
+                    None => bail!("The agent stopped unexpectedly."),
                 }
-                Some(true) => {}
+            };
+            if !whole {
+                let what = TooLong::of(&self.line_buf);
+                clear_line(&mut self.line_buf);
+                return self.heard_too_much(what);
             }
-            let line = std::str::from_utf8(&self.line_buf).ok().map(str::to_owned);
-            self.line_buf.clear();
-            let Some(line) = line else { continue };
+            // A few of its bytes may be no text, as in what a command of its printed.
+            let line = String::from_utf8_lossy(&self.line_buf).into_owned();
+            clear_line(&mut self.line_buf);
             self.note("<-", &line);
             let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
             let Some(method) = message["method"].as_str() else {
@@ -514,9 +592,19 @@ impl Wire {
         }
     }
 
-    pub(super) async fn refuse(&mut self, id: Value, method: &str) -> Result<()> {
+    fn heard_too_much(&mut self, what: TooLong) -> Result<Heard> {
+        let error = |who: &str| json!({ "code": -32600, "message": format!("{who} {TOO_LONG}.") });
+        match what {
+            TooLong::Answer(id) => return Ok(Heard::Answer { id, result: Err(refusal(&error("The agent answered"))) }),
+            TooLong::Asked(id) => self.send(json!({ "jsonrpc": "2.0", "id": id, "error": error("This is") }))?,
+            TooLong::Other => {}
+        }
+        Ok(Heard::TooLong)
+    }
+
+    pub(super) fn refuse(&mut self, id: Value, method: &str) -> Result<()> {
         let error = json!({ "code": -32601, "message": format!("Icebow does not offer {method}") });
-        self.send(json!({ "jsonrpc": "2.0", "id": id, "error": error })).await
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "error": error }))
     }
 
     pub(super) async fn greet(&mut self, hello: Value, fallback_v1: Value) -> Result<Value> {
@@ -531,8 +619,8 @@ impl Wire {
         Ok(agent)
     }
 
-    pub(super) async fn say(&mut self, session: &str, prompt: Vec<Value>) -> Result<u64> {
-        self.request("session/prompt", json!({ "sessionId": session, "prompt": prompt })).await
+    pub(super) fn say(&mut self, session: &str, prompt: Vec<Value>) -> Result<u64> {
+        self.request("session/prompt", json!({ "sessionId": session, "prompt": prompt }))
     }
 
     pub(super) async fn call(&mut self, method: &str, params: Value, limit: Duration) -> Result<Value> {
@@ -546,7 +634,7 @@ impl Wire {
         limit: Duration,
         mut told: impl FnMut(&Value),
     ) -> Result<Value> {
-        let asked = self.request(method, params).await?;
+        let asked = self.request(method, params)?;
         match tokio::time::timeout(limit, self.answer_to(asked, |params| told(&params["update"]))).await {
             Ok(result) => result,
             Err(_) => Err(self.took_too_long(method)),
@@ -564,7 +652,7 @@ impl Wire {
         mut told: impl FnMut(&Value),
     ) -> Result<Value> {
         let session = params["sessionId"].as_str().map(str::to_owned);
-        let asked = self.request(method, params).await?;
+        let asked = self.request(method, params)?;
         let heard = tokio::sync::Notify::new();
         let answer = self.answer_to(asked, |params| {
             if params["sessionId"].as_str().is_none_or(|of| session.as_deref().is_none_or(|session| session == of)) {
@@ -588,9 +676,9 @@ impl Wire {
             match self.read().await? {
                 Heard::Answer { id, result } if id == asked => return result.map_err(anyhow::Error::new),
                 Heard::Answer { id, result } => self.strays.push_back((id, result)),
-                Heard::Asked { id, method, .. } => self.refuse(id, &method).await?,
+                Heard::Asked { id, method, .. } => self.refuse(id, &method)?,
                 Heard::Told { method, params } if method == "session/update" => told(&params),
-                Heard::Told { .. } => {}
+                Heard::Told { .. } | Heard::TooLong => {}
             }
         }
     }
@@ -608,7 +696,7 @@ impl Wire {
         let command = vec!["sh".to_owned(), "-c".to_owned(), "cat >/dev/null".to_owned()];
         #[cfg(windows)]
         let command = vec!["cmd".to_owned(), "/C".to_owned(), "more >NUL".to_owned()];
-        let mut wire = Self::start(&command, None, &[]).expect("spawn test sink wire");
+        let mut wire = Self::start(&command, None, &[], None).expect("spawn test sink wire");
         wire.dialect = dialect;
         wire
     }
@@ -617,6 +705,119 @@ impl Wire {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What an agent of these tests does, as `agent` below has it.
+    const PLAYS: &str = "ICEBOW_TEST_PLAYS";
+
+    /// This very program as an agent, as no shell runs everywhere.
+    fn plays(part: &str) -> Wire {
+        let own = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let command = [&own, "--exact", "agent::acp::wire::tests::agent", "--ignored", "--nocapture"];
+        Wire::start(&command.map(str::to_owned), None, &[(PLAYS, part.into())], None).unwrap()
+    }
+
+    #[test]
+    #[ignore = "not a test: the agents of the tests below"]
+    fn agent() {
+        use std::io::{BufRead, Write};
+
+        let (mut hears, mut says) = (std::io::stdin().lock(), std::io::stdout().lock());
+        let mut heard = String::new();
+        // The test harness has begun a line of its own.
+        writeln!(says).unwrap();
+        match std::env::var(PLAYS).unwrap_or_default().as_str() {
+            "talks before it listens" => {
+                writeln!(says, "{}", "x".repeat(8 * 1024 * 1024)).unwrap();
+                hears.read_line(&mut heard).unwrap();
+                writeln!(says, r#"{{"id":1,"result":{{"heard":{}}}}}"#, heard.len()).unwrap();
+            }
+            "says too much" => {
+                let much = "x".repeat(MAX_ACP_STDOUT_LINE_BYTES);
+                writeln!(says, r#"{{"jsonrpc":"2.0","id":7,"method":"ask","params":{{"x":"{much}"}}}}"#).unwrap();
+                hears.read_line(&mut heard).unwrap();
+                writeln!(says, r#"{{"method":"was told","params":{}}}"#, heard.trim()).unwrap();
+                writeln!(says, r#"{{"jsonrpc":"2.0","id":1,"result":{{"x":"{much}"}}}}"#).unwrap();
+                writeln!(says, r#"{{"method":"session/update","params":{{"x":"{much}"}}}}"#).unwrap();
+            }
+            "says it in another script" => {
+                says.write_all(b"{\"method\":\"said\",\"params\":\"mar\xe9e\"}\n").unwrap();
+            }
+            _ => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_talks_while_it_is_told_something_long_keeps_nobody_waiting() {
+        let mut wire = plays("talks before it listens");
+        let asks = async {
+            let asked = wire.request("session/prompt", json!({ "text": "y".repeat(8 * 1024 * 1024) })).unwrap();
+            match wire.hear().await.unwrap() {
+                Heard::Answer { id, result } if id == asked => result.unwrap()["heard"].as_u64().unwrap(),
+                _ => panic!("it answers what it was asked"),
+            }
+        };
+        let heard = tokio::time::timeout(Duration::from_secs(20), asks).await.expect("neither waits for the other");
+        assert!(heard > 8 * 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn what_an_agent_says_at_too_great_a_length_is_told_of_and_answered() {
+        let mut wire = plays("says too much");
+        let hears = async {
+            assert!(matches!(wire.hear().await.unwrap(), Heard::TooLong));
+            let Heard::Told { method, params } = wire.hear().await.unwrap() else { panic!("it was answered") };
+            assert_eq!((method.as_str(), params["id"].as_u64()), ("was told", Some(7)));
+            assert!(params["error"]["message"].as_str().unwrap().contains("16 MB"), "{params}");
+            let Heard::Answer { id: 1, result: Err(refused) } = wire.hear().await.unwrap() else {
+                panic!("what was asked has its answer")
+            };
+            assert!(refused.said.contains("16 MB"), "{refused}");
+            assert!(matches!(wire.hear().await.unwrap(), Heard::TooLong));
+            assert!(wire.line_buf.capacity() < 1024 * 1024, "{}", wire.line_buf.capacity());
+        };
+        tokio::time::timeout(Duration::from_secs(20), hears).await.expect("nothing is dropped without a word");
+    }
+
+    #[tokio::test]
+    async fn what_a_line_that_is_too_long_was_is_told_by_either_end_of_it() {
+        let much = format!("{}\\\",\\\"id\\\":5}}", "x".repeat(20_000));
+        let told = async |line: String| {
+            let line = format!("{line}\r\n");
+            let (mut buf, mut overflowed) = (Vec::new(), false);
+            let mut reader = BufReader::with_capacity(700, line.as_bytes());
+            let whole = read_bounded_acp_line(&mut reader, &mut buf, &mut overflowed, 8192).await.unwrap();
+            assert_eq!(whole, Some(false));
+            assert!(buf.len() <= 4096, "{}", buf.len());
+            match TooLong::of(&buf) {
+                TooLong::Answer(id) => format!("answer {id}"),
+                TooLong::Asked(id) => format!("asked {id}"),
+                TooLong::Other => "other".to_owned(),
+            }
+        };
+        for (line, what) in [
+            (
+                format!(r#"{{"error":{{"code":-1,"data":"{much}","message":"Boom"}},"id":3,"jsonrpc":"2.0"}}"#),
+                "answer 3",
+            ),
+            (format!(r#"{{"jsonrpc":"2.0","result":{{"id":9,"x":[{{"id":8,"y":"{much}"}}]}},"id":4}}"#), "answer 4"),
+            (format!(r#"{{"id":5,"jsonrpc":"2.0","result":{{"x":"{much}","id":7}}}}"#), "answer 5"),
+            (format!(r#"{{"jsonrpc":"2.0","method":"ask","params":{{"x":"{much}"}},"id":"q-9"}}"#), "asked \"q-9\""),
+            (format!(r#"{{"id":6,"jsonrpc":"2.0","method":"ask","params":{{"error":"","x":"{much}"}}}}"#), "asked 6"),
+            (format!(r#"{{"jsonrpc":"2.0","method":"tell","params":{{"x":"{much}","id":7}}}}"#), "other"),
+            (format!(r#"{{"jsonrpc":"2.0","method":"tell","params":{{"id":7,"x":"{much}"}}}}"#), "other"),
+            (much.clone(), "other"),
+        ] {
+            assert_eq!(told(line.clone()).await, what, "{}", &line[..60]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_line_that_is_not_all_utf_8_is_still_heard() {
+        let Ok(Heard::Told { method, params }) = plays("says it in another script").hear().await else {
+            panic!("it is heard")
+        };
+        assert_eq!((method.as_str(), params.as_str()), ("said", Some("mar\u{fffd}e")));
+    }
 
     #[test]
     fn what_keeps_an_agent_from_working_is_found_through_the_error_its_words_ride_in() {
@@ -719,7 +920,7 @@ W1212 09:38:40.798 16 cache.go:269] Cache(loadCodeAssistResponse): Singleflight 
         let agent = |script: &str| {
             let update = r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{}}}"#;
             let script = format!("read asked; u() {{ sleep 0.5; echo '{update}'; }}; {script}");
-            Wire::start(&["/bin/sh".into(), "-c".into(), script], None, &[]).unwrap()
+            Wire::start(&["/bin/sh".into(), "-c".into(), script], None, &[], None).unwrap()
         };
         let answers = r#"u; u; u; u; u; echo '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}'; sleep 5"#;
         let mut heard = 0;

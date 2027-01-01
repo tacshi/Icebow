@@ -38,14 +38,12 @@ impl GitActs {
         let look = move |place: Kept| {
             let has_forge = forge.detect_remote(&place.path).is_some();
             let to = files::destination(&place.path);
-            // Read before `work`: a commit made between the two then still shows as one to push,
-            // rather than as nothing left to do while its push is under way.
-            let files = files::loose(&place.path).unwrap_or_default();
+            let files::Standing { files, work } = files::git_state(&place.path, has_forge, &merged)?;
             Some(Checkout {
                 at: place.position,
                 name: place.name,
                 branch: files::on_branch(&place.path),
-                work: files::git_state(&place.path, has_forge, &merged)?,
+                work,
                 files,
                 stashes: files::stashed(&place.path, &mark),
                 opens_pulls: has_forge

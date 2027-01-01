@@ -133,42 +133,91 @@ impl AppLanguage {
         };
         if localized.as_str() == self.picker_name().as_str() { SharedString::default() } else { localized }
     }
+}
 
-    fn from_u8(v: u8) -> Self {
-        match v {
-            1 => AppLanguage::En,
-            2 => AppLanguage::ZhHans,
-            3 => AppLanguage::ZhHant,
-            4 => AppLanguage::Ja,
-            5 => AppLanguage::Ko,
-            6 => AppLanguage::Fr,
-            7 => AppLanguage::Es,
-            _ => AppLanguage::System,
-        }
+static ACTIVE_LANGUAGE: AtomicU8 = AtomicU8::new(0);
+
+/// Zero-DOM streaming `serde::de::DeserializeSeed` flattener that parses nested locale JSON
+/// directly into a flat `HashMap<String, String>` without allocating a `serde_json::Value` tree.
+struct FlatCatalogSeed<'a> {
+    prefix: &'a mut String,
+    out: &'a mut HashMap<String, String>,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for FlatCatalogSeed<'_> {
+    type Value = ();
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
     }
 }
 
-static ACTIVE_LANGUAGE: AtomicU8 = AtomicU8::new(AppLanguage::System as u8);
+impl<'de> serde::de::Visitor<'de> for FlatCatalogSeed<'_> {
+    type Value = ();
 
-fn flatten_json_object(prefix: &str, value: &serde_json::Value, out: &mut HashMap<String, String>) {
-    match value {
-        serde_json::Value::Object(map) => {
-            for (k, v) in map {
-                let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
-                flatten_json_object(&key, v, out);
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a locale catalog object or string value")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<(), E> {
+        if !self.prefix.is_empty() {
+            self.out.insert(self.prefix.clone(), v.to_owned());
+        }
+        Ok(())
+    }
+
+    fn visit_string<E: serde::de::Error>(self, v: String) -> Result<(), E> {
+        if !self.prefix.is_empty() {
+            self.out.insert(self.prefix.clone(), v);
+        }
+        Ok(())
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+            let saved_len = self.prefix.len();
+            if saved_len > 0 {
+                self.prefix.push('.');
             }
+            self.prefix.push_str(&key);
+            map.next_value_seed(FlatCatalogSeed { prefix: self.prefix, out: self.out })?;
+            self.prefix.truncate(saved_len);
         }
-        serde_json::Value::String(text) if !prefix.is_empty() => {
-            out.insert(prefix.to_owned(), text.clone());
-        }
-        _ => {}
+        Ok(())
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(())
     }
 }
 
 fn parse_catalog(json: &str) -> HashMap<String, String> {
-    let value: serde_json::Value = serde_json::from_str(json).expect("bundled locale catalog must be valid JSON");
-    let mut flat = HashMap::new();
-    flatten_json_object("", &value, &mut flat);
+    let mut flat = HashMap::with_capacity(4_500);
+    let mut prefix = String::with_capacity(64);
+    let mut de = serde_json::Deserializer::from_str(json);
+    serde::de::DeserializeSeed::deserialize(FlatCatalogSeed { prefix: &mut prefix, out: &mut flat }, &mut de)
+        .expect("bundled locale catalog must be valid JSON");
     flat
 }
 
@@ -177,29 +226,111 @@ pub(super) fn en_catalog() -> &'static HashMap<String, String> {
     EN.get_or_init(|| parse_catalog(EN_JSON))
 }
 
-fn bundled_map() -> HashMap<String, HashMap<String, String>> {
-    let en = parse_catalog(EN_JSON);
-    let zh_hans = parse_catalog(ZH_HANS_JSON);
-    let zh_hant = parse_catalog(ZH_HANT_JSON);
-    let ja = parse_catalog(JA_JSON);
-    let ko = parse_catalog(KO_JSON);
-    let fr = parse_catalog(FR_JSON);
-    let es = parse_catalog(ES_JSON);
+fn catalog_for_tag(tag: &str) -> &'static HashMap<String, String> {
+    static ZH_HANS: OnceLock<HashMap<String, String>> = OnceLock::new();
+    static ZH_HANT: OnceLock<HashMap<String, String>> = OnceLock::new();
+    static JA: OnceLock<HashMap<String, String>> = OnceLock::new();
+    static KO: OnceLock<HashMap<String, String>> = OnceLock::new();
+    static FR: OnceLock<HashMap<String, String>> = OnceLock::new();
+    static ES: OnceLock<HashMap<String, String>> = OnceLock::new();
+    match tag {
+        "zh-Hans" => ZH_HANS.get_or_init(|| parse_catalog(ZH_HANS_JSON)),
+        "zh-Hant" => ZH_HANT.get_or_init(|| parse_catalog(ZH_HANT_JSON)),
+        "ja" => JA.get_or_init(|| parse_catalog(JA_JSON)),
+        "ko" => KO.get_or_init(|| parse_catalog(KO_JSON)),
+        "fr" => FR.get_or_init(|| parse_catalog(FR_JSON)),
+        "es" => ES.get_or_init(|| parse_catalog(ES_JSON)),
+        _ => en_catalog(),
+    }
+}
 
+fn resolve_supported_tag(tag: &str) -> Option<&'static str> {
+    let lower = tag.trim().replace('_', "-").to_ascii_lowercase();
+    if lower == "en" || lower.starts_with("en-") {
+        Some("en")
+    } else if lower == "zh-hant"
+        || lower.starts_with("zh-hant-")
+        || lower == "zh-tw"
+        || lower.starts_with("zh-tw-")
+        || lower == "zh-hk"
+        || lower.starts_with("zh-hk-")
+        || lower == "zh-mo"
+        || lower.starts_with("zh-mo-")
+    {
+        Some("zh-Hant")
+    } else if lower == "zh" || lower.starts_with("zh-") {
+        Some("zh-Hans")
+    } else if lower == "ja" || lower.starts_with("ja-") {
+        Some("ja")
+    } else if lower == "ko" || lower.starts_with("ko-") {
+        Some("ko")
+    } else if lower == "fr" || lower.starts_with("fr-") {
+        Some("fr")
+    } else if lower == "es" || lower.starts_with("es-") {
+        Some("es")
+    } else {
+        None
+    }
+}
+
+fn active_tag_from_u8(v: u8) -> &'static str {
+    match v {
+        2 => "zh-Hans",
+        3 => "zh-Hant",
+        4 => "ja",
+        5 => "ko",
+        6 => "fr",
+        7 => "es",
+        _ => "en",
+    }
+}
+
+fn locale_entries_for_tag(tag: &'static str) -> HashMap<String, HashMap<String, String>> {
+    let mut map = HashMap::new();
+    match tag {
+        "zh-Hans" => {
+            let zh = catalog_for_tag("zh-Hans");
+            map.insert("zh-Hans".to_owned(), zh.clone());
+            map.insert("zh".to_owned(), zh.clone());
+        }
+        "zh-Hant" => {
+            let zh = catalog_for_tag("zh-Hant");
+            map.insert("zh-Hant".to_owned(), zh.clone());
+            map.insert("zh-TW".to_owned(), zh.clone());
+            map.insert("zh-HK".to_owned(), zh.clone());
+            map.insert("zh-MO".to_owned(), zh.clone());
+        }
+        other => {
+            map.insert(other.to_owned(), catalog_for_tag(other).clone());
+        }
+    }
+    map
+}
+
+fn startup_locale_map(active_tag: &'static str) -> HashMap<String, HashMap<String, String>> {
+    let mut map = HashMap::with_capacity(if active_tag == "en" { 1 } else { 5 });
+    map.insert("en".to_owned(), en_catalog().clone());
+    if active_tag != "en" {
+        map.extend(locale_entries_for_tag(active_tag));
+    }
+    map
+}
+
+fn bundled_map() -> HashMap<String, HashMap<String, String>> {
     let mut map = HashMap::with_capacity(11);
-    map.insert("en".to_owned(), en);
+    map.insert("en".to_owned(), en_catalog().clone());
+    let zh_hans = catalog_for_tag("zh-Hans");
     map.insert("zh-Hans".to_owned(), zh_hans.clone());
-    // Region-only Simplified Chinese tags (zh-CN, zh-SG, zh) fall back to `zh`.
-    map.insert("zh".to_owned(), zh_hans);
+    map.insert("zh".to_owned(), zh_hans.clone());
+    let zh_hant = catalog_for_tag("zh-Hant");
     map.insert("zh-Hant".to_owned(), zh_hant.clone());
-    // Region-only Traditional Chinese tags (Windows/Linux/Android) resolve to Traditional instead of `zh`.
     map.insert("zh-TW".to_owned(), zh_hant.clone());
     map.insert("zh-HK".to_owned(), zh_hant.clone());
-    map.insert("zh-MO".to_owned(), zh_hant);
-    map.insert("ja".to_owned(), ja);
-    map.insert("ko".to_owned(), ko);
-    map.insert("fr".to_owned(), fr);
-    map.insert("es".to_owned(), es);
+    map.insert("zh-MO".to_owned(), zh_hant.clone());
+    map.insert("ja".to_owned(), catalog_for_tag("ja").clone());
+    map.insert("ko".to_owned(), catalog_for_tag("ko").clone());
+    map.insert("fr".to_owned(), catalog_for_tag("fr").clone());
+    map.insert("es".to_owned(), catalog_for_tag("es").clone());
     map
 }
 
@@ -208,7 +339,14 @@ fn bundled() -> &'static Translations {
     BUNDLED.get_or_init(|| Translations::from_map(bundled_map()))
 }
 
-/// Icebow's bundled translations for `Root::translations(...)`.
+/// Icebow's cold-startup translations for `Root::translations(...)`: parses ONLY English (+ the
+/// explicit active language, if different), while other locales load lazily on demand.
+pub fn startup_translations() -> Translations {
+    let active = active_tag_from_u8(ACTIVE_LANGUAGE.load(Ordering::Relaxed));
+    Translations::from_map(startup_locale_map(active))
+}
+
+/// Full bundled translations across all supported locales (lazily cached via `OnceLock`).
 pub fn translations() -> Translations {
     bundled().clone()
 }
@@ -216,8 +354,22 @@ pub fn translations() -> Translations {
 /// Ensures Icebow's translations are registered in the active NSH surface even when launched
 /// without `Root::translations(...)` (for example in headless tests or packaged shells).
 pub(crate) fn ensure_registered() {
-    if try_global::<Translations>().is_some() && available_locales().is_empty() {
-        add_translations(bundled_map());
+    if try_global::<Translations>().is_some() {
+        if available_locales().is_empty() {
+            let active = active_tag_from_u8(ACTIVE_LANGUAGE.load(Ordering::Relaxed));
+            add_translations(startup_locale_map(active));
+        }
+        ensure_locale_loaded(active_reactive_tag());
+    }
+}
+
+fn ensure_locale_loaded(tag: &'static str) {
+    if tag == "en" || try_global::<Translations>().is_none() {
+        return;
+    }
+    let avail = available_locales();
+    if !avail.iter().any(|existing| existing == tag) {
+        add_translations(locale_entries_for_tag(tag));
     }
 }
 
@@ -228,39 +380,62 @@ pub(crate) fn apply_language(language: AppLanguage, isolated: bool) {
         ACTIVE_LANGUAGE.store(language as u8, Ordering::Relaxed);
     }
     if try_global::<Translations>().is_some() {
+        if let Some(tag) = language.locale().and_then(|l| resolve_supported_tag(l.as_str())) {
+            ensure_locale_loaded(tag);
+        }
         set_locale(language.locale());
+        if language == AppLanguage::System {
+            ensure_locale_loaded(untracked(active_reactive_tag));
+        }
     }
 }
 
-fn active_non_reactive_locale() -> &'static str {
-    match AppLanguage::from_u8(ACTIVE_LANGUAGE.load(Ordering::Relaxed)) {
-        AppLanguage::System => "en",
-        explicit => explicit.key(),
+fn active_reactive_tag() -> &'static str {
+    if try_global::<Translations>().is_some() {
+        let langs = locale_settings().languages;
+        let env_locale = locale();
+        for lang in langs.iter() {
+            if let Some(supported) = resolve_supported_tag(lang.as_str()) {
+                return supported;
+            }
+        }
+        if !env_locale.as_str().is_empty()
+            && let Some(supported) = resolve_supported_tag(env_locale.as_str())
+        {
+            return supported;
+        }
+        return "en";
     }
+    active_tag_from_u8(ACTIVE_LANGUAGE.load(Ordering::Relaxed))
+}
+
+fn format_args(template: &str, args: &[(&str, String)]) -> String {
+    if args.is_empty() || !template.contains("%{") {
+        return template.to_owned();
+    }
+    let mut out = template.to_owned();
+    for (name, value) in args {
+        let needle = format!("%{{{name}}}");
+        if out.contains(&needle) {
+            out = out.replace(&needle, value);
+        }
+    }
+    out
 }
 
 /// Active BCP 47 locale tag currently resolved for UI text.
 pub(crate) fn active_locale_tag() -> String {
-    if let Some(global_translations) = try_global::<Translations>() {
-        let current = global_translations.get();
-        let dict = if current.locales().is_empty() { bundled() } else { &current };
-        let env_locale = locale();
-        let langs = locale_settings().languages;
-        return dict.pick(langs.iter()).unwrap_or(env_locale).as_str().to_owned();
-    }
-    active_non_reactive_locale().to_owned()
+    active_reactive_tag().to_owned()
+}
+
+fn lookup_catalog(tag: &str, key: &str) -> Option<&'static str> {
+    catalog_for_tag(tag).get(key).or_else(|| en_catalog().get(key)).map(String::as_str)
 }
 
 fn translate_internal(key: &str, args: &[(&str, String)]) -> String {
-    if let Some(global_translations) = try_global::<Translations>() {
-        let current = global_translations.get();
-        let dict = if current.locales().is_empty() { bundled() } else { &current };
-        let env_locale = locale();
-        let langs = locale_settings().languages;
-        let shown = dict.pick(langs.iter()).unwrap_or(env_locale);
-        return dict.translate(shown.as_str(), key, args);
-    }
-    bundled().translate(active_non_reactive_locale(), key, args)
+    let tag = active_reactive_tag();
+    let template = lookup_catalog(tag, key).unwrap_or(key);
+    format_args(template, args)
 }
 
 /// Translates `key` in the active locale. Reading this inside a reactive binding subscribes to
@@ -308,21 +483,10 @@ pub(crate) fn tr_device(device: &str) -> SharedString {
 /// Translates `key_or_literal` if it exists in the translation catalog, otherwise returns it
 /// unchanged. Useful for shared UI descriptors that accept either a translation key or a literal.
 pub(crate) fn tr_or_literal(key_or_literal: &str) -> SharedString {
-    if let Some(global_translations) = try_global::<Translations>() {
-        let current = global_translations.get();
-        let dict = if current.locales().is_empty() { bundled() } else { &current };
-        let env_locale = locale();
-        let langs = locale_settings().languages;
-        let shown = dict.pick(langs.iter()).unwrap_or(env_locale);
-        if let Some(found) = dict.lookup(shown.as_str(), key_or_literal) {
-            return SharedString::from(found.into_owned());
-        }
-        return SharedString::from(key_or_literal.to_owned());
-    }
-    if let Some(found) = bundled().lookup(active_non_reactive_locale(), key_or_literal) {
-        SharedString::from(found.into_owned())
-    } else {
-        SharedString::from(key_or_literal.to_owned())
+    let tag = active_reactive_tag();
+    match lookup_catalog(tag, key_or_literal) {
+        Some(found) => SharedString::from(found),
+        None => SharedString::from(key_or_literal.to_owned()),
     }
 }
 
@@ -661,5 +825,98 @@ mod tests {
         app.press("label:switch-ja >> nth=0").expect("switch to ja");
         app.wait_for("label:処理済み: 2, shown").expect("ja fold accessibility label");
         app.wait_for("Icebow を開く").expect("ja tray label");
+    }
+
+    #[test]
+    fn system_language_prefers_ui_languages_over_formatting_locale_with_startup_translations() {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn SystemLocaleBench() -> impl IntoElement {
+            let body = || {
+                view()
+                    .flex_1()
+                    .p_4()
+                    .gap_2()
+                    .child(text(move || format!("tag:{}:{}", active_locale_tag(), tr("sessions.group.settled"))))
+                    .child(
+                        nsh_base::button()
+                            .test_id("set-en")
+                            .on_press(|| apply_language(AppLanguage::En, true))
+                            .child(text("set-en")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("set-system")
+                            .on_press(|| apply_language(AppLanguage::System, true))
+                            .child(text("set-system")),
+                    )
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(body)
+        }
+
+        // Regional formatting locale is English (`en-US`), while preferred UI languages put Japanese first.
+        let mut config = EngineConfig::new(Root::of::<SystemLocaleBench>().translations(startup_translations()));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.locale = Locale::parse("en-US").expect("parse en-US");
+        config.environment.locale_settings.languages =
+            nsh_core::platform::Languages::parse(["ja-JP", "en-US"]).expect("parse preferred languages");
+        config.viewport = nsh_core::Size::new(Points(480.0), Points(320.0));
+        let mut app = Headless::start(config).expect("start headless system-locale bench");
+
+        // Must resolve Japanese from preferred UI languages, NOT English from formatting locale.
+        app.wait_for("text:tag:ja:処理済み").expect("startup prefers ja-JP UI language over en-US format");
+
+        // Switching explicitly to English overrides preferred UI languages.
+        app.press("id:set-en").expect("switch to English");
+        app.wait_for("text:tag:en:Settled").expect("explicit English override");
+
+        // Switching back to System restores Japanese preferred UI language cleanly.
+        app.press("id:set-system").expect("switch back to System");
+        app.wait_for("text:tag:ja:処理済み").expect("returning to System restores ja-JP UI language");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_i18n_cold_load() {
+        let runs = 10_usize;
+
+        let en_start = std::time::Instant::now();
+        let mut en_entries = 0_usize;
+        for _ in 0..runs {
+            en_entries += parse_catalog(EN_JSON).len();
+        }
+        let en_elapsed = en_start.elapsed();
+
+        let non_en_start = std::time::Instant::now();
+        let mut non_en_entries = 0_usize;
+        for _ in 0..runs {
+            // Non-English cold startup parses English fallback + the single active locale (e.g. ja).
+            non_en_entries += parse_catalog(EN_JSON).len();
+            non_en_entries += parse_catalog(JA_JSON).len();
+        }
+        let non_en_elapsed = non_en_start.elapsed();
+
+        let all_start = std::time::Instant::now();
+        let mut all_entries = 0_usize;
+        for _ in 0..runs {
+            for json in [EN_JSON, ZH_HANS_JSON, ZH_HANT_JSON, JA_JSON, KO_JSON, FR_JSON, ES_JSON] {
+                all_entries += parse_catalog(json).len();
+            }
+        }
+        let all_elapsed = all_start.elapsed();
+
+        eprintln!(
+            "BENCH i18n_cold_load: en_only={:?} ({:?}/load, entries={en_entries}) | \
+             en_plus_ja={:?} ({:?}/load, entries={non_en_entries}) | \
+             all_7_locales={:?} ({:?}/load, entries={all_entries})",
+            en_elapsed,
+            en_elapsed / runs as u32,
+            non_en_elapsed,
+            non_en_elapsed / runs as u32,
+            all_elapsed,
+            all_elapsed / runs as u32,
+        );
     }
 }

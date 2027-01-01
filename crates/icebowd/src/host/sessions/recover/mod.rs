@@ -385,7 +385,6 @@ impl Watch {
                 .map_or(self.heard_ms, |step| step.last_heard_ms);
             return WatchState::Warn(StallWarning {
                 since_ms,
-                retry_at_ms: 0,
                 step: active_step,
                 steered: false,
                 checked_in: true,
@@ -399,7 +398,6 @@ impl Watch {
             }
             return WatchState::Warn(StallWarning {
                 since_ms: steered_ms,
-                retry_at_ms: 0,
                 step: active_step,
                 steered: true,
                 checked_in: false,
@@ -411,7 +409,6 @@ impl Watch {
             if now.saturating_duration_since(step.last_heard) >= TOOL_WARN_AFTER {
                 return WatchState::Warn(StallWarning {
                     since_ms: step.last_heard_ms,
-                    retry_at_ms: 0,
                     step: brief_step(&step.label),
                     steered: false,
                     checked_in: false,
@@ -425,7 +422,6 @@ impl Watch {
             if now.saturating_duration_since(step.last_heard) >= SUBAGENT_WARN_AFTER {
                 return WatchState::Warn(StallWarning {
                     since_ms: step.last_heard_ms,
-                    retry_at_ms: 0,
                     step: brief_step(&step.label),
                     steered: false,
                     checked_in: false,
@@ -438,7 +434,6 @@ impl Watch {
         if now.saturating_duration_since(self.heard) >= IDLE_WARN_AFTER {
             return WatchState::Warn(StallWarning {
                 since_ms: self.heard_ms,
-                retry_at_ms: 0,
                 step: String::new(),
                 steered: false,
                 checked_in: false,
@@ -944,23 +939,10 @@ impl Sessions {
         });
     }
 
-    /// Keeps how each repository is as `turn` begins, with the message `said` that began it.
-    pub(super) async fn keep_before(&self, session: &SessionId, turn: u64, said: Option<u64>, continues: bool) {
-        let (places, inherited) = {
-            let store = self.store();
-            let places = store.places(session).unwrap_or_default();
-            let inherited: HashMap<u32, String> = if continues {
-                store
-                    .kept(session, Some(turn - 1))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(_, k)| (k.position, k.before))
-                    .collect()
-            } else {
-                HashMap::new()
-            };
-            (places, inherited)
-        };
+    /// Keeps how each repository is as `turn` begins, with the message `said` that began it: none for
+    /// a turn that goes on by itself.
+    pub(super) async fn keep_before(&self, session: &SessionId, turn: u64, said: Option<u64>, _continues: bool) {
+        let places = self.store().places(session).unwrap_or_default();
         let mut direct_repos = Vec::new();
         let mut non_repo_roots = Vec::new();
         for place in places {
@@ -971,18 +953,19 @@ impl Sessions {
             }
         }
         for mut place in direct_repos {
-            let prior = inherited.get(&place.position).filter(|sha| !sha.is_empty()).cloned();
             let (scratch, folder) = (self.shared.home().join("tmp"), place.path.clone());
             let name = format!("refs/icebow/turns/{}/{turn}/before", session.0);
-            let kept = tokio::task::spawn_blocking(move || match prior {
-                Some(commit) => Ok((commit, files::Remotes::of(&folder))),
-                None => files::record(&scratch, &folder, &name).map(|commit| (commit, files::Remotes::of(&folder))),
+            let kept = tokio::task::spawn_blocking(move || {
+                let look = files::look(&scratch, &folder, &name)?;
+                anyhow::Ok((look.commit, files::Remotes::of(&folder)))
             });
             match kept.await {
                 Ok(Ok((commit, remotes))) => {
                     place.before = commit;
                     self.ci.remember(session, &place.path, remotes);
-                    let _ = self.store().keep_before(session, turn, said, &place);
+                    if let Err(why) = self.store().keep_before(session, turn, said, &place) {
+                        crate::host_log!("how {} was before a turn was not noted: {why:#}", place.path.display());
+                    }
                 }
                 Ok(Err(why)) => crate::host_log!("{} was not kept before a turn: {why:#}", place.path.display()),
                 Err(_) => {}
@@ -1037,8 +1020,8 @@ impl Sessions {
             let eligible_before = eligible_paths.contains(&repository.path);
             let merged_heads = if ended { merged_heads.clone() } else { Vec::new() };
             let compared = tokio::task::spawn_blocking(move || {
-                let after = files::record(&scratch, &folder, &name)?;
-                let files = files::changed(&folder, &before, &after)?.len() as u32;
+                let look = files::look(&scratch, &folder, &name)?;
+                let files = files::how_many_changed(&folder, &before, &look.commit)?;
                 let own = files::Branch::of_its_own(&folder);
                 let (branch, head) = own.map(|own| (own.name, own.head)).unzip();
                 let head_moved = remotes.as_ref().is_some_and(|remotes| remotes.head_moved(&folder));
@@ -1047,12 +1030,12 @@ impl Sessions {
                 let work = if session_touched {
                     forge.and_then(|forge| {
                         let has_forge = forge.detect_remote(&folder).is_some();
-                        files::git_work(&folder, has_forge, &merged_heads)
+                        files::git_work_seen(&folder, &look, has_forge, &merged_heads)
                     })
                 } else {
                     None
                 };
-                anyhow::Ok((Left { after, files, branch, head }, pushed, work))
+                anyhow::Ok((Left { after: look.commit, files, branch, head }, pushed, work))
             });
             match compared.await {
                 Ok(Ok((left, pushed, work))) => {
@@ -1061,7 +1044,9 @@ impl Sessions {
                         work_states.push(work);
                     }
                     let differ = left.files;
-                    let _ = self.store().keep_after(session, turn, repository.position, &left);
+                    if let Err(why) = self.store().keep_after(session, turn, repository.position, &left) {
+                        crate::host_log!("what a turn did in {} was not noted: {why:#}", repository.path.display());
+                    }
                     if differ > 0 {
                         files += differ;
                         projects.push(repository.name);
@@ -1135,7 +1120,7 @@ impl Sessions {
             let shown = files::what_is_left(&scratch, folder, &spans, &name)?;
             let left = Kept { shown, ..last };
             let changed = |from: &str, to: Option<String>| -> Result<u32> {
-                to.map_or(Ok(0), |to| Ok(files::changed(folder, from, &to)?.len() as u32))
+                to.map_or(Ok(0), |to| files::how_many_changed(folder, from, &to))
             };
             let of_turn = changed(&left.before, left.stands(&scratch, false))?;
             let in_all = changed(&first, left.stands(&scratch, true))?;
@@ -1208,7 +1193,7 @@ mod tests {
         for can_nudge in [true, false] {
             match watch.evaluate(start + IDLE_WARN_AFTER, can_nudge) {
                 WatchState::Warn(w) => {
-                    assert_eq!((w.checked_in, w.can_nudge, w.retry_at_ms), (false, can_nudge, 0));
+                    assert_eq!((w.checked_in, w.can_nudge), (false, can_nudge));
                 }
                 other => panic!("expected a warning for an idle turn, got {other:?}"),
             }
@@ -1225,7 +1210,6 @@ mod tests {
                 assert!(w.checked_in);
                 assert!(w.can_nudge);
                 assert!(!w.steered);
-                assert_eq!(w.retry_at_ms, 0);
             }
             other => panic!("expected checked-in warning after grace period, got {other:?}"),
         }
@@ -1264,7 +1248,6 @@ mod tests {
                 assert!(!w.steered);
                 assert!(!w.checked_in);
                 assert!(w.can_nudge);
-                assert_eq!(w.retry_at_ms, 0);
             }
             other => panic!("expected tool warning at 5m without auto check-in, got {other:?}"),
         }
@@ -1311,7 +1294,7 @@ mod tests {
         assert_eq!(watch.evaluate(t0 + Duration::from_secs(10 * 60), true), WatchState::Active);
         assert!(matches!(
             watch.evaluate(t0 + SUBAGENT_WARN_AFTER, true),
-            WatchState::Warn(w) if w.step == "Researcher" && !w.checked_in && w.retry_at_ms == 0
+            WatchState::Warn(w) if w.step == "Researcher" && !w.checked_in
         ));
         assert!(matches!(
             watch.evaluate(t0 + Duration::from_secs(45 * 60), true),
@@ -1345,7 +1328,6 @@ mod tests {
         match watch.evaluate(steered_at + STEER_WARN_AFTER, true) {
             WatchState::Warn(w) => {
                 assert!(w.steered);
-                assert_eq!(w.retry_at_ms, 0);
                 assert_eq!(w.step, "Upload universal Mac archive");
             }
             other => panic!("expected steer warning at 45s, got {other:?}"),

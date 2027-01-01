@@ -268,8 +268,10 @@ async fn oauth_apps_and_accounts_sync_metadata_secrets_and_tombstones() {
     assert!(pc.import_app_secrets(&app_secs).unwrap());
     assert!(pc.import_account_secrets(&acc_secs).unwrap());
     assert!(!pc.import_account_secrets(&acc_secs).unwrap());
-    assert_eq!(pc.list_apps()[0].secret_version, 1);
-    assert_eq!(pc.list_accounts()[0].secret_version, 1);
+    assert_ne!(pc.list_apps()[0].secret_version, 0);
+    assert_eq!(pc.list_apps()[0].secret_version, mac.list_apps()[0].secret_version);
+    assert_ne!(pc.list_accounts()[0].secret_version, 0);
+    assert_eq!(pc.list_accounts()[0].secret_version, mac.list_accounts()[0].secret_version);
     assert_eq!(pc.get_access_token("linear", Some(&acc.id), &[]).await.unwrap().access_token, "tok_sync");
 
     pc.remove_account(&acc.id).unwrap();
@@ -292,7 +294,7 @@ async fn a_pasted_api_key_is_issued_bare_with_every_permission_and_syncs_to_pair
 
     assert!(mac.add_key("linear", "   ", None).is_err());
     let acc = mac.add_key("Linear", " lin_api_123 ", None).unwrap();
-    assert_eq!(acc.id, "linear:api_key");
+    assert!(acc.id.starts_with("linear:api_key"), "{}", acc.id);
     assert_eq!(acc.credential, ConnectorCredential::ApiKey);
     let issued = mac.get_access_token("linear", None, &["read".into(), "write".into()]).await.unwrap();
     assert_eq!(issued.access_token, "lin_api_123");
@@ -503,4 +505,225 @@ async fn linear_oauth_userinfo_resolves_workspace_and_viewer_email_over_graphql(
         account_id_of("linear", &second),
         "same email across two Linear workspaces must produce distinct account IDs"
     );
+}
+
+#[test]
+fn accounts_whose_names_differ_only_in_letters_an_id_cannot_hold_are_two() {
+    let (home, conns) = connections_for("letters", "https://acme.example/token");
+    for name in ["\u{5de5}\u{4f5c}", "\u{4e2a}\u{4eba}", "ada@acme.com", "Ada Lovelace", "ada_lovelace"] {
+        conns.add_key("notion", "key", Some(name)).unwrap();
+    }
+    let long = "a".repeat(64);
+    conns.add_key("notion", "key", Some(&format!("{long}1"))).unwrap();
+    conns.add_key("notion", "key", Some(&format!("{long}2"))).unwrap();
+    let ids: Vec<String> = conns.list_accounts().into_iter().map(|one| one.id).collect();
+    assert_eq!(ids.len(), 7, "{ids:?}");
+    assert!(ids.contains(&"notion:ada@acme.com".to_owned()), "{ids:?}");
+    conns.add_key("notion", "key", Some("\u{5de5}\u{4f5c}")).unwrap();
+    assert_eq!(conns.list_accounts().len(), 7, "the same name is the same account");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Gives `to` what `from` has of every account, as the app does once `to` is told a newer version.
+fn relay_accounts(from: &HostConnectors, to: &HostConnectors) -> bool {
+    to.apply_synced_accounts(&from.synced_accounts()).unwrap();
+    let ids: Vec<String> = from.list_accounts().into_iter().map(|one| one.id).collect();
+    to.import_account_secrets(&from.export_account_secrets(&ids)).unwrap()
+}
+
+#[tokio::test]
+async fn a_key_or_app_secret_set_anew_replaces_the_old_one_on_a_computer_that_was_away() {
+    let (mac_home, mac) = connections_for("anew-mac", "https://acme.example/token");
+    let (pc_home, pc) = connections_for("anew-pc", "https://acme.example/token");
+    let held = async || pc.get_access_token("linear", None, &[]).await.unwrap().access_token;
+    let account = mac.add_key("linear", "first", None).unwrap();
+    assert!(relay_accounts(&mac, &pc));
+
+    mac.remove_account(&account.id).unwrap();
+    mac.add_key("linear", "second", None).unwrap();
+    assert!(relay_accounts(&mac, &pc), "removed and added");
+    assert_eq!(held().await, "second");
+
+    mac.add_key("linear", "of the mac", None).unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    pc.add_key("linear", "of the pc", None).unwrap();
+    assert!(!relay_accounts(&mac, &pc) && relay_accounts(&pc, &mac), "changed on both");
+    assert_eq!(mac.get_access_token("linear", None, &[]).await.unwrap().access_token, "of the pc");
+
+    let app = |on: &HostConnectors, secret: &str| {
+        let url = Some("https://acme.example/token");
+        on.configure_app("acme", "client", Some(secret), Some("https://acme.example/auth"), url).unwrap();
+    };
+    let relay_app = || {
+        pc.apply_synced_apps(&mac.synced_apps()).unwrap();
+        pc.import_app_secrets(&mac.export_app_secrets(&["acme".into()])).unwrap()
+    };
+    app(&mac, "first");
+    assert!(relay_app());
+    app(&mac, "");
+    app(&mac, "second");
+    assert!(relay_app(), "cleared and set");
+    assert_eq!(pc.vault.get(VAULT_NAMESPACE, &app_secret_key("acme")).unwrap().as_deref(), Some("second"));
+    for home in [mac_home, pc_home] {
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+#[tokio::test]
+async fn an_account_removed_stays_so_whatever_a_computer_that_was_away_did_with_it_by_itself() {
+    let first = serde_json::json!({ "access_token": "first", "refresh_token": "refresh_1", "expires_in": 1 });
+    let renewed = serde_json::json!({ "access_token": "second", "refresh_token": "refresh_2", "expires_in": 3600 });
+    let refused = serde_json::json!({ "error": "invalid_grant" });
+    for (name, answer) in [("renewed", (200, renewed)), ("refused", (400, refused))] {
+        let (url, _) = token_endpoint(vec![(200, first.clone()), answer]).await;
+        let (mac_home, mac) = connections_for(&format!("{name}-after-mac"), &url);
+        let (pc_home, pc) = connections_for(&format!("{name}-after-pc"), &url);
+        let account = connect(&mac, Some("ada")).await;
+        assert!(relay_accounts(&mac, &pc));
+        mac.remove_account(&account.id).unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(pc.get_access_token("acme", None, &[]).await.is_ok(), name == "renewed");
+
+        assert!(!relay_accounts(&pc, &mac), "{name}");
+        assert!(mac.list_accounts().is_empty(), "{name} by itself, it is no account connected again");
+        relay_accounts(&mac, &pc);
+        assert!(pc.list_accounts().is_empty(), "{name}");
+        for home in [mac_home, pc_home] {
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+}
+
+#[tokio::test]
+async fn of_two_sign_ins_renewed_apart_each_computer_ends_with_the_later() {
+    let token = |name: &str, lasts: u64| {
+        (
+            200,
+            serde_json::json!({ "access_token": name, "refresh_token": format!("after {name}"), "expires_in": lasts }),
+        )
+    };
+    let (url, _) = token_endpoint(vec![token("first", 1), token("of the mac", 3600), token("of the pc", 3600)]).await;
+    let (mac_home, mac) = connections_for("apart-mac", &url);
+    let (pc_home, pc) = connections_for("apart-pc", &url);
+    connect(&mac, Some("ada")).await;
+    assert!(relay_accounts(&mac, &pc));
+    mac.get_access_token("acme", None, &[]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    pc.get_access_token("acme", None, &[]).await.unwrap();
+    for _ in 0..2 {
+        relay_accounts(&mac, &pc);
+        relay_accounts(&pc, &mac);
+    }
+    for on in [&mac, &pc] {
+        assert_eq!(on.get_access_token("acme", None, &[]).await.unwrap().access_token, "of the pc");
+    }
+    for home in [mac_home, pc_home] {
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+#[test]
+fn an_app_secret_that_was_taken_back_does_not_come_back_from_elsewhere() {
+    let (mac_home, mac) = connections_for("taken-mac", "https://acme.example/token");
+    let (pc_home, pc) = connections_for("taken-pc", "https://acme.example/token");
+    let app = |secret: &str| {
+        let url = Some("https://acme.example/token");
+        mac.configure_app("acme", "client", Some(secret), Some("https://acme.example/auth"), url).unwrap();
+        pc.apply_synced_apps(&mac.synced_apps()).unwrap();
+    };
+    app("leaked");
+    let leaked = mac.export_app_secrets(&["acme".into()]);
+    app("");
+    assert!(!pc.import_app_secrets(&leaked).unwrap(), "it has none any more");
+    app("new");
+    assert!(!pc.import_app_secrets(&leaked).unwrap(), "it has another now");
+    assert!(pc.import_app_secrets(&mac.export_app_secrets(&["acme".into()])).unwrap());
+    for home in [mac_home, pc_home] {
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+#[tokio::test]
+async fn a_key_pasted_again_replaces_the_account_that_goes_by_its_name_whatever_its_id() {
+    let (home, conns) = connections_for("same-name", "https://acme.example/token");
+    let made = conns.add_key("linear", "old", None).unwrap();
+    {
+        let mut state = conns.state.lock().unwrap();
+        let mut account = state.accounts.remove(&made.id).unwrap();
+        account.id = "linear:api_key".into();
+        state.accounts.insert(account.id.clone(), account);
+    }
+    conns.add_key("linear", "new", Some(" API key ")).unwrap();
+    let ids: Vec<String> = conns.list_accounts().into_iter().map(|one| one.id).collect();
+    assert_eq!(ids, ["linear:api_key"]);
+    assert_eq!(conns.get_access_token("linear", None, &[]).await.unwrap().access_token, "new");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn what_says_which_accounts_there_are_is_not_written_over_unread() {
+    let (home, conns) = connections_for("shut", "https://acme.example/token");
+    conns.add_key("linear", "key", None).unwrap();
+    let shut = crate::machine::tests::Shut::new(&home.join("connectors").join(STATE_FILE));
+    let unread = HostConnectors::open(&home).unwrap();
+    drop(shut);
+    assert!(unread.add_key("notion", "key", None).is_err());
+    assert_eq!(HostConnectors::open(&home).unwrap().list_accounts().len(), 1);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn a_token_renewed_on_another_computer_is_not_handed_out_past_its_own_end() {
+    let short = serde_json::json!({ "access_token": "first", "refresh_token": "refresh_1", "expires_in": 63 });
+    let renewed = serde_json::json!({ "access_token": "second", "refresh_token": "refresh_2", "expires_in": 3600 });
+    let (url, asked) = token_endpoint(vec![(200, short), (200, renewed)]).await;
+    let (mac_home, mac) = connections_for("renewed-mac", &url);
+    let (pc_home, pc) = connections_for("renewed-pc", &url);
+    connect(&mac, Some("ada")).await;
+    assert!(relay_accounts(&mac, &pc));
+    let on_pc = async || pc.get_access_token("acme", None, &[]).await.map(|issued| issued.access_token);
+    assert_eq!(on_pc().await.unwrap(), "first");
+    tokio::time::sleep(Duration::from_millis(3_300)).await;
+    assert_eq!(mac.get_access_token("acme", None, &[]).await.unwrap().access_token, "second");
+
+    let ends = pc.list_accounts()[0].expires_at_ms;
+    pc.apply_synced_accounts(&mac.synced_accounts()).unwrap();
+    let held = pc.export_account_secrets(&[pc.list_accounts()[0].id.clone()]);
+    assert_eq!((held[0].access_token.as_str(), held[0].expires_at_ms), ("first", ends));
+    let why = on_pc().await.expect_err("the one held here has ended").to_string();
+    assert!(why.contains("another computer"), "{why}");
+    assert_eq!(asked.lock().unwrap().len(), 2, "what the provider replaced is not sent to it again");
+    assert_ne!(pc.list_accounts()[0].status, ConnectorStatus::NeedsReauth);
+    assert!(relay_accounts(&mac, &pc));
+    assert_eq!(on_pc().await.unwrap(), "second");
+    for home in [mac_home, pc_home] {
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+#[tokio::test]
+async fn a_browser_that_comes_back_twice_at_once_is_signed_in() {
+    let granted = serde_json::json!({ "access_token": "token", "expires_in": 3600 });
+    let (url, _) = token_endpoint(vec![(200, granted)]).await;
+    let (home, conns) = connections_for("twice", &url);
+    let (tx, mut done) = tokio::sync::mpsc::unbounded_channel();
+    let told = Arc::new(move || {
+        let _ = tx.send(());
+    });
+    let started = conns.start_auth("acme", vec!["read".into()], false, Some(told)).await.unwrap();
+    let at = started.redirect_uri.strip_prefix("http://").unwrap().split_once('/').unwrap().0.to_owned();
+    let back = format!("GET /oauth/callback?state={}&code=x HTTP/1.1\r\n\r\n", url_encode(&started.state));
+    let ask = async || {
+        let mut stream = TcpStream::connect(&at).await.unwrap();
+        stream.write_all(back.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer
+    };
+    let (one, other) = tokio::join!(ask(), ask());
+    assert!(one.contains("Connected to Icebow.") && other.contains("Connected to Icebow."), "{one}\n{other}");
+    done.recv().await.unwrap();
+    assert_eq!(conns.list_accounts().len(), 1);
+    assert!(conns.failed_sign_ins().is_empty());
+    let _ = std::fs::remove_dir_all(&home);
 }

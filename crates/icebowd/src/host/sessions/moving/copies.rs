@@ -54,8 +54,12 @@ impl Sessions {
         let now = now_ms();
         let moves = self.store().moves().unwrap_or_default();
         let over = |moved: &SessionMove| moved.kept_until_ms().is_some_and(|until| until <= now);
-        let copies: Vec<SessionId> =
-            moves.into_iter().filter(|(_, moved, _)| over(moved)).map(|(session, ..)| session).collect();
+        // One whose team is still to hear where it went is what that is kept with.
+        let copies: Vec<SessionId> = moves
+            .into_iter()
+            .filter(|(_, moved, asked)| over(moved) && asked.is_none())
+            .map(|(session, ..)| session)
+            .collect();
         for session in copies {
             if let Err(why) = self.clear_copy(&session).await {
                 crate::host_log!("the copy of {} stays: {why:#}", session.0);

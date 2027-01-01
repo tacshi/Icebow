@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -30,7 +29,7 @@ import {
   stripWindowsVerbatimPrefix,
   suggestPaths,
 } from './projects.mjs';
-import { hostCall as callHost, serve } from './sdk.mjs';
+import { hostCall as callHost, serve, sleep } from './sdk.mjs';
 import {
   SHARE_HEADER,
   attachTunnelProcess,
@@ -42,6 +41,7 @@ import {
   probeHttpHead,
   probeShareReady,
   providerNote,
+  stopTailscalePort,
 } from './tunnels.mjs';
 
 const DEFAULT_TTL_MINUTES = 30;
@@ -62,6 +62,8 @@ const VERIFY_FAST_INTERVAL_MS = 1500;
 const VERIFY_SLOW_INTERVAL_MS = 5000;
 const VERIFY_FAST_PHASE_MS = 30000;
 const BUILD_POLL_WAIT_SECS = 2;
+const MAX_BUILD_POLL_ERRORS = 4;
+const BUILD_POLL_RETRY_MS = Math.max(0, Number(process.env.MOBILE_OTA_POLL_RETRY_MS ?? 500) || 500);
 const MAX_RECENT_PACKAGES = 8;
 const MAX_REMEMBERED_SHARES = 24;
 const PROJECT_SCAN_CACHE_MS = 3000;
@@ -92,11 +94,13 @@ const DEFAULT_CONFIG = {
 
 const shares = new Map();
 const rememberedShares = new Map();
+const pendingTeardowns = new Set();
 
 let cachedConfig = { ...DEFAULT_CONFIG };
 let cachedProjectConfigs = {};
 let clearedProjectConfigKeys = new Set();
-let storageLoaded = false;
+let storageLoadPromise = null;
+const loadedStorageKeys = { receipts: false, recent: false, project: false, platform: false };
 let buildReceipts = {};
 let recentPackages = [];
 let lastSelectedProject = '';
@@ -263,8 +267,8 @@ function normalizeConfig(raw) {
 
 function normalizeProjectConfigs(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const legacy = [];
-  const clean = [];
+  const out = {};
+  const canonical = [];
   for (const [projectPath, entry] of Object.entries(raw)) {
     if (!projectPath || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     const cleaned = {};
@@ -276,12 +280,10 @@ function normalizeProjectConfigs(raw) {
     if (Object.keys(cleaned).length === 0) continue;
     const normalizedKey = canonicalProjectKey(projectPath);
     if (!normalizedKey) continue;
-    if (normalizedKey === projectPath) clean.push([normalizedKey, cleaned]);
-    else legacy.push([normalizedKey, cleaned]);
+    if (normalizedKey === projectPath) canonical.push([normalizedKey, cleaned]);
+    else out[normalizedKey] = cleaned;
   }
-  const out = {};
-  for (const [key, cleaned] of legacy) out[key] = { ...(out[key] || {}), ...cleaned };
-  for (const [key, cleaned] of clean) out[key] = { ...(out[key] || {}), ...cleaned };
+  for (const [key, cleaned] of canonical) out[key] = cleaned;
   return out;
 }
 
@@ -326,41 +328,59 @@ function defaultTtlMinutes() {
   return Math.min(MAX_TTL_MINUTES, Math.max(MIN_TTL_MINUTES, Math.round(n)));
 }
 
-async function ensureStorageLoaded() {
-  if (storageLoaded) return;
-  storageLoaded = true;
+function allStorageKeysLoaded() {
+  return (
+    loadedStorageKeys.receipts &&
+    loadedStorageKeys.recent &&
+    loadedStorageKeys.project &&
+    loadedStorageKeys.platform
+  );
+}
+
+async function readStorageKey(storageKey, loadedFlag, apply) {
+  if (loadedStorageKeys[loadedFlag]) return;
   try {
-    const receiptsRes = await hostCall('storage.get', { key: 'build_receipts' });
-    const rawReceipts = receiptsRes?.value ?? receiptsRes;
-    if (rawReceipts && typeof rawReceipts === 'object' && !Array.isArray(rawReceipts)) {
-      buildReceipts = rawReceipts;
-    }
-  } catch {
-    // Ignore storage read failures.
+    const res = await hostCall('storage.get', { key: storageKey });
+    apply(res && typeof res === 'object' && 'value' in res ? res.value : res);
+    loadedStorageKeys[loadedFlag] = true;
+  } catch (err) {
+    process.stderr.write(`mobile-ota: failed to load ${storageKey}: ${err?.message || err}\n`);
   }
+}
+
+async function writeStorageKey(storageKey, value) {
   try {
-    const recentRes = await hostCall('storage.get', { key: 'recent_packages' });
-    const rawRecent = recentRes?.value ?? recentRes;
-    if (Array.isArray(rawRecent)) {
-      recentPackages = rawRecent.slice(0, MAX_RECENT_PACKAGES);
-    }
-  } catch {
-    // Ignore storage read failures.
+    await hostCall('storage.set', { key: storageKey, value });
+  } catch (err) {
+    process.stderr.write(`mobile-ota: failed to save ${storageKey}: ${err?.message || err}\n`);
   }
-  try {
-    const selRes = await hostCall('storage.get', { key: 'last_project' });
-    const rawSel = selRes?.value ?? selRes;
-    if (typeof rawSel === 'string' && rawSel.trim()) lastSelectedProject = rawSel.trim();
-  } catch {
-    // Ignore storage read failures.
+}
+
+async function loadStorageKeys() {
+  await Promise.all([
+    readStorageKey('build_receipts', 'receipts', (raw) => {
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) buildReceipts = raw;
+    }),
+    readStorageKey('recent_packages', 'recent', (raw) => {
+      if (Array.isArray(raw)) recentPackages = raw.slice(0, MAX_RECENT_PACKAGES);
+    }),
+    readStorageKey('last_project', 'project', (raw) => {
+      if (typeof raw === 'string' && raw.trim()) lastSelectedProject = raw.trim();
+    }),
+    readStorageKey('last_platform', 'platform', (raw) => {
+      if (raw === 'ios' || raw === 'android') lastSelectedPlatform = raw;
+    }),
+  ]);
+}
+
+function ensureStorageLoaded() {
+  if (allStorageKeysLoaded()) return Promise.resolve();
+  if (!storageLoadPromise) {
+    storageLoadPromise = loadStorageKeys().finally(() => {
+      if (!allStorageKeysLoaded()) storageLoadPromise = null;
+    });
   }
-  try {
-    const platRes = await hostCall('storage.get', { key: 'last_platform' });
-    const rawPlat = platRes?.value ?? platRes;
-    if (rawPlat === 'ios' || rawPlat === 'android') lastSelectedPlatform = rawPlat;
-  } catch {
-    // Ignore storage read failures.
-  }
+  return storageLoadPromise;
 }
 
 function canonicalProjectKey(rawProject) {
@@ -377,11 +397,7 @@ async function saveSelectedProject(rawProject) {
   const next = canonicalProjectKey(rawProject);
   if (!next || next === lastSelectedProject) return lastSelectedProject;
   lastSelectedProject = next;
-  try {
-    await hostCall('storage.set', { key: 'last_project', value: lastSelectedProject });
-  } catch {
-    // Best-effort persistence.
-  }
+  await writeStorageKey('last_project', lastSelectedProject);
   return lastSelectedProject;
 }
 
@@ -389,20 +405,13 @@ async function saveSelectedPlatform(rawPlatform) {
   const next = normalizePlatform(rawPlatform, lastSelectedPlatform);
   if (next === lastSelectedPlatform) return lastSelectedPlatform;
   lastSelectedPlatform = next;
-  try {
-    await hostCall('storage.set', { key: 'last_platform', value: lastSelectedPlatform });
-  } catch {
-    // Best-effort persistence.
-  }
+  await writeStorageKey('last_platform', lastSelectedPlatform);
   return lastSelectedPlatform;
 }
 
 async function saveBuildReceipts() {
-  try {
-    await hostCall('storage.set', { key: 'build_receipts', value: buildReceipts });
-  } catch {
-    // Best-effort persistence.
-  }
+  if (!loadedStorageKeys.receipts) return;
+  await writeStorageKey('build_receipts', buildReceipts);
 }
 
 async function recordRecentPackage(entry) {
@@ -419,11 +428,8 @@ async function recordRecentPackage(entry) {
     lastTtl: entry.ttlMinutes,
   };
   recentPackages = [item, ...recentPackages.filter((x) => x && x.file !== item.file)].slice(0, MAX_RECENT_PACKAGES);
-  try {
-    await hostCall('storage.set', { key: 'recent_packages', value: recentPackages });
-  } catch {
-    // Best-effort persistence.
-  }
+  if (!loadedStorageKeys.recent) return;
+  await writeStorageKey('recent_packages', recentPackages);
 }
 
 function rememberShareForReserve(entry) {
@@ -462,12 +468,12 @@ async function syncDockBadge() {
   }
 }
 
-function discoverProjects(ctxProjects = [], ctxFolders = [], { force = false } = {}) {
+async function discoverProjects(ctxProjects = [], ctxFolders = [], { force = false } = {}) {
   const now = Date.now();
   if (!force && cachedProjectSummaries.length > 0 && now - cachedProjectScanAt < PROJECT_SCAN_CACHE_MS) {
     return cachedProjectSummaries;
   }
-  cachedProjectSummaries = scanProjects({
+  cachedProjectSummaries = await scanProjects({
     ctxProjects,
     ctxFolders,
     allowedRoots: allowedPackageRoots(),
@@ -477,7 +483,7 @@ function discoverProjects(ctxProjects = [], ctxFolders = [], { force = false } =
     buildReceipts,
     inspectPackage,
   });
-  cachedProjectScanAt = now;
+  cachedProjectScanAt = Date.now();
   return cachedProjectSummaries;
 }
 
@@ -497,6 +503,7 @@ function serializeBuild(build) {
     error: build.error,
     tail: build.tail,
     filePath: build.filePath,
+    unchanged: Boolean(build.unchanged),
     shareId: build.shareId || null,
   };
 }
@@ -567,14 +574,10 @@ function stopShare(id, reason = 'stopped') {
   if (entry.leaveTunnel) entry.leaveTunnel();
   if (entry.tailscaleHttpsPort && (entry.provider === 'tailscale-serve' || entry.provider === 'tailscale-funnel')) {
     const subcmd = entry.provider === 'tailscale-funnel' ? 'funnel' : 'serve';
-    try {
-      spawnSync('tailscale', [subcmd, `--https=${entry.tailscaleHttpsPort}`, 'off'], {
-        stdio: 'ignore',
-        timeout: 2000,
-      });
-    } catch {
-      // Best-effort Tailscale teardown.
-    }
+    const teardown = stopTailscalePort(subcmd, entry.tailscaleHttpsPort)
+      .catch(() => {})
+      .finally(() => pendingTeardowns.delete(teardown));
+    pendingTeardowns.add(teardown);
   }
   if (entry.server) {
     try {
@@ -605,145 +608,174 @@ function createShareServer(findShare) {
       'X-Robots-Tag': 'noindex, nofollow',
       'X-Content-Type-Options': 'nosniff',
     };
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Method Not Allowed\n');
-      return;
-    }
+    try {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Method Not Allowed\n');
+        return;
+      }
 
-    const rawUrl = new URL(req.url || '/', 'http://127.0.0.1');
-    const parts = rawUrl.pathname.split('/').filter(Boolean);
-    const entry = parts[0] === 't' ? findShare(parts[1]) : null;
-    if (!entry) {
+      let rawUrl;
+      try {
+        rawUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      } catch {
+        res.writeHead(400, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Bad Request\n');
+        return;
+      }
+      const parts = rawUrl.pathname.split('/').filter(Boolean);
+      const entry = parts[0] === 't' ? findShare(parts[1]) : null;
+      if (!entry) {
+        res.writeHead(404, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not Found\n');
+        return;
+      }
+
+      const resource = parts.slice(2).join('/') || 'install.html';
+      const effectiveBase = entry.baseUrl || `http://127.0.0.1:${entry.localPort}`;
+      const isIos = entry.platform === 'ios';
+      const manifestUrl = `${effectiveBase}/t/${entry.token}/manifest.plist`;
+      const ipaUrl = `${effectiveBase}/t/${entry.token}/app.ipa`;
+      const apkUrl = `${effectiveBase}/t/${entry.token}/app.apk`;
+
+      if (resource === 'install.html') {
+        const html = buildInstallPage(entry.meta, { manifestUrl, apkUrl }, entry);
+        const body = Buffer.from(html, 'utf8');
+        res.writeHead(200, {
+          ...commonHeaders,
+          [SHARE_HEADER]: entry.id,
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Length': body.length,
+        });
+        if (req.method === 'HEAD') res.end();
+        else res.end(body);
+        return;
+      }
+
+      if (isIos && resource === 'manifest.plist') {
+        const xml = buildManifestPlist(entry.meta, ipaUrl);
+        const body = Buffer.from(xml, 'utf8');
+        res.writeHead(200, {
+          ...commonHeaders,
+          'Content-Type': 'application/xml; charset=utf-8',
+          'Content-Length': body.length,
+        });
+        if (req.method === 'HEAD') res.end();
+        else res.end(body);
+        return;
+      }
+
+      const expectedPkgResource = isIos ? 'app.ipa' : 'app.apk';
+      if (resource === expectedPkgResource) {
+        let stat;
+        try {
+          stat = fs.statSync(entry.filePath);
+        } catch {
+          stat = null;
+        }
+        if (!stat || !stat.isFile()) {
+          res.writeHead(404, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Package no longer available\n');
+          return;
+        }
+        const total = stat.size;
+        if (!Number.isFinite(total) || total <= 0) {
+          res.writeHead(503, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Package is currently empty or rebuilding\n');
+          return;
+        }
+        const range = parseSingleByteRange(req.headers.range, total);
+        if (range && range.invalid) {
+          res.writeHead(416, { ...commonHeaders, 'Content-Range': `bytes */${total}` });
+          res.end();
+          return;
+        }
+
+        const start = range ? range.start : 0;
+        const end = range ? range.end : total - 1;
+        const chunkLength = end - start + 1;
+        const statusCode = range ? 206 : 200;
+        const ext = isIos ? '.ipa' : '.apk';
+        const asciiBase = entry.meta.appName.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^_+|_+$/g, '') || 'app';
+        const utf8Name = encodeURIComponent(`${entry.meta.appName || 'app'}${ext}`);
+        const headers = {
+          ...commonHeaders,
+          'Content-Type': isIos ? 'application/octet-stream' : 'application/vnd.android.package-archive',
+          'Accept-Ranges': 'bytes',
+          'Content-Length': chunkLength,
+          'Content-Disposition': `attachment; filename="${asciiBase}${ext}"; filename*=UTF-8''${utf8Name}`,
+        };
+        if (range) headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
+
+        res.writeHead(statusCode, headers);
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
+
+        const isFinalChunk = total > 0 && end === total - 1 && (!range || chunkLength > 1 || total === 1);
+        entry.activeDownloads = (entry.activeDownloads || 0) + 1;
+        let decremented = false;
+        const releaseActive = () => {
+          if (decremented) return;
+          decremented = true;
+          entry.activeDownloads = Math.max(0, (entry.activeDownloads || 1) - 1);
+        };
+
+        const stream = fs.createReadStream(entry.filePath, { start, end });
+        res.on('close', () => {
+          releaseActive();
+          if (!stream.destroyed) stream.destroy();
+        });
+        stream.on('error', () => {
+          releaseActive();
+          if (!res.headersSent) {
+            res.writeHead(500);
+            res.end();
+          } else {
+            res.destroy();
+          }
+        });
+        stream.on('end', () => {
+          releaseActive();
+          if (isFinalChunk && !res.destroyed && shares.get(entry.id) === entry) {
+            entry.downloads += 1;
+            appendLog(entry, `Served ${ext} (${entry.downloads}/${entry.maxDownloads})`);
+            pushCanvasState();
+            if (entry.downloads >= entry.maxDownloads && !entry.graceTimer) {
+              appendLog(entry, 'Download limit reached; closing link shortly.');
+              const scheduleClose = () => {
+                entry.graceTimer = setTimeout(async () => {
+                  if (shares.get(entry.id) !== entry) return;
+                  if ((entry.activeDownloads || 0) > 0 && Date.now() < entry.expiresAt) {
+                    scheduleClose();
+                    return;
+                  }
+                  if (stopShare(entry.id, 'completed')) {
+                    await pushCanvasState();
+                    await syncDockBadge();
+                  }
+                }, DOWNLOAD_GRACE_MS);
+              };
+              scheduleClose();
+            }
+          }
+        });
+        stream.pipe(res);
+        return;
+      }
+
       res.writeHead(404, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Not Found\n');
-      return;
-    }
-
-    const resource = parts.slice(2).join('/') || 'install.html';
-    const effectiveBase = entry.baseUrl || `http://127.0.0.1:${entry.localPort}`;
-    const isIos = entry.platform === 'ios';
-    const manifestUrl = `${effectiveBase}/t/${entry.token}/manifest.plist`;
-    const ipaUrl = `${effectiveBase}/t/${entry.token}/app.ipa`;
-    const apkUrl = `${effectiveBase}/t/${entry.token}/app.apk`;
-
-    if (resource === 'install.html') {
-      const html = buildInstallPage(entry.meta, { manifestUrl, apkUrl }, entry);
-      const body = Buffer.from(html, 'utf8');
-      res.writeHead(200, {
-        ...commonHeaders,
-        [SHARE_HEADER]: entry.id,
-        'Content-Type': 'text/html; charset=utf-8',
-        'Content-Length': body.length,
-      });
-      if (req.method === 'HEAD') res.end();
-      else res.end(body);
-      return;
-    }
-
-    if (isIos && resource === 'manifest.plist') {
-      const xml = buildManifestPlist(entry.meta, ipaUrl);
-      const body = Buffer.from(xml, 'utf8');
-      res.writeHead(200, {
-        ...commonHeaders,
-        'Content-Type': 'application/xml; charset=utf-8',
-        'Content-Length': body.length,
-      });
-      if (req.method === 'HEAD') res.end();
-      else res.end(body);
-      return;
-    }
-
-    const expectedPkgResource = isIos ? 'app.ipa' : 'app.apk';
-    if (resource === expectedPkgResource) {
-      let stat;
-      try {
-        stat = fs.statSync(entry.filePath);
-      } catch {
-        res.writeHead(404, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Package no longer available\n');
-        return;
+    } catch (err) {
+      process.stderr.write(`mobile-ota HTTP handler error: ${err?.message || err}\n`);
+      if (!res.headersSent) {
+        res.writeHead(500, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Request failed\n');
+      } else if (!res.writableEnded) {
+        res.destroy();
       }
-      const total = stat.size;
-      const range = parseSingleByteRange(req.headers.range, total);
-      if (range && range.invalid) {
-        res.writeHead(416, { ...commonHeaders, 'Content-Range': `bytes */${total}` });
-        res.end();
-        return;
-      }
-
-      const start = range ? range.start : 0;
-      const end = range ? range.end : total - 1;
-      const chunkLength = end - start + 1;
-      const statusCode = range ? 206 : 200;
-      const ext = isIos ? '.ipa' : '.apk';
-      const asciiBase = entry.meta.appName.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^_+|_+$/g, '') || 'app';
-      const utf8Name = encodeURIComponent(`${entry.meta.appName || 'app'}${ext}`);
-      const headers = {
-        ...commonHeaders,
-        'Content-Type': isIos ? 'application/octet-stream' : 'application/vnd.android.package-archive',
-        'Accept-Ranges': 'bytes',
-        'Content-Length': chunkLength,
-        'Content-Disposition': `attachment; filename="${asciiBase}${ext}"; filename*=UTF-8''${utf8Name}`,
-      };
-      if (range) headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
-
-      res.writeHead(statusCode, headers);
-      if (req.method === 'HEAD') {
-        res.end();
-        return;
-      }
-
-      const isFinalChunk = total > 0 && end === total - 1 && (!range || chunkLength > 1 || total === 1);
-      entry.activeDownloads = (entry.activeDownloads || 0) + 1;
-      let decremented = false;
-      const releaseActive = () => {
-        if (decremented) return;
-        decremented = true;
-        entry.activeDownloads = Math.max(0, (entry.activeDownloads || 1) - 1);
-      };
-
-      const stream = fs.createReadStream(entry.filePath, { start, end });
-      res.on('close', () => {
-        releaseActive();
-        if (!stream.destroyed) stream.destroy();
-      });
-      stream.on('error', () => {
-        releaseActive();
-        if (!res.headersSent) res.writeHead(500);
-        res.end();
-      });
-      stream.on('end', () => {
-        releaseActive();
-        if (isFinalChunk && !res.destroyed && shares.get(entry.id) === entry) {
-          entry.downloads += 1;
-          appendLog(entry, `Served ${ext} (${entry.downloads}/${entry.maxDownloads})`);
-          pushCanvasState();
-          if (entry.downloads >= entry.maxDownloads && !entry.graceTimer) {
-            appendLog(entry, 'Download limit reached; closing link shortly.');
-            const scheduleClose = () => {
-              entry.graceTimer = setTimeout(async () => {
-                if (shares.get(entry.id) !== entry) return;
-                if ((entry.activeDownloads || 0) > 0 && Date.now() < entry.expiresAt) {
-                  scheduleClose();
-                  return;
-                }
-                if (stopShare(entry.id, 'completed')) {
-                  await pushCanvasState();
-                  await syncDockBadge();
-                }
-              }, DOWNLOAD_GRACE_MS);
-            };
-            scheduleClose();
-          }
-        }
-      });
-      stream.pipe(res);
-      return;
     }
-
-    res.writeHead(404, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not Found\n');
   });
 }
 
@@ -997,8 +1029,7 @@ function startVerification(entry, options = {}) {
 
 // The transport that serves a package of `platform`. Throws when it could not: a build asks first, so
 // that it does not run only to end in a package that cannot be served.
-function chooseProvider(provider, platform) {
-  const providers = detectProviders();
+function chooseProvider(provider, platform, providers) {
   const namedTunnel = namedTunnelSettings(cachedConfig);
   let chosen = String(provider || 'auto').trim();
   if (chosen === 'auto') {
@@ -1078,7 +1109,7 @@ async function servePackage({
   session = null,
 }) {
   await ensureStorageLoaded();
-  const providers = detectProviders();
+  const providers = await detectProviders();
   const targetPath = file || ipa || apk;
   const { resolved, sizeBytes, platform } = resolveWorkspacePackagePath(targetPath);
   const meta = inspectPackage(resolved, sizeBytes);
@@ -1093,7 +1124,7 @@ async function servePackage({
     Math.max(MIN_MAX_DOWNLOADS, Math.round(Number(max_downloads) || DEFAULT_MAX_DOWNLOADS)),
   );
 
-  const chosen = chooseProvider(provider, platform);
+  const chosen = chooseProvider(provider, platform, providers);
 
   const serveStartedAt = Date.now();
   const id = crypto.randomBytes(4).toString('hex');
@@ -1194,7 +1225,7 @@ async function servePackage({
       );
     } else {
       const subcmd = chosen === 'tailscale-funnel' ? 'funnel' : 'serve';
-      const httpsPort = pickUnusedTailscalePort(shares);
+      const httpsPort = await pickUnusedTailscalePort(shares);
       entry.tailscaleHttpsPort = httpsPort;
       const fallbackUrl = providers.tailscaleDnsName
         ? `https://${providers.tailscaleDnsName}${httpsPort === 443 ? '' : `:${httpsPort}`}`
@@ -1269,13 +1300,27 @@ async function postBuildProgressCard(build, { title, body, tone = 'info', action
 
 async function pollActiveBuild(build) {
   let lastTail = '';
+  let consecutivePollErrors = 0;
   const spec = PLATFORMS[build.platform];
   try {
     while (activeBuild === build && build.status === 'building') {
-      const st = await hostCall('jobs.status', {
-        job_id: build.jobId,
-        wait_secs: BUILD_POLL_WAIT_SECS,
-      });
+      let st;
+      try {
+        st = await hostCall('jobs.status', {
+          job_id: build.jobId,
+          wait_secs: BUILD_POLL_WAIT_SECS,
+        });
+        consecutivePollErrors = 0;
+      } catch (pollErr) {
+        if (activeBuild !== build || build.status !== 'building') return;
+        consecutivePollErrors += 1;
+        if (consecutivePollErrors < MAX_BUILD_POLL_ERRORS) {
+          await sleep(BUILD_POLL_RETRY_MS * consecutivePollErrors);
+          continue;
+        }
+        await hostCall('jobs.stop', { job_id: build.jobId }).catch(() => {});
+        throw pollErr;
+      }
       if (activeBuild !== build) return;
 
       const tail = typeof st?.tail === 'string' ? st.tail : '';
@@ -1329,7 +1374,8 @@ async function pollActiveBuild(build) {
         }
 
         build.filePath = found.filePath;
-        const git = inspectProjectGit(build.projectDir);
+        build.unchanged = Boolean(found.unchanged);
+        const git = await inspectProjectGit(build.projectDir);
         let meta = null;
         try {
           meta = inspectPackage(found.filePath, found.sizeBytes);
@@ -1353,7 +1399,7 @@ async function pollActiveBuild(build) {
         await saveBuildReceipts();
 
         build.status = 'serving';
-        discoverProjects(lastKnownContext.projects, lastKnownContext.folders, { force: true });
+        await discoverProjects(lastKnownContext.projects, lastKnownContext.folders, { force: true });
         await pushCanvasState();
 
         try {
@@ -1364,11 +1410,14 @@ async function pollActiveBuild(build) {
           await pushCanvasState();
           await syncDockBadge();
           const linkLabel = build.platform === 'android' ? 'Open Android Install Page' : 'Open Install Page in Safari';
+          const builtSummary = build.unchanged
+            ? `Build succeeded (${spec.ext} unchanged / already up to date)`
+            : 'Build succeeded';
           await postBuildProgressCard(build, {
             title: `${spec.label} Build Ready (${meta?.appName || build.projectName})`,
             body: served.installUrl
-              ? `Build succeeded and OTA link is live.\n\n[${linkLabel}](${served.installUrl})`
-              : `Build succeeded and OTA tunnel is starting (share \`${served.id}\`).`,
+              ? `${builtSummary} and OTA link is live.\n\n[${linkLabel}](${served.installUrl})`
+              : `${builtSummary} and OTA tunnel is starting (share \`${served.id}\`).`,
             tone: 'success',
             actions: [{ id: 'open_installer', label: 'Open Installer & QR', primary: true, open_canvas: 'installer' }],
           });
@@ -1406,6 +1455,12 @@ async function pollActiveBuild(build) {
       build.error = err instanceof Error ? err.message : String(err);
       await pushCanvasState();
       await syncDockBadge();
+      await postBuildProgressCard(build, {
+        title: `${spec.label} Build Failed (${build.projectName})`,
+        body: build.error,
+        tone: 'warning',
+        actions: [{ id: 'open_installer', label: 'Inspect Build Log', primary: true, open_canvas: 'installer' }],
+      });
     }
   }
 }
@@ -1448,7 +1503,7 @@ async function prepareBuild({
   folders = [],
 } = {}) {
   await ensureStorageLoaded();
-  detectProviders();
+  const providers = await detectProviders();
   const normalizedMode = String(mode || 'debug').trim().toLowerCase() === 'release' ? 'release' : 'debug';
 
   if (activeBuild && (activeBuild.status === 'building' || activeBuild.status === 'serving')) {
@@ -1472,13 +1527,13 @@ async function prepareBuild({
     lastSelectedPlatform;
   const spec = PLATFORMS[inferredPlatform];
 
-  const projects = discoverProjects(
+  const projects = await discoverProjects(
     all_projects.length ? all_projects : lastKnownContext.projects,
     folders.length ? folders : lastKnownContext.folders,
     { force: true },
   );
   const roots = allowedPackageRoots();
-  const target = resolveTargetProject(
+  const target = await resolveTargetProject(
     project,
     fileOverride,
     projects,
@@ -1499,7 +1554,7 @@ async function prepareBuild({
     overridePath: fileOverride,
     mode: normalizedMode,
   });
-  const git = inspectProjectGit(target.path);
+  const git = await inspectProjectGit(target.path);
   const receipt = buildReceipts[receiptKey(target.path, inferredPlatform)] || null;
   const freshness = computeFreshness({
     filePath: found?.filePath || '',
@@ -1542,7 +1597,7 @@ async function prepareBuild({
       `No ${spec.label} ${normalizedMode} build command configured for ${target.name}. Configure a custom build script for this project in the Mobile OTA Installer panel.`,
     );
   }
-  chooseProvider(provider, inferredPlatform);
+  chooseProvider(provider, inferredPlatform, providers);
   const started = await hostCall('jobs.start', {
     command_key: commandKey,
     folder: target.path,
@@ -1606,22 +1661,28 @@ async function prepareBuild({
 }
 
 async function cancelActiveBuild(jobId = '') {
-  if (!activeBuild) return { stopped: false, text: 'No mobile build is currently running.' };
-  const targetId = String(jobId || activeBuild.jobId || '').trim();
-  if (!targetId || activeBuild.jobId !== targetId) {
+  const build = activeBuild;
+  if (!build) return { stopped: false, text: 'No mobile build is currently running.' };
+  const targetId = String(jobId || build.jobId || '').trim();
+  if (!targetId || build.jobId !== targetId) {
     return { stopped: false, text: `No active build matching job ${targetId}.` };
   }
-  if (activeBuild.status !== 'building') {
-    return { stopped: false, text: `Build ${targetId} is already ${activeBuild.status}.` };
+  if (build.status !== 'building') {
+    return { stopped: false, text: `Build ${targetId} is already ${build.status}.` };
   }
   try {
     await hostCall('jobs.stop', { job_id: targetId });
-  } catch {
-    // Job may already have exited.
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { stopped: false, jobId: targetId, error: msg, text: `Could not cancel build ${targetId}: ${msg}` };
   }
-  activeBuild.status = 'stopped';
-  activeBuild.finishedAt = Date.now();
-  activeBuild.error = 'Build canceled by user.';
+  if (activeBuild !== build || build.status !== 'building') {
+    const state = activeBuild === build ? build.status : 'dismissed';
+    return { stopped: state === 'stopped', jobId: targetId, text: `Build ${targetId} is already ${state}.` };
+  }
+  build.status = 'stopped';
+  build.finishedAt = Date.now();
+  build.error = 'Build canceled by user.';
   await pushCanvasState();
   await syncDockBadge();
   return { stopped: true, jobId: targetId, text: `Canceled build ${targetId}.` };
@@ -1712,10 +1773,12 @@ async function handleAction(method, args, session, ctx = {}) {
   }
   if (method === 'list' || method === 'status') {
     const forceRefresh = Boolean(args?.force);
-    detectProviders({ force: forceRefresh });
-    discoverProjects(lastKnownContext.projects, lastKnownContext.folders, {
-      force: forceRefresh || cachedProjectSummaries.length === 0,
-    });
+    await Promise.all([
+      detectProviders({ force: forceRefresh }),
+      discoverProjects(lastKnownContext.projects, lastKnownContext.folders, {
+        force: forceRefresh || cachedProjectSummaries.length === 0,
+      }),
+    ]);
     const state = serializeState();
     await pushCanvasState();
     await syncDockBadge();
@@ -1839,36 +1902,39 @@ function startStdioServer() {
   serve(
     {
       initialize: ({ config, project_config }) => {
-        const prov = detectProviders({ force: true });
         if (config) setCachedConfig(config);
         if (project_config) setCachedProjectConfigs(project_config);
         setImmediate(async () => {
-          await ensureStorageLoaded();
-          discoverProjects([], [], { force: true });
-          await pushCanvasState();
-          await syncDockBadge();
+          try {
+            await Promise.all([detectProviders({ force: true }), ensureStorageLoaded()]);
+            await discoverProjects(lastKnownContext.projects, lastKnownContext.folders, { force: true });
+            await pushCanvasState();
+            await syncDockBadge();
+          } catch (err) {
+            process.stderr.write(`mobile-ota: background initialize error: ${err?.message || err}\n`);
+          }
         });
         return {
           protocol: 'icebow-plugin/1',
           ready: true,
-          providers: {
-            tailscale: prov.tailscale,
-            cloudflareTunnel: namedTunnelReady(prov),
-            cloudflared: prov.cloudflared,
-            lan: prov.lan,
-          },
         };
       },
       config_changed: (params) => {
         if ('config' in params) setCachedConfig(params.config);
         if ('project_config' in params) setCachedProjectConfigs(params.project_config);
-        if (typeof params.updated_project === 'string' && params.updated_project.trim()) {
-          void saveSelectedProject(params.updated_project.trim());
-        }
-        if (cachedProjectSummaries.length === 0) {
-          discoverProjects(lastKnownContext.projects, lastKnownContext.folders, { force: true });
-        }
-        setImmediate(pushCanvasState);
+        const updatedProject = typeof params.updated_project === 'string' ? params.updated_project.trim() : '';
+        setImmediate(async () => {
+          try {
+            await ensureStorageLoaded();
+            if (updatedProject) await saveSelectedProject(updatedProject);
+            if (cachedProjectSummaries.length === 0) {
+              await discoverProjects(lastKnownContext.projects, lastKnownContext.folders, { force: true });
+            }
+            await pushCanvasState();
+          } catch (err) {
+            process.stderr.write(`mobile-ota: background config_changed error: ${err?.message || err}\n`);
+          }
+        });
       },
       call: (params) => handleAction(params.method, params.params, params.session, withContext(params)),
       tool_call: (params) => handleAction(params.tool, params.arguments, params.session, withContext(params)),
@@ -1878,6 +1944,9 @@ function startStdioServer() {
         stopAllShares();
         if (activeBuild && activeBuild.status === 'building' && activeBuild.jobId) {
           await hostCall('jobs.stop', { job_id: activeBuild.jobId }).catch(() => {});
+        }
+        if (pendingTeardowns.size > 0) {
+          await Promise.allSettled([...pendingTeardowns]);
         }
       },
     },

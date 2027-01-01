@@ -310,14 +310,16 @@ fn state_label_color(kind: MentionKind) -> AdaptiveColor {
 }
 
 /// Builds the overlaid frosted Board composer (floating `@` suggestion popover + auto-hiding
-/// quick-mention strip + multiline input with `@` trigger) and returns `(overlay, input_ref)`.
+/// quick-mention strip + multiline input with `@` trigger) and returns
+/// `(overlay, input_ref, popover_open)`.
 pub(super) fn board_composer(
     root_host: Host,
     draft: Signal<String>,
     filter: Signal<BoardFilter>,
     composer_h: Signal<f32>,
     snap: impl Fn() -> TeamSnapshot + Copy + 'static,
-) -> (View, ElementRef) {
+    on_posted: impl Fn() + Copy + 'static,
+) -> (View, ElementRef, Memo<bool>) {
     let touch = fingers();
     let composer_ref = element_ref();
     let input_ref = element_ref();
@@ -684,14 +686,16 @@ pub(super) fn board_composer(
                         .child(sub)
                 },
             );
-            view()
+            scroll()
                 .test_id("team-board-quick-strip")
-                .focusable(false)
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_1()
-                .child(chips)
+                .horizontal()
+                .bounces(false)
+                .scrollbar(false)
+                .fading_edge_length(|| nsh_core::FadingEdge::both(px(14.0)))
+                .w_full()
+                .max_w(relative(1.0))
+                .flex_shrink_0()
+                .child(view().focusable(false).flex_row().items_center().gap_1().child(chips))
         },
     );
 
@@ -718,6 +722,7 @@ pub(super) fn board_composer(
             selected.set(0);
         });
         root_host.board_post(&untracked(snap).root, body);
+        on_posted();
     };
 
     let toggle_at_picker = move || {
@@ -832,5 +837,5 @@ pub(super) fn board_composer(
         .items_center()
         .child(suggestion_popover)
         .child(dock);
-    (overlay, input_ref)
+    (overlay, input_ref, popover_open)
 }

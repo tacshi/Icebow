@@ -1,17 +1,28 @@
+//! A repository's branches: the one checked out, the trunk others are merged into, and whether the
+//! work on one has landed there, was pushed, or waits for either.
+
 use std::{
     collections::HashMap,
-    path::Path,
-    process::{Command, Stdio},
+    path::{Path, PathBuf},
     time::Duration,
 };
 
 use anyhow::{Context, Result};
-use icebow_proto::{BranchLeft, Branches, GitWork, KnownBranch, ProjectId};
+use icebow_proto::{BranchLeft, Branches, GitWork, KnownBranch, LooseFile, ProjectId};
 
 use super::{
-    git, git_output,
+    git::{
+        from_afar, git, git_output,
+        history::{is_landed, is_surely_landed, is_surely_within, is_unpushed, is_within},
+        moves::moves,
+        out,
+        refs::{commit_at, git_dir, points_to, under},
+        settings::{ORIGIN, Settings, origin_address},
+        status::{Status, loose},
+        within,
+    },
     github::{BranchPr, MergedBranch, same_commit},
-    out, word,
+    snapshot::Look,
 };
 use crate::files::forge::ForgeProvider;
 
@@ -33,8 +44,8 @@ pub(crate) fn on_branch(folder: &Path) -> Option<String> {
     named(&head(folder)?)
 }
 
-/// Snapshot of a repository's local and remote-tracking branch tips, read in one `git for-each-ref`
-/// call so settled sessions can be checked in memory without spawning git per session.
+/// Where a repository's branches and its remote's stood at one time, so that many sessions can be
+/// looked at without asking again for each.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RepoRefs {
     pub trunk: Option<String>,
@@ -44,27 +55,14 @@ pub(crate) struct RepoRefs {
 
 impl RepoRefs {
     pub(crate) fn of(folder: &Path) -> Self {
-        let trunk = trunk(folder);
-        let mut heads = HashMap::new();
-        let mut remotes = HashMap::new();
-        let told = out(git(folder).args([
-            "for-each-ref",
-            "--format=%(refname)%00%(objectname)",
-            "refs/heads",
-            "refs/remotes/origin",
-        ]))
-        .unwrap_or_default();
-        for line in String::from_utf8_lossy(&told).lines() {
-            let Some((name, sha)) = line.split_once('\0') else { continue };
-            if let Some(branch) = name.strip_prefix("refs/heads/") {
-                heads.insert(branch.to_owned(), sha.to_owned());
-            } else if let Some(branch) = name.strip_prefix("refs/remotes/origin/")
-                && branch != "HEAD"
-            {
-                remotes.insert(branch.to_owned(), sha.to_owned());
-            }
-        }
-        Self { trunk, heads, remotes }
+        let within = |kept: &str| -> HashMap<String, String> {
+            let named =
+                |(name, at): (String, String)| Some((name.strip_prefix(kept)?.strip_prefix('/')?.to_owned(), at));
+            under(folder, kept).into_iter().filter_map(named).collect()
+        };
+        let mut remotes = within("refs/remotes/origin");
+        remotes.remove("HEAD");
+        Self { trunk: trunk(folder), heads: within("refs/heads"), remotes }
     }
 
     /// Whether `branch` (not the trunk) still exists locally or as an `origin/*` ref.
@@ -114,7 +112,7 @@ pub(crate) fn on_trunk(folder: &Path) -> bool {
 
 /// What a repository's HEAD says. A worktree's `.git` is a file naming where its HEAD is.
 fn head(folder: &Path) -> Option<String> {
-    let kept = super::git_dir(folder)?;
+    let kept = git_dir(folder)?;
     Some(std::fs::read_to_string(kept.join("HEAD")).ok()?.trim().to_owned())
 }
 
@@ -131,13 +129,13 @@ pub(crate) struct Branch {
 
 impl Branch {
     pub(crate) fn of_its_own(folder: &Path) -> Option<Branch> {
-        let name = word(git(folder).args(["symbolic-ref", "--quiet", "--short", "HEAD"])).ok()?;
+        let name = points_to(folder, "HEAD")?.strip_prefix("refs/heads/")?.to_owned();
         let trunk = trunk(folder)?;
         if name == trunk {
             return None;
         }
-        let head = word(git(folder).args(["rev-parse", "--verify", "HEAD"])).ok()?;
-        (!in_trunk(folder, &head, &trunk)).then_some(Branch { name, head })
+        let head = commit_at(folder, "HEAD")?;
+        (!is_landed(folder, &head, &trunk)).then_some(Branch { name, head })
     }
 
     /// Whether the work on this branch is in its trunk here, merged or rebased.
@@ -150,11 +148,7 @@ impl Branch {
     pub(crate) async fn merged_in(&self, folder: &Path, pr: &BranchPr) -> bool {
         let BranchPr::Merged { head: merged, .. } = pr else { return false };
         let (path, head, merged) = (folder.to_path_buf(), self.head.clone(), merged.clone());
-        tokio::task::spawn_blocking(move || {
-            head == merged || succeeds(git(&path).args(["merge-base", "--is-ancestor", &head, &merged]))
-        })
-        .await
-        .unwrap_or(false)
+        tokio::task::spawn_blocking(move || is_surely_within(&path, &head, &merged)).await.unwrap_or(false)
     }
 
     /// Whether the work on this branch landed: in its trunk here, merged or rebased, or else in a
@@ -215,8 +209,7 @@ impl Leftover {
             return if told.status.code() == Some(1) { Leftover::Gone } else { Leftover::Kept };
         }
         let head = String::from_utf8_lossy(&told.stdout).trim().to_owned();
-        let holds_no_more =
-            head == merged || succeeds(git(folder).args(["merge-base", "--is-ancestor", &head, merged]));
+        let holds_no_more = is_surely_within(folder, &head, merged);
         let spare = holds_no_more && trunk(folder).as_deref() != Some(name) && !in_a_worktree(folder, &kept);
         if spare { Leftover::Spare } else { Leftover::Kept }
     }
@@ -229,7 +222,7 @@ fn delete_here(folder: &Path, name: &str, merged: &str, gone_there: bool) -> Res
         out(git(folder).args(["branch", "--delete", "--force", "--", name]))?;
     }
     let remembered = format!("refs/remotes/origin/{name}");
-    if gone_there && succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &remembered])) {
+    if gone_there && out(git(folder).args(["rev-parse", "--verify", "--quiet", &remembered])).is_ok() {
         out(git(folder).args(["update-ref", "-d", &remembered]))?;
     }
     Ok(())
@@ -250,12 +243,9 @@ pub(super) fn worktree_of(folder: &Path, branch: &str) -> Option<std::path::Path
     })
 }
 
+/// Whether the work up to `head` is in the trunk, so surely that what else holds it may go.
 pub(super) fn in_its_trunk(folder: &Path, head: &str) -> bool {
-    trunk(folder).is_some_and(|trunk| in_trunk(folder, head, &trunk))
-}
-
-pub(super) fn succeeds(git: &mut Command) -> bool {
-    git.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|done| done.success())
+    trunk(folder).is_some_and(|trunk| is_surely_landed(folder, head, &trunk))
 }
 
 /// True only for a host-managed `--no-checkout` origin directory (where `.git` is a directory, not
@@ -264,8 +254,7 @@ pub(crate) fn is_managed_origin(folder: &Path) -> bool {
     if !folder.join(".git").is_dir() {
         return false;
     }
-    word(git(folder).args(["config", "--local", "--bool", "--get", "icebow.managed"]))
-        .is_ok_and(|value| value.eq_ignore_ascii_case("true"))
+    Settings::of(folder).is_set_here(folder, "icebow.managed")
 }
 
 pub(super) fn is_clean(folder: &Path) -> bool {
@@ -285,59 +274,21 @@ pub(crate) fn branch_created_since(folder: &Path, branch: &str, session_key: &st
     if branch == session_key {
         return true;
     }
-    let Ok(common) = word(git(folder).args(["rev-parse", "--git-common-dir"])) else {
-        return false;
-    };
-    let mut log_path = folder.join(common).join("logs").join("refs").join("heads");
-    for part in branch.split('/') {
-        if part.is_empty() || part == "." || part == ".." {
-            return false;
-        }
-        log_path.push(part);
-    }
-    let Ok(text) = std::fs::read_to_string(log_path) else {
-        return false;
-    };
-    let renamed_prefix = format!("Branch: renamed refs/heads/{session_key} to ");
-    if text
-        .lines()
-        .filter_map(|line| line.split_once('\t').map(|(_, subject)| subject.trim()))
-        .any(|subject| subject.starts_with(&renamed_prefix))
-    {
+    let moves = moves(folder, &format!("refs/heads/{branch}"));
+    let renamed = format!("Branch: renamed refs/heads/{session_key} to ");
+    if moves.iter().any(|moved| moved.by.starts_with(&renamed)) {
         return true;
     }
-    let Some(oldest) = text.lines().find(|line| !line.trim().is_empty()) else {
-        return false;
-    };
-    let Some((header, subject)) = oldest.split_once('\t') else {
-        return false;
-    };
-    let subject = subject.trim();
-    if subject == format!("branch: Created from origin/{branch}")
-        || subject
-            .strip_prefix("branch: Created from refs/remotes/")
-            .and_then(|rest| rest.split_once('/'))
-            .is_some_and(|(_, remote_branch)| remote_branch == branch)
-    {
+    let Some(oldest) = moves.first() else { return false };
+    let from = oldest.by.strip_prefix("branch: Created from ").map(|from| from.trim_start_matches("refs/remotes/"));
+    if from.and_then(|from| from.split_once('/')).is_some_and(|(_, there)| there == branch) {
         return false;
     }
-    let mut tokens = header.split_whitespace().rev();
-    let _tz = tokens.next();
-    let Some(Ok(ts_secs)) = tokens.next().map(str::parse::<u64>) else {
-        return false;
-    };
-    ts_secs >= since_ms / 1000
-}
-
-pub(crate) fn is_dirty(folder: &Path) -> bool {
-    if is_managed_origin(folder) {
-        return false;
-    }
-    out(git(folder).args(["status", "--porcelain"])).is_ok_and(|s| !s.trim_ascii().is_empty())
+    oldest.at >= since_ms / 1000
 }
 
 pub(crate) fn has_commits(folder: &Path) -> bool {
-    succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", "HEAD"]))
+    commit_at(folder, "HEAD").is_some()
 }
 
 /// The first commit of a repository, which its copies share.
@@ -346,74 +297,79 @@ pub(crate) fn first_commit(repo: &Path) -> Option<String> {
     roots.lines().last().map(str::to_owned)
 }
 
-/// Inspects `folder` for unshipped local git work (uncommitted changes or unpushed commits on its
-/// current branch). `merged_heads` lists `head_sha`s of pull requests already merged for this
-/// session so squash-merged branches whose remote ref was pruned are not re-offered as unpushed.
-/// Returns `None` when `folder` is not a working git checkout or has nothing waiting to be
+/// How a repository stands: what is not committed in it, and whether work in it waits to be
 /// committed or pushed.
-pub(crate) fn git_work(folder: &Path, has_forge: bool, merged_heads: &[String]) -> Option<GitWork> {
-    git_state(folder, has_forge, merged_heads).filter(GitWork::has_unshipped)
+pub(crate) struct Standing {
+    pub files: Vec<LooseFile>,
+    pub work: GitWork,
 }
 
-/// How `folder` stands, as [`git_work`] says it, with nothing waiting too.
-pub(crate) fn git_state(folder: &Path, has_forge: bool, merged_heads: &[String]) -> Option<GitWork> {
+/// The work that waits to be committed or pushed in `folder`, if any does. `merged_heads` are the
+/// heads of this session's pull requests that were merged: a branch squashed into the trunk and gone
+/// from the remote is not offered as unpushed again.
+pub(crate) fn git_work(folder: &Path, has_forge: bool, merged_heads: &[String]) -> Option<GitWork> {
+    git_state(folder, has_forge, merged_heads).map(|standing| standing.work).filter(GitWork::has_unshipped)
+}
+
+/// As [`git_work`], of the files as `look` found them.
+pub(crate) fn git_work_seen(folder: &Path, look: &Look, has_forge: bool, merged_heads: &[String]) -> Option<GitWork> {
+    work_in(folder, &look.status, has_forge, merged_heads).filter(GitWork::has_unshipped)
+}
+
+/// How `folder` stands now: none for one that is no working checkout.
+pub(crate) fn git_state(folder: &Path, has_forge: bool, merged_heads: &[String]) -> Option<Standing> {
+    let status = Status::of(folder).unwrap_or_default();
+    let work = work_in(folder, &status, has_forge, merged_heads)?;
+    Some(Standing { files: status.into_files(), work })
+}
+
+fn work_in(folder: &Path, status: &Status, has_forge: bool, merged_heads: &[String]) -> Option<GitWork> {
     if !super::is_repository(folder) || is_managed_origin(folder) {
         return None;
     }
-    let dirty = is_dirty(folder);
-    let has_remote = word(git(folder).args(["remote"])).is_ok_and(|out| !out.trim().is_empty());
+    let (has_remote, trunk) = (Settings::of(folder).has_remote(), trunk(folder));
     let branch = on_branch(folder);
-    let on_trunk_now = match (&branch, trunk(folder)) {
-        (Some(current), Some(default)) => *current == default,
-        _ => true,
-    };
-    let unpushed = has_remote && has_unpushed_commits(folder, branch.as_deref(), on_trunk_now, merged_heads);
-    Some(GitWork { dirty, unpushed, on_trunk: on_trunk_now, has_remote, has_forge: has_remote && has_forge })
+    let on_trunk = branch.is_none() || trunk.is_none() || branch == trunk;
+    let apart_from = trunk.filter(|_| !on_trunk);
+    let unpushed = has_remote && waits_to_be_pushed(folder, status, branch.as_deref(), apart_from, merged_heads);
+    Some(GitWork {
+        dirty: !status.loose.is_empty(),
+        unpushed,
+        on_trunk,
+        has_remote,
+        has_forge: has_remote && has_forge,
+    })
 }
 
-fn has_unpushed_commits(folder: &Path, branch: Option<&str>, on_trunk_now: bool, merged_heads: &[String]) -> bool {
-    let Ok(head) = word(git(folder).args(["rev-parse", "--verify", "--quiet", "HEAD"])) else {
-        return false;
-    };
-    if head.is_empty() {
-        return false;
-    }
-    if !on_trunk_now && in_its_trunk(folder, &head) {
-        return false;
-    }
-    if !on_trunk_now
-        && merged_heads.iter().any(|merged| {
-            !merged.is_empty()
-                && (same_commit(&head, merged)
-                    || succeeds(git(folder).args(["merge-base", "--is-ancestor", &head, merged])))
-        })
-    {
-        return false;
+/// Whether commits on `branch` wait to be pushed. `trunk` is named for a branch of its own, whose
+/// work may have landed there already.
+fn waits_to_be_pushed(
+    folder: &Path,
+    status: &Status,
+    branch: Option<&str>,
+    trunk: Option<String>,
+    merged_heads: &[String],
+) -> bool {
+    let Some(head) = &status.head else { return false };
+    if let Some(trunk) = &trunk {
+        let merged =
+            |merged: &String| !merged.is_empty() && (same_commit(head, merged) || is_within(folder, head, merged));
+        if is_landed(folder, head, trunk) || merged_heads.iter().any(merged) {
+            return false;
+        }
     }
     if let Some(name) = branch {
-        let origin_ref = format!("refs/remotes/origin/{name}");
-        if succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &origin_ref])) {
-            let range = format!("{origin_ref}..HEAD");
-            return rev_list_has_commits(folder, &[&range]);
+        if let Some(there) = commit_at(folder, &format!("refs/remotes/origin/{name}")) {
+            return !is_within(folder, head, &there);
         }
-        if let Ok(upstream) =
-            word(git(folder).args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]))
-        {
-            let matches_branch =
-                on_trunk_now || upstream.rsplit_once('/').is_some_and(|(_, remote_branch)| remote_branch == name);
-            if matches_branch {
-                let range = format!("{upstream}..HEAD");
-                return rev_list_has_commits(folder, &[&range]);
-            }
+        let follows = |followed: &str| {
+            trunk.is_none() || followed.rsplit_once('/').is_some_and(|(_, remote_branch)| remote_branch == name)
+        };
+        if let Some((_, ahead)) = status.upstream.as_ref().filter(|(followed, _)| follows(followed)) {
+            return *ahead > 0;
         }
     }
-    rev_list_has_commits(folder, &["HEAD", "--not", "--remotes"])
-}
-
-fn rev_list_has_commits(folder: &Path, args: &[&str]) -> bool {
-    let mut cmd = git(folder);
-    cmd.args(["rev-list", "--max-count=1"]).args(args);
-    word(&mut cmd).is_ok_and(|out| !out.trim().is_empty())
+    is_unpushed(folder, head)
 }
 
 fn same_folder(a: &Path, b: &Path) -> bool {
@@ -426,16 +382,35 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     }
 }
 
-pub(super) fn is_busy(folder: &Path, busy: &[std::path::PathBuf]) -> bool {
-    busy.iter().any(|active| same_folder(folder, active))
+/// The folders somebody works in just now, whose files and branches are left as they are.
+#[derive(Debug, Clone)]
+pub(crate) struct Busy(Option<Vec<PathBuf>>);
+
+impl Busy {
+    pub(crate) fn of(folders: Vec<PathBuf>) -> Self {
+        Self(Some(folders))
+    }
+
+    /// For when it cannot be told which they are: any may be.
+    pub(crate) fn unknown() -> Self {
+        Self(None)
+    }
+
+    pub(crate) fn is_known(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(super) fn has(&self, folder: &Path) -> bool {
+        self.0.as_ref().is_none_or(|busy| busy.iter().any(|active| same_folder(folder, active)))
+    }
 }
 
 /// Fetches `origin` (pruning deleted remote branches), returns `folder` to its trunk when it was
 /// left cleanly on `unstrand`, and fast-forwards the local trunk to `origin/<trunk>` when safe.
-pub(crate) async fn sync_trunk(folder: &Path, unstrand: Option<String>, busy: Vec<std::path::PathBuf>) {
-    fetch(folder).await;
+pub(crate) async fn sync_trunk(folder: &Path, unstrand: Option<String>, busy: Busy) {
     let folder = folder.to_path_buf();
     let _ = tokio::task::spawn_blocking(move || {
+        fetch(&folder);
         fast_forward_trunk(&folder, unstrand.as_deref(), &busy);
     })
     .await;
@@ -443,34 +418,25 @@ pub(crate) async fn sync_trunk(folder: &Path, unstrand: Option<String>, busy: Ve
 
 /// Returns `folder` to its trunk if it is cleanly stranded on `unstrand`, and fast-forwards the
 /// local trunk to `origin/<trunk>` whenever local trunk is a clean ancestor of the remote's.
-pub(crate) fn fast_forward_trunk(folder: &Path, unstrand: Option<&str>, busy: &[std::path::PathBuf]) {
+pub(crate) fn fast_forward_trunk(folder: &Path, unstrand: Option<&str>, busy: &Busy) {
     let Some(trunk) = trunk(folder) else { return };
     let (here, there) = (format!("refs/heads/{trunk}"), format!("refs/remotes/origin/{trunk}"));
     if let Some(stranded) = unstrand.filter(|b| !b.is_empty() && *b != trunk)
         && on_branch(folder).as_deref() == Some(stranded)
-        && !is_busy(folder, busy)
+        && !busy.has(folder)
         && is_clean(folder)
-        && succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &here]))
+        && commit_at(folder, &here).is_some()
         && !in_a_worktree(folder, &here)
     {
         let _ = out(git(folder).args(["switch", "--quiet", "--", &trunk]));
     }
-    if !succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &here]))
-        || !succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &there]))
-    {
-        return;
-    }
-    let head_here = word(git(folder).args(["rev-parse", &here])).unwrap_or_default();
-    let head_there = word(git(folder).args(["rev-parse", &there])).unwrap_or_default();
-    if head_here.is_empty()
-        || head_here == head_there
-        || !succeeds(git(folder).args(["merge-base", "--is-ancestor", &here, &there]))
-    {
+    let (Some(at_here), Some(at_there)) = (commit_at(folder, &here), commit_at(folder, &there)) else { return };
+    if at_here == at_there || !is_within(folder, &at_here, &at_there) {
         return;
     }
     match worktree_of(folder, &here) {
         Some(wt) => {
-            if !is_busy(&wt, busy) && is_clean(&wt) {
+            if !busy.has(&wt) && is_clean(&wt) {
                 let _ = out(git(&wt).args(["merge", "--ff-only", "--quiet", &there]));
             }
         }
@@ -480,44 +446,49 @@ pub(crate) fn fast_forward_trunk(folder: &Path, unstrand: Option<&str>, busy: &[
     }
 }
 
-/// The branch others are merged into, by its short name.
+/// What a trunk is called where nothing says which branch it is.
+const USUAL_TRUNKS: [&str; 3] = ["main", "master", "trunk"];
+
+/// The branch others are merged into, by its short name: the one the remote named when it was cloned,
+/// unless that is gone there, as it is once renamed.
 pub(crate) fn trunk(folder: &Path) -> Option<String> {
-    let origin = word(git(folder).args(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]));
-    if let Some((_, name)) = origin.ok().as_deref().and_then(|origin| origin.split_once('/')) {
-        return Some(name.to_owned());
+    let known = |name: &str| commit_at(folder, name).is_some();
+    let usual = |kept: &str| USUAL_TRUNKS.into_iter().find(|name| known(&format!("{kept}/{name}"))).map(str::to_owned);
+    let Some(named) = remote_trunk(folder) else { return usual("refs/heads") };
+    if known(&format!("refs/remotes/origin/{named}")) {
+        return Some(named);
     }
-    let named =
-        |name: &&str| succeeds(git(folder).args(["show-ref", "--verify", "--quiet", &format!("refs/heads/{name}")]));
-    ["main", "master", "trunk"].into_iter().find(named).map(str::to_owned)
+    usual("refs/remotes/origin").or_else(|| usual("refs/heads")).or(Some(named))
+}
+
+/// The branch `origin` checks out for those who clone it, as it was last told.
+fn remote_trunk(folder: &Path) -> Option<String> {
+    points_to(folder, "refs/remotes/origin/HEAD")?.strip_prefix("refs/remotes/origin/").map(str::to_owned)
+}
+
+/// Fetches all of `origin`, and forgets the branches gone from there. When its trunk is one of them,
+/// it is asked which branch that is now. One that does not answer in time is left as it was.
+fn fetch(folder: &Path) -> bool {
+    let fetched = from_afar(git(folder).args(["fetch", "--quiet", "--prune", ORIGIN]), FETCHES_FOR).is_ok();
+    let is_gone = |trunk: String| commit_at(folder, &format!("refs/remotes/origin/{trunk}")).is_none();
+    if fetched && remote_trunk(folder).is_some_and(is_gone) {
+        let _ = from_afar(git(folder).args(["remote", "set-head", ORIGIN, "--auto"]), FETCHES_FOR);
+    }
+    fetched
 }
 
 /// Fetches the latest trunk from `origin` (if `origin` exists) with a hard timeout so a new
 /// worktree from `Base::Trunk` starts from the latest remote trunk rather than a stale ref.
 pub(super) fn fetch_trunk(folder: &Path) {
     let Some(trunk) = trunk(folder) else { return };
-    if !succeeds(git(folder).args(["remote", "get-url", "origin"])) {
+    if origin_address(folder).is_none() {
         return;
     }
     let refspec = format!("+refs/heads/{trunk}:refs/remotes/origin/{trunk}");
-    let Ok(mut child) =
-        git(folder).args(["fetch", "--quiet", "origin", &refspec]).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
-    else {
-        return;
-    };
-    let deadline = std::time::Instant::now() + FETCHES_FOR;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return,
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(_) => return,
-        }
+    let fetched = within::run(git(folder).args(["fetch", "--quiet", ORIGIN, &refspec]), FETCHES_FOR);
+    // It answered, and has no such branch: the trunk may go by another name there now.
+    if fetched.is_ok_and(|fetched| fetched.status.is_some_and(|status| !status.success())) {
+        fetch(folder);
     }
 }
 
@@ -526,12 +497,11 @@ pub(super) fn fetch_trunk(folder: &Path) {
 pub(super) fn trunk_base(folder: &Path) -> Option<String> {
     let trunk = trunk(folder)?;
     let (here, there) = (format!("refs/heads/{trunk}"), format!("refs/remotes/origin/{trunk}"));
-    let known = |name: &str| succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", name]));
-    match (known(&here), known(&there)) {
-        (true, true) if succeeds(git(folder).args(["merge-base", "--is-ancestor", &here, &there])) => Some(there),
-        (true, _) => Some(here),
-        (false, true) => Some(there),
-        (false, false) => None,
+    match (commit_at(folder, &here), commit_at(folder, &there)) {
+        (Some(at_here), Some(at_there)) if is_within(folder, &at_here, &at_there) => Some(there),
+        (Some(_), _) => Some(here),
+        (None, Some(_)) => Some(there),
+        (None, None) => None,
     }
 }
 
@@ -545,21 +515,13 @@ pub(crate) fn schedule_head_commit(folder: &Path, own_branch: bool) -> Result<Op
     if !super::is_repository(folder) {
         return Ok(None);
     }
-    let target_ref = if own_branch {
+    let from = if own_branch {
         fetch_trunk(folder);
-        trunk_base(folder).unwrap_or_else(|| "HEAD".to_owned())
-    } else if let Some(name) = trunk(folder) {
-        let local = format!("refs/heads/{name}");
-        if succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &local])) { local } else { "HEAD".to_owned() }
+        trunk_base(folder)
     } else {
-        "HEAD".to_owned()
+        trunk(folder).map(|trunk| format!("refs/heads/{trunk}")).filter(|trunk| commit_at(folder, trunk).is_some())
     };
-    let output = git(folder).args(["rev-parse", "--verify", &target_ref]).output()?;
-    if !output.status.success() {
-        return Ok(None);
-    }
-    let sha = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    Ok((!sha.is_empty()).then_some(sha))
+    Ok(commit_at(folder, from.as_deref().unwrap_or("HEAD")))
 }
 
 const FETCHES_FOR: Duration = Duration::from_secs(10);
@@ -572,11 +534,13 @@ const LOOKS_FOR: Duration = Duration::from_secs(10);
 pub(crate) async fn branches(
     project: ProjectId,
     folder: &Path,
-    busy: Vec<std::path::PathBuf>,
+    busy: Busy,
     forge: &dyn ForgeProvider,
 ) -> Result<Branches> {
-    let ((), pulls) = tokio::join!(fetch(folder), forge.open_pulls(folder));
     let folder = folder.to_path_buf();
+    let fetched = folder.clone();
+    let fetched = tokio::task::spawn_blocking(move || fetch(&fetched));
+    let (_, pulls) = tokio::join!(fetched, forge.open_pulls(&folder));
     let looked = tokio::task::spawn_blocking(move || {
         fast_forward_trunk(&folder, None, &busy);
         let local = listed(&folder, "refs/heads");
@@ -587,7 +551,7 @@ pub(crate) async fn branches(
             current: checked_out(&folder),
             trunk: trunk(&folder),
             own_work: Branch::of_its_own(&folder).is_some(),
-            dirty: is_dirty(&folder),
+            dirty: !is_managed_origin(&folder) && loose(&folder).is_ok_and(|files| !files.is_empty()),
             local,
             remote,
             pulls,
@@ -595,16 +559,6 @@ pub(crate) async fn branches(
     });
     let looked = tokio::time::timeout(LOOKS_FOR, looked).await;
     Ok(looked.context("The repository did not say its branches in time.")??)
-}
-
-async fn fetch(folder: &Path) {
-    let mut fetch = tokio::process::Command::from(git(folder));
-    fetch
-        .args(["fetch", "--quiet", "--prune", "origin"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let _ = tokio::time::timeout(FETCHES_FOR, fetch.status()).await;
 }
 
 const LISTED: usize = 30;
@@ -621,26 +575,12 @@ fn listed(folder: &Path, refs: &str) -> Vec<KnownBranch> {
     String::from_utf8_lossy(&told).lines().filter_map(known).take(LISTED).collect()
 }
 
-fn in_trunk(folder: &Path, head: &str, trunk: &str) -> bool {
-    let targets = [format!("refs/heads/{trunk}"), format!("refs/remotes/origin/{trunk}")];
-    targets.iter().filter(|target| succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", target]))).any(
-        |target| {
-            if succeeds(git(folder).args(["merge-base", "--is-ancestor", head, target])) {
-                return true;
-            }
-            let picked = out(git(folder).args(["cherry", target, head])).unwrap_or_default();
-            let picked = String::from_utf8_lossy(&picked);
-            let mut commits = picked.lines().filter(|line| !line.trim().is_empty()).peekable();
-            commits.peek().is_some() && commits.all(|line| line.starts_with('-'))
-        },
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::files::word;
 
     fn repository(name: &str) -> (PathBuf, PathBuf) {
         let home = std::env::temp_dir().join(format!("mf-branch-{name}-{}", std::process::id()));
@@ -687,6 +627,25 @@ mod tests {
         assert!(!in_its_trunk(&repo, &own.head));
         run(&["merge", "--quiet", "--no-edit", "tide-fix"]);
         assert!(in_its_trunk(&repo, &own.head));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[tokio::test]
+    async fn a_trunk_renamed_on_the_remote_is_the_trunk_here_once_fetched() {
+        let (home, repo) = repository("trunk-renamed");
+        let run = |at: &Path, args: &[&str]| crate::files::tests::run(at, args);
+        let remote = home.join("remote.git");
+        run(&repo, &["branch", "--move", "master"]);
+        run(&home, &["clone", "--quiet", "--bare", repo.to_str().unwrap(), remote.to_str().unwrap()]);
+        let here = home.join("here");
+        run(&home, &["clone", "--quiet", remote.to_str().unwrap(), here.to_str().unwrap()]);
+        assert_eq!(trunk(&here).as_deref(), Some("master"));
+        run(&remote, &["branch", "--move", "master", "main"]);
+        run(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        run(&here, &["fetch", "--quiet", "--prune", "origin"]);
+        assert_eq!(trunk(&here).as_deref(), Some("main"), "the branch its name points to is gone");
+        sync_trunk(&here, None, Busy::of(Vec::new())).await;
+        assert_eq!(run(&here, &["symbolic-ref", "refs/remotes/origin/HEAD"]), "refs/remotes/origin/main");
         let _ = std::fs::remove_dir_all(home);
     }
 
@@ -759,12 +718,31 @@ mod tests {
 
         run(&["update-ref", "refs/remotes/origin/tide-fix", &merged]);
         delete_here(&repo, "tide-fix", &merged, false).unwrap();
-        let known = |name: &str| succeeds(git(&repo).args(["rev-parse", "--verify", "--quiet", name]));
+        let known = |name: &str| out(git(&repo).args(["rev-parse", "--verify", "--quiet", name])).is_ok();
         assert!(!known("refs/heads/tide-fix"), "the branch here goes");
         assert!(known("refs/remotes/origin/tide-fix"), "what is known of GitHub's stays while it is there");
         delete_here(&repo, "tide-fix", &merged, true).unwrap();
         assert!(!known("refs/remotes/origin/tide-fix"), "and goes with it");
         assert!(known("refs/heads/main"));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_branch_is_not_spare_for_being_told_to_have_merged_otherwise_than_its_commits_say() {
+        use crate::files::tests::run;
+        let (home, repo) = crate::files::tests::repository("leftover-replaced");
+        run(&repo, &["branch", "tide-fix"]);
+        let commit = |on: &str| {
+            run(&repo, &["switch", "--quiet", on]);
+            std::fs::write(repo.join(format!("{on}.txt")), on).unwrap();
+            run(&repo, &["add", "--all"]);
+            run(&repo, &["commit", "--quiet", "-m", on]);
+            run(&repo, &["rev-parse", "HEAD"])
+        };
+        let (work, trunk) = (commit("tide-fix"), commit("main"));
+        run(&repo, &["replace", "--graft", &trunk, &work]);
+        assert_eq!(Leftover::of(&repo, "tide-fix", &trunk), Leftover::Kept);
+        assert!(!in_its_trunk(&repo, &work));
         let _ = std::fs::remove_dir_all(home);
     }
 
@@ -799,11 +777,11 @@ mod tests {
         run_at(&colleague, &["push", "--quiet", "origin", "--delete", "fix-quota"]);
         let latest = word(git(&colleague).args(["rev-parse", "HEAD"])).unwrap();
 
-        sync_trunk(&repo, Some("fix-quota".into()), Vec::new()).await;
+        sync_trunk(&repo, Some("fix-quota".into()), Busy::of(Vec::new())).await;
         assert_eq!(on_branch(&repo).as_deref(), Some("main"), "repo returns from landed branch to main");
         assert_eq!(word(git(&repo).args(["rev-parse", "HEAD"])).unwrap(), latest, "local main is fast-forwarded");
         assert!(
-            !succeeds(git(&repo).args(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/fix-quota"])),
+            out(git(&repo).args(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/fix-quota"])).is_err(),
             "deleted remote branch is pruned"
         );
 
@@ -815,7 +793,7 @@ mod tests {
         run_at(&colleague, &["push", "--quiet", "origin", "main"]);
         let newer = word(git(&colleague).args(["rev-parse", "HEAD"])).unwrap();
 
-        sync_trunk(&repo, None, Vec::new()).await;
+        sync_trunk(&repo, None, Busy::of(Vec::new())).await;
         assert_eq!(on_branch(&repo).as_deref(), Some("wip"), "active unmerged branch stays checked out");
         assert_eq!(
             word(git(&repo).args(["rev-parse", "refs/heads/main"])).unwrap(),

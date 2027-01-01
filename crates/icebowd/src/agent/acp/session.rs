@@ -51,8 +51,8 @@ async fn wait_for_v2_idle(wire: &mut Wire, session_id: &str, limit: Duration) ->
                     }
                     return Ok(());
                 }
-                Heard::Asked { id, method, .. } => wire.refuse(id, &method).await?,
-                Heard::Answer { .. } | Heard::Told { .. } => {}
+                Heard::Asked { id, method, .. } => wire.refuse(id, &method)?,
+                Heard::Answer { .. } | Heard::Told { .. } | Heard::TooLong => {}
             }
         }
     };
@@ -67,7 +67,7 @@ pub(crate) async fn works(
     env: &BTreeMap<String, String>,
 ) -> Result<Option<(Out, String)>> {
     let env = wire_env(env);
-    let mut wire = Wire::start(command, Some(folder), &env)?;
+    let mut wire = Wire::start(command, Some(folder), &env, None)?;
     let tried = async {
         wire.greet(hello(), hello_v1()).await?;
         let session = wire.call("session/new", json!({ "cwd": folder, "mcpServers": [] }), OPEN).await?;
@@ -268,7 +268,7 @@ pub(crate) struct Probed {
 
 pub(crate) async fn probe(command: &[String], folder: &Path, env: &BTreeMap<String, String>) -> Result<Probed> {
     let env = wire_env(env);
-    let mut wire = Wire::start(command, Some(folder), &env)?;
+    let mut wire = Wire::start(command, Some(folder), &env, None)?;
     let agent = wire.greet(hello(), hello_v1()).await?;
     let logins = terminal_logins(&agent);
     let place = json!({ "cwd": folder, "mcpServers": [] });
@@ -301,8 +301,8 @@ pub(crate) async fn probe(command: &[String], folder: &Path, env: &BTreeMap<Stri
                     {
                         return anyhow::Ok(shape::commands(&params["update"]));
                     }
-                    Heard::Asked { id, method, .. } => wire.refuse(id, &method).await?,
-                    Heard::Answer { .. } | Heard::Told { .. } => {}
+                    Heard::Asked { id, method, .. } => wire.refuse(id, &method)?,
+                    Heard::Answer { .. } | Heard::Told { .. } | Heard::TooLong => {}
                 }
             }
         };
@@ -384,7 +384,7 @@ async fn open_inner(command: &[String], start: &Start, resume_only: bool) -> Res
     for (k, v) in &start.env {
         env.push((k.as_str(), OsString::from(v)));
     }
-    let mut wire = Wire::start(command, start.folders.first().map(PathBuf::as_path), &env)?;
+    let mut wire = Wire::start(command, start.folders.first().map(PathBuf::as_path), &env, start.session.as_ref())?;
     let agent = wire.greet(hello(), hello_v1()).await?;
     let can = session_capabilities(&agent);
     let first = start.folders.first().context("a session has a folder to work in")?;
@@ -537,7 +537,7 @@ pub(in crate::agent) async fn fork(
     cursor: Option<&str>,
 ) -> Result<String> {
     let env = wire_env(env);
-    let mut wire = Wire::start(command, Some(folder), &env)?;
+    let mut wire = Wire::start(command, Some(folder), &env, None)?;
     wire.greet(hello(), hello_v1()).await?;
     let mut asked = json!({ "sessionId": session, "cwd": folder, "mcpServers": [] });
     if let Some(cursor) = cursor {

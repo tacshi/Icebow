@@ -2,6 +2,7 @@ package tsbridge
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -10,10 +11,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
 
@@ -41,6 +44,8 @@ type fakeIPNClient struct {
 
 	mu         sync.Mutex
 	status     *ipnstate.Status
+	onQuery    func() error // What a query of the status does before it is answered, if anything.
+	loginErrs  []error      // What the next logins fail with, in order; once used up, they succeed.
 	loginCalls atomic.Int32
 	loginCh    chan struct{}
 }
@@ -63,10 +68,21 @@ func (c *fakeIPNClient) WatchIPNBus(ctx context.Context, _ ipn.NotifyWatchOpt) (
 	return &fakeIPNWatcher{ctx: ctx, events: c.events}, nil
 }
 
+func (c *fakeIPNClient) setOnQuery(onQuery func() error) {
+	c.mu.Lock()
+	c.onQuery = onQuery
+	c.mu.Unlock()
+}
+
 func (c *fakeIPNClient) StatusWithoutPeers(_ context.Context) (*ipnstate.Status, error) {
 	c.mu.Lock()
-	st := c.status
+	st, onQuery := c.status, c.onQuery
 	c.mu.Unlock()
+	if onQuery != nil {
+		if err := onQuery(); err != nil {
+			return nil, err
+		}
+	}
 	return st, nil
 }
 
@@ -76,7 +92,31 @@ func (c *fakeIPNClient) StartLoginInteractive(_ context.Context) error {
 	case c.loginCh <- struct{}{}:
 	default:
 	}
-	return nil
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.loginErrs) == 0 {
+		return nil
+	}
+	err := c.loginErrs[0]
+	c.loginErrs = c.loginErrs[1:]
+	return err
+}
+
+// watchInTest runs node's watch loop against fc until stop, or the end of the test.
+func watchInTest(t *testing.T, node *Node, fc *fakeIPNClient, cfg Config) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	node.mu.Lock()
+	node.gen++
+	gen := node.gen
+	node.mu.Unlock()
+	node.bgWG.Go(func() { node.watchLoop(ctx, gen, fc, cfg) })
+	stop = func() {
+		cancel()
+		node.bgWG.Wait()
+	}
+	t.Cleanup(stop)
+	return stop
 }
 
 func statePtr(st ipn.State) *ipn.State { return &st }
@@ -104,18 +144,7 @@ func TestWatchLoopDoesNotForceInteractiveLoginDuringNoStateStartup(t *testing.T)
 	}, func(string, ...any) {})
 
 	fc := newFakeIPNClient(&ipnstate.Status{BackendState: "NoState"})
-	ctx, cancel := context.WithCancel(context.Background())
-
-	node.mu.Lock()
-	node.gen = 1
-	gen := node.gen
-	node.mu.Unlock()
-
-	node.bgWG.Add(1)
-	go func() {
-		defer node.bgWG.Done()
-		node.watchLoop(ctx, gen, fc, Config{Hostname: "icebow-mac"})
-	}()
+	stop := watchInTest(t, node, fc, Config{Hostname: "icebow-mac"})
 
 	// Simulate LocalBackend startup with persisted credentials: NoState -> Starting -> Running.
 	fc.events <- ipn.Notify{State: statePtr(ipn.NoState)}
@@ -124,8 +153,7 @@ func TestWatchLoopDoesNotForceInteractiveLoginDuringNoStateStartup(t *testing.T)
 	// Give any stray goroutine time to fire before control returns the netmap.
 	time.Sleep(50 * time.Millisecond)
 	if got := fc.loginCalls.Load(); got != 0 {
-		cancel()
-		node.bgWG.Wait()
+		stop()
 		t.Fatalf("expected 0 StartLoginInteractive calls during NoState startup, got %d", got)
 	}
 
@@ -146,8 +174,7 @@ func TestWatchLoopDoesNotForceInteractiveLoginDuringNoStateStartup(t *testing.T)
 		t.Fatalf("unexpected running snapshot: %+v", running)
 	}
 
-	cancel()
-	node.bgWG.Wait()
+	stop()
 
 	if got := fc.loginCalls.Load(); got != 0 {
 		t.Fatalf("expected 0 StartLoginInteractive calls for persisted login, got %d", got)
@@ -161,18 +188,7 @@ func TestWatchLoopKicksInteractiveLoginOncePerNeedsLoginEpisode(t *testing.T) {
 	}, func(string, ...any) {})
 
 	fc := newFakeIPNClient(&ipnstate.Status{BackendState: "NoState"})
-	ctx, cancel := context.WithCancel(context.Background())
-
-	node.mu.Lock()
-	node.gen = 1
-	gen := node.gen
-	node.mu.Unlock()
-
-	node.bgWG.Add(1)
-	go func() {
-		defer node.bgWG.Done()
-		node.watchLoop(ctx, gen, fc, Config{Hostname: "icebow-ios"})
-	}()
+	stop := watchInTest(t, node, fc, Config{Hostname: "icebow-ios"})
 
 	// Initial NoState must not kick interactive login.
 	fc.events <- ipn.Notify{State: statePtr(ipn.NoState)}
@@ -222,8 +238,7 @@ func TestWatchLoopKicksInteractiveLoginOncePerNeedsLoginEpisode(t *testing.T) {
 		t.Fatal("timed out waiting for second StartLoginInteractive after re-expiry")
 	}
 
-	cancel()
-	node.bgWG.Wait()
+	stop()
 
 	if got := fc.loginCalls.Load(); got != 2 {
 		t.Fatalf("expected 2 total StartLoginInteractive calls across two NeedsLogin episodes, got %d", got)
@@ -256,25 +271,13 @@ func TestWatchLoopSkipsInteractiveLoginWhenAuthURLPresentOrAuthKeySet(t *testing
 			}, func(string, ...any) {})
 
 			fc := newFakeIPNClient(tc.status)
-			ctx, cancel := context.WithCancel(context.Background())
-
-			node.mu.Lock()
-			node.gen = 1
-			gen := node.gen
-			node.mu.Unlock()
-
-			node.bgWG.Add(1)
-			go func() {
-				defer node.bgWG.Done()
-				node.watchLoop(ctx, gen, fc, tc.cfg)
-			}()
+			stop := watchInTest(t, node, fc, tc.cfg)
 
 			fc.events <- ipn.Notify{State: statePtr(ipn.NeedsLogin)}
 			waitForStatus(t, updates, func(s StatusSnapshot) bool { return s.State == "needs_login" })
 			time.Sleep(50 * time.Millisecond)
 
-			cancel()
-			node.bgWG.Wait()
+			stop()
 
 			if got := fc.loginCalls.Load(); got != 0 {
 				t.Fatalf("expected 0 StartLoginInteractive calls for %s, got %d", tc.name, got)
@@ -366,7 +369,7 @@ func TestShouldResetControlClient(t *testing.T) {
 }
 
 func TestControllerHandlesNetworkChangeOp(t *testing.T) {
-	ctrl := NewTestController(io.Discard, nil)
+	ctrl := newTestController(io.Discard, nil)
 	resp := ctrl.handle(ControlRequest{ID: 42, Op: "network_change"})
 	if !resp.OK || resp.ID != 42 {
 		t.Fatalf("unexpected network_change response: %+v", resp)
@@ -609,5 +612,194 @@ func TestResolveTailnetPeerIPFromStatusRequiresRunningBackend(t *testing.T) {
 	gotDNS, err := resolveTailnetPeerIPFromStatus(running, "icebow-rockymac.tail1234.ts.net")
 	if err != nil || gotDNS != peerIP {
 		t.Fatalf("resolve by DNS: got (%v, %v), want (%v, nil)", gotDNS, err, peerIP)
+	}
+}
+
+// A login that could not be started must be reported and asked for again: tailscaled says nothing
+// more on its bus while it waits for a login that never began.
+func TestWatchLoopReportsAndRetriesALoginThatFailsToStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := NewNode(nil, func(string, ...any) {})
+		fc := newFakeIPNClient(&ipnstate.Status{BackendState: "NeedsLogin"})
+		fc.loginErrs = []error{errors.New("control is unreachable"), errors.New("control is unreachable")}
+		watchInTest(t, node, fc, Config{Hostname: "icebow-mac"})
+
+		fc.events <- ipn.Notify{State: statePtr(ipn.NeedsLogin)}
+		synctest.Wait()
+		if st := node.Status(); st.State != "needs_login" || !strings.Contains(st.Error, "control is unreachable") {
+			t.Fatalf("a failed login is not reported: %+v", st)
+		}
+
+		// Another event while it waits to try again neither hides the error nor asks a second time.
+		fc.events <- ipn.Notify{SelfChange: &tailcfg.Node{}}
+		synctest.Wait()
+		if st := node.Status(); !strings.Contains(st.Error, "control is unreachable") {
+			t.Fatalf("the next event hid why the login failed: %+v", st)
+		}
+		if got := fc.loginCalls.Load(); got != 1 {
+			t.Fatalf("expected 1 login before the wait is over, got %d", got)
+		}
+
+		time.Sleep(time.Minute)
+		if got := fc.loginCalls.Load(); got != 3 {
+			t.Fatalf("expected the login to be asked for until the third succeeds, got %d calls", got)
+		}
+		if st := node.Status(); st.State != "needs_login" || st.Error != "" {
+			t.Fatalf("the error outlived the failure: %+v", st)
+		}
+	})
+}
+
+// failedLogin is a node in test that waits for a sign-in page, which it could not ask for yet.
+func failedLogin(t *testing.T, failures int) (*Node, *fakeIPNClient) {
+	t.Helper()
+	node := NewNode(nil, func(string, ...any) {})
+	fc := newFakeIPNClient(&ipnstate.Status{BackendState: "NeedsLogin"})
+	fc.loginErrs = slices.Repeat([]error{errors.New("control is unreachable")}, failures)
+	watchInTest(t, node, fc, Config{Hostname: "icebow-mac"})
+	fc.events <- ipn.Notify{State: statePtr(ipn.NeedsLogin)}
+	synctest.Wait()
+	if st := node.Status(); !strings.Contains(st.Error, "control is unreachable") {
+		t.Fatalf("a failed login is not reported: %+v", st)
+	}
+	return node, fc
+}
+
+// Once there is a page to sign in at, however it came to be, nobody has to ask for one any more, and
+// why that failed before is no news.
+func TestWatchLoopAsksForNoLoginOnceThereIsAPage(t *testing.T) {
+	const page = "https://login.tailscale.com/a/example123"
+	for name, notify := range map[string]ipn.Notify{
+		"told on the bus":   {BrowseToURL: new(page)},
+		"found as it looks": {SelfChange: &tailcfg.Node{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				node, fc := failedLogin(t, 10)
+				if notify.BrowseToURL == nil {
+					fc.setStatus(&ipnstate.Status{BackendState: "NeedsLogin", AuthURL: page})
+				}
+				fc.events <- notify
+				synctest.Wait()
+				if st := node.Status(); st.AuthURL != page || st.Error != "" {
+					t.Fatalf("an old failure stands beside the page: %+v", st)
+				}
+				time.Sleep(time.Minute)
+				if got := fc.loginCalls.Load(); got != 1 {
+					t.Fatalf("it asked %d times, though there is a page", got)
+				}
+				if st := node.Status(); st.AuthURL != page || st.Error != "" {
+					t.Fatalf("the status changed with nothing new: %+v", st)
+				}
+			})
+		})
+	}
+}
+
+// A node that waits for something else asks for no page, and for one again once it needs one again.
+func TestWatchLoopAsksForALoginEachTimeOneIsNeeded(t *testing.T) {
+	for _, between := range []ipn.State{ipn.NeedsMachineAuth, ipn.Starting, ipn.Stopped} {
+		t.Run(between.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				node, fc := failedLogin(t, 1)
+				fc.setStatus(&ipnstate.Status{BackendState: between.String()})
+				fc.events <- ipn.Notify{State: new(between)}
+				time.Sleep(time.Minute)
+				if st := node.Status(); st.Error != "" {
+					t.Fatalf("it still tells of the login: %+v", st)
+				}
+				if got := fc.loginCalls.Load(); got != 1 {
+					t.Fatalf("it asked %d times, though none is needed", got)
+				}
+
+				fc.setStatus(&ipnstate.Status{BackendState: "NeedsLogin"})
+				fc.events <- ipn.Notify{State: new(ipn.NeedsLogin)}
+				synctest.Wait()
+				if got := fc.loginCalls.Load(); got != 2 {
+					t.Fatalf("it needs a login again, and asked %d times in all", got)
+				}
+			})
+		})
+	}
+}
+
+// A page is good for one sign-in: the next needs one of its own.
+func TestWatchLoopForgetsThePageOfTheSignInBefore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node, fc := failedLogin(t, 1)
+		fc.events <- ipn.Notify{BrowseToURL: new("https://login.tailscale.com/a/before")}
+		fc.setStatus(&ipnstate.Status{BackendState: "NeedsMachineAuth"})
+		fc.events <- ipn.Notify{State: new(ipn.NeedsMachineAuth)}
+		synctest.Wait()
+		fc.setStatus(&ipnstate.Status{BackendState: "NeedsLogin"})
+		fc.events <- ipn.Notify{State: new(ipn.NeedsLogin)}
+		synctest.Wait()
+		if st := node.Status(); st.State != "needs_login" || st.AuthURL != "" {
+			t.Fatalf("it shows a page that is used up: %+v", st)
+		}
+	})
+}
+
+// What comes of the login while the status is being asked for is newer than what was known before.
+func TestWatchLoopTellsNoFailureThatIsOverByTheTimeTheStatusIsKnown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node, fc := failedLogin(t, 1)
+		fc.setOnQuery(func() error {
+			time.Sleep(2 * time.Second) // The login is tried again after one, and goes well.
+			return nil
+		})
+		fc.events <- ipn.Notify{SelfChange: &tailcfg.Node{}}
+		time.Sleep(time.Minute)
+		if got := fc.loginCalls.Load(); got != 2 {
+			t.Fatalf("expected 2 logins, got %d", got)
+		}
+		if st := node.Status(); st.State != "needs_login" || st.Error != "" {
+			t.Fatalf("the failure is told after it is over: %+v", st)
+		}
+	})
+}
+
+// Nothing but the node itself says that it needs no login any more, and a look at it after the network
+// changed hides nothing.
+func TestALoginGoesOnWhileNobodyCanTellTheState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node, fc := failedLogin(t, 2)
+		node.refreshStatus(t.Context(), node.gen, fc, Config{}, nil, "", "")
+		if st := node.Status(); !strings.Contains(st.Error, "control is unreachable") {
+			t.Fatalf("a look at the status hid why the login failed: %+v", st)
+		}
+		fc.setOnQuery(func() error { return errors.New("busy") })
+		fc.events <- ipn.Notify{ErrMessage: new("something else")}
+		time.Sleep(time.Minute)
+		if got := fc.loginCalls.Load(); got != 3 {
+			t.Fatalf("it gave up after %d logins", got)
+		}
+	})
+}
+
+// Two changes at once must be told in the order Status() saw them, or the owner keeps showing the
+// older one.
+func TestStatusCallbacksArriveInTheOrderTheStatusChanged(t *testing.T) {
+	var mu sync.Mutex
+	var told []string
+	telling := make(chan struct{})
+	node := NewNode(func(s StatusSnapshot) {
+		if s.State == "starting" {
+			close(telling)
+			time.Sleep(50 * time.Millisecond) // A reader that is slow to take the first one.
+		}
+		mu.Lock()
+		told = append(told, s.State)
+		mu.Unlock()
+	}, func(string, ...any) {})
+
+	var wg sync.WaitGroup
+	wg.Go(func() { node.setStatus(StatusSnapshot{State: "starting"}) })
+	<-telling
+	node.setStatus(StatusSnapshot{State: "running"})
+	wg.Wait()
+
+	if now := node.Status().State; !slices.Equal(told, []string{"starting", "running"}) || now != "running" {
+		t.Fatalf("told %v, while the status is %q", told, now)
 	}
 }

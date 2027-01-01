@@ -6,9 +6,13 @@ use std::{collections::HashSet, path::Path};
 
 use anyhow::Result;
 use icebow_proto::{Item, Seq, SessionId, SessionMatch};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OptionalExtension};
 
-use super::Timed;
+use super::{
+    database::reader,
+    items::{at, when},
+    searched::{Spot, saying},
+};
 use crate::machine::vault::hiding::without_secrets;
 
 pub(crate) use past::{
@@ -39,100 +43,98 @@ impl Manner {
     }
 }
 
-/// A connection that only reads the database at `path`, apart from the store's own.
-fn reader(path: &Path) -> Result<Connection> {
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-    db.pragma_update(None, "busy_timeout", 5000)?;
-    Ok(db)
-}
-
 /// The sessions kept in the database at `path` where every word of `query` was said in one message,
 /// each with the latest such message. It reads on its own, so that a long history holds nothing up.
 pub(crate) fn said_in(path: &Path, query: &str) -> Result<Vec<SessionMatch>> {
-    let mut found = every_match(&reader(path)?, query, LISTED)?;
-    found.truncate(SESSIONS);
-    Ok(found)
+    let db = reader(path)?;
+    every_match(&db, query, LISTED, SESSIONS)
 }
 
 fn words_of(query: &str) -> Vec<String> {
     query.split_whitespace().map(str::to_lowercase).collect()
 }
 
-/// A message with the words looked for.
-struct Said {
-    seq: Seq,
-    at_ms: u64,
-    by_person: bool,
-    text: String,
+/// What the session with the row `id` goes by, if it is listed on its own: side sessions are not, and
+/// would only use up the places.
+fn listed_on_its_own(db: &Connection, id: i64) -> Result<Option<String>> {
+    let mut of =
+        db.prepare_cached("SELECT public_id FROM sessions WHERE id = ?1 AND archived = 0 AND role_meta IS NULL")?;
+    Ok(of.query_row([id], |row| row.get(0)).optional()?)
 }
 
-/// The latest of what was `said` in `session` that is shown with the words in it.
-fn latest(session: String, said: Vec<Said>, words: &[String], manner: Manner) -> Option<SessionMatch> {
-    said.into_iter().rev().find_map(|Said { seq, at_ms, by_person, text }| {
-        let excerpt = manner.excerpt(&text, words)?;
-        Some(SessionMatch { session: SessionId(session.clone()), seq, at_ms, by_person, excerpt })
-    })
+/// The latest message at one of `spots`, all in `session`, that is shown with the words in it.
+fn latest(
+    db: &Connection,
+    session: &str,
+    spots: &[Spot],
+    words: &[String],
+    manner: Manner,
+) -> Result<Option<SessionMatch>> {
+    for spot in spots.iter().rev() {
+        let Some(timed) = at(db, *spot)? else { continue };
+        let (text, by_person) = match timed.item {
+            Item::Message { text, .. } => (text, false),
+            Item::Said { text, from, .. } => (text, from.is_none()),
+            _ => continue,
+        };
+        if let Some(excerpt) = manner.excerpt(icebow_proto::clean_message_text(&text), words) {
+            let session = SessionId(session.to_owned());
+            return Ok(Some(SessionMatch { session, seq: timed.seq, at_ms: timed.at, by_person, excerpt }));
+        }
+    }
+    Ok(None)
 }
 
 fn has_all(lower: &str, words: &[String]) -> bool {
     words.iter().all(|word| lower.contains(word.as_str()))
 }
 
-/// Every session `query` is found in, the latest first, as `said_in` finds them.
-fn every_match(db: &Connection, query: &str, manner: Manner) -> Result<Vec<SessionMatch>> {
+/// The `most` sessions `query` is found in, the latest first, as `said_in` finds them.
+fn every_match(db: &Connection, query: &str, manner: Manner, most: usize) -> Result<Vec<SessionMatch>> {
     let words = words_of(query);
     if words.is_empty() {
         return Ok(Vec::new());
     }
-    // Its condition is that of the index `said_items`, so what agents did, most of what is kept, is
-    // not read. Side sessions are not listed on their own, and would only use up the places.
-    let mut said = db.prepare(
-        "SELECT i.seq, i.at_ms, i.body, COALESCE(s.public_id, 'w' || s.id)
-         FROM items i INDEXED BY said_items JOIN sessions s ON s.id = i.session_id
-         WHERE substr(i.body, 1, 12) IN ('{\"item\":\"mes', '{\"item\":\"sai', '{\"item\":\"rew') AND s.archived = 0
-           AND s.role_meta IS NULL
-         ORDER BY i.session_id, i.seq",
-    )?;
-    let mut rows = said.query([])?;
-    let mut found = Vec::new();
-    let mut going: Option<(String, Vec<Said>)> = None;
-    while let Some(row) = rows.next()? {
-        let session: String = row.get(3)?;
-        let Timed { seq, at, item } = super::sessions::parse_timed_item_row(row)?;
-        if going.as_ref().is_none_or(|(of, _)| *of != session)
-            && let Some((of, said)) = going.replace((session, Vec::new()))
-        {
-            found.extend(latest(of, said, &words, manner));
-        }
-        let Some((_, said)) = going.as_mut() else { continue };
-        let (text, by_person) = match item {
-            Item::Message { text, .. } => (text, false),
-            Item::Said { text, from, .. } => (text, from.is_none()),
-            Item::Rewound { to } => {
-                // What was taken back is no longer there to be found.
-                said.retain(|one| one.seq.0 < to);
-                continue;
-            }
-            _ => continue,
-        };
-        let clean = icebow_proto::clean_message_text(&text);
-        if has_all(&clean.to_lowercase(), &words) {
-            said.push(Said { seq, at_ms: at, by_person, text: clean.to_owned() });
+    let spots = saying(db, &words)?;
+    let mut having: Vec<(u64, String, &[Spot])> = Vec::new();
+    for spots in spots.chunk_by(|one, next| one.session == next.session) {
+        let Some(last) = spots.last() else { continue };
+        if let Some(session) = listed_on_its_own(db, last.session)? {
+            having.push((when(db, *last)?.unwrap_or(0), session, spots));
         }
     }
-    found.extend(going.and_then(|(of, said)| latest(of, said, &words, manner)));
-    begun_with(db, &words, manner, &mut found)?;
+    // The latest first, so that no message is read that is not shown.
+    having.sort_by_key(|(at_ms, ..)| std::cmp::Reverse(*at_ms));
+    let mut found = Vec::new();
+    for (_, session, spots) in &having {
+        if found.len() == most {
+            break;
+        }
+        found.extend(latest(db, session, spots, &words, manner)?);
+    }
+    // For an agent, a session whose every message has the words in a secret is not found by those.
+    let already = match manner.for_agent {
+        true => found.iter().map(|one| one.session.0.clone()).collect(),
+        false => having.into_iter().map(|(_, session, _)| session).collect(),
+    };
+    found.extend(begun_with(db, &words, manner, &already)?);
     found.sort_by_key(|one| std::cmp::Reverse(one.at_ms));
+    found.truncate(most);
     Ok(found)
 }
 
-/// Adds to `found` the sessions that began with every one of `words`, which their items do not tell:
+/// The sessions that began with every one of `words`, but those found `already`. Their items do not tell:
 /// what a session was asked first is kept with the session itself. Where that is still its title too, the
 /// title tells it.
-fn begun_with(db: &Connection, words: &[String], manner: Manner, found: &mut Vec<SessionMatch>) -> Result<()> {
-    let already: HashSet<String> = found.iter().map(|one| one.session.0.clone()).collect();
-    let mut asked = db.prepare(
-        "SELECT COALESCE(public_id, 'w' || id), created_ms, COALESCE(asked, title),
+fn begun_with(
+    db: &Connection,
+    words: &[String],
+    manner: Manner,
+    already: &HashSet<String>,
+) -> Result<Vec<SessionMatch>> {
+    let mut found = Vec::new();
+    let mut asked = db.prepare_cached(
+        "SELECT public_id, created_ms, COALESCE(asked, title),
                 asked_by IS NULL AND started_by IS NULL, title
          FROM sessions WHERE (?1 OR asked != title) AND archived = 0 AND role_meta IS NULL",
     )?;
@@ -156,7 +158,7 @@ fn begun_with(db: &Connection, words: &[String], manner: Manner, found: &mut Vec
         let at_ms = row.get::<_, i64>(1)?.try_into().unwrap_or(0);
         found.push(SessionMatch { session: SessionId(session), seq: Seq(0), at_ms, by_person: row.get(3)?, excerpt });
     }
-    Ok(())
+    Ok(found)
 }
 
 /// The part of `text` around the first of `words`, on one line, if it has all of them; its beginning

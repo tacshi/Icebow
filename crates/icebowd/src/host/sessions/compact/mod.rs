@@ -204,6 +204,8 @@ impl Sessions {
         else {
             bail!("It is working: compact once it is done, or stop it first.");
         };
+        // A compaction answers nothing: the turn after it does.
+        self.store().owe_steers(session)?;
         self.tell(Change::Item { session: session.clone(), timed });
         self.tell(Change::Shell(event));
         let turn = self.store().turn(session)?;
@@ -369,21 +371,22 @@ impl Sessions {
     /// Invalidates all prior rewind/fork `Point`s in `session` after compaction or agent switch.
     pub(super) fn clear_points(&self, session: &SessionId) -> Result<()> {
         let gone = Point { cursor: String::new(), fork: false, rewind: false };
-        let points: Vec<u64> = self
+        let updates: Vec<(u64, Point)> = self
             .store()
             .items_after(session, None)?
             .into_iter()
             .filter_map(|timed| match timed.item {
-                Item::Point { of, point } if point.fork || point.rewind => Some(of),
+                Item::Point { of, point } if point.fork || point.rewind => Some((of, gone.clone())),
                 _ => None,
             })
             .collect();
-        for of in points {
-            let marked = self.store().mark_point(session, of, &gone)?;
-            if let Some((timed, event)) = marked {
+        if !updates.is_empty()
+            && let Some((marked, event)) = self.store().mark_points(session, &updates)?
+        {
+            for timed in marked {
                 self.tell(Change::Item { session: session.clone(), timed });
-                self.tell(Change::Shell(event));
             }
+            self.tell(Change::Shell(event));
         }
         Ok(())
     }

@@ -57,9 +57,11 @@ export ICEBOW_ANDROID_KEYSTORE_PASS=…
 
 An installed beta updates itself from each release.
 
-In Brazil, Indonesia, Singapore and Thailand, and elsewhere from 2027, Android warns about apps from developers it can't
-[verify](https://developer.android.com/developer-verification). In the Play Console, or the Android Developer Console for
-apps outside Play, register `dev.icebow.app` with this key.
+Android now asks that an app's developer be [verified](https://developer.android.com/developer-verification). It began on
+30 September 2026 in Brazil, Indonesia, Singapore and Thailand, with apps from participating stores, and is reaching every
+country and every way to install an app in the course of 2027. Where it applies, an app that isn't registered installs only
+through Android's *advanced flow*, where the person accepts the risk, or with `adb`. So register `dev.icebow.app` with this
+key before the beta goes out: in the Play Console, or in the Android Developer Console for apps outside Play.
 
 ### TestFlight
 

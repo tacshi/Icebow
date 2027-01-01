@@ -54,11 +54,18 @@ pub fn read(path: &Path) -> Result<Vec<u8>> {
 pub fn keep(path: &Path, data: &[u8], lasts: Lasts) -> Result<()> {
     if lasts == Lasts::ForNow {
         HELD.with(|held| held.borrow_mut().insert(path.to_owned(), Held { data: data.into(), address: None }));
+        if let Some(storage) = storage() {
+            let _ = storage.remove_item(&named(path));
+        }
         return Ok(());
     }
     let text = std::str::from_utf8(data).map_err(|_| Error::from(ErrorKind::InvalidData))?;
     let storage = storage().ok_or_else(|| Error::from(ErrorKind::Unsupported))?;
-    storage.set_item(&named(path), text).map_err(|_| Error::from(ErrorKind::StorageFull))
+    storage.set_item(&named(path), text).map_err(|_| Error::from(ErrorKind::StorageFull))?;
+    HELD.with(|held| {
+        held.borrow_mut().remove(path);
+    });
+    Ok(())
 }
 
 /// Lets go of the file at `path`, or of all there is in the folder there.
@@ -87,7 +94,7 @@ pub fn handed_over<'a>(paths: impl IntoIterator<Item = &'a Path>) {
 
 /// What there is to say of the file held at `path`, with the address the browser shows it from.
 pub fn about(path: &Path) -> Option<About> {
-    HELD.with(|held| {
+    if let Some(found) = HELD.with(|held| {
         let mut held = held.borrow_mut();
         let held = held.get_mut(path)?;
         if held.address.is_none() {
@@ -97,7 +104,11 @@ pub fn about(path: &Path) -> Option<About> {
         }
         let shown = held.address.clone().unwrap_or_default();
         Some(About { folder: false, bytes: held.data.len() as u64, shown })
-    })
+    }) {
+        return Some(found);
+    }
+    let kept = storage().and_then(|storage| storage.get_item(&named(path)).ok()?)?;
+    Some(About { folder: false, bytes: kept.len() as u64, shown: String::new() })
 }
 
 fn element<T: JsCast>(kind: &str) -> Option<T> {

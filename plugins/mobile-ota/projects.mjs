@@ -1,9 +1,24 @@
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { formatBytes } from './inspect.mjs';
+
+const projectGitCache = new Map();
+
+function runGitAsync(projectDir, args) {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      ['-C', projectDir, ...args],
+      { encoding: 'utf8', timeout: 1500, maxBuffer: 4 * 1024 * 1024 },
+      (err, stdout) => {
+        resolve(err ? null : String(stdout || ''));
+      },
+    );
+  });
+}
 
 export const PLATFORMS = {
   ios: {
@@ -854,7 +869,7 @@ export function findPackageInProject(
         const r = realPath(full);
         if (seen.has(r)) continue;
         const s = fs.statSync(r);
-        if (s.isFile()) {
+        if (s.isFile() && s.size > 0) {
           seen.add(r);
           candidates.push({ filePath: r, mtimeMs: s.mtimeMs, sizeBytes: s.size });
         }
@@ -870,7 +885,7 @@ export function findPackageInProject(
     try {
       const resolved = realPath(abs);
       const stat = fs.statSync(resolved);
-      if (stat.isFile() && resolved.toLowerCase().endsWith(ext)) {
+      if (stat.isFile() && stat.size > 0 && resolved.toLowerCase().endsWith(ext)) {
         if (!seen.has(resolved)) {
           seen.add(resolved);
           candidates.push({ filePath: resolved, mtimeMs: stat.mtimeMs, sizeBytes: stat.size });
@@ -893,42 +908,39 @@ export function findPackageInProject(
   }
 
   if (candidates.length === 0) return null;
+  const wantMode = mode === 'release' ? 'release' : mode === 'debug' ? 'debug' : '';
   let pool = candidates;
+  let unchanged = false;
   if (minMtimeMs > 0) {
     const fresh = candidates.filter((c) => c.mtimeMs >= minMtimeMs);
     if (fresh.length > 0) {
       pool = fresh;
-    } else if (!overridePath && !outputRelPath) {
-      return null;
+    } else {
+      unchanged = true;
+      if (!overridePath && !outputRelPath) {
+        pool = candidates.filter((c) => candidatePenalty(c.filePath, plat, wantMode) < 4);
+        if (pool.length === 0) return null;
+      }
     }
   }
-  const wantMode = mode === 'release' ? 'release' : mode === 'debug' ? 'debug' : '';
   pool.sort((a, b) => {
     const penDiff = candidatePenalty(a.filePath, plat, wantMode) - candidatePenalty(b.filePath, plat, wantMode);
     if (penDiff !== 0) return penDiff;
     return b.mtimeMs - a.mtimeMs;
   });
-  return pool[0];
+  return { ...pool[0], unchanged };
 }
 
-export function inspectProjectGit(projectDir) {
-  const runGit = (args) => {
-    try {
-      const res = spawnSync('git', ['-C', projectDir, ...args], {
-        stdio: ['ignore', 'pipe', 'ignore'],
-        encoding: 'utf8',
-        timeout: 1500,
-      });
-      if (res.status !== 0) return null;
-      return String(res.stdout || '');
-    } catch {
-      return null;
-    }
-  };
+export async function inspectProjectGit(projectDir) {
+  const [headRaw, branchRaw, commitSecRaw, porcelainRaw] = await Promise.all([
+    runGitAsync(projectDir, ['rev-parse', 'HEAD']),
+    runGitAsync(projectDir, ['rev-parse', '--abbrev-ref', 'HEAD']),
+    runGitAsync(projectDir, ['log', '-1', '--format=%ct']),
+    runGitAsync(projectDir, ['-c', 'core.quotePath=false', 'status', '--porcelain=v1', '-z', '-uall']),
+  ]);
 
-  const headRaw = runGit(['rev-parse', 'HEAD']);
   if (!headRaw) {
-    return {
+    const unavailable = {
       available: false,
       head: '',
       shortHead: '',
@@ -939,12 +951,14 @@ export function inspectProjectGit(projectDir) {
       dirtyHash: '',
       maxDirtyMtimeMs: 0,
     };
+    projectGitCache.set(projectDir, unavailable);
+    return unavailable;
   }
   const head = headRaw.trim();
-  const branch = (runGit(['rev-parse', '--abbrev-ref', 'HEAD']) || '').trim();
-  const commitSec = Number((runGit(['log', '-1', '--format=%ct']) || '').trim());
+  const branch = (branchRaw || '').trim();
+  const commitSec = Number((commitSecRaw || '').trim());
   const commitEpochMs = Number.isFinite(commitSec) && commitSec > 0 ? commitSec * 1000 : 0;
-  const porcelain = runGit(['-c', 'core.quotePath=false', 'status', '--porcelain=v1', '-z', '-uall']) || '';
+  const porcelain = porcelainRaw || '';
   const entries = porcelain.split('\0').filter(Boolean);
 
   const hash = crypto.createHash('sha256');
@@ -984,7 +998,7 @@ export function inspectProjectGit(projectDir) {
     hash.update(`${code}|${norm}|${size}|${mtime}\n`);
   }
 
-  return {
+  const result = {
     available: true,
     head,
     shortHead: head.slice(0, 8),
@@ -995,6 +1009,8 @@ export function inspectProjectGit(projectDir) {
     dirtyHash: dirtyCount > 0 ? hash.digest('hex').slice(0, 16) : 'clean',
     maxDirtyMtimeMs,
   };
+  projectGitCache.set(projectDir, result);
+  return result;
 }
 
 export function computeFreshness({ filePath, fileMtimeMs, git, receipt, mode = 'debug', platform = 'ios' }) {
@@ -1036,17 +1052,9 @@ export function computeFreshness({ filePath, fileMtimeMs, git, receipt, mode = '
   return { needsBuild: false, reason: `Existing ${ext} ready` };
 }
 
-function buildPlatformSummary(projectDir, platform, { config, projectConfigs, buildReceipts, git, inspectPackage }) {
-  const settings = resolveProjectPlatformSettings(projectDir, platform, { config, projectConfigs });
-  const hasBuildScript = Boolean(settings.buildCommand || settings.releaseBuildCommand);
-  const foundDebug = findPackageInProject(projectDir, platform, {
-    outputRelPath: settings.outputRelPath,
-    mode: 'debug',
-  });
-  const foundRelease = findPackageInProject(projectDir, platform, {
-    outputRelPath: settings.outputRelPath,
-    mode: 'release',
-  });
+function inspectPlatformArtifacts(projectDir, platform, outputRelPath, { buildReceipts, git, inspectPackage }) {
+  const foundDebug = findPackageInProject(projectDir, platform, { outputRelPath, mode: 'debug' });
+  const foundRelease = findPackageInProject(projectDir, platform, { outputRelPath, mode: 'release' });
   const found = foundDebug || foundRelease;
   let meta = null;
   if (found && typeof inspectPackage === 'function') {
@@ -1072,6 +1080,34 @@ function buildPlatformSummary(projectDir, platform, { config, projectConfigs, bu
     receipt,
     mode: 'release',
     platform,
+  });
+  return {
+    receipt,
+    fields: {
+      artifactPath: found?.filePath || '',
+      artifactMtimeMs: found?.mtimeMs || 0,
+      artifactSizeBytes: found?.sizeBytes || 0,
+      appName: meta?.appName || '',
+      identifier: meta?.identifier || '',
+      versionName: meta?.versionName || '',
+      versionCode: meta?.versionCode || '',
+      abis: meta?.abis || [],
+      signed: meta ? meta.signed : true,
+      needsBuild: debugFresh.needsBuild,
+      freshnessReason: debugFresh.reason,
+      needsBuildRelease: releaseFresh.needsBuild,
+      freshnessReasonRelease: releaseFresh.reason,
+    },
+  };
+}
+
+function buildPlatformSummary(projectDir, platform, { config, projectConfigs, buildReceipts, git, inspectPackage }) {
+  const settings = resolveProjectPlatformSettings(projectDir, platform, { config, projectConfigs });
+  const hasBuildScript = Boolean(settings.buildCommand || settings.releaseBuildCommand);
+  const { receipt, fields } = inspectPlatformArtifacts(projectDir, platform, settings.outputRelPath, {
+    buildReceipts,
+    git,
+    inspectPackage,
   });
   const suggestedScripts = suggestPaths({
     projectDir,
@@ -1100,19 +1136,7 @@ function buildPlatformSummary(projectDir, platform, { config, projectConfigs, bu
     configSource: settings.source,
     configInheritedFrom: settings.inheritedFrom,
     ownConfig: settings.own,
-    artifactPath: found?.filePath || '',
-    artifactMtimeMs: found?.mtimeMs || 0,
-    artifactSizeBytes: found?.sizeBytes || 0,
-    appName: meta?.appName || '',
-    identifier: meta?.identifier || '',
-    versionName: meta?.versionName || '',
-    versionCode: meta?.versionCode || '',
-    abis: meta?.abis || [],
-    signed: meta ? meta.signed : true,
-    needsBuild: debugFresh.needsBuild,
-    freshnessReason: debugFresh.reason,
-    needsBuildRelease: releaseFresh.needsBuild,
-    freshnessReasonRelease: releaseFresh.reason,
+    ...fields,
     lastBuildMode: receipt?.mode || '',
     suggestedScripts,
     suggestedArtifacts,
@@ -1125,7 +1149,7 @@ function projectSortScore(p) {
   return iosScore + androidScore;
 }
 
-export function scanProjects({
+export async function scanProjects({
   ctxProjects = [],
   ctxFolders = [],
   allowedRoots = [],
@@ -1169,34 +1193,35 @@ export function scanProjects({
     addCandidate(root);
   }
 
-  const summaries = [];
-  for (const cand of candidates) {
-    const git = inspectProjectGit(cand.path);
-    const ios = buildPlatformSummary(cand.path, 'ios', {
-      config,
-      projectConfigs,
-      buildReceipts,
-      git,
-      inspectPackage,
-    });
-    const android = buildPlatformSummary(cand.path, 'android', {
-      config,
-      projectConfigs,
-      buildReceipts,
-      git,
-      inspectPackage,
-    });
-    summaries.push({
-      name: cand.name,
-      path: cand.path,
-      branch: git.branch,
-      shortHead: git.shortHead,
-      dirty: git.dirty,
-      dirtyCount: git.dirtyCount,
-      ios,
-      android,
-    });
-  }
+  const summaries = await Promise.all(
+    candidates.map(async (cand) => {
+      const git = await inspectProjectGit(cand.path);
+      const ios = buildPlatformSummary(cand.path, 'ios', {
+        config,
+        projectConfigs,
+        buildReceipts,
+        git,
+        inspectPackage,
+      });
+      const android = buildPlatformSummary(cand.path, 'android', {
+        config,
+        projectConfigs,
+        buildReceipts,
+        git,
+        inspectPackage,
+      });
+      return {
+        name: cand.name,
+        path: cand.path,
+        branch: git.branch,
+        shortHead: git.shortHead,
+        dirty: git.dirty,
+        dirtyCount: git.dirtyCount,
+        ios,
+        android,
+      };
+    }),
+  );
 
   summaries.sort((a, b) => {
     const diff = projectSortScore(b) - projectSortScore(a);
@@ -1213,7 +1238,7 @@ export function refreshProjectSummariesConfig(
   if (!Array.isArray(summaries)) return [];
   const next = summaries.map((proj) => {
     if (!proj || !proj.path) return proj;
-    const git = inspectProjectGit(proj.path);
+    const git = projectGitCache.get(proj.path) || null;
     const updated = { ...proj };
     for (const plat of ['ios', 'android']) {
       const prev = proj[plat] || {};
@@ -1232,53 +1257,12 @@ export function refreshProjectSummariesConfig(
         ownConfig: settings.own,
       };
       if ((prev.outputRelPath || '') !== (settings.outputRelPath || '')) {
-        const foundDebug = findPackageInProject(proj.path, plat, {
-          outputRelPath: settings.outputRelPath,
-          mode: 'debug',
-        });
-        const foundRelease = findPackageInProject(proj.path, plat, {
-          outputRelPath: settings.outputRelPath,
-          mode: 'release',
-        });
-        const found = foundDebug || foundRelease;
-        let meta = null;
-        if (found && typeof inspectPackage === 'function') {
-          try {
-            meta = inspectPackage(found.filePath, found.sizeBytes);
-          } catch {
-            meta = null;
-          }
-        }
-        const receipt = buildReceipts[receiptKey(proj.path, plat)] || null;
-        const debugFresh = computeFreshness({
-          filePath: foundDebug?.filePath || '',
-          fileMtimeMs: foundDebug?.mtimeMs || 0,
+        const { fields } = inspectPlatformArtifacts(proj.path, plat, settings.outputRelPath, {
+          buildReceipts,
           git,
-          receipt,
-          mode: 'debug',
-          platform: plat,
+          inspectPackage,
         });
-        const releaseFresh = computeFreshness({
-          filePath: foundRelease?.filePath || '',
-          fileMtimeMs: foundRelease?.mtimeMs || 0,
-          git,
-          receipt,
-          mode: 'release',
-          platform: plat,
-        });
-        nextSub.artifactPath = found?.filePath || '';
-        nextSub.artifactMtimeMs = found?.mtimeMs || 0;
-        nextSub.artifactSizeBytes = found?.sizeBytes || 0;
-        nextSub.appName = meta?.appName || '';
-        nextSub.identifier = meta?.identifier || '';
-        nextSub.versionName = meta?.versionName || '';
-        nextSub.versionCode = meta?.versionCode || '';
-        nextSub.abis = meta?.abis || [];
-        nextSub.signed = meta ? meta.signed : true;
-        nextSub.needsBuild = debugFresh.needsBuild;
-        nextSub.freshnessReason = debugFresh.reason;
-        nextSub.needsBuildRelease = releaseFresh.needsBuild;
-        nextSub.freshnessReasonRelease = releaseFresh.reason;
+        Object.assign(nextSub, fields);
       }
       updated[plat] = nextSub;
     }
@@ -1292,7 +1276,7 @@ export function refreshProjectSummariesConfig(
   return next;
 }
 
-export function resolveTargetProject(
+export async function resolveTargetProject(
   rawProject,
   rawFile,
   projects,
@@ -1326,7 +1310,7 @@ export function resolveTargetProject(
         throw new Error(`Access denied: ${resolved} is outside the permitted workspace folders.`);
       }
     }
-    const git = inspectProjectGit(resolved);
+    const git = await inspectProjectGit(resolved);
     return {
       name: path.basename(resolved),
       path: resolved,

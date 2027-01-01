@@ -65,6 +65,7 @@ fn watch_widgets(desk: crate::desk::Desk) {
     /// Relaxed heartbeat so "updated X ago" stays fresh when quotas haven't changed without
     /// waking WidgetKit every minute.
     const WIDGET_HEARTBEAT_MS: u64 = 15 * 60_000;
+    let owner = Owner::current();
     let last_synced = stored(None::<widgets::QuotaSnapshot>);
     let pending_write = stored(None::<widgets::QuotaSnapshot>);
     let writing = stored(false);
@@ -109,14 +110,19 @@ fn watch_widgets(desk: crate::desk::Desk) {
         if writing.replace(true) {
             return;
         }
-        spawn(async move {
-            loop {
-                let Some(next) = pending_write.try_with(Option::take).flatten() else {
-                    let _ = writing.try_with(|w| *w = false);
-                    break;
-                };
-                let _ = icebow_ground::off_thread(move || widgets::sync(&next)).await;
+        struct ResetWriting(Stored<bool>);
+        impl Drop for ResetWriting {
+            fn drop(&mut self) {
+                let _ = self.0.try_with(|w| *w = false);
             }
+        }
+        owner.run(|| {
+            drop(spawn(async move {
+                let _reset = ResetWriting(writing);
+                while let Some(next) = pending_write.try_with(Option::take).flatten() {
+                    let _ = icebow_ground::off_thread(move || widgets::sync(&next)).await;
+                }
+            }));
         });
     });
 }

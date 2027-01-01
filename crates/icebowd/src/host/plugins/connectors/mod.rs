@@ -13,8 +13,8 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
@@ -29,6 +29,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 
+use super::triggers::{later_than, now_unix_ms};
 use crate::{http, machine::vault::SecretVault};
 
 mod discovery;
@@ -53,6 +54,8 @@ const AUTH_FLOW_TTL_MS: u64 = 10 * 60 * 1000;
 const REFRESH_SKEW_MS: u64 = 60 * 1000;
 const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_CALLBACK_REQUEST: usize = 16 * 1024;
+/// How long the loopback listener still answers once the sign-in has come back.
+const CALLBACK_LINGERS: Duration = Duration::from_secs(5);
 
 /// Short-lived access token returned to a plugin subprocess (`auth.get_token`) or remote HTTP MCP
 /// client. Refresh tokens never leave [`HostConnectors`].
@@ -335,12 +338,20 @@ struct StoredAccount {
     credential: ConnectorCredential,
     #[serde(default)]
     expires_at_ms: u64,
+    /// When the token this computer holds ends, while another computer has a newer one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_until_ms: Option<u64>,
     /// Stable secret key suffix inside `SecretVault` (alphanumeric + `_` only).
     vault_slug: String,
+    /// When the person connected it, and one more each time it was changed since by itself, as when its
+    /// tokens were renewed: what they say later, as that it is removed, stands against all of those.
     #[serde(default)]
     updated_ms: u64,
+    /// When the latest of its secrets was set, on whichever computer, so that it only ever grows:
+    /// were they counted instead, two computers, or one that lost count, would give two the same.
     #[serde(default)]
     secret_version: u64,
+    /// The one of them this computer holds.
     #[serde(default)]
     local_secret_version: u64,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -427,7 +438,7 @@ impl Grant {
             .or_else(|| body["expires_in"].as_str()?.trim().parse().ok());
         // A token not said to expire is renewed now and then when it can be, and otherwise kept (0).
         let lasts = lasts.or((renewable || refresh_token.is_some()).then_some(3600));
-        let expires_at_ms = lasts.map_or(0, |secs| now_ms().saturating_add(secs.saturating_mul(1000)));
+        let expires_at_ms = lasts.map_or(0, |secs| now_unix_ms().saturating_add(secs.saturating_mul(1000)));
         let scopes = text(source, "scope").or_else(|| text(body, "scope")).map(|told| {
             told.split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty()).map(str::to_owned).collect()
         });
@@ -454,7 +465,20 @@ impl StoredAccount {
     }
 
     fn is_stale(&self) -> bool {
-        self.expires_at_ms > 0 && now_ms().saturating_add(REFRESH_SKEW_MS) >= self.expires_at_ms
+        let until = self.held_until_ms.unwrap_or(self.expires_at_ms);
+        until > 0 && now_unix_ms().saturating_add(REFRESH_SKEW_MS) >= until
+    }
+
+    /// Whether the latest of its secrets is on another computer, and has not come from it yet.
+    fn is_awaited(&self) -> bool {
+        self.local_secret_version < self.secret_version
+    }
+
+    /// Notes that this computer was given a new secret for it at `now_ms`.
+    fn renewed(&mut self, now_ms: u64) {
+        self.secret_version = now_ms;
+        self.local_secret_version = now_ms;
+        self.held_until_ms = None;
     }
 
     fn issue(&self, access_token: String) -> IssuedAccessToken {
@@ -468,32 +492,29 @@ impl StoredAccount {
     }
 }
 
+impl ConnectorsFile {
+    /// The id of the account of `provider` that goes by `label`, and the name its secrets have in the vault:
+    /// those of the one there is, or else of one to be.
+    fn named(&self, provider: &str, label: &str) -> (String, String) {
+        let name = |label: &str| label.trim().to_lowercase();
+        let known = self.accounts.values().find(|a| a.provider == provider && name(&a.label) == name(label));
+        known.map_or_else(
+            || {
+                let id = account_id_of(provider, label);
+                let vault_slug = make_vault_slug(&id);
+                (id, vault_slug)
+            },
+            |account| (account.id.clone(), account.vault_slug.clone()),
+        )
+    }
+}
+
 impl HostConnectors {
     pub(crate) fn open(home: &Path) -> Result<Arc<Self>> {
         let root = home.join("connectors");
         std::fs::create_dir_all(&root).with_context(|| format!("could not create {}", root.display()))?;
         let vault = SecretVault::open(&root)?;
-        let mut state: ConnectorsFile = crate::machine::read_json_or_set_aside(&root.join(STATE_FILE));
-        for app in state.apps.values_mut() {
-            if app.updated_ms == 0 {
-                app.updated_ms = 1;
-            }
-            if vault.is_configured(VAULT_NAMESPACE, &app_secret_key(&app.provider)) && app.local_secret_version == 0 {
-                app.local_secret_version = 1;
-                app.secret_version = app.secret_version.max(1);
-            }
-        }
-        for acc in state.accounts.values_mut() {
-            if acc.updated_ms == 0 {
-                acc.updated_ms = 1;
-            }
-            let has_tok = vault.is_configured(VAULT_NAMESPACE, &access_key(&acc.vault_slug))
-                || vault.is_configured(VAULT_NAMESPACE, &refresh_key(&acc.vault_slug));
-            if has_tok && acc.local_secret_version == 0 {
-                acc.local_secret_version = 1;
-                acc.secret_version = acc.secret_version.max(1);
-            }
-        }
+        let state: ConnectorsFile = crate::machine::read_json_or_set_aside(&root.join(STATE_FILE));
         Ok(Arc::new(Self {
             root,
             vault,
@@ -531,7 +552,7 @@ impl HostConnectors {
     /// (`auth.icebow.dev` by default, or `ICEBOW_AUTH`). Returns `true` when the list changed.
     pub(crate) async fn refresh_broker_providers(&self) -> bool {
         let Some(base) = self.broker_url() else { return false };
-        let now = now_ms();
+        let now = now_unix_ms();
         {
             let cache = self.broker.lock().unwrap_or_else(|p| p.into_inner());
             if cache.fetched_at_ms > 0 && now.saturating_sub(cache.fetched_at_ms) < BROKER_CACHE_TTL_MS {
@@ -595,13 +616,13 @@ impl HostConnectors {
     /// `state`, with what went wrong in words for the person.
     pub(crate) fn failed_sign_ins(&self) -> BTreeMap<String, String> {
         let mut failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
-        let cutoff = now_ms().saturating_sub(AUTH_FLOW_TTL_MS);
+        let cutoff = now_unix_ms().saturating_sub(AUTH_FLOW_TTL_MS);
         failed.retain(|_, (_, at)| *at >= cutoff);
         failed.iter().map(|(state, (why, _))| (state.clone(), why.clone())).collect()
     }
 
     fn note_failed(&self, state: &str, why: String) {
-        self.failed.lock().unwrap_or_else(|p| p.into_inner()).insert(state.to_owned(), (why, now_ms()));
+        self.failed.lock().unwrap_or_else(|p| p.into_inner()).insert(state.to_owned(), (why, now_unix_ms()));
     }
 
     pub(crate) fn list_accounts(&self) -> Vec<ConnectorAccountSummary> {
@@ -665,7 +686,7 @@ impl HostConnectors {
                 .unwrap_or(0)
                 .max(guard.app_tombstones.get(&prov).copied().unwrap_or(0));
             let _ = self.vault.set(VAULT_NAMESPACE, &app_secret_key(&prov), None);
-            guard.app_tombstones.insert(prov, bump_ms(prev_ts));
+            guard.app_tombstones.insert(prov, later_than(prev_ts));
             self.save_locked(&guard)?;
             drop(guard);
             return Ok(self.list_apps());
@@ -683,12 +704,11 @@ impl HostConnectors {
         }
         let prev = guard.apps.get(&prov).cloned();
         let prev_tomb = guard.app_tombstones.remove(&prov).unwrap_or(0);
-        let prev_ts = prev.as_ref().map(|a| a.updated_ms).unwrap_or(0).max(prev_tomb);
+        let updated_ms = later_than(prev.as_ref().map_or(0, |a| a.updated_ms.max(a.secret_version)).max(prev_tomb));
         let (secret_version, local_secret_version) = match client_secret {
             Some(sec) if !sec.trim().is_empty() => {
                 self.vault.set(VAULT_NAMESPACE, &app_secret_key(&prov), Some(sec.trim()))?;
-                let next_v = prev.as_ref().map(|a| a.secret_version.max(a.local_secret_version)).unwrap_or(0) + 1;
-                (next_v, next_v)
+                (updated_ms, updated_ms)
             }
             Some(_) => {
                 self.vault.set(VAULT_NAMESPACE, &app_secret_key(&prov), None)?;
@@ -703,7 +723,7 @@ impl HostConnectors {
                 client_id: cid.to_owned(),
                 authorize_url: auth_url,
                 token_url: tok_url,
-                updated_ms: bump_ms(prev_ts),
+                updated_ms,
                 secret_version,
                 local_secret_version,
             },
@@ -795,12 +815,12 @@ impl HostConnectors {
             redirect_uri: redirect_uri.clone(),
             code_verifier,
             scopes: asked_scopes,
-            created_at_ms: now_ms(),
+            created_at_ms: now_unix_ms(),
             via_broker,
         };
         {
             let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
-            let cutoff = now_ms().saturating_sub(AUTH_FLOW_TTL_MS);
+            let cutoff = now_unix_ms().saturating_sub(AUTH_FLOW_TTL_MS);
             pending.retain(|_, f| f.created_at_ms >= cutoff);
             pending.insert(state.clone(), flow);
         }
@@ -840,7 +860,7 @@ impl HostConnectors {
             let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
             pending.remove(state).context("Unknown or already completed OAuth `state`.")?
         };
-        if now_ms().saturating_sub(flow.created_at_ms) > AUTH_FLOW_TTL_MS {
+        if now_unix_ms().saturating_sub(flow.created_at_ms) > AUTH_FLOW_TTL_MS {
             bail!("OAuth sign-in flow expired. Please start sign-in again.");
         }
 
@@ -886,38 +906,32 @@ impl HostConnectors {
             (None, None) => None,
         };
         let label = told_label.unwrap_or_else(|| self.free_label(&flow.provider));
-        let account_id = account_id_of(&flow.provider, &label);
-        let vault_slug = make_vault_slug(&account_id);
+        let (account_id, vault_slug) =
+            self.state.lock().unwrap_or_else(|p| p.into_inner()).named(&flow.provider, &label);
 
         let gate = self.replacing_of(&account_id);
         let _replacing = gate.lock().await;
-        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         self.vault.set(VAULT_NAMESPACE, &access_key(&vault_slug), Some(&grant.access_token))?;
         if let Some(rt) = &grant.refresh_token {
             self.vault.set(VAULT_NAMESPACE, &refresh_key(&vault_slug), Some(rt))?;
         }
-        let prev_acc = guard.accounts.get(&account_id).cloned();
-        let prev_tomb = guard.account_tombstones.remove(&account_id).unwrap_or(0);
-        let prev_ts = prev_acc.as_ref().map(|a| a.updated_ms).unwrap_or(0).max(prev_tomb);
-        let next_v = prev_acc.as_ref().map(|a| a.secret_version.max(a.local_secret_version)).unwrap_or(0) + 1;
         let account = StoredAccount {
-            id: account_id.clone(),
+            id: account_id,
             provider: flow.provider,
             label,
             scopes: grant.scopes.unwrap_or(flow.scopes),
             status: ConnectorStatus::Connected,
             credential: ConnectorCredential::OAuth,
             expires_at_ms: grant.expires_at_ms,
+            held_until_ms: None,
             vault_slug,
-            updated_ms: bump_ms(prev_ts),
-            secret_version: next_v,
-            local_secret_version: next_v,
+            updated_ms: 0,
+            secret_version: 0,
+            local_secret_version: 0,
             via_broker: flow.via_broker,
         };
-        let summary = self.account_summary(&account);
-        guard.accounts.insert(account_id, account);
-        self.save_locked(&guard)?;
-        Ok(summary)
+        self.keep(guard, account)
     }
 
     /// Connects `provider` with a personal API key the user pasted instead of signing in through
@@ -933,31 +947,40 @@ impl HostConnectors {
             bail!("Paste the API key first.");
         }
         let label = label.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("API key").to_owned();
-        let account_id = account_id_of(&prov, &label);
-        let vault_slug = make_vault_slug(&account_id);
-        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let (account_id, vault_slug) = guard.named(&prov, &label);
         self.vault.set(VAULT_NAMESPACE, &access_key(&vault_slug), Some(key))?;
         self.vault.set(VAULT_NAMESPACE, &refresh_key(&vault_slug), None)?;
-        let prev_acc = guard.accounts.get(&account_id).cloned();
-        let prev_tomb = guard.account_tombstones.remove(&account_id).unwrap_or(0);
-        let prev_ts = prev_acc.as_ref().map(|a| a.updated_ms).unwrap_or(0).max(prev_tomb);
-        let next_v = prev_acc.as_ref().map(|a| a.secret_version.max(a.local_secret_version)).unwrap_or(0) + 1;
         let account = StoredAccount {
-            id: account_id.clone(),
+            id: account_id,
             provider: prov,
             label,
             scopes: Vec::new(),
             status: ConnectorStatus::Connected,
             credential: ConnectorCredential::ApiKey,
             expires_at_ms: 0,
+            held_until_ms: None,
             vault_slug,
-            updated_ms: bump_ms(prev_ts),
-            secret_version: next_v,
-            local_secret_version: next_v,
+            updated_ms: 0,
+            secret_version: 0,
+            local_secret_version: 0,
             via_broker: false,
         };
+        self.keep(guard, account)
+    }
+
+    /// Keeps `account`, which was given its secret here just now.
+    fn keep(
+        &self,
+        mut guard: MutexGuard<'_, ConnectorsFile>,
+        mut account: StoredAccount,
+    ) -> Result<ConnectorAccountSummary> {
+        let before = guard.accounts.get(&account.id).map_or(0, |a| a.updated_ms.max(a.secret_version));
+        let removed = guard.account_tombstones.remove(&account.id).unwrap_or(0);
+        account.updated_ms = later_than(before.max(removed));
+        account.renewed(account.updated_ms);
         let summary = self.account_summary(&account);
-        guard.accounts.insert(account_id, account);
+        guard.accounts.insert(account.id.clone(), account);
         self.save_locked(&guard)?;
         Ok(summary)
     }
@@ -967,7 +990,7 @@ impl HostConnectors {
     fn free_label(&self, provider: &str) -> String {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let taken = |label: &str| {
-            let known = guard.accounts.get(&account_id_of(provider, label));
+            let known = guard.accounts.get(&guard.named(provider, label).0);
             known.is_some_and(|account| account.status == ConnectorStatus::Connected)
         };
         let first = format!("{provider} account");
@@ -986,7 +1009,7 @@ impl HostConnectors {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(entry) = guard.accounts.get_mut(account_id) {
             entry.status = ConnectorStatus::NeedsReauth;
-            entry.updated_ms = bump_ms(entry.updated_ms);
+            entry.updated_ms += 1;
             let _ = self.save_locked(&guard);
         }
     }
@@ -1000,7 +1023,7 @@ impl HostConnectors {
             let _ = self.vault.set(VAULT_NAMESPACE, &access_key(&removed.vault_slug), None);
             let _ = self.vault.set(VAULT_NAMESPACE, &refresh_key(&removed.vault_slug), None);
             let prev_ts = removed.updated_ms.max(guard.account_tombstones.get(key).copied().unwrap_or(0));
-            guard.account_tombstones.insert(key.to_owned(), bump_ms(prev_ts));
+            guard.account_tombstones.insert(key.to_owned(), later_than(prev_ts));
             self.save_locked(&guard)?;
         }
         Ok(guard.accounts.values().map(|acc| self.account_summary(acc)).collect())
@@ -1034,6 +1057,14 @@ impl HostConnectors {
         let account = self.account_for(&prov, Some(&account.id), &[])?;
         if let Some(token) = self.kept_token(&account)? {
             return Ok(account.issue(token));
+        }
+        if account.is_awaited() {
+            // The provider may have ended what is held here when it gave the other computer the new one.
+            bail!(
+                "The sign-in for `{}` was renewed on another computer, and has not come from it yet. Open Icebow where \
+                 both are connected, or connect the account again.",
+                account.id
+            );
         }
         self.refresh(account).await
     }
@@ -1125,10 +1156,8 @@ impl HostConnectors {
             entry.scopes = scopes;
         }
         if grant.refresh_token.is_some() {
-            let next_v = entry.secret_version.max(entry.local_secret_version).saturating_add(1);
-            entry.secret_version = next_v;
-            entry.local_secret_version = next_v;
-            entry.updated_ms = bump_ms(entry.updated_ms);
+            entry.updated_ms += 1;
+            entry.renewed(later_than(entry.secret_version));
         }
         account = entry.clone();
         if let Some(rotated) = &grant.refresh_token {
@@ -1187,6 +1216,7 @@ impl HostConnectors {
 
     fn save_locked(&self, state: &ConnectorsFile) -> Result<()> {
         let dst = self.root.join(STATE_FILE);
+        crate::machine::may_write_over(&dst)?;
         let tmp = self.root.join(format!("state.json.tmp.{}", std::process::id()));
         let text = serde_json::to_string_pretty(state)?;
         std::fs::write(&tmp, format!("{text}\n")).with_context(|| format!("could not write {}", tmp.display()))?;
@@ -1290,11 +1320,12 @@ impl HostConnectors {
             }
             guard.app_tombstones.remove(&prov);
             let mut local_sv = guard.apps.get(&prov).map(|a| a.local_secret_version).unwrap_or(0);
-            let next_sv = if entry.has_secret { entry.secret_version } else { 0 };
             if !entry.has_secret {
                 let _ = self.vault.set(VAULT_NAMESPACE, &app_secret_key(&prov), None);
                 local_sv = 0;
             }
+            // A later secret was set here meanwhile, which the others are yet to hear of.
+            let is_behind = entry.has_secret && entry.secret_version < local_sv;
             guard.apps.insert(
                 prov.clone(),
                 StoredOAuthApp {
@@ -1302,8 +1333,8 @@ impl HostConnectors {
                     client_id: entry.client_id.clone(),
                     authorize_url: entry.authorize_url.clone(),
                     token_url: entry.token_url.clone(),
-                    updated_ms: entry.updated_ms,
-                    secret_version: next_sv,
+                    updated_ms: entry.updated_ms + u64::from(is_behind),
+                    secret_version: if entry.has_secret { entry.secret_version.max(local_sv) } else { 0 },
                     local_secret_version: local_sv,
                 },
             );
@@ -1330,7 +1361,11 @@ impl HostConnectors {
                 .map(|a| a.updated_ms)
                 .unwrap_or(0)
                 .max(guard.account_tombstones.get(id).copied().unwrap_or(0));
-            if entry.updated_ms <= local_ts {
+            // Renewed here and there by themselves, both may say the same: the later sign-in is the one.
+            let is_apart = entry.updated_ms == local_ts
+                && !entry.deleted
+                && guard.accounts.get(id).is_some_and(|ours| ours.secret_version != entry.secret_version);
+            if entry.updated_ms < local_ts || entry.updated_ms == local_ts && !is_apart {
                 continue;
             }
             if entry.deleted {
@@ -1347,7 +1382,18 @@ impl HostConnectors {
                 continue;
             }
             guard.account_tombstones.remove(id);
+            if let Some(ours) = guard.accounts.get_mut(id)
+                && ours.local_secret_version > entry.secret_version
+            {
+                // It speaks of a sign-in that was renewed here, which the others are yet to hear of.
+                ours.updated_ms = entry.updated_ms + 1;
+                changed = true;
+                continue;
+            }
             let existing = guard.accounts.get(id);
+            let held_until_ms = existing
+                .filter(|a| a.local_secret_version > 0 && a.local_secret_version < entry.secret_version)
+                .map(|a| a.held_until_ms.unwrap_or(a.expires_at_ms));
             let vault_slug = existing.map(|a| a.vault_slug.clone()).unwrap_or_else(|| make_vault_slug(id));
             let local_sv = existing.map(|a| a.local_secret_version).unwrap_or(0);
             guard.accounts.insert(
@@ -1360,6 +1406,7 @@ impl HostConnectors {
                     status: entry.status,
                     credential: entry.credential,
                     expires_at_ms: entry.expires_at_ms,
+                    held_until_ms,
                     vault_slug,
                     updated_ms: entry.updated_ms,
                     secret_version: entry.secret_version,
@@ -1411,12 +1458,12 @@ impl HostConnectors {
                 continue;
             }
             let Some(local) = guard.apps.get_mut(&prov) else { continue };
-            if local.local_secret_version >= entry.secret_version {
+            // Any other than the one it has now was replaced or taken back.
+            if entry.secret_version != local.secret_version || local.local_secret_version == entry.secret_version {
                 continue;
             }
             self.vault.set(VAULT_NAMESPACE, &app_secret_key(&prov), Some(entry.client_secret.trim()))?;
             local.local_secret_version = entry.secret_version;
-            local.secret_version = local.secret_version.max(entry.secret_version);
             changed = true;
         }
         if changed {
@@ -1446,7 +1493,7 @@ impl HostConnectors {
                 secret_version: acc.local_secret_version,
                 access_token: access,
                 refresh_token: refresh,
-                expires_at_ms: acc.expires_at_ms,
+                expires_at_ms: acc.held_until_ms.unwrap_or(acc.expires_at_ms),
                 scopes: acc.scopes.clone(),
             });
         }
@@ -1477,8 +1524,13 @@ impl HostConnectors {
             }
             local.local_secret_version = entry.secret_version;
             local.secret_version = local.secret_version.max(entry.secret_version);
-            if entry.expires_at_ms > 0 {
-                local.expires_at_ms = entry.expires_at_ms;
+            if local.is_awaited() {
+                local.held_until_ms = Some(entry.expires_at_ms);
+            } else {
+                local.held_until_ms = None;
+                if entry.expires_at_ms > 0 {
+                    local.expires_at_ms = entry.expires_at_ms;
+                }
             }
             if !entry.scopes.is_empty() {
                 local.scopes = entry.scopes.clone();
@@ -1605,36 +1657,74 @@ async fn run_loopback_callback(
 ) {
     let until = tokio::time::sleep(Duration::from_millis(AUTH_FLOW_TTL_MS));
     tokio::pin!(until);
+    let signed_in = Arc::new(SignIn { conns, state: expected_state, settled: tokio::sync::Mutex::new(None) });
+    let mut on_settled = Some(on_settled);
     let mut answering = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             () = &mut until => return,
             accepted = listener.accept() => {
                 let Ok((stream, _)) = accepted else { return };
-                answering.spawn(answer_callback(conns.clone(), stream, expected_state.clone()));
+                answering.spawn(answer_callback(signed_in.clone(), stream));
             }
-            Some(answered) = answering.join_next() => match answered {
-                Ok(Callback::Connected | Callback::Refused) => {
-                    if let Some(told) = on_settled {
+            Some(answered) = answering.join_next() => {
+                if answered.unwrap_or(false)
+                    && let Some(told) = on_settled.take()
+                {
+                    if let Some(told) = told {
                         told();
                     }
-                    return;
+                    // A browser may ask twice, and is told the same the second time.
+                    until.as_mut().reset(tokio::time::Instant::now() + CALLBACK_LINGERS);
                 }
-                Ok(Callback::Other) | Err(_) => {}
-            },
+            }
         }
     }
 }
 
-/// What a connection to the loopback listener turned out to be.
-enum Callback {
-    Connected,
-    Refused,
-    /// Not the sign-in coming back.
-    Other,
+/// A sign-in whose browser is to come back to the loopback listener.
+struct SignIn {
+    conns: Arc<HostConnectors>,
+    state: String,
+    settled: tokio::sync::Mutex<Option<Page>>,
 }
 
-async fn answer_callback(conns: Arc<HostConnectors>, mut stream: TcpStream, expected_state: String) -> Callback {
+/// What the browser is shown: the status, the title, and what to do next.
+type Page = (&'static str, &'static str, &'static str);
+
+impl SignIn {
+    /// Finishes the sign-in with what the browser came back with, unless it came back before.
+    async fn settle(&self, params: &HashMap<String, String>) -> Page {
+        let mut settled = self.settled.lock().await;
+        if let Some(page) = *settled {
+            return page;
+        }
+        let param = |key: &str| params.get(key).map(String::as_str).unwrap_or_default();
+        let page = if param("code").is_empty() {
+            self.conns.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.state);
+            let why = match param("error_description") {
+                "" => format!(
+                    "Sign-in was not approved ({}).",
+                    Some(param("error")).filter(|e| !e.is_empty()).unwrap_or("access_denied")
+                ),
+                told => format!("Sign-in was not approved: {told}"),
+            };
+            self.conns.note_failed(&self.state, why);
+            ("200 OK", "Icebow sign-in cancelled.", "You may close this tab.")
+        } else if let Err(why) = self.conns.finish_auth(&self.state, param("code"), None).await {
+            crate::host_log!("a sign-in was not completed: {why:#}");
+            self.conns.note_failed(&self.state, format!("{why:#}"));
+            ("500 Internal Server Error", "Could not complete sign-in.", "Check Icebow settings and try again.")
+        } else {
+            ("200 OK", "Connected to Icebow.", "You may close this tab and return to Icebow.")
+        };
+        *settled = Some(page);
+        page
+    }
+}
+
+/// Answers a connection to the loopback listener. Gives whether it was the sign-in coming back.
+async fn answer_callback(sign_in: Arc<SignIn>, mut stream: TcpStream) -> bool {
     let mut req = Vec::new();
     let read = async {
         let mut buf = [0u8; 4096];
@@ -1646,40 +1736,17 @@ async fn answer_callback(conns: Arc<HostConnectors>, mut stream: TcpStream, expe
         }
     };
     if tokio::time::timeout(Duration::from_secs(10), read).await.is_err() {
-        return Callback::Other;
+        return false;
     }
     let req = String::from_utf8_lossy(&req);
     let target = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or_default();
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let params = parse_query_string(query);
-    let param = |key: &str| params.get(key).map(String::as_str).unwrap_or_default();
-
-    let (callback, status_line, title, says) = if path != "/oauth/callback" || param("state") != expected_state {
-        (Callback::Other, "404 Not Found", "Nothing here.", "You may close this tab.")
-    } else if param("code").is_empty() {
-        conns.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&expected_state);
-        let why = match param("error_description") {
-            "" => format!(
-                "Sign-in was not approved ({}).",
-                Some(param("error")).filter(|e| !e.is_empty()).unwrap_or("access_denied")
-            ),
-            told => format!("Sign-in was not approved: {told}"),
-        };
-        conns.note_failed(&expected_state, why);
-        (Callback::Refused, "200 OK", "Icebow sign-in cancelled.", "You may close this tab.")
+    let is_back = path == "/oauth/callback" && params.get("state").is_some_and(|state| *state == sign_in.state);
+    let (status_line, title, says) = if is_back {
+        sign_in.settle(&params).await
     } else {
-        match conns.finish_auth(param("state"), param("code"), None).await {
-            Ok(_) => {
-                let says = "You may close this tab and return to Icebow.";
-                (Callback::Connected, "200 OK", "Connected to Icebow.", says)
-            }
-            Err(why) => {
-                crate::host_log!("a sign-in was not completed: {why:#}");
-                conns.note_failed(&expected_state, format!("{why:#}"));
-                let says = "Check Icebow settings and try again.";
-                (Callback::Refused, "500 Internal Server Error", "Could not complete sign-in.", says)
-            }
-        }
+        ("404 Not Found", "Nothing here.", "You may close this tab.")
     };
     let body = format!("<html><body><h3>{title}</h3><p>{says}</p></body></html>");
     let response = format!(
@@ -1688,7 +1755,7 @@ async fn answer_callback(conns: Arc<HostConnectors>, mut stream: TcpStream, expe
     );
     let _ = stream.write_all(response.as_bytes()).await;
     let _ = stream.shutdown().await;
-    callback
+    is_back
 }
 
 async fn fetch_userinfo_label(
@@ -1780,19 +1847,20 @@ fn sanitize_vault_key_part(raw: &str) -> String {
     raw.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect()
 }
 
-fn sanitize_account_segment(label: &str) -> String {
-    let out: String = label
-        .trim()
-        .to_ascii_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '-' | '_') { c } else { '_' })
-        .take(64)
-        .collect();
-    if out.is_empty() { "default".to_owned() } else { out }
-}
-
+/// The id of the account of `provider` that goes by `label`. What an id cannot hold of it is made up
+/// for by a few letters of its own, so that two labels are not taken for one.
 fn account_id_of(provider: &str, label: &str) -> String {
-    format!("{provider}:{}", sanitize_account_segment(label))
+    const LONGEST: usize = 64;
+    let label = label.trim().to_lowercase();
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '-' | '_');
+    if label.is_empty() {
+        return format!("{provider}:default");
+    }
+    if label.len() <= LONGEST && label.chars().all(is_plain) {
+        return format!("{provider}:{label}");
+    }
+    let readable: String = label.chars().map(|c| if is_plain(c) { c } else { '_' }).take(LONGEST).collect();
+    format!("{provider}:{readable}-{}", &make_vault_slug(&label).to_ascii_lowercase()[..8])
 }
 
 fn make_vault_slug(account_id: &str) -> String {
@@ -1804,14 +1872,6 @@ fn make_vault_slug(account_id: &str) -> String {
         hex.push_str(&format!("{b:02X}"));
     }
     hex
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
-
-fn bump_ms(prev: u64) -> u64 {
-    now_ms().max(prev.saturating_add(1)).max(1)
 }
 
 fn random_base64url(num_bytes: usize) -> Result<String> {

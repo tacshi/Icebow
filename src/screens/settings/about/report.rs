@@ -1,7 +1,7 @@
 //! Report a problem: shows what would be sent with names and secrets taken out, then opens it as
 //! a new issue on GitHub, where the person writes what happened and sends it themselves.
 
-use std::path::Path;
+use std::{path::Path, sync::OnceLock};
 
 use nsh_core::prelude::*;
 use regex::{Captures, Regex};
@@ -75,8 +75,30 @@ impl Report {
 /// What a public page should not show: computers' names, whose folder it is, addresses and keys.
 struct Hidden {
     names: Vec<(Regex, String)>,
-    patterns: Vec<(Regex, &'static str)>,
-    long_id: Regex,
+    patterns: &'static [(Regex, &'static str)],
+    long_id: &'static Regex,
+}
+
+fn static_hidden_patterns() -> &'static (Vec<(Regex, &'static str)>, Regex) {
+    static PATTERNS: OnceLock<(Vec<(Regex, &'static str)>, Regex)> = OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        let patterns = [
+            (r#"(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/"'\r\n]+"#, "~"),
+            (r#"(?:/Users|/home)/[^/\s"':]+"#, "~"),
+            (r"://[^/\s@]+@", "://<hidden>@"),
+            (r"/[A-Za-z0-9_-]{32}/[A-Za-z0-9_-]{32,}", "/<webhook>"),
+            (r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "<email>"),
+            (r"\b(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|AKIA|eyJ)[\w.-]{8,}", "<key>"),
+            (r"(?i)\b(bearer\s+|(?:token|password|secret|api[_-]?key)\s*[=:]\s*)[^\s,;]+", "${1}<key>"),
+            (r"(?i)\b(?:[23][0-9a-f]{3}|fe80|f[cd][0-9a-f]{2})(?:::?[0-9a-f]{1,4}){2,7}", "<address>"),
+        ]
+        .into_iter()
+        .filter_map(|(pattern, instead)| Some((Regex::new(pattern).ok()?, instead)))
+        .collect();
+        // An IPv4 address, or a run too long to be a word: a device's key or an account's id.
+        let long_id = Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b|[A-Za-z0-9_-]{32,}").expect("a fixed pattern");
+        (patterns, long_id)
+    })
 }
 
 impl Hidden {
@@ -97,27 +119,13 @@ impl Hidden {
                 Some((found, format!("computer-{}", at + 1)))
             })
             .collect();
-        let patterns = [
-            (r#"(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/"'\r\n]+"#, "~"),
-            (r#"(?:/Users|/home)/[^/\s"':]+"#, "~"),
-            (r"://[^/\s@]+@", "://<hidden>@"),
-            (r"/[A-Za-z0-9_-]{32}/[A-Za-z0-9_-]{32,}", "/<webhook>"),
-            (r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "<email>"),
-            (r"\b(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|AKIA|eyJ)[\w.-]{8,}", "<key>"),
-            (r"(?i)\b(bearer\s+|(?:token|password|secret|api[_-]?key)\s*[=:]\s*)[^\s,;]+", "${1}<key>"),
-            (r"(?i)\b(?:[23][0-9a-f]{3}|fe80|f[cd][0-9a-f]{2})(?:::?[0-9a-f]{1,4}){2,7}", "<address>"),
-        ]
-        .into_iter()
-        .filter_map(|(pattern, instead)| Some((Regex::new(pattern).ok()?, instead)))
-        .collect();
-        // An IPv4 address, or a run too long to be a word: a device's key or an account's id.
-        let long_id = Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b|[A-Za-z0-9_-]{32,}").expect("a fixed pattern");
+        let (patterns, long_id) = static_hidden_patterns();
         Self { names, patterns, long_id }
     }
 
     fn out_of(&self, text: &str) -> String {
         let mut text = text.to_owned();
-        for (found, instead) in &self.patterns {
+        for (found, instead) in self.patterns {
             text = found.replace_all(&text, *instead).into_owned();
         }
         text = self
@@ -177,7 +185,9 @@ fn dialog(report: Report, close: impl Fn() + Copy + 'static) -> AnyElement {
         let text = if with_log.get_untracked() { format!("{details}\n\n{log}") } else { details };
         drop(set_clipboard_text(text));
         copied.set(true);
-        set_timeout(COPIED_FOR, move || copied.set(false));
+        set_timeout(COPIED_FOR, move || {
+            let _ = copied.try_set(false);
+        });
     };
     let send = move || {
         drop(open_url(report.get().address(with_log.get_untracked())));

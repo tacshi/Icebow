@@ -4,7 +4,11 @@
 //! Sign-in keys and OAuth tokens stay strictly inside each host's OS Keychain (`SecretVault`) and
 //! relay in memory over encrypted `icebow/2` when paired hosts are online together.
 
-use std::{collections::BTreeSet, rc::Rc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+    time::Duration,
+};
 
 use icebow_proto::{Call, ConnectorAccountSummary, ConnectorStatus, ForgeCliStatus, ForgeKind, StartedConnectorAuth};
 use nsh_base::theme;
@@ -135,6 +139,9 @@ fn labeled<M>(title: impl IntoReactive<SharedString>, field: impl nsh_core::elem
     view().gap_1().child(label(title, Type::Micro).font_weight(FontWeight::MEDIUM)).child(field)
 }
 
+type AccountFingerprint = (ConnectorStatus, Vec<String>, u64, u64);
+type AccountSnapshot = BTreeMap<String, AccountFingerprint>;
+
 #[derive(Clone, Copy)]
 struct ConnectorsState {
     desk: Desk,
@@ -167,7 +174,7 @@ struct ConnectorsState {
     gh_seq: Signal<u64>,
     selected_scopes: Signal<BTreeSet<String>>,
     pending_auth: Signal<Option<StartedConnectorAuth>>,
-    accounts_before: Signal<BTreeSet<String>>,
+    accounts_before: Signal<AccountSnapshot>,
     callback_draft: Signal<String>,
     callback_busy: Signal<bool>,
     callback_error: Signal<Option<String>>,
@@ -203,7 +210,7 @@ impl ConnectorsState {
             gh_seq: signal(0),
             selected_scopes: signal(BTreeSet::new()),
             pending_auth: signal(None),
-            accounts_before: signal(BTreeSet::new()),
+            accounts_before: signal(BTreeMap::new()),
             callback_draft: signal(String::new()),
             callback_busy: signal(false),
             callback_error: signal(None),
@@ -374,7 +381,17 @@ impl ConnectorsState {
 
     fn clear_pending_if_connected(self, provider: &str, accounts: &[MergedAccount]) {
         let before = self.accounts_before.get_untracked();
-        if accounts.iter().any(|a| a.provider == provider && !before.contains(&a.id)) {
+        let finished = accounts.iter().any(|a| {
+            if a.provider != provider {
+                return false;
+            }
+            let sig = (a.status, a.scopes.clone(), a.secret_version, a.expires_at_ms);
+            match before.get(&a.id) {
+                None => true,
+                Some(prev) => a.status == ConnectorStatus::Connected && *prev != sig,
+            }
+        });
+        if finished {
             self.pending_auth.set(None);
             self.callback_draft.set(String::new());
             self.callback_error.set(None);
@@ -703,10 +720,10 @@ impl ConnectorsState {
         }
         let mobile_callback = !is_desktop() || host.elsewhere();
         let asker = host.asker();
-        let before: BTreeSet<String> = untracked(|| merged_accounts(self.desk))
+        let before: AccountSnapshot = untracked(|| merged_accounts(self.desk))
             .into_iter()
             .filter(|a| a.provider == provider)
-            .map(|a| a.id)
+            .map(|a| (a.id, (a.status, a.scopes, a.secret_version, a.expires_at_ms)))
             .collect();
         self.accounts_before.set(before);
         let seq = self.modal_seq.get_untracked();
@@ -783,16 +800,16 @@ impl ConnectorsState {
     }
 
     fn finish_auth(self, code: String, state_val: String) {
-        if self.callback_busy.get_untracked() {
+        if untracked(|| self.callback_busy.try_get()).unwrap_or(true) {
             return;
         }
         let Some(host) = untracked(|| self.desk.primary_host()).filter(|h| h.connected()) else {
-            self.callback_error.set(Some(tr_string("settings.connectors.error.no_host_online")));
+            let _ = self.callback_error.try_set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
         let asker = host.asker();
-        self.callback_busy.set(true);
-        self.callback_error.set(None);
+        let _ = self.callback_busy.try_set(true);
+        let _ = self.callback_error.try_set(None);
         spawn(async move {
             let outcome = async {
                 asker
@@ -801,14 +818,16 @@ impl ConnectorsState {
                 Ok::<(), String>(())
             }
             .await;
-            self.callback_busy.set(false);
+            let _ = self.callback_busy.try_set(false);
             match outcome {
                 Ok(()) => {
-                    self.pending_auth.set(None);
-                    self.callback_draft.set(String::new());
+                    let _ = self.pending_auth.try_set(None);
+                    let _ = self.callback_draft.try_set(String::new());
                     host.look_settings();
                 }
-                Err(why) => self.callback_error.set(Some(why)),
+                Err(why) => {
+                    let _ = self.callback_error.try_set(Some(why));
+                }
             }
         });
     }

@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -12,7 +12,10 @@ use icebow_proto::{
 };
 use serde_json::{Value, json};
 
-use crate::files::{strip_verbatim_prefix, strip_verbatim_prefix_str};
+use crate::{
+    files::{strip_verbatim_prefix, strip_verbatim_prefix_str},
+    machine::{may_write_over, read_json_or_set_aside},
+};
 
 const MAX_STORAGE_BYTES: usize = 256 * 1024;
 const KV_FILE: &str = "kv.json";
@@ -49,9 +52,7 @@ pub(super) struct EffectScope {
     observe_own_turns: bool,
     self_origin_hooks_in_flight: usize,
     interceptors: BTreeSet<String>,
-    owned_jobs: VecDeque<String>,
-    running_jobs: HashSet<String>,
-    reserved_job_slots: usize,
+    jobs: Arc<Mutex<PluginJobs>>,
     scorecard: PluginScorecard,
     latencies: VecDeque<u64>,
     wake_timestamps: VecDeque<Instant>,
@@ -62,6 +63,16 @@ pub(super) struct EffectScope {
     breaker_gen: u64,
     probe_in_flight: bool,
     trouble: String,
+}
+
+/// The jobs a plugin started, which go on when it is loaded anew.
+#[derive(Debug, Default)]
+struct PluginJobs {
+    /// The latest it started, running or not: those it may ask about.
+    owned: VecDeque<String>,
+    running: HashSet<String>,
+    /// How many are about to start.
+    reserved: usize,
 }
 
 #[derive(Debug, Default)]
@@ -499,55 +510,63 @@ impl EffectScope {
         }
     }
 
+    fn jobs(&self) -> MutexGuard<'_, PluginJobs> {
+        self.jobs.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Goes on with the jobs of `before`, the scope the plugin had until it was loaded anew.
+    pub(super) fn take_over_jobs(&mut self, before: &Self) {
+        self.jobs = before.jobs.clone();
+    }
+
+    pub(super) fn owns_job(&self, job_id: &str) -> bool {
+        let jobs = self.jobs();
+        jobs.running.contains(job_id) || jobs.owned.iter().any(|existing| existing == job_id)
+    }
+
+    pub(super) fn running_job_ids(&self) -> Vec<String> {
+        self.jobs().running.iter().cloned().collect()
+    }
+
+    pub(super) fn try_reserve_job_slot(&self) -> bool {
+        let mut jobs = self.jobs();
+        let is_free = jobs.running.len().saturating_add(jobs.reserved) < MAX_CONCURRENT_PLUGIN_JOBS;
+        jobs.reserved += usize::from(is_free);
+        is_free
+    }
+
     /// Records a newly started host job owned by this plugin.
-    pub(super) fn track_job(&mut self, job_id: String) {
-        self.running_jobs.insert(job_id.clone());
-        if !self.owned_jobs.iter().any(|existing| existing == &job_id) {
-            self.owned_jobs.push_back(job_id);
-            while self.owned_jobs.len() > MAX_OWNED_JOBS_RETAINED {
-                if let Some(evicted) = self.owned_jobs.pop_front()
-                    && self.running_jobs.contains(&evicted)
-                {
-                    self.owned_jobs.push_back(evicted);
-                    break;
-                }
+    pub(super) fn commit_reserved_job(&self, job_id: String) {
+        let mut jobs = self.jobs();
+        jobs.reserved = jobs.reserved.saturating_sub(1);
+        jobs.running.insert(job_id.clone());
+        if jobs.owned.contains(&job_id) {
+            return;
+        }
+        jobs.owned.push_back(job_id);
+        while jobs.owned.len() > MAX_OWNED_JOBS_RETAINED {
+            if let Some(evicted) = jobs.owned.pop_front()
+                && jobs.running.contains(&evicted)
+            {
+                jobs.owned.push_back(evicted);
+                break;
             }
         }
     }
 
-    pub(super) fn owns_job(&self, job_id: &str) -> bool {
-        self.owned_jobs.iter().any(|existing| existing == job_id) || self.running_jobs.contains(job_id)
+    pub(super) fn release_reserved_job_slot(&self) {
+        let mut jobs = self.jobs();
+        jobs.reserved = jobs.reserved.saturating_sub(1);
     }
 
-    pub(super) fn running_job_ids(&self) -> Vec<String> {
-        self.running_jobs.iter().cloned().collect()
+    pub(super) fn finish_job(&self, job_id: &str) {
+        self.jobs().running.remove(job_id);
     }
 
-    pub(super) fn try_reserve_job_slot(&mut self) -> bool {
-        if self.running_jobs.len().saturating_add(self.reserved_job_slots) >= MAX_CONCURRENT_PLUGIN_JOBS {
-            false
-        } else {
-            self.reserved_job_slots += 1;
-            true
-        }
-    }
-
-    pub(super) fn commit_reserved_job(&mut self, job_id: String) {
-        self.reserved_job_slots = self.reserved_job_slots.saturating_sub(1);
-        self.track_job(job_id);
-    }
-
-    pub(super) fn release_reserved_job_slot(&mut self) {
-        self.reserved_job_slots = self.reserved_job_slots.saturating_sub(1);
-    }
-
-    pub(super) fn finish_job(&mut self, job_id: &str) {
-        self.running_jobs.remove(job_id);
-    }
-
-    pub(super) fn drain_running_jobs(&mut self) -> Vec<String> {
-        self.reserved_job_slots = 0;
-        self.running_jobs.drain().collect()
+    pub(super) fn drain_running_jobs(&self) -> Vec<String> {
+        let mut jobs = self.jobs();
+        jobs.reserved = 0;
+        jobs.running.drain().collect()
     }
 
     /// Atomically clears all tools, hooks, interceptors, and tracked canvases for clean disable/reload.
@@ -560,9 +579,8 @@ impl EffectScope {
         self.wake_timestamps.clear();
         self.haptic_timestamps.clear();
         let haptics_target = self.take_haptics_active();
-        self.owned_jobs.clear();
-        self.reserved_job_slots = 0;
-        let running_jobs = self.running_jobs.drain().collect();
+        let running_jobs = self.drain_running_jobs();
+        self.jobs().owned.clear();
         self.reset_breaker();
         let canvases = std::mem::take(&mut self.canvases).into_iter().collect();
         UnwoundEffects { canvases, running_jobs, haptics_target }
@@ -582,23 +600,11 @@ impl PluginStorage {
     pub(super) fn open(data_root: &Path, plugin_id: &str) -> Result<Self> {
         let dir = data_root.join(plugin_id);
         std::fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
-        let kv_path = dir.join(KV_FILE);
-        let entries =
-            std::fs::read_to_string(&kv_path).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
-        let cfg_path = dir.join(CONFIG_FILE);
-        let config =
-            std::fs::read_to_string(&cfg_path).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
-        let proj_cfg_path = dir.join(PROJECT_CONFIG_FILE);
-        let raw_project_config: BTreeMap<String, BTreeMap<String, Value>> = std::fs::read_to_string(&proj_cfg_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
-        let project_config = normalize_project_config_map(raw_project_config);
         Ok(Self {
+            entries: Mutex::new(read_json_or_set_aside(&dir.join(KV_FILE))),
+            config: Mutex::new(read_json_or_set_aside(&dir.join(CONFIG_FILE))),
+            project_config: Mutex::new(read_json_or_set_aside(&dir.join(PROJECT_CONFIG_FILE))),
             dir,
-            entries: Mutex::new(entries),
-            config: Mutex::new(config),
-            project_config: Mutex::new(project_config),
         })
     }
 
@@ -649,13 +655,10 @@ impl PluginStorage {
 
     fn write_atomic(&self, body: &str) -> Result<()> {
         let dst = self.dir.join(KV_FILE);
+        may_write_over(&dst)?;
         let tmp = self.dir.join(format!("kv.json.tmp.{}", std::process::id()));
         std::fs::write(&tmp, format!("{body}\n")).with_context(|| format!("could not write {}", tmp.display()))?;
         std::fs::rename(&tmp, &dst).with_context(|| format!("could not replace {}", dst.display()))
-    }
-
-    pub(super) fn raw_config_overrides(&self) -> BTreeMap<String, Value> {
-        self.config.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     pub(super) fn resolved_config(&self, schema: &[PluginConfigField]) -> BTreeMap<String, Value> {
@@ -683,6 +686,7 @@ impl PluginStorage {
         }
         let body = serde_json::to_string_pretty(&next)?;
         let dst = self.dir.join(CONFIG_FILE);
+        may_write_over(&dst)?;
         let tmp = self.dir.join(format!("config.json.tmp.{}", std::process::id()));
         std::fs::write(&tmp, format!("{body}\n")).with_context(|| format!("could not write {}", tmp.display()))?;
         std::fs::rename(&tmp, &dst).with_context(|| format!("could not replace {}", dst.display()))?;
@@ -749,6 +753,7 @@ impl PluginStorage {
         }
         let body = serde_json::to_string_pretty(&next)?;
         let dst = self.dir.join(PROJECT_CONFIG_FILE);
+        may_write_over(&dst)?;
         let tmp = self.dir.join(format!("project-config.json.tmp.{}", std::process::id()));
         std::fs::write(&tmp, format!("{body}\n")).with_context(|| format!("could not write {}", tmp.display()))?;
         std::fs::rename(&tmp, &dst).with_context(|| format!("could not replace {}", dst.display()))?;
@@ -789,35 +794,6 @@ impl PluginStorage {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     }
-}
-
-fn normalize_project_config_map(
-    raw: BTreeMap<String, BTreeMap<String, Value>>,
-) -> BTreeMap<String, BTreeMap<String, Value>> {
-    let mut legacy = Vec::new();
-    let mut clean = Vec::new();
-    for (key, entry) in raw {
-        if entry.is_empty() {
-            continue;
-        }
-        let normalized = strip_verbatim_prefix_str(key.trim());
-        if normalized.is_empty() {
-            continue;
-        }
-        if normalized == key {
-            clean.push((normalized, entry));
-        } else {
-            legacy.push((normalized, entry));
-        }
-    }
-    let mut out: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
-    for (key, entry) in legacy {
-        out.entry(key).or_default().extend(entry);
-    }
-    for (key, entry) in clean {
-        out.entry(key).or_default().extend(entry);
-    }
-    out
 }
 
 pub(super) fn resolve_permitted_workspace_folder(roots: &[PathBuf], raw_folder: &str, label: &str) -> Result<PathBuf> {
@@ -1002,22 +978,6 @@ mod tests {
         let plugin_data = tmp.join("mobile-ota");
         std::fs::create_dir_all(&plugin_data).unwrap();
 
-        // Seed legacy Windows verbatim key on disk alongside a clean key.
-        std::fs::write(
-            plugin_data.join(PROJECT_CONFIG_FILE),
-            serde_json::to_string_pretty(&json!({
-                r"\\?\C:\Users\Rocky\Icebow": {
-                    "ios_build_command": "scripts/legacy-ios.sh",
-                    "android_build_command": "scripts/legacy-android.sh",
-                },
-                r"C:\Users\Rocky\Icebow": {
-                    "ios_build_command": "scripts/clean-ios.sh",
-                }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-
         let schema = vec![
             PluginConfigField {
                 key: "ios_build_command".into(),
@@ -1040,14 +1000,22 @@ mod tests {
         ];
 
         let storage = PluginStorage::open(&tmp, "mobile-ota").unwrap();
-        let loaded = storage.project_configs();
+        let both = [("ios_build_command", "scripts/ios.sh"), ("android_build_command", "scripts/android.sh")];
+        storage
+            .set_project_config_values(
+                &schema,
+                r"\\?\C:\Users\Rocky\Icebow",
+                both.map(|(key, run)| (key.to_owned(), json!(run))).into(),
+            )
+            .unwrap();
+        let loaded = PluginStorage::open(&tmp, "mobile-ota").unwrap().project_configs();
         assert_eq!(loaded.len(), 1);
-        let entry = loaded.get(r"C:\Users\Rocky\Icebow").expect("verbatim key normalized on load");
-        assert_eq!(entry["ios_build_command"], "scripts/clean-ios.sh");
-        assert_eq!(entry["android_build_command"], "scripts/legacy-android.sh");
+        let entry = loaded.get(r"C:\Users\Rocky\Icebow").expect("verbatim key normalized on write");
+        assert_eq!(entry["ios_build_command"], "scripts/ios.sh");
+        assert_eq!(entry["android_build_command"], "scripts/android.sh");
         assert_eq!(
             storage.resolve_project_command(&schema, Path::new(r"\\?\C:\Users\Rocky\Icebow"), "android_build_command"),
-            Some("scripts/legacy-android.sh".into())
+            Some("scripts/android.sh".into())
         );
 
         // Saving only Android keys preserves iOS keys.
@@ -1058,7 +1026,7 @@ mod tests {
                 BTreeMap::from([("android_build_command".into(), json!("./gradlew assembleDebug"))]),
             )
             .unwrap();
-        assert_eq!(after_android[r"C:\Users\Rocky\Icebow"]["ios_build_command"], "scripts/clean-ios.sh");
+        assert_eq!(after_android[r"C:\Users\Rocky\Icebow"]["ios_build_command"], "scripts/ios.sh");
         assert_eq!(after_android[r"C:\Users\Rocky\Icebow"]["android_build_command"], "./gradlew assembleDebug");
 
         // Clearing only Android keys keeps iOS keys intact.
@@ -1069,7 +1037,7 @@ mod tests {
                 BTreeMap::from([("android_build_command".into(), Value::Null)]),
             )
             .unwrap();
-        assert_eq!(after_clear_android[r"C:\Users\Rocky\Icebow"]["ios_build_command"], "scripts/clean-ios.sh");
+        assert_eq!(after_clear_android[r"C:\Users\Rocky\Icebow"]["ios_build_command"], "scripts/ios.sh");
         assert!(!after_clear_android[r"C:\Users\Rocky\Icebow"].contains_key("android_build_command"));
 
         // Clearing the last remaining key removes the project entry entirely.

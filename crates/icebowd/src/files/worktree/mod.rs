@@ -1,26 +1,34 @@
+//! A session's worktree: a folder and a branch of its own in a repository, made for it, and removed
+//! once nothing in it would be lost.
+
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::Mutex,
 };
 
-use anyhow::{Context, Result, bail};
-use icebow_proto::Base;
+use anyhow::{Result, bail};
 
 use super::{
-    branch::{
-        Branch, checked_out, fast_forward_trunk, fetch_trunk, in_a_worktree, in_its_trunk, is_busy, on_branch,
-        succeeds, trunk, trunk_base, worktree_of,
+    branch::{Branch, Busy, fast_forward_trunk, in_a_worktree, in_its_trunk, on_branch, trunk, worktree_of},
+    git::{
+        git,
+        history::is_surely_within,
+        out,
+        refs::{commit_at, git_dir},
     },
-    git, hooks, out, word,
 };
 use crate::files::forge::ForgeProvider;
 
 mod carried;
+mod hooks;
 mod listed;
+mod making;
 mod unsaved;
 
 pub(super) use listed::listed;
+pub(crate) use making::Start;
 
 use unsaved::{lost_unseen, only_disposable_changed};
 
@@ -61,141 +69,6 @@ impl Worktree {
         Self::on(home, session, name, origin, local_branch)
     }
 
-    /// Checks out a pull request into this worktree, falling back to a detached worktree if its
-    /// branch is already checked out elsewhere, or, for a fork, holds commits the pull request has
-    /// moved apart from. Fork PRs fetch `pull/<number>/head` onto a local
-    /// non-tracking `pr/<number>` branch; same-repo PRs check out the PR branch directly.
-    pub(crate) fn make_for_pr(&self, number: u64, fork: bool) -> Result<()> {
-        validate_branch(&self.branch)?;
-        if self.stands()? {
-            return Ok(());
-        }
-        let parent = self.at.parent().context("a worktree has a folder to be made in")?;
-        std::fs::create_dir_all(parent).with_context(|| format!("could not make {}", parent.display()))?;
-        let _ = out(git(&self.origin).args(["worktree", "prune"]));
-        let at = self.at.to_string_lossy();
-        let could_not = || format!("could not check out PR #{number} in {}", self.origin.display());
-        if fork {
-            let remote_ref = format!("refs/remotes/origin/pr/{number}");
-            let refspec = format!("+refs/pull/{number}/head:{remote_ref}");
-            out(git(&self.origin).args(["fetch", "--quiet", "origin", &refspec])).with_context(could_not)?;
-            // A branch here from an earlier session may hold commits found nowhere else: it moves only
-            // forward. One with commits of its own is checked out as it is when it has all of the pull
-            // request, and otherwise left alone, the pull request being checked out detached.
-            let kept = format!("refs/heads/{}", self.branch);
-            let within =
-                |one: &str, other: &str| succeeds(git(&self.origin).args(["merge-base", "--is-ancestor", one, other]));
-            let has_branch = succeeds(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &kept]));
-            let mut add = git(&self.origin);
-            add.args(["worktree", "add", "--quiet"]);
-            if !has_branch || within(&kept, &remote_ref) {
-                add.args(["--no-track", "-B", &self.branch, &at, &remote_ref]);
-            } else if within(&remote_ref, &kept) {
-                add.args([at.as_ref(), self.branch.as_str()]);
-            } else {
-                add.args(["--detach", &at, &remote_ref]);
-            }
-            if out(&mut add).is_err() {
-                out(git(&self.origin).args(["worktree", "add", "--quiet", "--detach", &at, &remote_ref]))
-                    .with_context(could_not)?;
-            }
-        } else {
-            let kept = format!("refs/heads/{}", self.branch);
-            let has_branch = out(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &kept])).is_ok();
-            if has_branch {
-                let added = out(git(&self.origin).args(["worktree", "add", "--quiet", &at, &self.branch]));
-                if added.is_err() {
-                    out(git(&self.origin).args(["worktree", "add", "--quiet", "--detach", &at, &kept]))
-                        .with_context(could_not)?;
-                }
-            } else {
-                let remote_ref = format!("refs/remotes/origin/{}", self.branch);
-                if out(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &remote_ref])).is_err() {
-                    let refspec = format!("+refs/heads/{}:{remote_ref}", self.branch);
-                    out(git(&self.origin).args(["fetch", "--quiet", "origin", &refspec])).with_context(could_not)?;
-                }
-                let remote = format!("origin/{}", self.branch);
-                let added = out(git(&self.origin).args([
-                    "worktree",
-                    "add",
-                    "--quiet",
-                    "--track",
-                    "-b",
-                    &self.branch,
-                    &at,
-                    &remote,
-                ]));
-                if added.is_err() {
-                    out(git(&self.origin).args(["worktree", "add", "--quiet", "--detach", &at, &remote]))
-                        .with_context(could_not)?;
-                }
-            }
-        }
-        self.initialize()
-    }
-
-    /// Makes the worktree again on its branch, as a session going on finds it: one whose branch
-    /// went once merged starts it again from the trunk.
-    pub(crate) fn make(&self) -> Result<()> {
-        self.make_from(Base::Trunk).map(drop)
-    }
-
-    /// Makes the worktree on its branch. One the person chose that is only on the remote gets a
-    /// branch here that follows it. One Icebow makes starts `from` the trunk, the remote's when it
-    /// holds the one here, or from what the folder has checked out, and says by name where it
-    /// started; it follows no other branch, so its first push makes a branch of its own name.
-    pub(crate) fn make_from(&self, from: Base) -> Result<Option<String>> {
-        self.make_from_preferred_or(from, None)
-    }
-
-    /// Creates the worktree on `self.branch`. When `preferred_branch` is given with `Base::Trunk`
-    /// (for a cross-computer `start_session` child), starts from `preferred_branch` if this
-    /// repository has it locally or on `origin`, falling back to trunk otherwise so it never
-    /// inherits whatever unrelated branch this computer's checkout happens to have checked out.
-    pub(crate) fn make_from_preferred_or(&self, from: Base, preferred_branch: Option<&str>) -> Result<Option<String>> {
-        validate_branch(&self.branch)?;
-        if self.stands()? {
-            return Ok(None);
-        }
-        let parent = self.at.parent().context("a worktree has a folder to be made in")?;
-        std::fs::create_dir_all(parent).with_context(|| format!("could not make {}", parent.display()))?;
-        let _ = out(git(&self.origin).args(["worktree", "prune"]));
-        let at = self.at.to_string_lossy();
-        let kept = format!("refs/heads/{}", self.branch);
-        let has_branch = out(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &kept])).is_ok();
-        let could_not = || format!("could not make a worktree of {}", self.origin.display());
-        if has_branch {
-            out(git(&self.origin).args(["worktree", "add", "--quiet", &at, &self.branch])).with_context(could_not)?;
-            self.initialize()?;
-            return Ok(None);
-        }
-        if !self.made {
-            let remote = format!("origin/{}", self.branch);
-            out(git(&self.origin).args(["worktree", "add", "--quiet", "--track", "-b", &self.branch, &at, &remote]))
-                .with_context(could_not)?;
-            self.initialize()?;
-            return Ok(None);
-        }
-        let (base, named) = match from {
-            Base::Trunk => {
-                if let Some((ref_name, branch_name)) =
-                    preferred_branch.and_then(|wanted| resolve_preferred_base(&self.origin, wanted))
-                {
-                    (Some(ref_name), Some(branch_name))
-                } else {
-                    fetch_trunk(&self.origin);
-                    (trunk_base(&self.origin), trunk(&self.origin))
-                }
-            }
-            Base::Current => (None, checked_out(&self.origin)),
-        };
-        let base = base.as_deref().unwrap_or("HEAD");
-        out(git(&self.origin).args(["worktree", "add", "--quiet", "--no-track", "-b", &self.branch, &at, base]))
-            .with_context(could_not)?;
-        self.initialize()?;
-        Ok(named)
-    }
-
     /// Whether this worktree holds a fork's pull request, on the `pr/<number>` branch
     /// [`Self::for_pr`] names. Its code is a stranger's, so the person's ignored files are never
     /// copied in and the project's hooks never run in it, however often it is made again.
@@ -205,21 +78,6 @@ impl Worktree {
                 .branch
                 .strip_prefix("pr/")
                 .is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
-    }
-
-    fn initialize(&self) -> Result<()> {
-        if self.holds_a_fork() {
-            return Ok(());
-        }
-        let initialized = hooks::copy_included(&self.origin, &self.at)
-            .and_then(|()| hooks::run_setup(&self.origin, &self.at, &self.branch));
-        if initialized.is_err() {
-            let _ = out(git(&self.origin).args(["worktree", "remove", "--force", "--", &self.at.to_string_lossy()]));
-            if let Some(parent) = self.at.parent() {
-                let _ = std::fs::remove_dir(parent);
-            }
-        }
-        initialized
     }
 
     #[cfg(test)]
@@ -336,11 +194,7 @@ impl Worktree {
         let shas = merged_shas.to_vec();
         let (made, known_merged) = tokio::task::spawn_blocking(move || {
             let Some(made) = worktree.made_branch() else { return (None, false) };
-            let in_links = shas.iter().any(|sha| {
-                !sha.is_empty()
-                    && (made.head == *sha
-                        || succeeds(git(&worktree.origin).args(["merge-base", "--is-ancestor", &made.head, sha])))
-            });
+            let in_links = shas.iter().any(|sha| is_surely_within(&worktree.origin, &made.head, sha));
             (Some(made), in_links)
         })
         .await
@@ -366,18 +220,11 @@ impl Worktree {
             if !worktree.at.is_dir() {
                 return (true, None);
             }
-            let Ok(head) = word(git(&worktree.at).args(["rev-parse", "--verify", "--quiet", "HEAD"])) else {
-                return (false, None);
-            };
+            let Some(head) = commit_at(&worktree.at, "HEAD") else { return (false, None) };
             if in_its_trunk(&worktree.origin, &head) {
                 return (true, None);
             }
-            let in_links = shas.iter().any(|sha| {
-                !sha.is_empty()
-                    && (head == *sha
-                        || succeeds(git(&worktree.origin).args(["merge-base", "--is-ancestor", &head, sha])))
-            });
-            if in_links {
+            if shas.iter().any(|sha| is_surely_within(&worktree.origin, &head, sha)) {
                 return (true, None);
             }
             let branch = on_branch(&worktree.at)
@@ -409,13 +256,10 @@ impl Worktree {
             && trunk(&self.origin).as_deref() != Some(own.as_str())
         {
             let own_ref = format!("refs/heads/{own}");
-            if let Ok(own_head) = word(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &own_ref]))
+            if let Some(own_head) = commit_at(&self.origin, &own_ref)
                 && !in_a_worktree(&self.origin, &own_ref)
             {
-                let in_landed = landed.is_some_and(|l| {
-                    own_head == l.head
-                        || succeeds(git(&self.origin).args(["merge-base", "--is-ancestor", &own_head, &l.head]))
-                });
+                let in_landed = landed.is_some_and(|landed| is_surely_within(&self.origin, &own_head, &landed.head));
                 if in_landed || in_its_trunk(&self.origin, &own_head) {
                     let _ = out(git(&self.origin).args(["branch", "--delete", "--force", "--", &own]));
                 }
@@ -434,12 +278,7 @@ impl Worktree {
             let _ = std::fs::remove_dir(parent);
         }
         let kept = format!("refs/heads/{}", self.branch);
-        git(&self.origin)
-            .args(["show-ref", "--verify", "--quiet", &kept])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.code() == Some(1))
+        is_gone(&self.origin, &kept)
     }
 
     fn own_session_branch(&self) -> Option<String> {
@@ -454,7 +293,7 @@ impl Worktree {
             return None;
         }
         let kept = format!("refs/heads/{}", self.branch);
-        let head = word(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &kept])).ok()?;
+        let head = commit_at(&self.origin, &kept)?;
         Some(Branch { name: self.branch.clone(), head })
     }
 }
@@ -471,7 +310,7 @@ fn keeps_work(at: &Path, landed: bool) -> bool {
 /// Has git remove the worktree at `at`, even with new lock and setup files in it when its work
 /// `landed`.
 fn remove_from_git(origin: &Path, at: &Path, landed: bool) -> Result<()> {
-    let git_folder = super::git_dir(at);
+    let git_folder = git_dir(at);
     let known = || git_folder.as_ref().is_some_and(|folder| !matches!(folder.try_exists(), Ok(false)));
     let path = at.to_string_lossy();
     let mut removed = out(git(origin).args(["worktree", "remove", "--", &path]));
@@ -490,24 +329,21 @@ pub(crate) fn tidy_landed_branch(
     name: &str,
     landed_head: Option<&str>,
     remote_gone: bool,
-    busy: &[PathBuf],
+    busy: &Busy,
 ) -> bool {
     if name.is_empty() || trunk(folder).as_deref() == Some(name) {
         return false;
     }
     let kept = format!("refs/heads/{name}");
     let _ = out(git(folder).args(["worktree", "prune"]));
-    if let Ok(head) = word(git(folder).args(["rev-parse", "--verify", "--quiet", &kept])) {
-        let in_merged = landed_head.is_some_and(|merged| {
-            !merged.is_empty()
-                && (head == merged || succeeds(git(folder).args(["merge-base", "--is-ancestor", &head, merged])))
-        });
+    if let Some(head) = commit_at(folder, &kept) {
+        let in_merged = landed_head.is_some_and(|merged| is_surely_within(folder, &head, merged));
         if !in_merged && !in_its_trunk(folder, &head) {
             return false;
         }
         if let Some(wt) = worktree_of(folder, &kept)
             && wt.join(".git").is_file()
-            && !is_busy(&wt, busy)
+            && !busy.has(&wt)
             && !keeps_work(&wt, true)
             && remove_from_git(folder, &wt, true).is_ok()
             && let Some(parent) = wt.parent()
@@ -515,22 +351,25 @@ pub(crate) fn tidy_landed_branch(
             let _ = std::fs::remove_dir(parent);
         }
         fast_forward_trunk(folder, Some(name), busy);
-        if !in_a_worktree(folder, &kept) {
+        // It may have moved on meanwhile, and what it holds now be found nowhere else.
+        if !in_a_worktree(folder, &kept) && commit_at(folder, &kept).as_ref() == Some(&head) {
             let _ = out(git(folder).args(["branch", "--delete", "--force", "--", name]));
         }
     } else {
         fast_forward_trunk(folder, None, busy);
     }
     let remembered = format!("refs/remotes/origin/{name}");
-    if remote_gone && succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &remembered])) {
+    if remote_gone && commit_at(folder, &remembered).is_some() {
         let _ = out(git(folder).args(["update-ref", "-d", &remembered]));
     }
-    git(folder)
-        .args(["show-ref", "--verify", "--quiet", &kept])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.code() == Some(1))
+    is_gone(folder, &kept)
+}
+
+/// Whether git says there is no `name`, which it does not when it cannot look.
+fn is_gone(folder: &Path, name: &str) -> bool {
+    let mut asked = git(folder);
+    asked.args(["show-ref", "--verify", "--quiet", name]);
+    asked.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|told| told.code() == Some(1))
 }
 
 /// Whether `folder` is kept for the first time since the host started, so that a sweep that finds
@@ -540,60 +379,102 @@ fn first_kept(folder: &Path) -> bool {
     KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(folder.to_path_buf())
 }
 
-/// Resolves a preferred starting branch name (such as a cross-computer parent session's branch)
-/// on `origin` if present locally or on `origin/<branch>`, returning `(git_ref, display_name)`.
-/// Returns `None` when the branch does not exist here or on `origin`, so callers fall back to trunk.
-fn resolve_preferred_base(origin: &Path, wanted: &str) -> Option<(String, String)> {
-    let wanted = wanted.trim();
-    if wanted.is_empty() || validate_branch(wanted).is_err() {
-        return None;
-    }
-    let local_ref = format!("refs/heads/{wanted}");
-    let remote_ref = format!("refs/remotes/origin/{wanted}");
-    if succeeds(git(origin).args(["remote", "get-url", "origin"])) {
-        let refspec = format!("+refs/heads/{wanted}:{remote_ref}");
-        let _ = out(git(origin).args(["fetch", "--quiet", "origin", &refspec]));
-    }
-    let has_local = succeeds(git(origin).args(["rev-parse", "--verify", "--quiet", &local_ref]));
-    let has_remote = succeeds(git(origin).args(["rev-parse", "--verify", "--quiet", &remote_ref]));
-    match (has_local, has_remote) {
-        (true, true) => {
-            if succeeds(git(origin).args(["merge-base", "--is-ancestor", &local_ref, &remote_ref])) {
-                Some((remote_ref, wanted.to_owned()))
-            } else {
-                Some((local_ref, wanted.to_owned()))
-            }
-        }
-        (true, false) => Some((local_ref, wanted.to_owned())),
-        (false, true) => Some((remote_ref, wanted.to_owned())),
-        (false, false) => None,
-    }
-}
-
-/// Rejects branch names that could be interpreted as git flags or invalid refs.
-fn validate_branch(branch: &str) -> Result<()> {
-    if branch.is_empty()
-        || branch.starts_with('-')
-        || branch.starts_with('/')
-        || branch.ends_with('/')
-        || branch.ends_with('.')
-        || branch.ends_with(".lock")
-        || branch.contains("..")
-        || branch.contains("@{")
-        || branch.contains("//")
-        || branch
-            .bytes()
-            .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\'))
-    {
-        bail!("invalid git branch name: {branch:?}");
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
+    use icebow_proto::Base;
+
     use super::*;
-    use crate::files::tests::run;
+    use crate::files::{git::word, tests::run};
+
+    /// What tests make worktrees from.
+    impl Worktree {
+        pub(crate) fn make_from(&self, base: Base) -> Result<Option<String>> {
+            self.make_on(Start::Branch { base, preferred: None }, &Mutex::new(()))
+        }
+
+        fn make_for_pr(&self, number: u64, fork: bool) -> Result<()> {
+            self.make_on(Start::Pull { number, fork }, &Mutex::new(())).map(drop)
+        }
+    }
+
+    #[test]
+    fn new_files_are_never_removed_though_the_repository_hides_them_from_its_status() {
+        let (home, repo) = crate::files::tests::repository("hidden-new-files");
+        run(&repo, &["config", "status.showUntrackedFiles", "no"]);
+        let worktree = Worktree::of(&home, "w7", "repo", repo);
+        worktree.make().unwrap();
+        std::fs::write(worktree.at.join("new.txt"), "found nowhere else\n").unwrap();
+        assert!(!worktree.remove(), "a worktree with new files stays");
+        assert!(worktree.at.join("new.txt").is_file());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_same_repo_pull_request_is_opened_as_it_is_now_and_not_as_an_old_branch_here_has_it() {
+        let (home, repo) = crate::files::tests::repository("same-pr-fresh");
+        let remote = home.join("remote.git");
+        let commit = |at: &Path, says: &str| {
+            run(at, &["commit", "--quiet", "--allow-empty", "-m", says]);
+            run(at, &["rev-parse", "HEAD"])
+        };
+        run(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
+        run(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        run(&repo, &["switch", "--quiet", "-c", "tides"]);
+        commit(&repo, "tides");
+        run(&repo, &["push", "--quiet", "-u", "origin", "main", "tides"]);
+        run(&repo, &["switch", "--quiet", "main"]);
+        let theirs = home.join("theirs");
+        run(&home, &["clone", "--quiet", "--branch", "tides", remote.to_str().unwrap(), theirs.to_str().unwrap()]);
+        let newer = commit(&theirs, "more tides");
+        run(&theirs, &["push", "--quiet"]);
+
+        let open = |session: &str| {
+            let worktree = Worktree::for_pr(&home, session, "repo", repo.clone(), 7, "tides".into(), false);
+            worktree.make_for_pr(7, false).unwrap();
+            worktree
+        };
+        let head = |worktree: &Worktree| run(&worktree.at, &["rev-parse", "HEAD"]);
+        let first = open("w1");
+        assert_eq!(head(&first), newer, "a branch here that fell behind follows the pull request");
+        assert_eq!(run(&first.at, &["branch", "--show-current"]), "tides");
+        let own = commit(&first.at, "a fix not pushed");
+        assert!(first.remove());
+        let second = open("w2");
+        assert_eq!(head(&second), own, "one ahead of it is gone on with");
+        assert!(second.remove());
+        let apart = commit(&theirs, "tides move apart");
+        run(&theirs, &["push", "--quiet"]);
+        let third = open("w3");
+        assert_eq!(head(&third), apart, "and one gone its own way leaves it as it is");
+        assert_eq!(run(&repo, &["rev-parse", "tides"]), own, "keeping its commits");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_branch_here_goes_on_following_what_it_did_as_its_pull_request_is_opened() {
+        let (home, repo) = crate::files::tests::repository("same-pr-follows");
+        let remote = home.join("remote.git");
+        run(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
+        run(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        run(&repo, &["branch", "tides"]);
+        run(&repo, &["push", "--quiet", "origin", "main", "tides"]);
+        run(&repo, &["config", "branch.tides.remote", "."]);
+        run(&repo, &["config", "branch.tides.merge", "refs/heads/main"]);
+        let follows = || run(&repo, &["rev-parse", "--abbrev-ref", "tides@{upstream}"]);
+        for session in ["w1", "w2"] {
+            let worktree = Worktree::for_pr(&home, session, "repo", repo.clone(), 7, "tides".into(), false);
+            worktree.make_for_pr(7, false).unwrap();
+            assert_eq!(run(&worktree.at, &["branch", "--show-current"]), "tides");
+            assert_eq!(run(&worktree.at, &["status", "--porcelain"]), "");
+            assert_eq!(run(&worktree.at, &["rev-parse", "HEAD"]), run(&repo, &["rev-parse", "origin/tides"]));
+            assert_eq!(follows(), "main", "{session}");
+            assert!(worktree.remove());
+            // And once more, as it has fallen behind.
+            let newer = run(&repo, &["commit-tree", "-p", "tides", "-m", "more", "tides^{tree}"]);
+            run(&repo, &["push", "--quiet", "origin", &format!("{newer}:refs/heads/tides")]);
+        }
+        let _ = std::fs::remove_dir_all(home);
+    }
 
     #[test]
     fn a_worktree_made_from_a_base_starts_there_and_follows_no_branch_of_the_remote() {
@@ -1121,22 +1002,50 @@ mod tests {
         let head = word(git(&extra).args(["rev-parse", "HEAD"])).unwrap();
 
         std::fs::write(extra.join("scratch.txt"), "uncommitted\n").unwrap();
-        assert!(!tidy_landed_branch(&repo, "fix-offer", Some(&head), true, &[]), "dirty extra worktree is preserved");
+        assert!(
+            !tidy_landed_branch(&repo, "fix-offer", Some(&head), true, &Busy::of(Vec::new())),
+            "dirty extra worktree is preserved"
+        );
         assert!(extra.is_dir());
 
         std::fs::remove_file(extra.join("scratch.txt")).unwrap();
         run(&extra, &["bisect", "start"]);
-        assert!(!tidy_landed_branch(&repo, "fix-offer", Some(&head), true, &[]), "one with a paused bisect is too");
+        assert!(
+            !tidy_landed_branch(&repo, "fix-offer", Some(&head), true, &Busy::of(Vec::new())),
+            "one with a paused bisect is too"
+        );
         assert!(extra.is_dir());
         run(&extra, &["bisect", "reset"]);
 
         std::fs::write(extra.join("Cargo.lock"), "disposable\n").unwrap();
         assert!(
-            tidy_landed_branch(&repo, "fix-offer", Some(&head), true, &[]),
+            tidy_landed_branch(&repo, "fix-offer", Some(&head), true, &Busy::of(Vec::new())),
             "landed extra worktree with disposable lockfile and branch go"
         );
         assert!(!extra.exists(), "extra worktree directory is removed");
-        assert!(!succeeds(git(&repo).args(["rev-parse", "--verify", "--quiet", "refs/heads/fix-offer"])));
+        assert!(out(git(&repo).args(["rev-parse", "--verify", "--quiet", "refs/heads/fix-offer"])).is_err());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_landed_branch_that_moves_while_it_is_tidied_up_stays() {
+        let (home, repo) = crate::files::tests::repository("tidy-moved");
+        run(&repo, &["branch", "ebb"]);
+        let commit = |after: &str, named: &str| run(&repo, &["commit-tree", "-p", after, "-m", named, "main^{tree}"]);
+        let (landed, later) = (run(&repo, &["rev-parse", "ebb"]), commit("ebb", "found nowhere else"));
+        run(&repo, &["update-ref", "refs/remotes/origin/main", &commit("main", "merged")]);
+        // As the trunk is moved on, somebody else moves the branch.
+        let hook = repo.join(".git/hooks/reference-transaction");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        let moves = format!("git update-ref refs/heads/ebb {later}");
+        let moves = format!("#!/bin/sh\n[ \"$1\" = committed ] && grep -q ' refs/heads/main$' && {moves}\nexit 0\n");
+        std::fs::write(&hook, moves).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        run(&repo, &["switch", "--quiet", "--detach"]);
+        assert!(!tidy_landed_branch(&repo, "ebb", Some(&landed), false, &Busy::of(Vec::new())));
+        assert_eq!(run(&repo, &["rev-parse", "main"]), run(&repo, &["rev-parse", "origin/main"]));
+        assert_eq!(run(&repo, &["rev-parse", "ebb"]), later);
         let _ = std::fs::remove_dir_all(home);
     }
 
@@ -1164,18 +1073,18 @@ mod tests {
         run(&repo, &["branch", "-D", "feat/team"]);
         let _ = out(git(&repo).args(["update-ref", "-d", "refs/remotes/origin/feat/team"]));
 
+        let preferring = |wanted| Start::Branch { base: Base::Trunk, preferred: Some(wanted) };
+        let alone = Mutex::new(());
+
         // 1. Target computer has `feat/team` on origin -> fetches and branches from `feat/team`, NOT `unrelated-local-wip`.
         let wt1 = Worktree::of(&home, "w101", "repo", repo.clone());
-        assert_eq!(wt1.make_from_preferred_or(Base::Trunk, Some("feat/team")).unwrap().as_deref(), Some("feat/team"));
+        assert_eq!(wt1.make_on(preferring("feat/team"), &alone).unwrap().as_deref(), Some("feat/team"));
         assert_eq!(word(git(&wt1.at).args(["rev-parse", "HEAD"])).unwrap(), feat_sha);
         assert_ne!(feat_sha, unrelated_sha);
 
         // 2. Parent's branch is unpushed (`unpushed-mac-branch`) -> falls back to `main`, NOT `unrelated-local-wip`.
         let wt2 = Worktree::of(&home, "w102", "repo", repo.clone());
-        assert_eq!(
-            wt2.make_from_preferred_or(Base::Trunk, Some("unpushed-mac-branch")).unwrap().as_deref(),
-            Some("main")
-        );
+        assert_eq!(wt2.make_on(preferring("unpushed-mac-branch"), &alone).unwrap().as_deref(), Some("main"));
         assert_eq!(word(git(&wt2.at).args(["rev-parse", "HEAD"])).unwrap(), main_sha);
         let _ = std::fs::remove_dir_all(home);
     }

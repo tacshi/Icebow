@@ -64,12 +64,15 @@ pub(crate) fn with_grouped_threads<R>(
             pairs.sort_by_key(|(_, session)| Reverse(session.updated_ms));
             let by_key: HashMap<IndexedSessionKey<'_>, &SessionSummary> =
                 pairs.iter().map(|&(k, session)| (k, session)).collect();
+            // One that asked and moved since is found by its id, which no other session has.
+            let by_id: HashMap<&str, IndexedSessionKey<'_>> = pairs.iter().map(|&(key, _)| (key.1, key)).collect();
             let specs = group_session_threads_with(
                 &pairs,
                 |k| indexed_sidecars.get(k).copied(),
                 |&(host_idx, _), asker| {
-                    let parent_host = index.resolve_asker_host(host_idx, asker)?;
-                    Some((parent_host, asker.session.0.as_str()))
+                    let id = asker.session.0.as_str();
+                    let asked_from = index.resolve_asker_host(host_idx, asker).map(|host| (host, id));
+                    asked_from.filter(|key| by_key.contains_key(key)).or_else(|| by_id.get(id).copied())
                 },
                 |&(host_idx, _), session| index.resolve_bot_plugin_group(host_idx, session),
             );

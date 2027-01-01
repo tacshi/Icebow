@@ -1198,3 +1198,129 @@ fn how_a_sessions_repositories_stand_never_opens_that_session() {
     assert!(matches!(heard, Update::Checkouts { .. }), "{heard:?}");
     host.end();
 }
+
+#[test]
+fn evicted_unwatched_session_clears_cursor_so_rewatch_does_not_lose_history() {
+    let shared = test_shared();
+    let s = SessionId("w-evicted".into());
+    shared.watched.lock().unwrap().push(s.clone());
+    let mut keeper = Keeper {
+        host: Host::Here(PathBuf::from("/tmp/icebow-evict-test")),
+        subscribe: SubscribeMode::Full,
+        shared: Arc::clone(&shared),
+        hear: Arc::new(Mutex::new(Box::new(|_| {}))),
+        sessions: Sessions::default(),
+        timelines: HashMap::new(),
+        dialed: None,
+        watchdog: WatchdogConfig::for_host(&Host::Here(PathBuf::from("/tmp/icebow-evict-test"))),
+        subscribe_synced: None,
+        last_link: None,
+    };
+    keeper
+        .take(Frame::Item {
+            session: s.clone(),
+            seq: Seq(5),
+            at: 1_000,
+            item: Item::Note { text: "earlier step".into() },
+        })
+        .unwrap();
+    assert_eq!(shared.cursors.lock().unwrap().get(&s).copied(), Some(Seq(5)));
+
+    // Evict from `watched` (e.g. LRU cap reached), then receive a trailing frame for `s`.
+    shared.watched.lock().unwrap().clear();
+    keeper
+        .take(Frame::Item {
+            session: s.clone(),
+            seq: Seq(6),
+            at: 2_000,
+            item: Item::Note { text: "after eviction".into() },
+        })
+        .unwrap();
+    assert!(!keeper.timelines.contains_key(&s));
+    assert_eq!(
+        shared.cursors.lock().unwrap().get(&s).copied(),
+        None,
+        "cursor must be cleared when timelines drops an unwatched session so re-watch replays 1..=N"
+    );
+}
+
+#[test]
+fn look_again_within_hangs_up_wedged_connection_when_send_queue_is_full() {
+    let shared = test_shared();
+    let (tx, _rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+    tx.try_send(vec![1]).unwrap(); // Fill channel completely to simulate wedged TCP writer
+    let hung_up = Arc::new(AtomicBool::new(false));
+    let hung_up_flag = Arc::clone(&hung_up);
+    *shared.out.lock().unwrap() = Some(Out {
+        send: Some(tx),
+        hang_up: Arc::new(move || {
+            hung_up_flag.store(true, Ordering::SeqCst);
+        }),
+    });
+    shared.look_again_within(Duration::from_millis(40));
+    assert!(
+        hung_up.load(Ordering::SeqCst),
+        "look_again_within must hang up a wedged connection even when the outgoing sync_channel is full"
+    );
+}
+
+#[test]
+fn read_file_correlates_by_request_id_for_worktree_remap_and_drops_superseded_replies() {
+    let mut host = Played::begin("read-file");
+    let session = SessionId("w-wt".into());
+    assert!(host.client.ask(Call::ReadFile { session: session.clone(), path: "/repo/src/lib.rs".into() }));
+    let Ok(Frame::Req { id: first_id, .. }) = next(&mut host.asks, &mut host.reader) else {
+        panic!("expected first ReadFile request");
+    };
+
+    // A second request supersedes the first before the first answers.
+    assert!(host.client.ask(Call::ReadFile { session: session.clone(), path: "/repo/src/main.rs#L12".into() }));
+    let Ok(Frame::Req { id: second_id, .. }) = next(&mut host.asks, &mut host.reader) else {
+        panic!("expected second ReadFile request");
+    };
+
+    // The daemon answers the second request with a remapped worktree path, then answers the stale
+    // first request out of order.
+    let make_res = |path: &str, name: &str| {
+        Answer::Ok(serde_json::json!({
+            "of": "w-wt",
+            "file": {
+                "path": path,
+                "name": name,
+                "text": "fn main() {}",
+                "markdown": false,
+                "language": "rust",
+                "cut": false,
+                "can_open": true,
+                "can_edit": true,
+                "bytes": 12,
+                "binary": false,
+                "download": ""
+            }
+        }))
+    };
+    host.say(Frame::Res {
+        id: second_id,
+        answer: make_res("/Users/ada/.icebow/worktrees/w-wt/repo/src/main.rs", "main.rs"),
+    });
+    host.say(Frame::Res {
+        id: first_id,
+        answer: make_res("/Users/ada/.icebow/worktrees/w-wt/repo/src/lib.rs", "lib.rs"),
+    });
+
+    let heard = host.hears();
+    match heard {
+        Update::FileRead { session: of, requested, file, .. } => {
+            assert_eq!(of, session);
+            assert_eq!(requested.as_deref(), Some("/repo/src/main.rs#L12"));
+            assert_eq!(file.path, "/Users/ada/.icebow/worktrees/w-wt/repo/src/main.rs");
+        }
+        other => panic!("expected correlated FileRead, got {other:?}"),
+    }
+    // Verify the superseded first_id reply was dropped instead of emitted after the second reply.
+    assert!(
+        host.updates.recv_timeout(Duration::from_millis(120)).is_err(),
+        "superseded ReadFile reply must be dropped by icebow-client"
+    );
+    host.end();
+}

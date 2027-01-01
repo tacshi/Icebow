@@ -102,3 +102,27 @@ async fn fetch(from: String, folder: PathBuf) -> Result<Clip, String> {
         fetched.await.unwrap_or_else(|| Err("Fetching the sound was cut short.".to_owned()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn play_observes_hush_called_before_first_poll() {
+        let _guard = air::ONE_TEST_AT_A_TIME.lock().await;
+        let folder = std::env::temp_dir().join(format!("icebow-sound-hush-{}", std::process::id()));
+        let fut = play(
+            String::new(),
+            folder,
+            AudioPace::default(),
+            std::future::pending::<()>(),
+            std::future::pending::<()>(),
+        );
+        // Call `hush()` BEFORE the returned future is ever polled.
+        air::hush();
+        let outcome = tokio::time::timeout(std::time::Duration::from_millis(200), fut)
+            .await
+            .expect("play must resolve immediately when hushed before first poll");
+        assert_eq!(outcome, Ok(AudioState::Stopped));
+    }
+}

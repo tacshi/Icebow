@@ -1,7 +1,7 @@
 //! The sessions and files the words of a conversation name, read out of their Markdown as chips
 //! (see [`crate::timeline::naming`]). The first time a message names a session, its chip has the
 //! session's title too. A name of a session the app does not know stays as it was written, and so
-//! does one inside another name: a branch or a path (`icebow/w4`), a web address (`w3.org`).
+//! does one inside another name: a branch or a path (`icebow/w-4k9m2x`), a web address (`w-3d7qpe.org`).
 
 use std::{collections::HashSet, rc::Rc};
 
@@ -204,7 +204,7 @@ mod tests {
         document
     }
 
-    /// The paragraph's inlines, a session's chip as `[w4]`, or `[w4*]` the first time, and a file's
+    /// The paragraph's inlines, a session's chip as `[w-4k9m2x]`, or `[w-4k9m2x*]` the first time, and a file's
     /// as `[file path]`.
     fn shown(document: &Document) -> Vec<String> {
         fn line(content: &[Inline], out: &mut String) {
@@ -239,48 +239,60 @@ mod tests {
 
     #[test]
     fn a_session_named_again_is_a_chip_without_its_title() {
-        let document =
-            read("**w4 went beyond what I asked.**\n\nw3 has it. w4 also asks.", &[], &[("w3", None), ("w4", None)]);
-        assert_eq!(shown(&document), ["[w4*] went beyond what I asked.", "[w3*] has it. [w4] also asks."]);
+        let document = read(
+            "**w-4k9m2x went beyond what I asked.**\n\nw-3d7qpe has it. w-4k9m2x also asks.",
+            &[],
+            &[("w-3d7qpe", None), ("w-4k9m2x", None)],
+        );
+        assert_eq!(
+            shown(&document),
+            ["[w-4k9m2x*] went beyond what I asked.", "[w-3d7qpe*] has it. [w-4k9m2x] also asks."]
+        );
     }
 
     #[test]
     fn an_id_no_session_has_stays_words() {
-        let document = read("w9 is gone, w4 is not.", &[], &[("w4", None)]);
-        assert_eq!(shown(&document), ["w9 is gone, [w4*] is not."]);
+        let document = read("w-9zt5ms is gone, w-4k9m2x is not.", &[], &[("w-4k9m2x", None)]);
+        assert_eq!(shown(&document), ["w-9zt5ms is gone, [w-4k9m2x*] is not."]);
     }
 
     #[test]
     fn code_links_and_addresses_keep_their_words() {
-        let words = "Merged `icebow/w4`, see [w4](https://example.com) and w4.org; w4 is done.";
-        let document = read(words, &[], &[("w4", None)]);
-        assert_eq!(shown(&document), ["Merged icebow/w4, see w4 and w4.org; [w4*] is done."]);
+        let words = "Merged `icebow/w-4k9m2x`, see [w-4k9m2x](https://example.com) and w-4k9m2x.org; w-4k9m2x is done.";
+        let document = read(words, &[], &[("w-4k9m2x", None)]);
+        assert_eq!(shown(&document), ["Merged icebow/w-4k9m2x, see w-4k9m2x and w-4k9m2x.org; [w-4k9m2x*] is done."]);
     }
 
     #[test]
     fn an_id_in_a_branch_or_a_path_keeps_its_words() {
-        let words = r"Rebased icebow/w4 in worktrees/w4/src and C:\work\w4, so w4 is done.";
-        let document = read(words, &[], &[("w4", None)]);
-        assert_eq!(shown(&document), [r"Rebased icebow/w4 in worktrees/w4/src and C:\work\w4, so [w4*] is done."]);
+        let words = r"Rebased icebow/w-4k9m2x in worktrees/w-4k9m2x/src and C:\work\w-4k9m2x, so w-4k9m2x is done.";
+        let document = read(words, &[], &[("w-4k9m2x", None)]);
+        assert_eq!(
+            shown(&document),
+            [r"Rebased icebow/w-4k9m2x in worktrees/w-4k9m2x/src and C:\work\w-4k9m2x, so [w-4k9m2x*] is done."]
+        );
     }
 
     #[test]
     fn a_session_on_another_computer_is_named_with_it() {
-        let words = "w7 on The studio PC builds it while w7 here waits.";
-        let document = read(words, &["The studio PC"], &[("w7", Some("The studio PC")), ("w7", None)]);
-        assert_eq!(shown(&document), ["[w7* @The studio PC] on The studio PC builds it while [w7*] here waits."]);
+        let words = "w-7h2vrc on The studio PC builds it while w-7h2vrc here waits.";
+        let document = read(words, &["The studio PC"], &[("w-7h2vrc", Some("The studio PC")), ("w-7h2vrc", None)]);
+        assert_eq!(
+            shown(&document),
+            ["[w-7h2vrc* @The studio PC] on The studio PC builds it while [w-7h2vrc*] here waits."]
+        );
     }
 
     #[test]
     fn a_computer_is_named_as_it_is_written() {
         let document = read(
-            "w7 on Rocky's Mac (2) is done, and w8 on Mac Studio too.",
+            "w-7h2vrc on Rocky's Mac (2) is done, and w-8c4jnb on Mac Studio too.",
             &["Mac", "Mac Studio", "Rocky's Mac (2)"],
-            &[("w7", Some("Rocky's Mac (2)")), ("w8", Some("Mac Studio"))],
+            &[("w-7h2vrc", Some("Rocky's Mac (2)")), ("w-8c4jnb", Some("Mac Studio"))],
         );
         assert_eq!(
             shown(&document),
-            ["[w7* @Rocky's Mac (2)] on Rocky's Mac (2) is done, and [w8* @Mac Studio] on Mac Studio too."]
+            ["[w-7h2vrc* @Rocky's Mac (2)] on Rocky's Mac (2) is done, and [w-8c4jnb* @Mac Studio] on Mac Studio too."]
         );
     }
 

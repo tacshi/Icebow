@@ -3,7 +3,13 @@ use icebow_proto::{Event, MAX_PLUGIN_LINKS_PER_SESSION, PluginLink, SessionId};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Store, Timed, add, changed, immediate_tx, now_ms};
+use super::{
+    Store, Timed,
+    database::immediate_tx,
+    items::{Kind, latest},
+    now_ms,
+    summaries::changed,
+};
 
 fn clamp_i64(val: u64) -> i64 {
     i64::try_from(val).unwrap_or(i64::MAX)
@@ -87,7 +93,7 @@ impl Store {
     /// Reads the recorded Git before/after turn snapshots for `(session, turn)` from `turns`.
     pub(crate) fn turn_checkpoints(&self, session: &SessionId, turn: u64) -> Result<Vec<TurnCheckpoint>> {
         let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
-        let mut stmt = self.db.prepare(
+        let mut stmt = self.db.prepare_cached(
             "SELECT name, path, before, after, files, branch, head
              FROM turns
              WHERE session_id = ?1 AND turn = ?2
@@ -137,7 +143,8 @@ impl Store {
     /// Removes all `session_plugin_links` contributed by `plugin` (e.g. when disabled or removed).
     pub(crate) fn remove_plugin_links_for_plugin(&mut self, plugin: &str) -> Result<Vec<Event>> {
         let affected: Vec<i64> = {
-            let mut stmt = self.db.prepare("SELECT DISTINCT session_id FROM session_plugin_links WHERE plugin = ?1")?;
+            let mut stmt =
+                self.db.prepare_cached("SELECT DISTINCT session_id FROM session_plugin_links WHERE plugin = ?1")?;
             stmt.query_map([plugin], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?
         };
         if affected.is_empty() {
@@ -166,23 +173,16 @@ impl Store {
         payload: &serde_json::Value,
     ) -> Result<()> {
         let sid = self.row(session)?;
-        let mut newest = self.db.prepare(
-            "SELECT body FROM items WHERE session_id = ?1 AND instr(body, '\"card_id\"') > 0 ORDER BY seq DESC",
-        )?;
-        let mut rows = newest.query(params![sid])?;
-        while let Some(row) = rows.next()? {
-            let body: String = row.get(0)?;
-            let Ok(icebow_proto::Item::PluginCard { plugin: by, card_id: id, blocks, actions, .. }) =
-                serde_json::from_str(&body)
-            else {
-                continue;
-            };
-            if by == plugin && id == card_id {
-                return icebow_proto::check_card_action(&blocks, &actions, action_id, payload)
-                    .map_err(anyhow::Error::msg);
+        let card = latest(&self.db, sid, Kind::PluginCard, |timed| match timed.item {
+            icebow_proto::Item::PluginCard { plugin: by, card_id: id, blocks, actions, .. }
+                if by == plugin && id == card_id =>
+            {
+                Some((blocks, actions))
             }
-        }
-        Ok(())
+            _ => None,
+        })?;
+        let Some((blocks, actions)) = card else { return Ok(()) };
+        icebow_proto::check_card_action(&blocks, &actions, action_id, payload).map_err(anyhow::Error::msg)
     }
 
     /// Appends an `Item::PluginCard` into `session`'s conversation log.
@@ -193,7 +193,7 @@ impl Store {
     ) -> Result<(Timed, Event)> {
         let sid = self.row(session)?;
         let tx = immediate_tx(&mut self.db)?;
-        let out = add(&tx, sid, card)?;
+        let out = Self::add(&tx, sid, card)?;
         tx.commit()?;
         Ok(out)
     }

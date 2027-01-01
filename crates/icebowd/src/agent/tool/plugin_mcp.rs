@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
     sync::RwLock,
-    time::Duration,
 };
 
 use icebow_proto::{
@@ -10,6 +9,8 @@ use icebow_proto::{
     decode_plugin_tool_name,
 };
 use serde_json::{Value, json};
+
+use super::calls::{ToolCall, seconds, seconds_schema};
 
 pub(super) const PROPOSE_PLUGIN: &str = "propose_plugin";
 pub(super) const PROPOSE_PLUGIN_BUSY: &str = "Asking to install plugin\u{2026}";
@@ -74,7 +75,7 @@ pub(super) fn read_only_for(tool: &str) -> Option<&'static str> {
 }
 
 pub(super) fn invoke(
-    home: &Path,
+    host: &ToolCall,
     session: &SessionId,
     name: &str,
     arguments: &Value,
@@ -88,7 +89,7 @@ pub(super) fn invoke(
         tool: tool.to_owned(),
         arguments: arguments.clone(),
     };
-    let answer = icebow_client::ask_once_with_timeout(home, call, Duration::from_secs(270))?;
+    let answer = host.ask_waiting(call, 0)?;
     Ok((format_plugin_tool_output(&answer["result"]), None))
 }
 
@@ -148,7 +149,7 @@ pub(super) fn read_plugin_skill_schema() -> Value {
     })
 }
 
-pub(super) fn invoke_read_plugin_skill(home: &Path, given: &Value) -> Result<(String, Option<Errand>), String> {
+pub(super) fn invoke_read_plugin_skill(host: &ToolCall, given: &Value) -> Result<(String, Option<Errand>), String> {
     let plugin = given["plugin"]
         .as_str()
         .map(str::trim)
@@ -162,7 +163,7 @@ pub(super) fn invoke_read_plugin_skill(home: &Path, given: &Value) -> Result<(St
         .ok_or_else(|| format!("{READ_PLUGIN_SKILL} needs `skill`."))?
         .to_owned();
     let path = given["path"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    let answer = icebow_client::ask_once(home, Call::ReadPluginSkill { plugin, skill, path })?;
+    let answer = host.ask(Call::ReadPluginSkill { plugin, skill, path })?;
     let content = answer["content"].as_str().unwrap_or_default().to_owned();
     Ok((content, None))
 }
@@ -174,20 +175,16 @@ pub(super) fn propose_plugin_schema() -> Value {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {
-                    "type": "string",
-                    "enum": ["save", "delete"],
-                    "description": "\"save\" installs or updates it."
-                },
+                "action": { "type": "string", "enum": ["save", "delete"] },
                 "id": { "type": "string", "description": "Plugin slug." },
-                "source_dir": { "type": "string", "description": "Workspace folder with its icebow-plugin.json." },
+                "source_dir": { "type": "string", "description": "Folder with its icebow-plugin.json." },
                 "files": {
                     "type": "object",
                     "additionalProperties": { "type": "string" },
-                    "description": "Or its files, as path to text."
+                    "description": "Or its files, path to text."
                 },
                 "summary": { "type": "string", "description": "Short, shown to the person." },
-                "seconds": { "type": "integer", "description": "Max wait (default 60, max 600)." }
+                "seconds": seconds_schema()
             },
             "required": ["action", "id"]
         }
@@ -195,7 +192,7 @@ pub(super) fn propose_plugin_schema() -> Value {
 }
 
 pub(super) fn invoke_propose_plugin(
-    home: &Path,
+    host: &ToolCall,
     session: &SessionId,
     given: &Value,
 ) -> Result<(String, Option<Errand>), String> {
@@ -221,15 +218,9 @@ pub(super) fn invoke_propose_plugin(
         }
     }
     let summary = given["summary"].as_str().unwrap_or_default().trim().to_owned();
-    let wait = given["seconds"].as_u64().unwrap_or(0);
+    let wait = seconds(given);
     let proposal = PluginProposal { action, id, source_dir, files, summary };
-    let effective_wait = if wait == 0 { 60 } else { wait.min(600) };
-    let timeout = Duration::from_secs(effective_wait.saturating_add(30).max(120));
-    let answer = icebow_client::ask_once_with_timeout(
-        home,
-        Call::ProposePlugin { session: session.clone(), proposal, wait },
-        timeout,
-    )?;
+    let answer = host.ask_waiting(Call::ProposePlugin { session: session.clone(), proposal, wait }, wait)?;
     let told = answer["told"].as_str().unwrap_or("Done.").to_owned();
     Ok((told, None))
 }

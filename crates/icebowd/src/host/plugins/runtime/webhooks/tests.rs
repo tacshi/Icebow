@@ -33,10 +33,10 @@ use super::{
     store::{EnqueueOutcome, MAX_STORED_PER_PLUGIN},
 };
 use crate::host::plugins::{
-    allow_unsandboxed_plugins_on_unsupported_os,
+    PluginManager, allow_unsandboxed_plugins_on_unsupported_os,
     extensions::{build_plugin_save_request, stage_plugin_proposal},
     lifecycle::updates::compute_update_warnings,
-    manifest::PluginManifest,
+    manifest::{PluginManifest, PluginSource},
     tests::{FakeBridge, open_manager},
 };
 
@@ -936,6 +936,8 @@ async fn slow_plugin_does_not_block_fast_plugin_webhooks() {
     mgr.add_from_dir(&slow_dir).await.unwrap();
     mgr.add_from_dir(&fast_dir).await.unwrap();
     mgr.begin();
+    // Its program runs from here on, as a busy computer may take longer to start one than is waited below.
+    mgr.call_plugin("wh-fast", None, None, "read_received", json!({})).await.unwrap();
 
     // Enqueue slow BEFORE fast.
     mgr.webhooks.store().enqueue_verified("wh-slow", "ev", "d-slow", &BTreeMap::new(), b"{}", 1_000).unwrap();
@@ -1779,4 +1781,66 @@ async fn keys_that_cannot_be_read_are_not_read_over_and_over() {
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
     assert!(reads <= 2, "read the locked keys {reads} times in half a second");
+}
+
+/// Two computers that share the plugin `id`, each with the webhooks of its own version of it.
+async fn on_two(tmp: &Path, id: &str, of_mac: Value, of_pc: Value) -> (Arc<PluginManager>, Arc<PluginManager>) {
+    let _ = std::fs::remove_dir_all(tmp);
+    let (mac, _) = open_manager(&tmp.join("mac"), Arc::new(FakeBridge::default()));
+    let (pc, _) = open_manager(&tmp.join("pc"), Arc::new(FakeBridge::default()));
+    for (mgr, host, webhooks) in [(&mac, "host-mac", of_mac), (&pc, "host-pc", of_pc)] {
+        mgr.set_test_host_id(host);
+        mgr.webhooks.set_test_service(Some("https://hooks.icebow.dev".into()), None);
+        let fixture = tmp.join(host);
+        write_webhook_fixture(&fixture, id, webhooks, "");
+        mgr.install_from_dir_inner(&fixture, PluginSource::Custom, true, None, true).await.unwrap();
+    }
+    (mac, pc)
+}
+
+fn address_of(mgr: &PluginManager, id: &str, webhook: &str) -> String {
+    let webhooks = mgr.summary_of(id).unwrap().webhooks;
+    webhooks.into_iter().find(|one| one.id == webhook).unwrap().url
+}
+
+#[tokio::test]
+async fn an_address_stays_though_the_other_computer_has_another_version_of_the_plugin() {
+    let tmp = std::env::temp_dir().join(format!("icebow-wh-versions-{}", std::process::id()));
+    let webhook = |id: &str| json!({ "id": id, "label": id, "verify": "plugin" });
+    let (mac, pc) =
+        on_two(&tmp, "wh-two", json!([webhook("old"), webhook("new")]), json!([webhook("old"), webhook("own")])).await;
+    let ids = ["wh-two".to_owned()];
+    let relay = |from: &PluginManager, to: &PluginManager| {
+        to.apply_synced(&from.synced_snapshot()).unwrap();
+        to.import_webhook_inboxes(&from.export_webhook_inboxes(&ids)).unwrap()
+    };
+    relay(&mac, &pc);
+    relay(&pc, &mac);
+    relay(&mac, &pc);
+    let before = (address_of(&mac, "wh-two", "new"), address_of(&pc, "wh-two", "own"));
+    assert_eq!(address_of(&mac, "wh-two", "old"), address_of(&pc, "wh-two", "old"));
+    for _ in 0..2 {
+        assert!(!relay(&pc, &mac) && !relay(&mac, &pc), "both have all there is");
+    }
+    assert_eq!((address_of(&mac, "wh-two", "new"), address_of(&pc, "wh-two", "own")), before);
+    mac.shutdown().await;
+    pc.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn a_plugin_that_had_no_webhooks_for_a_while_gets_an_address_again() {
+    let tmp = std::env::temp_dir().join(format!("icebow-wh-back-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (mgr, _) = open_manager(&tmp, Arc::new(FakeBridge::default()));
+    mgr.webhooks.set_test_service(Some("https://hooks.icebow.dev".into()), None);
+    let some = json!([{ "id": "ev", "label": "Events", "verify": "plugin" }]);
+    for webhooks in [some.clone(), json!([]), some] {
+        let fixture = tmp.join("fixture");
+        write_webhook_fixture(&fixture, "wh-back", webhooks, "");
+        mgr.install_from_dir_inner(&fixture, PluginSource::Custom, true, None, true).await.unwrap();
+    }
+    assert!(!address_of(&mgr, "wh-back", "ev").is_empty());
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
 }

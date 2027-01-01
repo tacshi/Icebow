@@ -331,12 +331,7 @@ impl SyncedAgentPrefs {
             self.guardian = incoming.guardian.clone();
             changed = true;
         }
-        if self.options.keys().any(|key| key.starts_with(AGY_OPTIONS_BEFORE)) {
-            self.options = options_by_present_names(&self.options);
-            changed = true;
-        }
-        let options = options_by_present_names(&incoming.options);
-        changed |= merge_lww_map(&mut self.options, &options, |v| v.updated_ms, |_, v| v.updated_ms > 0);
+        changed |= merge_lww_map(&mut self.options, &incoming.options, |v| v.updated_ms, |_, v| v.updated_ms > 0);
         changed |=
             merge_lww_map(&mut self.team_access, &incoming.team_access, |v| v.updated_ms, |_, v| v.updated_ms > 0);
         changed
@@ -504,21 +499,6 @@ fn lww_wins<T: Serialize + PartialEq>(current_ms: u64, current: &T, incoming_ms:
 
 fn is_active_instruction_piece(id: &str, piece: &SyncedPiece) -> bool {
     !id.trim().is_empty() && (piece.updated_ms > 0 || piece.yours.is_some() || piece.off || piece.deleted)
-}
-
-/// What agy's options were kept under before Icebow called it by its command. A computer or phone not
-/// updated yet still sends them so.
-const AGY_OPTIONS_BEFORE: &str = "Antigravity:";
-
-/// Options keyed `"<agent_name>:<option_id>"`, by the names agents go by now: the latest choice, or
-/// clearing, of each when kept under both.
-pub fn options_by_present_names(options: &BTreeMap<String, SyncedText>) -> BTreeMap<String, SyncedText> {
-    let mut named = BTreeMap::new();
-    for (key, kept) in options {
-        let key = key.strip_prefix(AGY_OPTIONS_BEFORE).map_or_else(|| key.clone(), |option| format!("agy:{option}"));
-        merge_lww_map(&mut named, &BTreeMap::from([(key, kept.clone())]), |v| v.updated_ms, |_, _| true);
-    }
-    named
 }
 
 fn merge_lww_map<T: Clone + Serialize + PartialEq>(
@@ -776,7 +756,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shared_config_lww_merge_is_commutative_idempotent_and_tolerates_legacy_roles_field() {
+    fn shared_config_lww_merge_is_commutative_idempotent_and_tolerates_a_part_left_out() {
         let mut mac = SharedConfig::default();
         mac.instructions.insert(
             "tidying".into(),
@@ -811,8 +791,8 @@ mod tests {
         assert_eq!(mac_then_pc.own_words.text, "");
         assert_eq!(mac_then_pc.own_words.updated_ms, 2_000);
 
-        let legacy = r#"{"roles":{"reviewer":{"updated_ms":1000,"spec":{"label":"Reviewer"}}},"own_words":{"updated_ms":3000,"text":"Be concise."}}"#;
-        let parsed: SharedConfig = serde_json::from_str(legacy).unwrap();
+        let parsed: SharedConfig =
+            serde_json::from_str(r#"{"own_words":{"updated_ms":3000,"text":"Be concise."}}"#).unwrap();
         assert_eq!(parsed.own_words.text, "Be concise.");
         assert_eq!(parsed.own_words.updated_ms, 3_000);
         assert!(parsed.forges.is_empty());
@@ -1031,29 +1011,6 @@ mod tests {
 
         let roundtrip: SharedConfig = serde_json::from_str(&serde_json::to_string(&ab).unwrap()).unwrap();
         assert_eq!(roundtrip, ab);
-    }
-
-    #[test]
-    fn options_an_older_computer_keeps_for_antigravity_are_agys() {
-        let text = |updated_ms, text: &str| SyncedText { updated_ms, text: text.into() };
-        let mut older = SharedConfig::default();
-        older.agents.options.insert("Antigravity:model".into(), text(300, "gemini-pro"));
-        older.agents.options.insert("Antigravity:mode".into(), text(100, "auto"));
-        let mut newer = SharedConfig::default();
-        newer.agents.options.insert("agy:model".into(), text(200, "gemini-flash"));
-        newer.agents.options.insert("agy:mode".into(), text(200, "plan"));
-
-        let mut merged = newer.clone();
-        assert!(merged.merge(&older));
-        let options = BTreeMap::from([
-            ("agy:mode".to_owned(), text(200, "plan")),
-            ("agy:model".to_owned(), text(300, "gemini-pro")),
-        ]);
-        assert_eq!(merged.agents.options, options, "the later choice stands, whichever name it came under");
-        assert!(!merged.merge(&older), "an older computer sending its own again changes nothing");
-
-        older.merge(&newer);
-        assert_eq!(older, merged);
     }
 
     #[test]

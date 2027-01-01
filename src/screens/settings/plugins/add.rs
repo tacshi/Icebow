@@ -564,7 +564,7 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                                 .title(tr_string("settings.plugins.add.select_folder_title"))
                                 .button_label(tr_string("common.select"));
                             if let Ok(Some(chosen)) = dialog.open_folder().await {
-                                install_path.set(chosen.to_string_lossy().into_owned());
+                                let _ = install_path.try_set(chosen.to_string_lossy().into_owned());
                             }
                         });
                     }) as Box<dyn Fn()>

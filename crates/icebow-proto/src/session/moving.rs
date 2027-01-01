@@ -3,10 +3,26 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{git::ForgeRemote, id::HostId};
+use crate::{
+    git::ForgeRemote,
+    id::{HostId, SessionId},
+};
 
 /// How long the computer a session left keeps its copy, so moving back is quick.
 pub const COPY_KEPT_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+const STOPPED_TO_GO_ON: &str = "Stopped to go on at ";
+
+/// What a session says whose turn was stopped to go on with it at `computer`.
+pub fn stopped_to_go_on(computer: &str) -> String {
+    format!("{STOPPED_TO_GO_ON}{computer}.")
+}
+
+/// Whether `says` is why a turn stopped that goes on wherever its session ends up, as
+/// [`stopped_to_go_on`] has it: it neither failed nor was it stopped by the person.
+pub fn is_stopped_to_go_on(says: &str) -> bool {
+    says.starts_with(STOPPED_TO_GO_ON)
+}
 
 /// How far a session has moved, as each computer it touches tells it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,7 +158,7 @@ pub struct MoveStop {
     pub port: Option<u16>,
 }
 
-/// What the computer a session is on asks of the one it moves to.
+/// What the computer a session is on asks of the one it moves to, or of the one its team is led from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "act", rename_all = "snake_case")]
 pub enum MoveInAct {
@@ -158,6 +174,9 @@ pub enum MoveInAct {
         /// The agent that remembers it, by its kind, as `claude`: none when none could.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         memory: Option<String>,
+        /// The team it stays a member of.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team: Option<MovedTeam>,
     },
     /// Sets it up from what was attached as `parcel`, without going on with it yet.
     TakeIn { parcel: String },
@@ -165,6 +184,31 @@ pub enum MoveInAct {
     GoOn { parcel: String },
     /// Clears `parcel` and what was set up from it: it does not come.
     Drop { parcel: String },
+    /// Says to the computer that the team of `root` is led from, which it is a member of, that it moves
+    /// to `to`, for the team to reach it there.
+    TeamFollows {
+        root: SessionId,
+        to: HostId,
+        /// The name of `to`, and the agent it goes on with there.
+        computer: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        agent_id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        agent_name: String,
+        /// It went on there. Otherwise this only asks whether the team could follow it there.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        gone: bool,
+    },
+}
+
+/// The team a session that moves is a member of. It stays one: its board is where it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovedTeam {
+    /// The session that leads it.
+    pub root: SessionId,
+    /// The computer its lead and its board are on, and the name of that.
+    pub host: HostId,
+    pub computer: String,
 }
 
 /// A repository of a session that moves, for the other computer to find its own copy of.
@@ -193,6 +237,9 @@ pub struct MoveMet {
     /// Whether that agent can pick up what the one here remembers.
     #[serde(default)]
     pub remembers: bool,
+    /// Whether the session stays in the team it was said to be in: an older Icebow leaves that out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps_team: bool,
 }
 
 #[cfg(test)]
@@ -223,5 +270,20 @@ mod tests {
         assert_eq!(at(MoveStage::Came).kept_until_ms(), None);
         let newer = r#"{"stage":"resting_on_the_way","host":"h1","computer":"ROCKYPC","at_ms":1}"#;
         assert_eq!(serde_json::from_str::<SessionMove>(newer).unwrap().stage, MoveStage::Unknown);
+    }
+
+    #[test]
+    fn a_turn_stopped_for_a_move_is_told_from_one_the_person_stopped() {
+        assert!(is_stopped_to_go_on(&stopped_to_go_on("ROCKYPC")));
+        assert!(!is_stopped_to_go_on("Stopped by you."));
+    }
+
+    #[test]
+    fn an_older_icebow_says_nothing_of_the_team_it_is_asked_about() {
+        let met: MoveMet = serde_json::from_str(r#"{"have":[],"agent":"Claude Code","remembers":true}"#).unwrap();
+        assert!(met.remembers && !met.keeps_team);
+        let older = r#"{"act":"meet","repos":[],"agent":"codex-acp"}"#;
+        let MoveInAct::Meet { team, .. } = serde_json::from_str(older).unwrap() else { panic!("it asks") };
+        assert_eq!(team, None);
     }
 }

@@ -1,20 +1,15 @@
 //! The `settings` tool: what agents read and change of Icebow's settings.
 
-use std::{path::Path, time::Duration};
-
 use icebow_proto::{Call, SessionId, SettingChange};
 use serde_json::{Value, json};
 
-use super::format::words;
+use super::{
+    calls::{ToolCall, seconds, seconds_schema},
+    format::words,
+};
 
 pub(super) const SETTINGS: &str = "settings";
 pub(super) const SETTINGS_BUSY: &str = "Looking at your settings\u{2026}";
-
-/// How long the person is asked, unless told otherwise, in seconds.
-const USUAL_WAIT: u64 = 50;
-const LONGEST_WAIT: u64 = 600;
-/// How long reaching what has the settings and changing them may take besides, in seconds.
-const REACHING: u64 = 120;
 
 pub(super) fn schema() -> Value {
     json!({
@@ -41,7 +36,7 @@ pub(super) fn schema() -> Value {
                 "why": { "type": "string", "description": "One sentence the person reads." },
                 "computer": { "type": "string", "description": "Omit for here." },
                 "device": { "type": "string", "description": "Whose app; omit for the person's." },
-                "seconds": { "type": "integer", "description": "Wait for the person; default 50." }
+                "seconds": seconds_schema()
             },
             "required": ["action"]
         }
@@ -68,19 +63,19 @@ fn changes(given: &Value) -> Result<Vec<SettingChange>, String> {
     all.iter().map(change).collect()
 }
 
-pub(super) fn act(home: &Path, session: &SessionId, given: &Value) -> Result<String, String> {
+pub(super) fn act(host: &ToolCall, session: &SessionId, given: &Value) -> Result<String, String> {
     let said = |key: &str| given[key].as_str().unwrap_or_default().trim().to_owned();
     let (session, computer, device) = (session.clone(), said("computer"), said("device"));
     match given["action"].as_str() {
         Some("read") => {
             let call = Call::ReadSettings { session, computer, device, about: said("about") };
-            icebow_client::ask_once(home, call).map(words)
+            host.ask(call).map(words)
         }
         Some("change") => {
-            let wait = given["seconds"].as_u64().filter(|wait| *wait > 0).unwrap_or(USUAL_WAIT).min(LONGEST_WAIT);
+            let wait = seconds(given);
             let changes = changes(given)?;
             let call = Call::ChangeSettings { session, computer, device, changes, why: said("why"), wait };
-            icebow_client::ask_once_with_timeout(home, call, Duration::from_secs(wait + REACHING)).map(words)
+            host.ask_waiting(call, wait).map(words)
         }
         _ => Err(format!("{SETTINGS} needs `action`: \"read\" or \"change\".")),
     }

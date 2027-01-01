@@ -25,8 +25,6 @@ use speak::Browser;
 
 /// How long a request may take to come.
 const SLOW: Duration = Duration::from_secs(10);
-/// How long what it asked for may take to go, which may be large and its way slow.
-const SENT: Duration = Duration::from_secs(300);
 /// How long until it tries again, when something else had its port.
 const AGAIN: Duration = Duration::from_secs(10);
 /// How many may be asking for something, or saying who they are, at once.
@@ -116,7 +114,7 @@ async fn answer(mut stream: TcpStream, door: &WebDoor, host: &Host, inside: &Arc
     };
     // The head was read as a request, so its first word is its method.
     let reply = if head.starts_with(b"HEAD ") { reply.told_only() } else { reply };
-    let _ = tokio::time::timeout(SENT, reply.send(&mut stream)).await;
+    let _ = reply.send(&mut stream).await;
     None
 }
 

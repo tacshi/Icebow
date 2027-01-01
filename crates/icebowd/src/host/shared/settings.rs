@@ -2,48 +2,63 @@
 //! `host::results`, its own name) and small durable bookkeeping (`host::devices`,
 //! `host::sessions::brought`).
 
+use std::collections::BTreeMap;
+
 use anyhow::Result;
-use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::Shared;
 
 pub(in crate::host) const NAME: &str = "name";
 
-/// One open transaction on the `settings` table.
+/// The `settings` table as of one moment, and what is being changed of it.
 ///
-/// [`Settings::read`] hands out `&Settings`, which only looks up keys in one consistent snapshot;
-/// [`Settings::write`] hands out `&mut Settings`, which commits all changes in one transaction.
-pub(in crate::host) struct Settings<'a>(&'a Transaction<'a>);
+/// [`Settings::read`] hands out `&Settings`, which only looks up keys; [`Settings::write`] hands out
+/// `&mut Settings`, whose changes are all kept once it succeeds, or else none. The store holds on to
+/// what is kept, so looking up a key asks nothing of the database.
+pub(in crate::host) struct Settings<'a> {
+    kept: &'a BTreeMap<String, String>,
+    /// What each key changes to: nothing for one that goes.
+    changes: BTreeMap<String, Option<String>>,
+}
 
 impl Settings<'_> {
     pub(in crate::host) fn read<T>(shared: &Shared, f: impl FnOnce(&Settings<'_>) -> Result<T>) -> Result<T> {
-        shared.store().read(|tx| f(&Settings(tx)))
+        f(&Settings { kept: shared.store().settings()?, changes: BTreeMap::new() })
     }
 
     pub(in crate::host) fn write<T>(shared: &Shared, f: impl FnOnce(&mut Settings<'_>) -> Result<T>) -> Result<T> {
-        shared.store().write(|tx| f(&mut Settings(tx)))
+        let mut store = shared.store();
+        let mut settings = Settings { kept: store.settings()?, changes: BTreeMap::new() };
+        let out = f(&mut settings)?;
+        let changes = settings.changes;
+        store.change_settings(changes)?;
+        Ok(out)
     }
 
     pub(in crate::host) fn get(&self, key: &str) -> Result<Option<String>> {
-        Ok(self.0.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| row.get(0)).optional()?)
+        Ok(self.changes.get(key).cloned().unwrap_or_else(|| self.kept.get(key).cloned()))
     }
 
     pub(in crate::host) fn under(&self, prefix: &str) -> Result<Vec<(String, String)>> {
-        let mut kept = self.0.prepare("SELECT key, value FROM settings WHERE substr(key, 1, length(?1)) = ?1")?;
-        let rows = kept.query_map([prefix], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut all: BTreeMap<&str, &str> = BTreeMap::new();
+        let kept = self.kept.range(prefix.to_owned()..).take_while(|(key, _)| key.starts_with(prefix));
+        all.extend(kept.map(|(key, value)| (key.as_str(), value.as_str())));
+        for (key, change) in self.changes.range(prefix.to_owned()..).take_while(|(key, _)| key.starts_with(prefix)) {
+            match change {
+                Some(value) => all.insert(key, value),
+                None => all.remove(key.as_str()),
+            };
+        }
+        Ok(all.into_iter().map(|(key, value)| (key.to_owned(), value.to_owned())).collect())
     }
 
     pub(in crate::host) fn set(&mut self, key: &str, value: &str) -> Result<()> {
-        self.0.execute(
-            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
-            params![key, value],
-        )?;
+        self.changes.insert(key.to_owned(), Some(value.to_owned()));
         Ok(())
     }
 
     pub(in crate::host) fn unset(&mut self, key: &str) -> Result<()> {
-        self.0.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        self.changes.insert(key.to_owned(), None);
         Ok(())
     }
 
@@ -98,6 +113,33 @@ mod tests {
         Settings::write(&shared, |s| s.unset("name")).unwrap();
         assert_eq!(Settings::read(&shared, |s| s.get("name")).unwrap(), None);
 
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_change_is_seen_at_once_and_is_there_when_the_host_starts_again() {
+        let (home, shared) = temp_shared("kept");
+        Settings::write(&shared, |s| {
+            s.set("agent-path:claude", "/usr/bin/claude")?;
+            s.set("agent-path:codex", "/usr/bin/codex")?;
+            s.set("name", "Studio")
+        })
+        .unwrap();
+        Settings::write(&shared, |s| {
+            s.unset("agent-path:claude")?;
+            s.set("agent-path:codex", "/opt/codex")?;
+            assert_eq!(s.get("agent-path:claude")?, None, "the changes made so far are seen");
+            assert_eq!(s.under("agent-path:")?, [("agent-path:codex".to_owned(), "/opt/codex".to_owned())]);
+            Ok(())
+        })
+        .unwrap();
+        drop(shared);
+
+        let again = Shared::open(&home).unwrap();
+        let kept = Settings::read(&again, |s| s.under("")).unwrap();
+        let kept: Vec<(&str, &str)> = kept.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
+        assert_eq!(kept, [("agent-path:codex", "/opt/codex"), ("name", "Studio")]);
+        drop(again);
         let _ = std::fs::remove_dir_all(&home);
     }
 

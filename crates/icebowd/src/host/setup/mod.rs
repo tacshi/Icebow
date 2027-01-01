@@ -14,13 +14,13 @@ use tokio::sync::Notify;
 use anyhow::{Result, bail};
 use icebow_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentModelChoice, AgentOffer, AgentOption, AgentSource, AgentTeamAccess,
-    Event, HostId, HostSettings, KeepAwake, MAX_PINNED_DOCK_ITEMS, MachineInfo, ProxyMode, ProxySettings, SessionId,
-    SessionState, SharedConfig, SyncedAgentPrefs, SyncedBool, SyncedPiece, SyncedStringList, SyncedText, SyncedU64,
-    THIS_COMPUTER, TailscaleLoginRequest, TaskState, normalize_pinned_spells, provider_handles, valid_plugin_id,
-    valid_plugin_tool_name,
+    HostId, HostSettings, MAX_PINNED_DOCK_ITEMS, MachineInfo, ProxyMode, ProxySettings, SessionId, SharedConfig,
+    SyncedAgentPrefs, SyncedBool, SyncedPiece, SyncedStringList, SyncedText, SyncedU64, THIS_COMPUTER,
+    TailscaleLoginRequest, normalize_pinned_spells, provider_handles, valid_plugin_id, valid_plugin_tool_name,
 };
 
 mod agents;
+mod awake;
 mod change;
 mod synced;
 mod told;
@@ -29,6 +29,7 @@ mod told;
 use agents::merge_kept_options;
 use agents::merge_live_options;
 
+use awake::Awake;
 pub(super) use told::Has;
 
 use super::{
@@ -39,7 +40,7 @@ use super::{
 use crate::{
     agent::{self, Account, AgentPrefs, Agents, memory::Memory, routing, sdk_release},
     files::forge::ForgeConnectors,
-    machine::{sleep::WakeLock, terminals::Terminals},
+    machine::terminals::Terminals,
     store::Store,
 };
 
@@ -154,7 +155,7 @@ pub(super) struct Setup {
     /// Told each time an agent may have come to work again: a sign-in ended, or the person asked
     /// the agents again.
     signed: Notify,
-    wake: WakeLock,
+    awake: Arc<Awake>,
     /// How far bringing sessions in from the agents' own apps has come, while it does.
     bringing: Mutex<Option<icebow_proto::Bringing>>,
     plugins: std::sync::OnceLock<Arc<super::plugins::PluginManager>>,
@@ -177,6 +178,7 @@ impl Setup {
     ) -> Arc<Self> {
         let probes = Mutex::new(HashMap::new());
         let fast_machine = crate::machine::hardware::detect_fast();
+        let awake = Awake::new(shared.clone());
         let setup = Arc::new(Self {
             shared,
             forges,
@@ -188,7 +190,7 @@ impl Setup {
             terminals,
             probes,
             signed: Notify::new(),
-            wake: WakeLock::new(),
+            awake,
             bringing: Mutex::new(None),
             plugins: std::sync::OnceLock::new(),
             rex: std::sync::OnceLock::new(),
@@ -629,10 +631,7 @@ impl Setup {
     }
 
     pub(super) fn active_agent_load(&self) -> HashMap<String, usize> {
-        match self.store().snapshot() {
-            Ok(Event::Snapshot { sessions, .. }) => routing::active_load_from_sessions(&sessions),
-            _ => HashMap::new(),
-        }
+        self.store().active_agent_load().unwrap_or_default()
     }
 
     pub(super) fn taking_by(&self, choice: &str) -> Option<(String, Vec<String>)> {
@@ -1100,6 +1099,7 @@ impl Setup {
             forges: self.forges_line(),
         };
         let (errand_defaults_only, errand_pick) = self.agent_model_choice().flags();
+        let (awake_now, display_awake_now) = self.awake.now();
         HostSettings {
             name: Settings::host_name(&self.shared).unwrap_or_default(),
             checked_ms: self.agents.checked_ms(),
@@ -1126,13 +1126,14 @@ impl Setup {
             rex_hosts: Vec::new(),
             home: self.shared.home().to_string_lossy().into_owned(),
             unasked: self.pairing.unasked(&HostId(THIS_COMPUTER.to_owned())),
+            moves_unasked: self.pairing.moves_unasked(&HostId(THIS_COMPUTER.to_owned())),
             instructions: theirs.listed(self.shared.home(), &here),
             own_words: theirs.own().to_owned(),
             guardian: self.guardian(),
-            keep_awake: self.keep_awake(),
-            keep_display_awake: self.keep_display_awake(),
-            awake_now: self.wake.active(),
-            display_awake_now: self.wake.display_active(),
+            keep_awake: self.awake.wanted(),
+            keep_display_awake: self.awake.wants_display(),
+            awake_now,
+            display_awake_now,
             allow_tunnels: self.allow_tunnels(),
             // The host adds it, as it does its plugins.
             schedules: None,
@@ -1284,64 +1285,9 @@ impl Setup {
         self.setting(GUARDIAN).is_none_or(|v| v != "false" && v != "0" && v != "off")
     }
 
-    pub(super) fn keep_awake(&self) -> KeepAwake {
-        self.setting(KEEP_AWAKE).and_then(|v| KeepAwake::parse(&v)).unwrap_or_default()
-    }
-
-    pub(super) fn keep_display_awake(&self) -> bool {
-        self.setting(KEEP_DISPLAY_AWAKE).is_some_and(|v| v == "true" || v == "1" || v == "on")
-    }
-
-    /// Re-evaluates whether this host should hold an OS idle-sleep assertion.
-    /// Returns `true` if the live assertion state changed.
-    pub(super) fn sync_wake(&self) -> bool {
-        self.sync_wake_with_deadline().0
-    }
-
-    /// Re-evaluates whether this host should hold an OS idle-sleep assertion, also returning how
-    /// long until a `Waiting` session's wake grace window expires (when only waiting sessions are
-    /// keeping the machine awake).
-    pub(super) fn sync_wake_with_deadline(&self) -> (bool, Option<std::time::Duration>) {
-        let (want, recheck) = match self.keep_awake() {
-            KeepAwake::Off => (false, None),
-            KeepAwake::Always => (true, None),
-            KeepAwake::WhileBusy => self.busy_deadline(),
-        };
-        let changed = self.wake.set(want, self.keep_display_awake());
-        let recheck = match (recheck, self.wake.display_recheck()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-        (changed, recheck)
-    }
-
-    /// Whether a session is running, about to retry, holding a running background task, or
-    /// recently entered `Waiting` (within a 15-minute grace window so a phone can answer without
-    /// holding the machine awake all night).
-    fn busy_deadline(&self) -> (bool, Option<std::time::Duration>) {
-        const WAITING_WAKE_GRACE_MS: u64 = 15 * 60 * 1000;
-        let Ok(Event::Snapshot { sessions, .. }) = self.store().snapshot() else { return (false, None) };
-        let now = now_ms();
-        let mut waiting_until_ms: Option<u64> = None;
-        for session in sessions.iter().filter(|session| !session.settled && !session.archived) {
-            if session.state == SessionState::Running
-                || session.retrying()
-                || session.tasks.iter().any(|task| task.state == TaskState::Running)
-            {
-                return (true, None);
-            }
-            if session.state == SessionState::Waiting {
-                let age = now.saturating_sub(session.updated_ms);
-                if age < WAITING_WAKE_GRACE_MS {
-                    let left = WAITING_WAKE_GRACE_MS - age;
-                    waiting_until_ms = Some(waiting_until_ms.map_or(left, |cur| cur.max(left)));
-                }
-            }
-        }
-        match waiting_until_ms {
-            Some(left) => (true, Some(std::time::Duration::from_millis(left.max(1_000)))),
-            None => (false, None),
-        }
+    /// Keeps this computer awake as the person set it, from now on.
+    pub(super) fn stay_awake(&self) {
+        self.awake.watch();
     }
 
     pub(super) async fn set_async(&self, key: &str, value: &str, screen: Screen) -> Result<()> {

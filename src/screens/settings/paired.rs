@@ -241,6 +241,45 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                     .child(first),
             )
         });
+        let moves_unasked = move || match own {
+            true => host.settings().is_some_and(|settings| settings.moves_unasked),
+            false => desk
+                .own()
+                .zip(id.get())
+                .is_some_and(|(host, id)| host.computers().iter().any(|known| known.id == id && known.moves_unasked)),
+        };
+        let asks_to_move = when(moves_unasked, move || {
+            let asks = move || {
+                if let Some((host, id)) = desk.own().zip(id.get()) {
+                    host.command(Call::MovesUnasked { host: id, unasked: false });
+                    host.look_settings();
+                }
+            };
+            let first = row_button(Tr("settings.paired.ask_me_first"), false)
+                .test_id("ask-before-moving")
+                .accessibility_label(move || {
+                    Some(tr_args("app.settings_paired.ask_me_first_before_moving_to_name", &[("name", &name())]))
+                })
+                .on_press(asks)
+                .nav_focus_in_trap(2, 21, false, move || {
+                    asks();
+                    true
+                });
+            let says = note(move || match own {
+                true => tr("settings.paired.moves_unasked_own"),
+                false => tr_args("settings.paired.moves_unasked_other", &[("name", &name())]),
+            });
+            view().child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .pl(px(40.0))
+                    .pb_1p5()
+                    .child(says.flex_1().min_w(px(0.0)))
+                    .child(first),
+            )
+        });
         let ssh_field = can_ssh.then(|| {
             when(
                 move || host.has_host(),
@@ -318,6 +357,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             .child(listed(Icon::Computer, name, state, move || host.connected(), end))
             .child(local_trouble)
             .child(asks)
+            .child(asks_to_move)
             .child(ssh_field)
             .child(unlock_field)
     };

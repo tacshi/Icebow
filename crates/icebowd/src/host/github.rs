@@ -19,6 +19,7 @@ use icebow_proto::{
 use rusqlite::params;
 
 use super::{
+    Reply,
     git::{
         ci_watch::{CiHook, CiWatch, Merge},
         pictures::Pictures,
@@ -577,28 +578,12 @@ impl GitHub {
             errand: None,
             url: None,
         };
-        struct PendingApproval<'a>(&'a Arc<Sessions>, &'a SessionId, String);
-        impl Drop for PendingApproval<'_> {
-            fn drop(&mut self) {
-                let _ = self.0.expire_approval(self.1, &self.2);
-            }
-        }
-        let pending = PendingApproval(sessions, session, request.id.clone());
-        let mut answered = sessions.raise(session, request)?;
         let secs = if wait == 0 { DEFAULT_APPROVAL_WAIT } else { wait.min(MAX_APPROVAL_WAIT) };
-        let choice = match tokio::time::timeout(Duration::from_secs(secs), &mut answered).await {
-            Ok(Ok(choice)) => choice,
-            Ok(Err(_)) => return Ok("The approval request was cancelled.".to_owned()),
-            Err(_) => {
-                if sessions.expire_approval(session, &pending.2)? {
-                    return Ok(format!("Approval expired after {secs}s. Nothing was changed on GitHub."));
-                }
-                answered.await.context("The approval request was cancelled.")?
-            }
-        };
-        drop(pending);
-        if choice != "allow" {
-            return Ok("The person declined. Nothing was changed on GitHub.".to_owned());
+        match sessions.ask_person(session, request, Duration::from_secs(secs)).await? {
+            Reply::Chose(choice) if choice == "allow" => {}
+            Reply::Chose(_) => return Ok("The person declined. Nothing was changed on GitHub.".to_owned()),
+            Reply::Expired => return Ok(format!("Approval expired after {secs}s. Nothing was changed on GitHub.")),
+            Reply::Ended => return Ok("The approval request was cancelled.".to_owned()),
         }
         match approval {
             GitHubApproval::Merge { number, expected_head_sha, method, .. } => {
@@ -713,9 +698,7 @@ fn record_pr_review(
     session: Option<&SessionId>,
 ) -> Result<()> {
     shared.store().write(|tx| {
-        let sid: i64 = session
-            .and_then(|s| crate::store::lookup_row(tx, s).ok().flatten().or_else(|| s.legacy_row_id()))
-            .unwrap_or(0);
+        let sid: i64 = session.and_then(|s| crate::store::lookup_row(tx, s).ok().flatten()).unwrap_or(0);
         tx.execute(
             "INSERT INTO pr_reviews (forge, forge_host, repo, number, head_sha, session_id, reviewed_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)

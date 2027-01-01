@@ -166,8 +166,8 @@ impl Host {
         let file = (open.session.clone(), open.path.clone());
         self.file_edits.all.update(|all| drop(all.remove(&file)));
         self.file_edits.texts.with(|texts| drop(texts.remove(&file)));
-        if self.ask(Call::ReadFile { session: file.0, path: file.1 }) {
-            self.read_file_in_flight.with(|n| *n = n.saturating_add(1));
+        if self.ask(Call::ReadFile { session: file.0.clone(), path: file.1.clone() }) {
+            self.read_file_target.replace(Some(file));
         }
     }
 }

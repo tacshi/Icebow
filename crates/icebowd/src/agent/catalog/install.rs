@@ -287,15 +287,37 @@ impl Offered {
     }
 }
 
-pub(crate) fn newer(a: &str, b: &str) -> bool {
-    fn read(version: &str) -> (Vec<u64>, bool, &str) {
+/// A version in the order of semantic versions: its numbers, then a release after all that came before it,
+/// then those among themselves.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Version<'a> {
+    numbers: Vec<u64>,
+    released: bool,
+    before: Vec<Part<'a>>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Part<'a> {
+    Number(u64),
+    Word(&'a str),
+}
+
+impl<'a> Version<'a> {
+    fn read(version: &'a str) -> Self {
         let version = version.trim().trim_start_matches('v');
         let version = version.split_once('+').map_or(version, |(before_build, _)| before_build);
         let (release, before) = version.split_once('-').map_or((version, None), |(release, tag)| (release, Some(tag)));
-        let numbers: Vec<u64> = release.split('.').map_while(|part| part.parse().ok()).collect();
-        (numbers, before.is_none(), before.unwrap_or(""))
+        let part = |part: &'a str| part.parse().map_or(Part::Word(part), Part::Number);
+        Self {
+            numbers: release.split('.').map_while(|part| part.parse().ok()).collect(),
+            released: before.is_none(),
+            before: before.map_or_else(Vec::new, |before| before.split('.').map(part).collect()),
+        }
     }
-    read(a) > read(b)
+}
+
+pub(crate) fn newer(a: &str, b: &str) -> bool {
+    Version::read(a) > Version::read(b)
 }
 
 fn this_computer() -> Option<&'static str> {
@@ -435,6 +457,20 @@ mod tests {
         assert!(!newer("1.2.0-beta.1", "1.2.0"));
         assert!(newer("1.2.0-beta.2", "1.2.0-beta.1"));
         assert!(!newer("1.2.0+2", "1.2.0+1"));
+        let in_order = [
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.9",
+            "1.0.0-rc.10",
+            "1.0.0-rc.10.1",
+            "1.0.0",
+        ];
+        for pair in in_order.windows(2) {
+            assert!(newer(pair[1], pair[0]) && !newer(pair[0], pair[1]), "{pair:?}");
+        }
         assert!(!newer("0.113.0", "0.113.0"));
         assert!(!newer("0.112.0", "0.113.0"));
         assert!(newer("v1.0.1", "1.0.0"));

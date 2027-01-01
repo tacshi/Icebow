@@ -16,13 +16,18 @@ use std::{
 use anyhow::Result;
 use icebow_client::{Client, Link, SubscribeMode, Update};
 use icebow_proto::{
-    Call, HostId, Item, Quote, Saying, SessionId, SessionState, SessionSummary, session_error::parse_stopped_error,
+    Call, Item, Quote, Saying, SessionId, SessionState, SessionSummary, session_error::parse_stopped_error,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use tokio::sync::mpsc;
 
-use super::{super::Sessions, MAX_SIDECAR_INJECT_CHARS, truncate_chars};
-use crate::host::shared::{OneEach, Settings, Shared};
+use super::{
+    super::Sessions,
+    MAX_SIDECAR_INJECT_CHARS,
+    bindings::{Awaited, RemoteReturnWatch},
+    truncate_chars,
+};
+use crate::host::shared::{OneEach, Settings};
 
 const REMOTE_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 const DELIVERY_RETRY_DELAYS: [Duration; 4] =
@@ -38,8 +43,9 @@ struct ReturnState {
     pending_children: HashSet<SessionId>,
     /// Parent sessions that had a sidecar finish while they were stopped on an error or retrying.
     parents_waiting: HashSet<SessionId>,
-    /// Active remote sidecar watchers keyed by `(parent, role)` -> watched `report_turn`.
-    watching_remote: HashMap<(SessionId, String), u64>,
+    /// What the watcher of each `(parent, role)` on another computer waits for. One that is not the
+    /// very watch in here was called off.
+    watching_remote: HashMap<(SessionId, String), Arc<RemoteReturnWatch>>,
     /// Per-parent count of consecutive automated sidecar returns without user input.
     auto_wakes: HashMap<SessionId, u32>,
 }
@@ -59,25 +65,6 @@ impl SidecarReturns {
     async fn lock_delivery(&self, child: &SessionId) -> tokio::sync::OwnedMutexGuard<()> {
         self.delivering.turn(child).await
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingLocalReturn {
-    parent: SessionId,
-    role: String,
-    child: SessionId,
-    report_turn: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct RemoteReturnWatch {
-    pub(super) parent: SessionId,
-    pub(super) role: String,
-    pub(super) handle: String,
-    pub(super) peer_id: HostId,
-    pub(super) peer_computer: String,
-    pub(super) child: SessionId,
-    pub(super) report_turn: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,10 +121,10 @@ impl Sessions {
 
     fn remote_read_sidecar_call(watch: &RemoteReturnWatch) -> Call {
         Call::ReadSidecar {
-            session: watch.parent.clone(),
-            agent: watch.role.clone(),
+            session: watch.awaited.parent.clone(),
+            agent: watch.awaited.role.clone(),
             include_history: false,
-            child: Some(watch.child.clone()),
+            child: Some(watch.awaited.child.clone()),
         }
     }
 
@@ -150,19 +137,23 @@ impl Sessions {
         if summary.archived || summary.settled {
             return SidecarOutcome::Drop;
         }
-        if Self::is_sidecar_in_progress(summary) {
+        // Once a later turn began, the one that is waited for is over, however that one goes.
+        let gone_on = summary.turns > report_turn;
+        if !gone_on && Self::is_sidecar_in_progress(summary) {
             return SidecarOutcome::Pending;
         }
         let handle = summary.role.as_ref().map(|r| r.handle.as_str()).filter(|h| !h.is_empty()).unwrap_or(role_key);
         match summary.state {
             SessionState::Done if summary.turns < report_turn => SidecarOutcome::Pending,
-            SessionState::Done => match reply.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty()) {
-                Some(text) => SidecarOutcome::Ready {
-                    handle: handle.to_owned(),
-                    body: truncate_chars(&text, MAX_SIDECAR_INJECT_CHARS),
-                },
-                None => SidecarOutcome::Drop,
-            },
+            state if gone_on || state == SessionState::Done => {
+                match reply.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty()) {
+                    Some(text) => SidecarOutcome::Ready {
+                        handle: handle.to_owned(),
+                        body: truncate_chars(&text, MAX_SIDECAR_INJECT_CHARS),
+                    },
+                    None => SidecarOutcome::Drop,
+                }
+            }
             SessionState::Stopped => {
                 if parse_stopped_error(&summary.says).is_some() {
                     SidecarOutcome::Ready {
@@ -174,7 +165,7 @@ impl Sessions {
                     SidecarOutcome::Drop
                 }
             }
-            SessionState::Running | SessionState::Waiting => SidecarOutcome::Pending,
+            _ => SidecarOutcome::Pending,
         }
     }
 
@@ -213,56 +204,6 @@ impl Sessions {
         })
     }
 
-    pub(super) fn set_sidecar_report_turn(
-        shared: &Shared,
-        parent: &SessionId,
-        role: &str,
-        report_turn: u64,
-    ) -> Result<()> {
-        let turn = i64::try_from(report_turn).unwrap_or(i64::MAX);
-        shared.store().write(|tx| {
-            let Some(p) = crate::store::lookup_row(tx, parent)? else { return Ok(()) };
-            tx.execute(
-                "UPDATE session_roles SET report_turn = ?3 WHERE parent_session_id = ?1 AND role = ?2",
-                params![p, role, turn],
-            )?;
-            Ok(())
-        })
-    }
-
-    pub(super) fn claim_sidecar_report_turn(
-        shared: &Shared,
-        parent: &SessionId,
-        role: &str,
-        expected_turn: u64,
-    ) -> Result<bool> {
-        let turn = i64::try_from(expected_turn).unwrap_or(i64::MAX);
-        shared.store().write(|tx| {
-            let Some(p) = crate::store::lookup_row(tx, parent)? else { return Ok(false) };
-            let updated = tx.execute(
-                "UPDATE session_roles
-                 SET report_turn = 0
-                 WHERE parent_session_id = ?1 AND role = ?2 AND report_turn = ?3",
-                params![p, role, turn],
-            )?;
-            Ok(updated > 0)
-        })
-    }
-
-    fn rearm_sidecar_report_turn(shared: &Shared, parent: &SessionId, role: &str, report_turn: u64) -> Result<bool> {
-        let turn = i64::try_from(report_turn).unwrap_or(i64::MAX);
-        shared.store().write(|tx| {
-            let Some(p) = crate::store::lookup_row(tx, parent)? else { return Ok(false) };
-            let updated = tx.execute(
-                "UPDATE session_roles
-                 SET report_turn = ?3
-                 WHERE parent_session_id = ?1 AND role = ?2 AND report_turn = 0",
-                params![p, role, turn],
-            )?;
-            Ok(updated > 0)
-        })
-    }
-
     /// Arms automatic return for a newly started local sidecar turn before its agent task runs.
     pub(super) fn arm_local_sidecar_return(
         &self,
@@ -279,10 +220,13 @@ impl Sessions {
             }
             state.pending_children.insert(child.clone());
         }
-        Self::set_sidecar_report_turn(&self.shared, parent, role, turn)
+        let awaited =
+            Awaited { parent: parent.clone(), role: role.to_owned(), child: child.clone(), report_turn: turn };
+        Self::await_report(&self.shared, &awaited)?;
+        Ok(())
     }
 
-    /// Disarms automatic return for a local sidecar (e.g. human consult, failed dispatch, or sync return).
+    /// Disarms automatic return for a local sidecar that was not asked after all.
     pub(super) fn disarm_local_sidecar_return(&self, parent: &SessionId, role: &str, child: &SessionId, turn: u64) {
         {
             let mut state = self.sidecar_returns.state();
@@ -291,7 +235,7 @@ impl Sessions {
             }
             state.pending_children.remove(child);
         }
-        let _ = Self::set_sidecar_report_turn(&self.shared, parent, role, 0);
+        let _ = Self::await_no_report(&self.shared, parent, role, child);
     }
 
     /// Releases the synchronous `consult_sidecar_wait` lock for `(child, turn)`. When `completed` is
@@ -313,6 +257,16 @@ impl Sessions {
         }
     }
 
+    /// Waits no more for what `child` says in `turn`, which is between it and who asks now. A turn that
+    /// failed before handed on to that one what it owed.
+    pub(super) fn keep_turn_private(&self, parent: &SessionId, role: &str, child: &SessionId, turn: u64) {
+        let awaited =
+            Awaited { parent: parent.clone(), role: role.to_owned(), child: child.clone(), report_turn: turn };
+        if Self::claim_report(&self.shared, &awaited).unwrap_or(false) {
+            self.forget_pending_sidecar(child);
+        }
+    }
+
     pub(super) fn forget_pending_sidecar(&self, child: &SessionId) {
         self.sidecar_returns.state().pending_children.remove(child);
     }
@@ -321,65 +275,53 @@ impl Sessions {
         self.sidecar_returns.state().watching_remote.remove(&(parent.clone(), role.to_owned()));
     }
 
-    /// Whether `child` has a pending auto-return whose assigned review is still unfinished (e.g. a
-    /// queued reply typed while the sidecar was waiting on a card or recovering), meaning the next
-    /// user turn should carry `report_turn` forward instead of cancelling it.
-    pub(in crate::host::sessions) fn sidecar_report_still_unfinished(
-        &self,
-        child: &SessionId,
-        is_release: bool,
-    ) -> bool {
-        if !self.sidecar_returns.state().pending_children.contains(child) {
-            return false;
+    /// Ends `watch`, unless another took its place.
+    fn end_remote_sidecar_watch(&self, watch: &Arc<RemoteReturnWatch>) {
+        let key = (watch.awaited.parent.clone(), watch.awaited.role.clone());
+        let mut state = self.sidecar_returns.state();
+        if state.watching_remote.get(&key).is_some_and(|now| Arc::ptr_eq(now, watch)) {
+            state.watching_remote.remove(&key);
         }
-        if is_release {
-            return true;
-        }
-        let Ok(Some(pending)) = Self::pending_local_return_by_child(&self.shared, child) else {
-            return false;
-        };
-        let Ok(Some(summary)) = self.store().summary(child) else {
-            return false;
-        };
-        Self::is_sidecar_in_progress(&summary) || summary.turns < pending.report_turn
     }
 
-    /// Updates or clears a local sidecar's pending `report_turn` right after a user turn starts via
-    /// `again()`: advances `report_turn` to the new turn when continuing an unfinished assigned
-    /// review (so typing an answer to a waiting reviewer still brings back the final review), and
-    /// clears it for private follow-ups after delivery.
-    pub(in crate::host::sessions) fn reconcile_sidecar_report_on_child_turn(
+    /// Called as a turn is about to begin in the sidecar `child`, and what is returned with its number
+    /// once it began. The reply that is waited for then comes in that turn, if the work is not done: it
+    /// is answered a question, tried again, or told what was `queued` for it. A reply that is ready and
+    /// only waits to be brought stays the one to bring.
+    pub(in crate::host::sessions) fn report_moving_on(
         &self,
         child: &SessionId,
-        keep_report: bool,
-    ) {
+        queued: bool,
+    ) -> impl FnOnce(u64) + use<'_> {
+        let moving = self.report_of_unfinished(child, queued);
+        move |turn| {
+            if let Some(awaited) = moving {
+                let _ = Self::await_report(&self.shared, &Awaited { report_turn: turn, ..awaited });
+            }
+        }
+    }
+
+    fn report_of_unfinished(&self, child: &SessionId, queued: bool) -> Option<Awaited> {
         if !self.sidecar_returns.state().pending_children.contains(child) {
-            return;
+            return None;
         }
-        if keep_report {
-            let Ok(new_turn) = self.store().turn(child) else { return };
-            let turn = i64::try_from(new_turn).unwrap_or(i64::MAX);
-            let _ = self.shared.store().write(|tx| {
-                let Some(c) = crate::store::lookup_row(tx, child)? else { return Ok(()) };
-                tx.execute(
-                    "UPDATE session_roles SET report_turn = ?2
-                     WHERE child_session_id = ?1 AND remote_host = '' AND report_turn > 0",
-                    params![c, turn],
-                )?;
-                Ok(())
-            });
-            return;
+        let awaited = Self::pending_local_return_by_child(&self.shared, child).ok()??;
+        let summary = self.store().summary(child).ok()??;
+        if summary.turns > awaited.report_turn {
+            return None;
         }
-        self.sidecar_returns.state().pending_children.remove(child);
-        let _ = self.shared.store().write(|tx| {
-            let Some(c) = crate::store::lookup_row(tx, child)? else { return Ok(()) };
-            tx.execute(
-                "UPDATE session_roles SET report_turn = 0
-                 WHERE child_session_id = ?1 AND remote_host = '' AND report_turn != 0",
-                params![c],
-            )?;
-            Ok(())
-        });
+        if queued || Self::is_sidecar_in_progress(&summary) {
+            return Some(awaited);
+        }
+        match summary.state {
+            SessionState::Done if summary.turns == awaited.report_turn => None,
+            SessionState::Stopped if parse_stopped_error(&summary.says).is_none() => {
+                let _ = Self::claim_report(&self.shared, &awaited);
+                self.forget_pending_sidecar(child);
+                None
+            }
+            _ => Some(awaited),
+        }
     }
 
     /// Disarms a pending auto-return if the parent agent explicitly read the finished turn via
@@ -424,13 +366,15 @@ impl Sessions {
         let Ok(pending) = Self::pending_local_returns_for_parent(&self.shared, parent) else { return };
         for entry in pending {
             let Ok(Some(summary)) = self.store().summary(&entry.child) else { continue };
-            if Self::is_sidecar_in_progress(&summary) || summary.turns < entry.report_turn {
+            let over = summary.turns > entry.report_turn
+                || (summary.turns == entry.report_turn && !Self::is_sidecar_in_progress(&summary));
+            if !over {
                 continue;
             }
             let handle =
                 summary.role.as_ref().map(|r| r.handle.as_str()).filter(|h| !h.is_empty()).unwrap_or(&entry.role);
             if handles.iter().any(|quoted| quoted.eq_ignore_ascii_case(handle)) {
-                let _ = Self::claim_sidecar_report_turn(&self.shared, parent, &entry.role, entry.report_turn);
+                let _ = Self::claim_report(&self.shared, &entry);
                 self.forget_pending_sidecar(&entry.child);
             }
         }
@@ -449,6 +393,9 @@ impl Sessions {
         if message.is_some() {
             return Ok(message);
         }
+        if self.store().turn(child)? > to_turn {
+            return Ok(None);
+        }
         // Fallback when an agent ended its turn with a standalone proposal item after the last user input.
         let proposal = conversation.iter().rev().take_while(|t| !matches!(t.item, Item::Said { .. })).find_map(
             |timed| match &timed.item {
@@ -457,106 +404,6 @@ impl Sessions {
             },
         );
         Ok(proposal)
-    }
-
-    fn pending_local_return_by_child(shared: &Shared, child: &SessionId) -> Result<Option<PendingLocalReturn>> {
-        shared.store().read(|db| {
-            let Some(c) = crate::store::lookup_row(db, child)? else { return Ok(None) };
-            db.query_row(
-                "SELECT COALESCE(p.public_id, 'w' || r.parent_session_id),
-                        r.role,
-                        COALESCE(c.public_id, 'w' || r.child_session_id),
-                        r.report_turn
-                 FROM session_roles r
-                 LEFT JOIN sessions p ON p.id = r.parent_session_id
-                 LEFT JOIN sessions c ON c.id = r.child_session_id
-                 WHERE r.child_session_id = ?1 AND r.remote_host = '' AND r.report_turn > 0
-                 LIMIT 1",
-                params![c],
-                |r| {
-                    Ok(PendingLocalReturn {
-                        parent: SessionId(r.get(0)?),
-                        role: r.get(1)?,
-                        child: SessionId(r.get(2)?),
-                        report_turn: u64::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
-                    })
-                },
-            )
-            .optional()
-            .map_err(Into::into)
-        })
-    }
-
-    fn pending_local_returns_for_parent(shared: &Shared, parent: &SessionId) -> Result<Vec<PendingLocalReturn>> {
-        shared.store().read(|db| {
-            let Some(p) = crate::store::lookup_row(db, parent)? else { return Ok(Vec::new()) };
-            let mut stmt = db.prepare(
-                "SELECT COALESCE(p.public_id, 'w' || r.parent_session_id),
-                        r.role,
-                        COALESCE(c.public_id, 'w' || r.child_session_id),
-                        r.report_turn
-                 FROM session_roles r
-                 LEFT JOIN sessions p ON p.id = r.parent_session_id
-                 LEFT JOIN sessions c ON c.id = r.child_session_id
-                 WHERE r.parent_session_id = ?1 AND r.remote_host = '' AND r.report_turn > 0",
-            )?;
-            let rows = stmt.query_map([p], |r| {
-                Ok(PendingLocalReturn {
-                    parent: SessionId(r.get(0)?),
-                    role: r.get(1)?,
-                    child: SessionId(r.get(2)?),
-                    report_turn: u64::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
-                })
-            })?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
-        })
-    }
-
-    fn all_pending_sidecar_returns(shared: &Shared) -> Result<(Vec<PendingLocalReturn>, Vec<RemoteReturnWatch>)> {
-        shared.store().read(|db| {
-            let mut stmt = db.prepare(
-                "SELECT COALESCE(p.public_id, 'w' || r.parent_session_id),
-                        r.role,
-                        COALESCE(c.public_id, 'w' || r.child_session_id),
-                        r.remote_host,
-                        r.remote_child_id,
-                        r.remote_computer,
-                        r.report_turn
-                 FROM session_roles r
-                 LEFT JOIN sessions p ON p.id = r.parent_session_id
-                 LEFT JOIN sessions c ON c.id = r.child_session_id
-                 WHERE r.report_turn > 0",
-            )?;
-            let mut local = Vec::new();
-            let mut remote = Vec::new();
-            let mut rows = stmt.query([])?;
-            while let Some(r) = rows.next()? {
-                let parent = SessionId(r.get(0)?);
-                let role: String = r.get(1)?;
-                let local_child: String = r.get(2)?;
-                let remote_host: String = r.get(3)?;
-                let remote_child: String = r.get(4)?;
-                let remote_computer: String = r.get(5)?;
-                let report_turn = u64::try_from(r.get::<_, i64>(6)?).unwrap_or(0);
-                if report_turn == 0 {
-                    continue;
-                }
-                if !remote_host.is_empty() && !remote_child.is_empty() {
-                    remote.push(RemoteReturnWatch {
-                        parent,
-                        handle: role.clone(),
-                        role,
-                        peer_id: HostId(remote_host),
-                        peer_computer: remote_computer,
-                        child: SessionId(remote_child),
-                        report_turn,
-                    });
-                } else {
-                    local.push(PendingLocalReturn { parent, role, child: SessionId(local_child), report_turn });
-                }
-            }
-            Ok((local, remote))
-        })
     }
 
     /// Reconciles all persisted pending local and remote sidecar returns on startup or after
@@ -631,60 +478,41 @@ impl Sessions {
                 };
                 let Ok(summary) = self.store().summary(child) else { return };
                 let Some(summary) = summary else {
-                    let _ = Self::claim_sidecar_report_turn(
-                        &self.shared,
-                        &pending.parent,
-                        &pending.role,
-                        pending.report_turn,
-                    );
+                    let _ = Self::claim_report(&self.shared, &pending);
                     self.forget_pending_sidecar(child);
                     return;
                 };
-                let reply = if summary.state == SessionState::Done && summary.turns >= pending.report_turn {
-                    self.sidecar_turn_reply(child, pending.report_turn, summary.turns).ok().flatten()
-                } else {
-                    None
-                };
+                let over = summary.turns > pending.report_turn
+                    || (summary.turns == pending.report_turn && summary.state == SessionState::Done);
+                let reply = over
+                    .then(|| self.sidecar_turn_reply(child, pending.report_turn, pending.report_turn).ok().flatten())
+                    .flatten();
                 match Self::outcome_for_local_sidecar(&summary, &pending.role, pending.report_turn, reply) {
                     SidecarOutcome::Pending | SidecarOutcome::RetryFetch => return,
                     SidecarOutcome::Drop => {
-                        let _ = Self::claim_sidecar_report_turn(
-                            &self.shared,
-                            &pending.parent,
-                            &pending.role,
-                            pending.report_turn,
-                        );
+                        let _ = Self::claim_report(&self.shared, &pending);
                         self.forget_pending_sidecar(child);
                         return;
                     }
-                    SidecarOutcome::Ready { handle, body } => match self.deliver_sidecar_outcome(
-                        &pending.parent,
-                        &pending.role,
-                        pending.report_turn,
-                        &handle,
-                        &body,
-                    ) {
-                        DeliveryOutcome::Delivered | DeliveryOutcome::Dropped => {
-                            self.forget_pending_sidecar(child);
-                            return;
-                        }
-                        DeliveryOutcome::WaitingParent => return,
-                        DeliveryOutcome::Retry => {
-                            if let Some(&delay) = DELIVERY_RETRY_DELAYS.get(attempt) {
-                                self.sidecar_returns.state().parents_waiting.insert(pending.parent.clone());
-                                Some(delay)
-                            } else {
-                                let _ = Self::claim_sidecar_report_turn(
-                                    &self.shared,
-                                    &pending.parent,
-                                    &pending.role,
-                                    pending.report_turn,
-                                );
+                    SidecarOutcome::Ready { handle, body } => {
+                        match self.deliver_sidecar_outcome(&pending, &handle, &body) {
+                            DeliveryOutcome::Delivered | DeliveryOutcome::Dropped => {
                                 self.forget_pending_sidecar(child);
-                                None
+                                return;
+                            }
+                            DeliveryOutcome::WaitingParent => return,
+                            DeliveryOutcome::Retry => {
+                                if let Some(&delay) = DELIVERY_RETRY_DELAYS.get(attempt) {
+                                    self.sidecar_returns.state().parents_waiting.insert(pending.parent.clone());
+                                    Some(delay)
+                                } else {
+                                    let _ = Self::claim_report(&self.shared, &pending);
+                                    self.forget_pending_sidecar(child);
+                                    None
+                                }
                             }
                         }
-                    },
+                    }
                 }
             };
             let Some(delay) = retry_delay else { return };
@@ -692,21 +520,15 @@ impl Sessions {
         }
     }
 
-    fn deliver_sidecar_outcome(
-        self: &Arc<Self>,
-        parent: &SessionId,
-        role: &str,
-        report_turn: u64,
-        handle: &str,
-        body: &str,
-    ) -> DeliveryOutcome {
+    fn deliver_sidecar_outcome(self: &Arc<Self>, awaited: &Awaited, handle: &str, body: &str) -> DeliveryOutcome {
+        let parent = &awaited.parent;
         let Ok(parent_summary) = self.store().summary(parent) else { return DeliveryOutcome::Dropped };
         let Some(parent_summary) = parent_summary else {
-            let _ = Self::claim_sidecar_report_turn(&self.shared, parent, role, report_turn);
+            let _ = Self::claim_report(&self.shared, awaited);
             return DeliveryOutcome::Dropped;
         };
         if parent_summary.archived || parent_summary.settled {
-            let _ = Self::claim_sidecar_report_turn(&self.shared, parent, role, report_turn);
+            let _ = Self::claim_report(&self.shared, awaited);
             return DeliveryOutcome::Dropped;
         }
         if parent_summary.state == SessionState::Stopped {
@@ -714,7 +536,7 @@ impl Sessions {
                 self.sidecar_returns.state().parents_waiting.insert(parent.clone());
                 return DeliveryOutcome::WaitingParent;
             }
-            let _ = Self::claim_sidecar_report_turn(&self.shared, parent, role, report_turn);
+            let _ = Self::claim_report(&self.shared, awaited);
             return DeliveryOutcome::Dropped;
         }
 
@@ -722,7 +544,7 @@ impl Sessions {
         let (allowed, just_hit) =
             Self::count_sidecar_auto_wake(&mut self.sidecar_returns.state().auto_wakes, parent, max_wakes);
         if !allowed {
-            let claimed = Self::claim_sidecar_report_turn(&self.shared, parent, role, report_turn).unwrap_or(false);
+            let claimed = Self::claim_report(&self.shared, awaited).unwrap_or(false);
             if claimed && just_hit {
                 self.moment(
                     parent,
@@ -735,11 +557,11 @@ impl Sessions {
             return DeliveryOutcome::Dropped;
         }
 
-        let claimed = match Self::claim_sidecar_report_turn(&self.shared, parent, role, report_turn) {
+        let claimed = match Self::claim_report(&self.shared, awaited) {
             Ok(claimed) => claimed,
             Err(why) => {
                 Self::uncount_sidecar_auto_wake(&mut self.sidecar_returns.state().auto_wakes, parent);
-                crate::host_log!("could not claim sidecar return for {} ({role}): {why:#}", parent.0);
+                crate::host_log!("could not claim sidecar return for {} ({}): {why:#}", parent.0, awaited.role);
                 return DeliveryOutcome::Dropped;
             }
         };
@@ -752,7 +574,7 @@ impl Sessions {
             Saying { session: Some(parent.clone()), about: vec![Quote::sidecar(handle, body)], ..Saying::default() };
         if let Err(why) = self.send_automated(&said) {
             Self::uncount_sidecar_auto_wake(&mut self.sidecar_returns.state().auto_wakes, parent);
-            let _ = Self::rearm_sidecar_report_turn(&self.shared, parent, role, report_turn);
+            let _ = Self::rearm_report(&self.shared, awaited);
             crate::host_log!("automatic return from @{handle} to {} failed (will retry): {why:#}", parent.0);
             return DeliveryOutcome::Retry;
         }
@@ -762,21 +584,23 @@ impl Sessions {
     /// Arms and spawns a lightweight watcher on a paired peer for an unfinished remote sidecar
     /// consult, delivering its reply back into `watch.parent` once the remote turn ends.
     pub(super) fn arm_remote_sidecar_return(self: &Arc<Self>, watch: RemoteReturnWatch) {
-        if let Err(why) = Self::set_sidecar_report_turn(&self.shared, &watch.parent, &watch.role, watch.report_turn) {
+        let awaited = &watch.awaited;
+        if let Err(why) = Self::await_report(&self.shared, awaited) {
             crate::host_log!(
                 "could not persist remote sidecar return for {} ({}): {why:#}",
-                watch.parent.0,
-                watch.role
+                awaited.parent.0,
+                awaited.role
             );
             return;
         }
+        let key = (awaited.parent.clone(), awaited.role.clone());
+        let watch = Arc::new(watch);
         {
             let mut state = self.sidecar_returns.state();
-            let key = (watch.parent.clone(), watch.role.clone());
-            if state.watching_remote.get(&key).copied() == Some(watch.report_turn) {
+            if state.watching_remote.get(&key).is_some_and(|watched| **watched == *watch) {
                 return;
             }
-            state.watching_remote.insert(key, watch.report_turn);
+            state.watching_remote.insert(key, watch.clone());
         }
         let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
         let this = Arc::clone(self);
@@ -785,15 +609,14 @@ impl Sessions {
         });
     }
 
-    async fn watch_remote_sidecar_return(self: &Arc<Self>, watch: RemoteReturnWatch) {
-        let key = (watch.parent.clone(), watch.role.clone());
-        let is_current = || self.sidecar_returns.state().watching_remote.get(&key).copied() == Some(watch.report_turn);
+    async fn watch_remote_sidecar_return(self: &Arc<Self>, watch: Arc<RemoteReturnWatch>) {
+        let (awaited, child) = (&watch.awaited, &watch.awaited.child);
+        let key = (awaited.parent.clone(), awaited.role.clone());
+        let is_current =
+            || self.sidecar_returns.state().watching_remote.get(&key).is_some_and(|now| Arc::ptr_eq(now, &watch));
         let clear_and_exit = || {
-            let _ = Self::claim_sidecar_report_turn(&self.shared, &watch.parent, &watch.role, watch.report_turn);
-            let mut state = self.sidecar_returns.state();
-            if state.watching_remote.get(&key).copied() == Some(watch.report_turn) {
-                state.watching_remote.remove(&key);
-            }
+            let _ = Self::claim_report(&self.shared, awaited);
+            self.end_remote_sidecar_watch(&watch);
         };
 
         let home = self.shared.home().to_path_buf();
@@ -805,11 +628,10 @@ impl Sessions {
         let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
         let door = icebow_client::Host::Linked { home: peer_folder, code: None, name: own_name.clone() };
         let (tx, mut updates) = mpsc::unbounded_channel();
-        let client =
-            Client::connect_with(door, SubscribeMode::Light { session: Some(watch.child.clone()) }, move |u| {
-                drop(tx.send(u))
-            });
-        let _ = client.ask(Call::Watch { session: watch.child.clone(), cursor: None });
+        let client = Client::connect_with(door, SubscribeMode::Light { session: Some(child.clone()) }, move |u| {
+            drop(tx.send(u))
+        });
+        let _ = client.ask(Call::Watch { session: child.clone(), cursor: None });
         let mut local_events = self.shared.listen();
         let mut messages: BTreeMap<u64, String> = BTreeMap::new();
         let mut pending_outcome: Option<(String, String)> = None;
@@ -824,7 +646,7 @@ impl Sessions {
             if delivery_retry_at.is_none()
                 && let Some((ref handle, ref body)) = pending_outcome
             {
-                match self.deliver_sidecar_outcome(&watch.parent, &watch.role, watch.report_turn, handle, body) {
+                match self.deliver_sidecar_outcome(awaited, handle, body) {
                     DeliveryOutcome::Delivered | DeliveryOutcome::Dropped => break,
                     DeliveryOutcome::WaitingParent => {}
                     DeliveryOutcome::Retry => {
@@ -854,7 +676,7 @@ impl Sessions {
                 ev = local_events.recv() => {
                     match ev {
                         Ok(crate::host::shared::Change::Shell(icebow_proto::Event::Session { session, .. }))
-                            if session.id == watch.parent =>
+                            if session.id == awaited.parent =>
                         {
                             if session.archived || session.settled {
                                 clear_and_exit();
@@ -901,7 +723,7 @@ impl Sessions {
                 maybe = updates.recv(), if pending_outcome.is_none() => {
                     let Some(update) = maybe else { break };
                     if matches!(update, Update::Link(Link::Connected)) {
-                        let _ = client.ask(Call::Watch { session: watch.child.clone(), cursor: None });
+                        let _ = client.ask(Call::Watch { session: child.clone(), cursor: None });
                         if let Some((summary_opt, _, attempt)) = fetch_retry.take() {
                             fetch_retry = Some((summary_opt, tokio::time::Instant::now(), attempt));
                         }
@@ -933,10 +755,7 @@ impl Sessions {
             }
         }
         drop(client);
-        let mut state = self.sidecar_returns.state();
-        if state.watching_remote.get(&key).copied() == Some(watch.report_turn) {
-            state.watching_remote.remove(&key);
-        }
+        self.end_remote_sidecar_watch(&watch);
     }
 
     async fn handle_remote_update(
@@ -949,12 +768,12 @@ impl Sessions {
     ) -> (SidecarOutcome, Option<SessionSummary>) {
         match update {
             Update::Link(Link::Unpaired) => (SidecarOutcome::Drop, None),
-            Update::Message { session, text, turn } if session == watch.child && !text.trim().is_empty() => {
+            Update::Message { session, text, turn } if session == watch.awaited.child && !text.trim().is_empty() => {
                 messages.insert(turn, text);
                 (SidecarOutcome::Pending, None)
             }
             Update::Sessions(list) => {
-                let Some(summary) = list.into_iter().find(|s| s.id == watch.child) else {
+                let Some(summary) = list.into_iter().find(|s| s.id == watch.awaited.child) else {
                     return match self.remote_sidecar_exists(home, watch, own_name).await {
                         Ok(true) => (SidecarOutcome::Pending, None),
                         Ok(false) => (SidecarOutcome::Drop, None),
@@ -991,10 +810,10 @@ impl Sessions {
             .unwrap_or(&watch.handle)
             .to_owned();
         match summary.state {
-            SessionState::Done if summary.turns < watch.report_turn => SidecarOutcome::Pending,
+            SessionState::Done if summary.turns < watch.awaited.report_turn => SidecarOutcome::Pending,
             SessionState::Done => {
                 let cached =
-                    messages.range(watch.report_turn..=summary.turns).next_back().map(|(_, text)| text.clone());
+                    messages.range(watch.awaited.report_turn..=summary.turns).next_back().map(|(_, text)| text.clone());
                 let reply = match cached {
                     Some(text) => Ok(Some(text)),
                     None => self.fetch_remote_sidecar_latest(home, watch, own_name).await,
@@ -1042,10 +861,10 @@ impl Sessions {
         if val["found"].as_bool() != Some(true) {
             return Ok(None);
         }
-        if val["turns"].as_u64().is_some_and(|turns| turns < watch.report_turn) {
+        if val["turns"].as_u64().is_some_and(|turns| turns < watch.awaited.report_turn) {
             return Ok(None);
         }
-        if val["latest_turn"].as_u64().is_some_and(|turn| turn < watch.report_turn) {
+        if val["latest_turn"].as_u64().is_some_and(|turn| turn < watch.awaited.report_turn) {
             return Ok(None);
         }
         Ok(val["latest"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
@@ -1157,54 +976,6 @@ mod tests {
             Sessions::outcome_for_local_sidecar(&held_failed, "codex", 1, Some("Final answer.".into())),
             SidecarOutcome::Ready { handle: "codex".into(), body: "Final answer.".into() }
         );
-    }
-
-    #[test]
-    fn rearm_sidecar_report_turn_restores_zero_without_clobbering_newer_turn() {
-        let dir = std::env::temp_dir().join(format!("icebow-rearm-report-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let shared = crate::host::shared::Shared::open(&dir).unwrap();
-        let taken = crate::store::Taken { agent: "Codex", choice: "codex-acp", hops: 0 };
-        let parent = {
-            let ev = shared.store().start("Main", "Working", &[], taken, None).unwrap();
-            let icebow_proto::Event::Session { session, .. } = ev else { panic!("expected session") };
-            session.id
-        };
-        let child = {
-            let role = SessionSidecar {
-                agent_id: "codex-acp".into(),
-                handle: "codex".into(),
-                label: "Codex".into(),
-                parent: parent.clone(),
-                parent_host: None,
-                access: SidecarAccess::ReadOnly,
-                model: None,
-                effort: None,
-            };
-            let ev = shared.store().begin_role("Review", "Working", &[], taken, &role).unwrap();
-            let icebow_proto::Event::Session { session, .. } = ev else { panic!("expected session") };
-            session.id
-        };
-        Sessions::bind_sidecar_child(
-            &shared,
-            &parent,
-            "codex-acp",
-            &child,
-            icebow_proto::SidecarContextMode::Auto,
-            0,
-            "",
-        )
-        .unwrap();
-        Sessions::set_sidecar_report_turn(&shared, &parent, "codex-acp", 1).unwrap();
-        assert!(Sessions::claim_sidecar_report_turn(&shared, &parent, "codex-acp", 1).unwrap());
-        assert!(!Sessions::claim_sidecar_report_turn(&shared, &parent, "codex-acp", 1).unwrap());
-        assert!(Sessions::rearm_sidecar_report_turn(&shared, &parent, "codex-acp", 1).unwrap());
-        // If a newer turn (2) already armed, rearming turn 1 must NOT overwrite it.
-        Sessions::set_sidecar_report_turn(&shared, &parent, "codex-acp", 2).unwrap();
-        assert!(!Sessions::rearm_sidecar_report_turn(&shared, &parent, "codex-acp", 1).unwrap());
-        assert!(Sessions::claim_sidecar_report_turn(&shared, &parent, "codex-acp", 2).unwrap());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

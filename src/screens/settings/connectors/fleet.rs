@@ -29,6 +29,8 @@ pub(in crate::screens::settings) struct MergedAccount {
     pub(super) scope_warnings: Vec<String>,
     pub(in crate::screens::settings) status: ConnectorStatus,
     pub(super) credential: ConnectorCredential,
+    pub(super) secret_version: u64,
+    pub(super) expires_at_ms: u64,
     pub(in crate::screens::settings) syncing: bool,
 }
 
@@ -48,6 +50,8 @@ impl MergedAccount {
             scope_warnings: Vec::new(),
             status,
             credential: ConnectorCredential::OAuth,
+            secret_version: 0,
+            expires_at_ms: 0,
             syncing,
         }
     }
@@ -119,6 +123,8 @@ pub(in crate::screens::settings) fn merged_accounts(desk: Desk) -> Vec<MergedAcc
                         scope_warnings: Vec::new(),
                         status: entry.status,
                         credential: entry.credential,
+                        secret_version: entry.secret_version,
+                        expires_at_ms: 0,
                         syncing: false,
                     },
                     entry.secret_version,
@@ -146,6 +152,8 @@ pub(in crate::screens::settings) fn merged_accounts(desk: Desk) -> Vec<MergedAcc
                         scope_warnings: acc.scope_warnings.clone(),
                         status: acc.status,
                         credential: acc.credential,
+                        secret_version: acc.secret_version,
+                        expires_at_ms: acc.expires_at_ms,
                         syncing: false,
                     },
                     acc.secret_version,
@@ -154,10 +162,20 @@ pub(in crate::screens::settings) fn merged_accounts(desk: Desk) -> Vec<MergedAcc
             if entry.0.scope_warnings.is_empty() && !acc.scope_warnings.is_empty() {
                 entry.0.scope_warnings = acc.scope_warnings;
             }
-            if entry.0.credential.is_oauth() && acc.credential.is_api_key() && acc.secret_version >= entry.1 {
-                entry.0.credential = acc.credential;
+            if acc.secret_version >= entry.1 {
+                if entry.0.credential.is_oauth() && acc.credential.is_api_key() {
+                    entry.0.credential = acc.credential;
+                }
+                if acc.status == ConnectorStatus::Connected {
+                    entry.0.status = acc.status;
+                }
+                if !acc.scopes.is_empty() {
+                    entry.0.scopes = acc.scopes;
+                }
             }
             entry.1 = entry.1.max(acc.secret_version);
+            entry.0.secret_version = entry.1;
+            entry.0.expires_at_ms = entry.0.expires_at_ms.max(acc.expires_at_ms);
         }
     }
     let mut out = Vec::with_capacity(map.len());

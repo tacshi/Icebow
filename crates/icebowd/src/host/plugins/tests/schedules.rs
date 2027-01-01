@@ -188,3 +188,27 @@ fn a_manifest_with_a_schedule_it_cannot_ship_is_refused() {
     assert!(loaded.shipped_schedules[0].policy.quiet_when_clear && loaded.has_schedules());
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn a_plugin_that_cannot_be_read_once_keeps_its_schedules() {
+    let tmp = std::env::temp_dir().join(format!("icebow-plugin-schedules-unread-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let source = tmp.join("source");
+    write(&source, &manifest(json!([])));
+    let (mgr, shared) = open_manager(&tmp, Arc::new(FakeBridge::default()));
+    mgr.add_from_dir(&source).await.unwrap();
+    let hourly: triggers::ScheduleSpec = serde_json::from_value(json!({ "id": "poll", "every_secs": 3600 })).unwrap();
+    mgr.triggers.set("planner", &hourly, 1).unwrap();
+    mgr.triggers.set("nobody", &hourly, 1).unwrap();
+    mgr.shutdown().await;
+    drop((mgr, shared));
+
+    std::fs::write(tmp.join("home/plugins/planner").join(MANIFEST_FILE), "{").unwrap();
+    let (mgr, _shared) = open_manager(&tmp, Arc::new(FakeBridge::default()));
+    assert!(mgr.get_slot("planner").is_err());
+    mgr.tick_due_schedules_once().await;
+    let kept = mgr.triggers.of("planner").unwrap();
+    assert!(kept.iter().any(|one| one.next_run_ms > 1), "{kept:?}");
+    assert!(mgr.triggers.of("nobody").unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&tmp);
+}

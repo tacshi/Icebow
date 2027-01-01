@@ -6,9 +6,10 @@ use anyhow::{Result, bail};
 use icebow_proto::{Claim, Event, SessionId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::{Store, changed, now_ms};
+use super::{Store, database::immediate_tx, now_ms, summaries::changed};
 
-const HOLDING: &str = "SELECT COALESCE(sessions.public_id, 'w' || claims.session_id), sessions.title, claims.what, claims.label, claims.why, claims.since_ms
+const HOLDING: &str =
+    "SELECT sessions.public_id, sessions.title, claims.what, claims.label, claims.why, claims.since_ms
     FROM claims JOIN sessions ON sessions.id = claims.session_id";
 
 /// A claim and the session holding it.
@@ -33,7 +34,7 @@ pub(crate) enum Claimed {
 impl Store {
     pub(crate) fn claim(&mut self, session: &SessionId, what: &str, label: Option<&str>, why: &str) -> Result<Claimed> {
         let id = self.row(session)?;
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let outcome = acquire_claim_in_tx(&tx, id, session, what, label, why)?;
         if matches!(outcome, Claimed::Taken(_)) {
             tx.commit()?;
@@ -47,7 +48,7 @@ impl Store {
             return Ok(None);
         }
         let Some(id) = self.lookup_row(session)? else { return Ok(None) };
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let updated = tx.execute(
             "UPDATE claims SET label = ?1 WHERE session_id = ?2 AND name = ?3 AND COALESCE(label, '') != ?1",
             params![label, id, claim_name(what)],
@@ -62,7 +63,7 @@ impl Store {
 
     pub(crate) fn release(&mut self, session: &SessionId, what: Option<&str>) -> Result<(Vec<Claim>, Option<Event>)> {
         let Some(id) = self.lookup_row(session)? else { return Ok((Vec::new(), None)) };
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let gone = delete_session_claims(&tx, id, what)?;
         if gone.is_empty() {
             return Ok((gone, None));
@@ -128,7 +129,7 @@ fn acquire_claim_in_tx(
 
 fn delete_session_claims(tx: &Transaction<'_>, id: i64, what: Option<&str>) -> Result<Vec<Claim>> {
     Ok(tx
-        .prepare(
+        .prepare_cached(
             "DELETE FROM claims WHERE session_id = ?1 AND (?2 IS NULL OR name = ?2)
              RETURNING what, label, why, since_ms",
         )?
@@ -144,6 +145,6 @@ fn delete_session_claims(tx: &Transaction<'_>, id: i64, what: Option<&str>) -> R
 }
 
 fn query_all_claims(db: &Connection) -> Result<Vec<Holding>> {
-    let mut all = db.prepare(&format!("{HOLDING} ORDER BY claims.since_ms, claims.name"))?;
+    let mut all = db.prepare_cached(&format!("{HOLDING} ORDER BY claims.since_ms, claims.name"))?;
     Ok(all.query_map([], holding)?.collect::<rusqlite::Result<Vec<_>>>()?)
 }

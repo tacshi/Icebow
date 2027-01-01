@@ -140,13 +140,19 @@ pub(in crate::screens::settings) fn own_relay_panel(
         probe.set(ProbeState::Testing);
         drop(spawn(async move {
             let result = icebow_ground::off_thread(move || icebow_link::probe_relay(&target)).await;
-            if probe_seq.get_untracked() != seq {
+            if untracked(|| probe_seq.try_get()) != Some(seq) {
                 return;
             }
             match result {
-                Some(Ok(ok)) => probe.set(ProbeState::Ok { latency_ms: ok.latency_ms }),
-                Some(Err(err)) => probe.set(ProbeState::Err(err)),
-                None => probe.set(ProbeState::Err(tr_string("settings.network.own_relay.interrupted"))),
+                Some(Ok(ok)) => {
+                    let _ = probe.try_set(ProbeState::Ok { latency_ms: ok.latency_ms });
+                }
+                Some(Err(err)) => {
+                    let _ = probe.try_set(ProbeState::Err(err));
+                }
+                None => {
+                    let _ = probe.try_set(ProbeState::Err(tr_string("settings.network.own_relay.interrupted")));
+                }
             }
         }));
     };
@@ -280,13 +286,17 @@ pub(in crate::screens::settings) fn own_relay_panel(
                 let cmd = relay_setup_command(setup_method.get_untracked(), &setup_domain.get_untracked());
                 drop(set_clipboard_text(cmd));
                 copied.set(true);
-                set_timeout(Duration::from_secs(2), move || copied.set(false));
+                set_timeout(Duration::from_secs(2), move || {
+                    let _ = copied.try_set(false);
+                });
             })
             .nav_focus_in_trap(2, 30, false, move || {
                 let cmd = relay_setup_command(setup_method.get_untracked(), &setup_domain.get_untracked());
                 drop(set_clipboard_text(cmd));
                 copied.set(true);
-                set_timeout(Duration::from_secs(2), move || copied.set(false));
+                set_timeout(Duration::from_secs(2), move || {
+                    let _ = copied.try_set(false);
+                });
                 true
             });
 

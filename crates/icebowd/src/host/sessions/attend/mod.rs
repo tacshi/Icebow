@@ -2,6 +2,7 @@
 //! periodic diff snapshots, and applying each update (`Did`) the agent reports.
 
 mod brief;
+mod owed;
 mod seats;
 
 use std::{
@@ -14,6 +15,7 @@ use std::{
 use icebow_proto::{Item, SessionId, SessionState, StepStatus, Task, TaskState};
 use tokio::sync::mpsc;
 
+pub(super) use self::owed::told_first;
 use super::{Busy, Sessions, recover};
 use crate::{
     agent::{self, Ask, Did, Start},

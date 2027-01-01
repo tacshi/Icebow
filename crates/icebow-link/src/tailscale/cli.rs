@@ -1,9 +1,10 @@
 use std::net::IpAddr;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 use std::{
-    path::PathBuf,
+    io::Read,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use icebow_proto::TailscaleStatus;
@@ -235,9 +236,14 @@ fn probe_cli() -> Option<TailscaleStatus> {
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn probe_cli() -> Option<TailscaleStatus> {
-    let bin = find_cli()?;
-    let mut cmd = Command::new(&bin);
-    cmd.args(["status", "--json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    probe(&find_cli()?)
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn probe(bin: &Path) -> Option<TailscaleStatus> {
+    let mut cmd = Command::new(bin);
+    // Nobody looks at the peers, which can be thousands.
+    cmd.args(["status", "--json", "--peers=false"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -245,25 +251,23 @@ fn probe_cli() -> Option<TailscaleStatus> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = cmd.spawn().ok()?;
-    let deadline = Instant::now() + PROBE_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Some(TailscaleStatus { installed: true, ..TailscaleStatus::default() });
-            }
-        }
+    let mut says = child.stdout.take()?;
+    let (tell, told) = std::sync::mpsc::channel();
+    // It is read as it comes: a pipe holds little, and whoever writes more waits for a reader. What the
+    // program started may hold the pipe open after its end, and then only this thread waits for that.
+    std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let _ = says.read_to_end(&mut said);
+        let _ = tell.send(said);
+    });
+    let said = told.recv_timeout(PROBE_TIMEOUT);
+    if said.is_err() {
+        let _ = child.kill();
     }
-    let output = child.wait_with_output().ok()?;
-    if let Some(parsed) = parse_cli_json(&output.stdout) {
-        return Some(parsed);
-    }
-    // Tailscale CLI is installed (for example `tailscale status --json` exited non-zero with
-    // "Tailscale is stopped." when the daemon is stopped).
-    Some(TailscaleStatus { installed: true, ..TailscaleStatus::default() })
+    let _ = child.wait();
+    // It is installed even where it has no status to give, as with "Tailscale is stopped.".
+    let installed = TailscaleStatus { installed: true, ..TailscaleStatus::default() };
+    Some(said.ok().and_then(|said| parse_cli_json(&said)).unwrap_or(installed))
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -308,6 +312,9 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
+    use std::time::Instant;
+
     use super::*;
 
     #[test]
@@ -340,6 +347,54 @@ mod tests {
         assert!(status.installed);
         assert!(!status.running);
         assert_eq!(status.dns_name.as_deref(), Some("rockypc.tail1234.ts.net"));
+    }
+
+    /// A tailnet of many computers says more than a pipe holds at once.
+    #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
+    #[test]
+    fn a_status_longer_than_a_pipe_holds_is_read_in_full() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = crate::private::TestHome::new("cli");
+        let peers: Vec<String> = (0..2000)
+            .map(|nth| {
+                format!(r#""nodekey:{nth:064x}": {{ "DNSName": "peer-{nth}.tail1234.ts.net.", "Online": true }}"#)
+            })
+            .collect();
+        let status = format!(
+            r#"{{ "BackendState": "Running", "Peer": {{ {} }}, "Self": {{ "DNSName": "rockypc.tail1234.ts.net." }} }}"#,
+            peers.join(", ")
+        );
+        assert!(status.len() > 200 * 1024);
+        std::fs::write(home.join("status.json"), status).unwrap();
+        let bin = home.join("tailscale");
+        // It also complains at length, which nobody reads.
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\ncat \"$(dirname \"$0\")/status.json\" >&2\ncat \"$(dirname \"$0\")/status.json\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let status = probe(&bin).unwrap();
+        assert_eq!(status.dns_name.as_deref(), Some("rockypc.tail1234.ts.net"));
+        assert!(status.running);
+    }
+
+    /// One that never ends, though what it started still holds its output open.
+    #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
+    #[test]
+    fn a_status_that_never_comes_is_given_up_on() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = crate::private::TestHome::new("cli-stuck");
+        let bin = home.join("tailscale");
+        std::fs::write(&bin, "#!/bin/sh\nsleep 6\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let began = Instant::now();
+        let status = probe(&bin).unwrap();
+        assert!(status.installed && !status.running);
+        assert!(began.elapsed() < PROBE_TIMEOUT + Duration::from_secs(2), "it took {:?}", began.elapsed());
     }
 
     #[test]

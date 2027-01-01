@@ -10,7 +10,7 @@ use std::{collections::BTreeSet, path::PathBuf, rc::Rc};
 
 use icebow_client::ForgeItem;
 use icebow_ground::IN_BROWSER;
-use icebow_proto::{GitHubKind, GitHubLink, ProjectId, SessionId, SessionSummary};
+use icebow_proto::{GitHubKind, ProjectId, SessionId};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -161,6 +161,25 @@ pub(crate) enum SurfaceBadge {
     Attention,
 }
 
+/// Whether opening a docked Stage at `window_width` should auto-park the left Inbox sidebar so
+/// Chat + Stage stay at two comfortable columns instead of three cramped ones.
+#[allow(dead_code)]
+pub(crate) fn should_park_side(window_width: f32, panes_active: bool, stage_docked: bool) -> bool {
+    panes_active && stage_docked && window_width < WIDE_STAGE_BREAKPOINT
+}
+
+/// Posture-aware variant of [`should_park_side`]: in [`FoldPosture::Book`], opening a docked Stage
+/// always parks the sidebar because the frame lays out two pages across the fold, never three.
+pub(crate) fn should_park_side_in_posture(
+    window_width: f32,
+    panes_active: bool,
+    stage_docked: bool,
+    posture: FoldPosture,
+) -> bool {
+    (panes_active && stage_docked && matches!(posture, FoldPosture::Book { .. }))
+        || should_park_side(window_width, panes_active, stage_docked)
+}
+
 /// Declarative metadata for a surface registered with [`Stage`].
 #[derive(Clone)]
 pub(crate) struct SurfaceSpec {
@@ -244,144 +263,6 @@ pub(crate) trait Surface: 'static {
     }
 }
 
-/// Clamps the docked Right Stage width so neither the Stage nor the conversation column gets
-/// squished below readable bounds.
-pub(crate) fn clamp_stage_width(desired: f32, window_width: f32, side_visible: bool, min_surface: f32) -> f32 {
-    let min_w = min_surface.max(MIN_STAGE_WIDTH);
-    let side_w = if side_visible { INBOX_WIDTH } else { 0.0 };
-    let remaining = (window_width - side_w).max(min_w);
-    let max_by_chat = (remaining - MIN_CHAT_WIDTH).max(min_w);
-    let max_share = if side_visible { remaining * 0.60 } else { remaining * 0.65 };
-    let max_w = max_by_chat.min(max_share.max(min_w));
-    desired.clamp(min_w, max_w)
-}
-
-/// Whether opening a docked Stage at `window_width` should auto-park the left Inbox sidebar so
-/// Chat + Stage stay at two comfortable columns instead of three cramped ones.
-#[allow(dead_code)]
-pub(crate) fn should_park_side(window_width: f32, panes_active: bool, stage_docked: bool) -> bool {
-    panes_active && stage_docked && window_width < WIDE_STAGE_BREAKPOINT
-}
-
-/// Posture-aware variant of [`should_park_side`]: in [`FoldPosture::Book`], opening a docked Stage
-/// always parks the sidebar because the frame lays out two pages across the fold, never three.
-pub(crate) fn should_park_side_in_posture(
-    window_width: f32,
-    panes_active: bool,
-    stage_docked: bool,
-    posture: FoldPosture,
-) -> bool {
-    (panes_active && stage_docked && matches!(posture, FoldPosture::Book { .. }))
-        || should_park_side(window_width, panes_active, stage_docked)
-}
-
-/// Clamps the top pane fraction inside a vertically split Stage so both panes stay at least
-/// [`MIN_SPLIT_PANE_HEIGHT`] tall.
-pub(crate) fn clamp_split_ratio(desired: f32, total_height: f32) -> f32 {
-    if total_height <= 2.0 * MIN_SPLIT_PANE_HEIGHT {
-        return 0.5;
-    }
-    let min_ratio = (MIN_SPLIT_PANE_HEIGHT / total_height).clamp(0.2, 0.45);
-    let max_ratio = (1.0 - min_ratio).clamp(0.55, 0.8);
-    desired.clamp(min_ratio, max_ratio)
-}
-
-/// Whether a Stage surface owned by `(surface_host, owner_session)` should auto-close after the
-/// active main conversation changes to `active` (or `None` when leaving to Home / a new session).
-pub(crate) fn should_close_session_surface<H: PartialEq>(
-    surface_host: &H,
-    owner_session: &SessionId,
-    owner_settled: bool,
-    active: Option<(&H, &SessionId)>,
-) -> bool {
-    owner_settled && active != Some((surface_host, owner_session))
-}
-
-/// Snapshot of an opened GitHub Stage item used to decide whether it should auto-close on a
-/// session switch.
-#[derive(Debug, Clone)]
-pub(crate) struct GitHubSurfaceProbe<'a, H> {
-    pub host: &'a H,
-    pub kind: GitHubKind,
-    pub number: u64,
-    pub repo: &'a str,
-    pub origin_session: Option<(&'a H, &'a SessionId)>,
-    pub detail_linked_sessions: &'a [SessionId],
-    pub detail_merged: bool,
-}
-
-fn github_link_matches(link: &GitHubLink, repo: &str, kind: GitHubKind, number: u64) -> bool {
-    link.kind == kind
-        && link.number == number
-        && (repo.is_empty() || link.repo.is_empty() || link.repo.eq_ignore_ascii_case(repo))
-}
-
-/// Whether the opened GitHub Stage surface should auto-close after switching from `prev` to
-/// `active`.
-///
-/// Closes only when the item belongs to at least one session (its opening session, a
-/// `linked_sessions` entry from GitHub detail, or a matching link on `prev`), does not belong to
-/// `active`, and either is a merged pull request or every owning session is settled/archived.
-pub(crate) fn should_close_github_surface<'a, H: PartialEq>(
-    item: &GitHubSurfaceProbe<'a, H>,
-    prev: Option<(&'a H, &'a SessionSummary)>,
-    active: Option<(&'a H, &'a SessionId, Option<&'a SessionSummary>)>,
-    mut lookup_session: impl FnMut(&H, &SessionId) -> Option<SessionSummary>,
-) -> bool {
-    let mut owners: Vec<(&H, &SessionId)> = item.origin_session.into_iter().collect();
-    let mut push_owner = |host: &'a H, id: &'a SessionId| {
-        if !owners.contains(&(host, id)) {
-            owners.push((host, id));
-        }
-    };
-    for linked in item.detail_linked_sessions {
-        push_owner(item.host, linked);
-    }
-    if let Some((prev_host, prev_summary)) = prev
-        && prev_summary.links.iter().any(|l| github_link_matches(l, item.repo, item.kind, item.number))
-    {
-        push_owner(prev_host, &prev_summary.id);
-    }
-
-    if owners.is_empty() {
-        return false;
-    }
-
-    if let Some((active_host, active_id, active_summary)) = active {
-        if owners.contains(&(active_host, active_id)) {
-            return false;
-        }
-        if active_summary
-            .is_some_and(|s| s.links.iter().any(|l| github_link_matches(l, item.repo, item.kind, item.number)))
-        {
-            return false;
-        }
-    }
-
-    if item.kind == GitHubKind::PullRequest && item.detail_merged {
-        return true;
-    }
-
-    let mut all_settled = true;
-    for (host, id) in owners {
-        let Some(summary) = lookup_session(host, id) else {
-            all_settled = false;
-            continue;
-        };
-        if item.kind == GitHubKind::PullRequest
-            && summary.links.iter().any(|l| {
-                github_link_matches(l, item.repo, item.kind, item.number) && l.state.eq_ignore_ascii_case("merged")
-            })
-        {
-            return true;
-        }
-        if !summary.settled && !summary.archived {
-            all_settled = false;
-        }
-    }
-    all_settled
-}
-
 /// Pure state core of [`Stage`], separated so state transitions can be tested without an NSH
 /// runtime.
 #[derive(Debug, Clone, PartialEq)]
@@ -442,7 +323,9 @@ impl StageState {
     }
 
     fn is_surface_in_front(&self, id: &SurfaceId) -> bool {
-        self.is_open() && (self.primary.as_ref() == Some(id) || self.split_bottom.as_ref() == Some(id))
+        self.is_open()
+            && (self.primary.as_ref() == Some(id)
+                || (self.mode == StageMode::Docked && self.split_bottom.as_ref() == Some(id)))
     }
 
     /// Gives `id` a tab, unless it has one: after the others, but before them for the Team panel.
@@ -460,8 +343,9 @@ impl StageState {
         self.last_surface = Some(id.clone());
         self.add_tab(&id);
         if self.split_bottom.as_ref() == Some(&id) {
-            // Already visible in the bottom split — keep the split intact unless closed.
-            if self.mode == StageMode::Closed {
+            // Already visible in the bottom split — keep the split intact only while Docked.
+            // In Closed or Full mode the bottom split is collapsed, so promote `id` to primary.
+            if self.mode != StageMode::Docked {
                 self.split_bottom = None;
                 self.primary = Some(id);
             }
@@ -484,7 +368,7 @@ impl StageState {
     }
 
     fn toggle(&mut self, id: SurfaceId) -> bool {
-        if self.is_open() && (self.primary.as_ref() == Some(&id) || self.split_bottom.as_ref() == Some(&id)) {
+        if self.is_surface_in_front(&id) {
             self.close_surface(&id);
             false
         } else {
@@ -1302,9 +1186,10 @@ impl Stage {
     }
 
     /// Whether `(host, session)` is currently visible as the companion session in the Right Stage.
+    /// Checks `self.beside` first so non-beside inbox rows never subscribe to `self.state`.
     pub(crate) fn is_beside(&self, host: &Host, session: &SessionId) -> bool {
-        self.is_surface_open(&SurfaceId::session())
-            && self.beside.with(|b| b.as_ref().is_some_and(|(h, id)| h == host && id == session))
+        self.beside.with(|b| b.as_ref().is_some_and(|(h, id)| h == host && id == session))
+            && self.is_surface_open(&SurfaceId::session())
     }
 
     /// Opens regular companion `session` on `host` beside the main conversation in the Right Stage.

@@ -22,15 +22,26 @@ use super::Finding;
 use crate::ui::line::{Fill, Naming};
 
 /// How the views below read their words, as [`provide`] gives it: what they may name, if anything.
-/// Their pictures are set apart.
+/// Their pictures are set apart; when `http_images_only` is set (untrusted GitHub Markdown), any
+/// parsed non-HTTP(S) image node is stripped from the AST before rendering.
 #[derive(Clone)]
 struct Reader {
     naming: Option<Naming>,
+    http_images_only: bool,
 }
 
 /// Has the views below read their words with chips for what `naming` knows, if given, and their
 /// pictures set apart, each opened by `look` when pressed.
 pub(super) fn provide(naming: Option<Naming>, look: pictures::Look) {
+    provide_inner(naming, look, false);
+}
+
+/// Like [`provide`], restricting parsed Markdown/HTML image nodes to HTTP(S) URLs only.
+pub(super) fn provide_http_images_only(look: pictures::Look) {
+    provide_inner(None, look, true);
+}
+
+fn provide_inner(naming: Option<Naming>, look: pictures::Look, http_images_only: bool) {
     let plugins = use_context::<MarkdownPlugins>()
         .unwrap_or_default()
         .with(pictures::Shown(look))
@@ -43,7 +54,7 @@ pub(super) fn provide(naming: Option<Naming>, look: pictures::Look) {
     if let Some(naming) = &naming {
         provide_context(naming.clone());
     }
-    provide_context(Reader { naming });
+    provide_context(Reader { naming, http_images_only });
 }
 
 /// `shown` showing literal plain text `words` (never parsed as Markdown) while keeping Find
@@ -118,11 +129,13 @@ fn reading_inner(
         };
     }
     let has_reader = reader.is_some();
+    let http_images_only = reader.as_ref().is_some_and(|r| r.http_images_only);
     let naming = reader.and_then(|r| r.naming);
     let has_naming = naming.is_some();
     let has_board = board_handles.is_some();
     let whole = move |words: &str| {
-        (has_board && board_mentions::may_mention(words))
+        http_images_only
+            || (has_board && board_mentions::may_mention(words))
             || (has_naming && mention::may_name(words))
             || (has_reader && pictures::may_show(words))
     };
@@ -146,6 +159,9 @@ fn reading_inner(
                 *slot = Some((computers, MarkdownStream::new(Parser::new().options(options).extensions(all))));
             }
             let mut document = slot.as_mut().expect("stream initialized").1.update(words);
+            if http_images_only {
+                pictures::strip_non_http_images(&mut document);
+            }
             if let Some(handles_fn) = &board_handles {
                 let known: HashSet<String> = handles_fn().into_iter().map(|h| h.to_ascii_lowercase()).collect();
                 board_mentions::chips(&mut document, &known);

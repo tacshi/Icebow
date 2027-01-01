@@ -442,6 +442,10 @@ fn find(folder: &Path) -> Option<PathBuf> {
     let mut waiting = VecDeque::from([(folder.to_path_buf(), 0_usize)]);
     let mut opened = 0;
     while let Some((at, depth)) = waiting.pop_front() {
+        // Folders come the shallowest first, and nothing is before the best there is, higher up.
+        if best.as_ref().is_some_and(|(rank, found_at, ..)| *rank == 0 && *found_at < depth) {
+            break;
+        }
         opened += 1;
         if opened > FOLDERS {
             break;
@@ -449,8 +453,12 @@ fn find(folder: &Path) -> Option<PathBuf> {
         let Ok(entries) = fs::read_dir(&at) else { continue };
         let here = at.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
         for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_lowercase();
             let Ok(kind) = entry.file_type() else { continue };
+            let name = entry.file_name();
+            if !kind.is_dir() && !is_supported_picture(Path::new(&name)) {
+                continue;
+            }
+            let name = name.to_string_lossy().to_lowercase();
             if kind.is_dir() {
                 let hidden = name.starts_with('.') && name != ".github";
                 if depth < DEEPEST && !hidden && !PASSED.contains(&name.as_str()) {

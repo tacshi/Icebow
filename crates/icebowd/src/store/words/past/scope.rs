@@ -140,18 +140,17 @@ pub(super) struct Hit<T> {
 
 /// The session that `session` is a side chat of, if that is on this computer.
 fn parent_of(db: &Connection, session: &str) -> Result<Option<String>> {
-    let kept =
-        db.query_row("SELECT role_meta FROM sessions WHERE COALESCE(public_id, 'w' || id) = ?1", [session], |row| {
-            row.get::<_, Option<String>>(0)
-        });
+    let kept = db.query_row("SELECT role_meta FROM sessions WHERE public_id = ?1", [session], |row| {
+        row.get::<_, Option<String>>(0)
+    });
     let side: Option<SessionSidecar> = kept.optional()?.flatten().and_then(|kept| serde_json::from_str(&kept).ok());
     Ok(side.filter(|side| side.parent_host.is_none()).map(|side| side.parent.0))
 }
 
 /// The projects each session ran in, a worktree counting as the project it was made from.
 fn places(db: &Connection) -> Result<HashMap<String, Vec<Place>>> {
-    let mut of = db.prepare(
-        "SELECT COALESCE(s.public_id, 'w' || s.id), COALESCE(sp.origin, sp.path), COALESCE(p.name, sp.name), sp.name,
+    let mut of = db.prepare_cached(
+        "SELECT s.public_id, COALESCE(sp.origin, sp.path), COALESCE(p.name, sp.name), sp.name,
              sp.path
          FROM session_projects sp JOIN sessions s ON s.id = sp.session_id
          LEFT JOIN projects p ON p.path = COALESCE(sp.origin, sp.path)

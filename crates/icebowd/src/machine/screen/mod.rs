@@ -1,5 +1,5 @@
 use std::{
-    sync::{Arc, OnceLock, mpsc},
+    sync::{Arc, Mutex, OnceLock, PoisonError, mpsc},
     time::Duration,
 };
 
@@ -55,21 +55,24 @@ impl Asking {
     pub(crate) fn at_computer(self) -> bool {
         self == Self::AtComputer
     }
+}
 
-    pub(crate) fn as_u8(self) -> u8 {
-        match self {
-            Self::No => 0,
-            Self::Remote => 1,
-            Self::AtComputer => 2,
-        }
+/// What this computer's system asks now, and how often that came to be another: whoever missed that one
+/// prompt went, and the next came, still tells them apart.
+#[derive(Default)]
+pub(crate) struct Prompts(Mutex<(Asking, u64)>);
+
+impl Prompts {
+    /// Notes what it asks now, and returns whether that is another than before.
+    pub(crate) fn note(&self, asking: Asking) -> bool {
+        let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed = now.0 != asking;
+        *now = (asking, now.1 + u64::from(changed));
+        changed
     }
 
-    pub(crate) fn from_u8(value: u8) -> Self {
-        match value {
-            1 => Self::Remote,
-            2 => Self::AtComputer,
-            _ => Self::No,
-        }
+    pub(crate) fn now(&self) -> (Asking, u64) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -332,7 +335,7 @@ fn inside(view: Area, width: f64, height: f64) -> Option<Area> {
     (right - x >= 1.0 && bottom - y >= 1.0).then_some(Area { x, y, width: right - x, height: bottom - y })
 }
 
-/// Looks for a prompt every `pace`, or not at all while it is `None`, and tells `heard` how things
+/// Looks for a prompt every `pace`, or not at all while it is `None` or no screen is shown yet, and tells `heard` how things
 /// stand after each look, until `heard` returns false. A dialog that waits for the password is told
 /// of at the first look, as it calls nobody: it is for a device already in use. `soon` has one
 /// looked for at once and then often for a moment, as when a program starts to wait for it.
@@ -341,18 +344,19 @@ pub(crate) fn watch(
     pace: impl Fn() -> Option<Duration> + Send + 'static,
     heard: impl Fn(Asking, Option<PasswordAsk>) -> bool + Send + 'static,
 ) {
-    if !cfg!(any(target_os = "macos", windows)) || !shown() {
+    if !cfg!(any(target_os = "macos", windows)) {
         return;
     }
     let look = || {
         let found = system::asking();
         (found, found.is_asking().then(password::ask).flatten())
     };
-    tokio::spawn(keep_looking(look, soon, pace, heard));
+    tokio::spawn(keep_looking(look, shown, soon, pace, heard));
 }
 
 async fn keep_looking(
     look: impl Fn() -> (Asking, Option<PasswordAsk>) + Clone + Send + 'static,
+    shown: impl Fn() -> bool,
     soon: Arc<Notify>,
     pace: impl Fn() -> Option<Duration>,
     heard: impl Fn(Asking, Option<PasswordAsk>) -> bool,
@@ -361,7 +365,7 @@ async fn keep_looking(
     let mut last = Instant::now();
     let mut often_until = last;
     loop {
-        let Some(pace) = pace() else {
+        let Some(pace) = shown().then(&pace).flatten() else {
             let found = std::mem::take(&mut looks).found;
             if found != Asking::No && !heard(Asking::No, None) {
                 return;
@@ -538,7 +542,7 @@ mod tests {
                 begun.elapsed() < Duration::from_secs(20)
             }
         };
-        keep_looking(look, soon, || Some(Duration::from_secs(8)), hears).await;
+        keep_looking(look, || true, soon, || Some(Duration::from_secs(8)), hears).await;
         std::mem::take(&mut *heard.lock().unwrap())
     }
 
@@ -553,6 +557,30 @@ mod tests {
 
         let heard = heard_while(secs(1.8)..secs(60.0), None).await;
         assert!(heard.iter().all(|(at, ..)| *at >= secs(8.0)), "nobody waits, so nothing is hurried");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prompts_are_looked_for_from_when_the_screen_first_shows() {
+        let begun = Instant::now();
+        let shows = move || begun.elapsed() >= Duration::from_secs(60);
+        let look = move || {
+            assert!(shows(), "there is no screen to look at yet");
+            (Asking::Remote, None)
+        };
+        let told = Arc::new(std::sync::Mutex::new(None));
+        let hears = {
+            let told = told.clone();
+            move |asking: Asking, _| {
+                if asking.is_asking() {
+                    *told.lock().unwrap() = Some(begun.elapsed());
+                }
+                !asking.is_asking()
+            }
+        };
+        let looks = keep_looking(look, shows, Arc::new(Notify::new()), || Some(Duration::from_secs(8)), hears);
+        tokio::time::timeout(Duration::from_secs(120), looks).await.expect("it looks again and again");
+        let told = told.lock().unwrap().expect("the prompt is told of");
+        assert!(told >= Duration::from_secs(60) && told < Duration::from_secs(90), "{told:?}");
     }
 
     #[tokio::test(start_paused = true)]

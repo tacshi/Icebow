@@ -7,13 +7,112 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use icebow_proto::{Choice, ChoiceKind, Permission, Request, SessionId};
+use icebow_proto::{Call, Choice, ChoiceKind, Permission, Request, SessionId};
 
-use crate::{host::Host, machine::permissions};
+use crate::{
+    agent::waits_for,
+    host::{Host, Reply},
+    machine::permissions,
+};
 
-const USUAL: u64 = 120;
-const LONGEST: u64 = 600;
+/// Verifies that any session-scoped `Call` coming from an ACP agent subprocess names the exact
+/// `SessionId` bound to that subprocess, failing closed when unbound or mismatched.
+pub(super) fn agent_local_call_matches_session(call: &Call, bound: Option<&SessionId>) -> bool {
+    let matches_bound = |claimed: &SessionId| bound == Some(claimed);
+    let matches_opt = |claimed: &Option<SessionId>| claimed.as_ref().is_some_and(|s| bound == Some(s));
+    match call {
+        Call::ListPluginTools {}
+        | Call::ReadPluginSkill { .. }
+        | Call::Survey { .. }
+        | Call::ListAgents { .. }
+        | Call::ListSchedules { .. }
+        | Call::AwaitErrand { .. }
+        | Call::Terminals {}
+        | Call::RexList { .. }
+        | Call::RexRead { .. } => true,
+        Call::Busy { session, .. }
+        | Call::PluginToolCall { session, .. }
+        | Call::ProposePlugin { session, .. }
+        | Call::PastSessions { session, .. }
+        | Call::ActOnSchedule { session, .. }
+        | Call::MoveMember { session, .. }
+        | Call::ReadSettings { session, .. }
+        | Call::ChangeSettings { session, .. }
+        | Call::ReportScheduleOutcome { session, .. }
+        | Call::Errand { session, .. }
+        | Call::Claim { session, .. }
+        | Call::ReleaseClaim { session, .. }
+        | Call::Need { session, .. }
+        | Call::NeedUnlocked { session, .. }
+        | Call::Draw { session, .. }
+        | Call::CanvasOpen { session, .. }
+        | Call::CanvasUpdate { session, .. }
+        | Call::CanvasRead { session, .. }
+        | Call::PreviewCommand { session, .. }
+        | Call::ListSidecars { session }
+        | Call::ForgeQuery { session, .. }
+        | Call::GitHubLink { session, .. }
+        | Call::GitHubWatchPr { session, .. }
+        | Call::WatchBackground { session, .. }
+        | Call::GitHubCiLogs { session, .. }
+        | Call::GitHubRequestApproval { session, .. }
+        | Call::RunOnComputer { session, .. }
+        | Call::StartDevServer { session, .. }
+        | Call::StopDevServer { session, .. }
+        | Call::TeamRead { session, .. }
+        | Call::BoardPost { session, .. }
+        | Call::BoardTask { session, .. } => matches_bound(session),
+        Call::ReadSidecar { session, child, .. } => child.is_none() && matches_bound(session),
+        Call::ReadMain { session, direct, .. }
+        | Call::ReadMainDiff { session, direct, .. }
+        | Call::ReadMainFile { session, direct, .. }
+        | Call::BrowseMainFiles { session, direct, .. } => !*direct && matches_bound(session),
+        Call::Consult(req) => {
+            req.remote_parent.is_none()
+                && req.remote_parent_host.is_none()
+                && req.remote_child.is_none()
+                && matches_opt(&req.session)
+        }
+        Call::AwaitRemoteJob { session, .. }
+        | Call::StopRemoteJob { session, .. }
+        | Call::ReadTerminal { session, .. } => matches_opt(session),
+        Call::RexSend { from_session, .. } | Call::RexStart { from_session, .. } => matches_opt(from_session),
+        _ => false,
+    }
+}
+
+/// Returns the rejection message when an ACP agent subprocess invokes a forbidden or
+/// cross-session local RPC.
+pub(super) fn agent_local_call_error(call: &Call, bound: Option<&SessionId>) -> Option<&'static str> {
+    if !super::policy::is_allowed_agent_local_call(call) {
+        return Some("Agent subprocesses may only invoke MCP tool calls on the host control socket.");
+    }
+    if !agent_local_call_matches_session(call, bound) {
+        return Some("Agent subprocesses may only act for their own Icebow session.");
+    }
+    None
+}
+
+pub(super) fn check_agent_peer(
+    host: &Host,
+    cached: Option<&SessionId>,
+    peer_pid: Option<u32>,
+    call: &Call,
+) -> Option<&'static str> {
+    let resolved;
+    let bound = match cached {
+        Some(session) => Some(session),
+        None => {
+            resolved = peer_pid.and_then(|pid| host.agent_peer_session(pid));
+            resolved.as_ref()
+        }
+    };
+    agent_local_call_error(call, bound)
+}
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
+/// How long the person has at least to switch it on in the system's settings, which only open once they
+/// answered.
+const SWITCHES_ON: Duration = Duration::from_secs(20);
 
 const ALLOW: &str = "allow";
 const NOT_NOW: &str = "not-now";
@@ -71,40 +170,25 @@ pub(crate) async fn need(
         ));
     }
     let request = asked(&needed, why);
-    let request_id = request.id.clone();
-    struct PendingPermit<'a>(&'a Host, &'a SessionId, String, bool);
-    impl<'a> PendingPermit<'a> {
-        fn new(host: &'a Host, session: &'a SessionId, request_id: String) -> Self {
-            Self(host, session, request_id, true)
-        }
-
-        fn disarm(&mut self) {
-            self.3 = false;
-        }
-    }
-    impl Drop for PendingPermit<'_> {
-        fn drop(&mut self) {
-            if self.3 {
-                let _ = self.0.expire_approval(self.1, &self.2);
-            }
-        }
-    }
-    let mut pending = PendingPermit::new(host, session, request_id);
-    let answered = host.raise(session, request)?;
-    let answer = answered.await;
-    pending.disarm();
-    match answer.as_deref() {
-        Ok(ALLOW) => {}
-        Ok(_) => {
+    let until = tokio::time::Instant::now() + waits_for(wait);
+    match host.ask_person(session, request, waits_for(wait)).await? {
+        Reply::Chose(choice) if choice == ALLOW => {}
+        Reply::Chose(_) => {
             return Ok(format!(
                 "The person chose not to allow {} now. Go on without it, or say in your answer what it is needed for.",
                 needed.name
             ));
         }
-        Err(_) => bail!("The session ended before the person answered."),
+        Reply::Expired => {
+            return Ok(format!(
+                "The person has not answered yet about {}. Call this again to go on waiting, or go on without it.",
+                needed.name
+            ));
+        }
+        Reply::Ended => bail!("The session ended before the person answered."),
     }
     permissions::ask(permission.to_owned()).await?;
-    let until = tokio::time::Instant::now() + Duration::from_secs(if wait == 0 { USUAL } else { wait.min(LONGEST) });
+    let until = until.max(tokio::time::Instant::now() + SWITCHES_ON);
     loop {
         if allowed(host, permission).await.is_some_and(|now| now.allowed == Some(true)) {
             return Ok(format!("{} is allowed now. Try again.", needed.name));

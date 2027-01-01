@@ -7,16 +7,13 @@ use super::{
     DISABLED_TOOLS_ENV, DRAW, GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS,
     MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_MAIN, READ_MAIN_DIFF,
     READ_MAIN_FILE, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, START,
-    START_DEV_SERVER, START_REX, STOP_DEV_SERVER, UNLOCK, WAIT, WATCH_BACKGROUND, WATCH_PR, forge, past, plugin_mcp,
-    schedules, settings,
+    START_DEV_SERVER, START_REX, STOP_DEV_SERVER, UNLOCK, WAIT, WATCH_BACKGROUND, WATCH_PR, calls::seconds_schema,
+    forge, moving, past, plugin_mcp, schedules, settings,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn tools() -> Value {
-    let seconds = json!({
-        "type": "integer",
-        "description": "Max wait (default 50, max 600), under your tool timeout."
-    });
+    let seconds = seconds_schema();
     let computer = json!({
         "type": "string",
         "description": "Name from list_computers; omit for here."
@@ -543,6 +540,7 @@ pub(super) fn tools() -> Value {
     list.push(board_schema());
     list.push(forge::schema());
     list.extend(schedules::schemas());
+    list.push(moving::schema());
     list.push(past::schema());
     list.push(settings::schema());
     list.push(plugin_mcp::propose_plugin_schema());
@@ -632,7 +630,7 @@ fn start_session_schema(seconds: &Value) -> Value {
                 },
                 "task": {
                     "type": "integer",
-                    "description": "Team board task id (teammate only)."
+                    "description": "Team board task id (teammate only; on an In review task, assigns a reviewer without changing status or owner)."
                 },
                 "agent": {
                     "type": "string",
@@ -675,6 +673,7 @@ fn board_schema() -> Value {
                 "details": { "type": "string" },
                 "status": { "type": "string", "enum": ["todo", "doing", "review", "done", "removed"] },
                 "owner": { "type": "string", "description": "Session ID, or \"\" for nobody." },
+                "reviewer": { "type": "string", "description": "Reviewer session ID while in review, or \"\" to clear." },
                 "after": {
                     "type": "array",
                     "items": { "type": "integer" },

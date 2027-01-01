@@ -8,6 +8,8 @@
 //! updates run asynchronously off `Shared::listen()` so `tell()` never re-locks `Store`.
 
 mod board;
+mod limit;
+mod moves;
 mod start;
 mod tasks;
 
@@ -16,15 +18,17 @@ pub(in crate::host::sessions) use board::Wakes;
 use std::{
     collections::HashMap,
     path::Path,
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, PoisonError, atomic::Ordering},
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    Asker, Call, DeviceId, Event, HostId, Item, NO_POSTS, SessionId, SessionState, SessionSummary, THIS_COMPUTER, Task,
-    TeamMemberState, TeamSnapshot, TurnReport, session_error::parse_stopped_error,
+    Asker, Call, DeviceId, Event, HostId, Item, NO_POSTS, SessionId, SessionMove, SessionState, SessionSummary,
+    THIS_COMPUTER, Task, TeamMemberState, TeamSnapshot, TurnReport, is_stopped_to_go_on,
+    session_error::parse_stopped_error,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use self::board::{Sleeper, TRIES_AGAIN};
@@ -38,7 +42,7 @@ const PEER_TEAM_TIMEOUT: Duration = Duration::from_secs(30);
 const PEER_SYNC_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A member's turn that ended, as its own computer reports it.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct EndedTurn {
     report: TurnReport,
     /// Its answer, or why it failed.
@@ -106,14 +110,17 @@ impl Speaker {
 }
 
 impl Sessions {
-    fn query_team_membership(&self, session: &SessionId) -> Result<Option<TeamMembership>> {
+    pub(in crate::host::sessions) fn query_team_membership(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<TeamMembership>> {
         match self.store().team_query(TeamQuery::Membership(session))? {
             TeamInfo::Membership(m) => Ok(m),
             _ => Ok(None),
         }
     }
 
-    fn query_team_members(&self, root: &SessionId) -> Result<Vec<TeamMemberRow>> {
+    pub(in crate::host::sessions) fn query_team_members(&self, root: &SessionId) -> Result<Vec<TeamMemberRow>> {
         match self.store().team_query(TeamQuery::Members(root))? {
             TeamInfo::Members(m) => Ok(m),
             _ => Ok(Vec::new()),
@@ -133,60 +140,8 @@ impl Sessions {
         }
     }
 
-    /// Checks the host's configured maximum live sessions per team before `start_session` spawns
-    /// a new child session (local fast path).
-    pub(in crate::host) fn check_team_live_limit(&self, session: &SessionId) -> Result<()> {
-        let max_live = self.setup.team_max_live() as usize;
-        let count = match self.store().team_query(TeamQuery::LiveCount(session))? {
-            TeamInfo::Count(n) => n,
-            _ => 0,
-        };
-        if count >= max_live {
-            bail!(
-                "Team live session limit reached ({count}/{max_live}). Wait for a running session to finish or raise \
-                 the team live session limit in Settings."
-            );
-        }
-        Ok(())
-    }
-
-    pub(in crate::host::sessions) fn enforce_remote_team_live_limit(val: &Value, fallback_max: u32) -> Result<()> {
-        let max_live = val["max_live"].as_u64().unwrap_or(fallback_max as u64) as usize;
-        let count = if let Some(n) = val["live_count"].as_u64() {
-            n as usize
-        } else if let Some(members) = val["team"]["members"].as_array() {
-            members.iter().filter(|m| matches!(m["state"].as_str(), Some("starting" | "working" | "needs_you"))).count()
-        } else {
-            0
-        };
-        if count >= max_live {
-            bail!(
-                "Team live session limit reached ({count}/{max_live}). Wait for a running session to finish or raise \
-                 the team live session limit in Settings."
-            );
-        }
-        Ok(())
-    }
-
-    /// Enforces the team live-session limit both locally and across computers (querying the team's
-    /// root computer when `session` is a remote member).
-    pub(in crate::host) async fn check_team_live_limit_async(&self, session: &SessionId) -> Result<()> {
-        self.check_team_live_limit(session)?;
-        let Some(member) = self.query_team_membership(session)? else {
-            return Ok(());
-        };
-        let Some(root_host) = member.root_host else {
-            return Ok(());
-        };
-        let val = self
-            .ask_team_host(&root_host, Call::TeamRead { session: member.root, since_post: NO_POSTS })
-            .await
-            .context("Could not reach the team's root computer to verify the team live-session limit.")?;
-        Self::enforce_remote_team_live_limit(&val, self.setup.team_max_live())
-    }
-
     /// Asks the computer a team is rooted on.
-    async fn ask_team_host(&self, root_host: &HostId, call: Call) -> Result<Value> {
+    pub(in crate::host::sessions) async fn ask_team_host(&self, root_host: &HostId, call: Call) -> Result<Value> {
         let home = self.shared.home().to_path_buf();
         let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
         crate::vouch::ask_timeout(&home, root_host, own_name, call, PEER_TEAM_TIMEOUT).await
@@ -218,8 +173,8 @@ impl Sessions {
     }
 
     /// Tells the computer the team of `session` is rooted on how that member stands, and of the turn
-    /// that `ended`. It says whether that computer took it; there is nothing to do for a member of a
-    /// team rooted here.
+    /// that `ended`, after what it is owed of an earlier one. It says whether that computer took it all;
+    /// there is nothing to do for a member of a team rooted here.
     fn remote_sync(
         &self,
         session: &SessionId,
@@ -228,40 +183,67 @@ impl Sessions {
     ) -> Option<impl Future<Output = bool> + Send + 'static> {
         let member = self.query_team_membership(session).ok().flatten()?;
         let root_host = member.root_host?;
+        let (mut owed, earlier) = self.owed(session).unzip();
+        let mut turns: Vec<Option<EndedTurn>> = earlier.into_iter().chain(ended).map(Some).collect();
+        if turns.is_empty() {
+            turns.push(None);
+        }
         // Numbered before it is read, so that a later number never tells of an earlier state.
-        let sync_seq = self.team_remote_sync_seq.fetch_add(1, Ordering::Relaxed);
+        let first_seq = self.team_remote_sync_seq.fetch_add(turns.len() as u64, Ordering::Relaxed);
         let summary = self.store().summary(session).ok().flatten()?;
         let state = TeamMemberState::from_session(summary.state, summary.settled, summary.turns, &summary.says);
-        let (completed, completed_summary, told) = match ended {
-            Some(EndedTurn { report, text, told }) => (Some(report), Some(text), told),
-            None => (None, None, false),
+        let call = move |sync_seq: u64, ended: Option<EndedTurn>| {
+            let summary = summary.clone();
+            let (completed, completed_summary, told) = match ended {
+                Some(EndedTurn { report, text, told }) => (Some(report), Some(text), told),
+                None => (None, None, false),
+            };
+            Call::TeamRemoteSync {
+                root: member.root.clone(),
+                member_session: summary.id,
+                parent_session: member.parent.clone(),
+                sync_seq,
+                title: summary.title,
+                state,
+                activity: summary.says,
+                branch: summary.worktree_branch,
+                agent_id: None,
+                agent_name: (!summary.agent.is_empty()).then_some(summary.agent),
+                model: None,
+                effort: None,
+                tasks: summary.tasks,
+                request_title: summary.request.map(|r| r.title),
+                completed,
+                completed_summary,
+                told,
+                report: member.report,
+                reset_wakes,
+            }
         };
-        let call = Call::TeamRemoteSync {
-            root: member.root,
-            member_session: summary.id,
-            parent_session: member.parent,
-            sync_seq,
-            title: summary.title,
-            state,
-            activity: summary.says,
-            branch: summary.worktree_branch,
-            agent_id: None,
-            agent_name: (!summary.agent.is_empty()).then_some(summary.agent),
-            model: None,
-            effort: None,
-            tasks: summary.tasks,
-            request_title: summary.request.map(|r| r.title),
-            completed,
-            completed_summary,
-            told,
-            report: member.report,
-            reset_wakes,
-        };
+        let (shared, unheard, session) = (Arc::clone(&self.shared), Arc::clone(&self.team_unheard), session.clone());
         let home = self.shared.home().to_path_buf();
         let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
         Some(async move {
-            let answer = crate::vouch::ask_timeout(&home, &root_host, own_name, call, PEER_SYNC_TIMEOUT).await;
-            answer.is_ok_and(|answer| answer["ok"] == true)
+            for (sync_seq, ended) in (first_seq..).zip(turns) {
+                let ended_in = ended.as_ref().map(|ended| ended.report.turn);
+                let call = call(sync_seq, ended);
+                let answer = crate::vouch::ask_timeout(&home, &root_host, own_name.clone(), call, PEER_SYNC_TIMEOUT);
+                if !answer.await.is_ok_and(|answer| answer["ok"] == true) {
+                    return false;
+                }
+                if let Some(turn) = ended_in {
+                    // One that ended since is still to be heard of.
+                    let mut unheard = unheard.lock().unwrap_or_else(PoisonError::into_inner);
+                    unheard.retain(|of, last| *of != session || *last != turn);
+                }
+                // What was owed went first.
+                if let Some(owed) = owed.take()
+                    && let Err(why) = shared.store().is_heard(&session, &owed)
+                {
+                    crate::host_log!("{} may be reported again: {why:#}", session.0);
+                }
+            }
+            true
         })
     }
 
@@ -600,8 +582,14 @@ impl Sessions {
                     TeamInfo::Count(n) => n,
                     _ => 0,
                 };
+                let allowed_agents = self.query_team_allowed_agents(&member.root)?;
                 let max_live = self.setup.team_max_live();
-                return Ok(json!({ "team": snap, "live_count": live_count, "max_live": max_live }));
+                return Ok(json!({
+                    "team": snap,
+                    "live_count": live_count,
+                    "max_live": max_live,
+                    "allowed_agents": allowed_agents,
+                }));
             }
         }
         let Some(summary) = self.store().summary(session)? else {
@@ -836,19 +824,39 @@ impl Sessions {
         Ok(true)
     }
 
-    /// How the turn that `summary` shows ended, the first time it is seen to have. A turn the
-    /// person stopped, or that Icebow still retries, is none.
+    /// How the turn that `summary` shows ended, the first time it is seen to have.
     fn ended_turn(&self, member: &TeamMembership, summary: &SessionSummary) -> Option<EndedTurn> {
-        let failed = match summary.state {
-            SessionState::Done => false,
-            SessionState::Stopped if !summary.recovering() && !summary.settled => {
-                parse_stopped_error(&summary.says).map(|_| true)?
+        Self::has_failed(summary)?;
+        {
+            // Held for both, so that whoever finds it reported already also finds that it is unheard of.
+            let mut unheard = self.team_unheard.lock().unwrap_or_else(PoisonError::into_inner);
+            if !self.returns.claim(&summary.id, summary.turns) || !member.report {
+                return None;
             }
-            _ => return None,
-        };
-        if !self.returns.claim(&summary.id, summary.turns) || !member.report {
+            if member.root_host.is_some() {
+                unheard.insert(summary.id.clone(), summary.turns);
+            }
+        }
+        self.how_it_ended(member, summary)
+    }
+
+    /// Whether the last turn of `summary` failed, once it is over. A turn the person stopped, or that
+    /// Icebow still retries, is none to tell of, nor is one that was stopped to go on with it elsewhere.
+    fn has_failed(summary: &SessionSummary) -> Option<bool> {
+        if is_stopped_to_go_on(&summary.says) {
             return None;
         }
+        match summary.state {
+            SessionState::Done => Some(false),
+            SessionState::Stopped if !summary.recovering() && !summary.settled => {
+                parse_stopped_error(&summary.says).map(|_| true)
+            }
+            _ => None,
+        }
+    }
+
+    fn how_it_ended(&self, member: &TeamMembership, summary: &SessionSummary) -> Option<EndedTurn> {
+        let failed = Self::has_failed(summary)?;
         let text = if failed { summary.says.clone() } else { self.latest_answer_for_turn(&summary.id, summary.turns)? };
         let parent = member.parent.as_ref().unwrap_or(&member.root);
         let timeline = self.store().conversation(&summary.id).unwrap_or_default();
@@ -860,12 +868,18 @@ impl Sessions {
     }
 
     /// Takes the turns that ended before this host started as reported: only those it sees end are
-    /// news. The `interrupted` ones end once Icebow is done retrying them.
+    /// news, and those that are owed are told of by themselves. The `interrupted` ones end once Icebow
+    /// is done retrying them.
     fn pass_over_ended_turns(&self, interrupted: &[SessionId]) {
         let Ok(Event::Snapshot { sessions, .. }) = self.store().snapshot() else { return };
         for summary in sessions {
-            let over = matches!(summary.state, SessionState::Done | SessionState::Stopped);
-            if over && !interrupted.contains(&summary.id) {
+            let over = matches!(summary.state, SessionState::Done | SessionState::Stopped)
+                && !is_stopped_to_go_on(&summary.says);
+            let is_owed = || {
+                summary.moving.is_some()
+                    && self.owed(&summary.id).is_some_and(|(_, owed)| owed.report.turn == summary.turns)
+            };
+            if over && !interrupted.contains(&summary.id) && !is_owed() {
                 self.returns.claim(&summary.id, summary.turns);
             }
         }
@@ -886,6 +900,10 @@ impl Sessions {
         weak: &std::sync::Weak<Self>,
         remote_queues: &mut HashMap<SessionId, tokio::sync::mpsc::UnboundedSender<SessionSummary>>,
     ) {
+        // The computer it went on at tells of it from now on.
+        if summary.moving.as_ref().is_some_and(SessionMove::is_copy) {
+            return;
+        }
         let own_host = icebow_link::own_host(self.shared.home());
         let remote_root_host = summary
             .team
@@ -904,7 +922,9 @@ impl Sessions {
                 tokio::spawn(async move {
                     while let Some(item) = m_rx.recv().await {
                         let Some(host) = m_weak.upgrade() else { break };
-                        host.sync_remote_member_update(item).await;
+                        if let Some(sync) = host.sync_remote_member(&item) {
+                            sync.await;
+                        }
                     }
                 });
                 m_tx
@@ -983,17 +1003,24 @@ impl Sessions {
         });
     }
 
-    async fn sync_remote_member_update(self: &Arc<Self>, summary: SessionSummary) {
-        let Ok(Some(member)) = self.query_team_membership(&summary.id) else {
-            return;
-        };
-        let ended = self.ended_turn(&member, &summary);
-        let Some(sync) = self.remote_sync(&summary.id, ended.clone(), false) else { return };
-        if !sync.await
-            && let Some(ended) = ended
-        {
-            self.report_again(ended);
-        }
+    /// Tells the computer the team of `summary` is rooted on how that member stands, and of its last turn
+    /// the first time that is seen to have ended. Nothing for a member of a team rooted here.
+    fn sync_remote_member(
+        self: &Arc<Self>,
+        summary: &SessionSummary,
+    ) -> Option<impl Future<Output = ()> + Send + 'static> {
+        let member =
+            self.query_team_membership(&summary.id).ok().flatten().filter(|member| member.root_host.is_some())?;
+        let ended = self.ended_turn(&member, summary);
+        let sync = self.remote_sync(&summary.id, ended.clone(), false)?;
+        let this = Arc::clone(self);
+        Some(async move {
+            if !sync.await
+                && let Some(ended) = ended
+            {
+                this.report_again(ended);
+            }
+        })
     }
 
     /// Reports a turn to the computer its team is rooted on again, which did not take it. Should it

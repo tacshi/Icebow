@@ -105,18 +105,39 @@ The host uses it from its next start, and the devices it pairs are told of it by
 code. `icebow-relay --plain 127.0.0.1:8080` serves plain HTTP instead, behind a proxy that ends
 TLS.
 
+The devices you pair with a host never get the relay's own token. A pairing code carries one that works for a few
+minutes, and each paired device gets one of its own, made from the relay's. To shut one device out of the relay and leave the others as they are,
+write its id on a line of its own in a file named `revoked` in the relay's folder: `/var/lib/icebow-relay/revoked` with
+the one-line installer, `/data/revoked` in Docker, and `~/.icebow-relay/revoked` otherwise. A line that begins with `#`
+is a comment. The relay reads the file each time a device connects, so it needs no restart.
+
+A host keeps the ids of the devices paired with it:
+
+```sh
+sqlite3 ~/.icebow/state.sqlite 'SELECT id, name FROM devices'
+```
+
+This is for the relay alone. To end a device's access to a host, remove it in **Settings → Devices**.
+
 ## Notices on a phone
 
-A phone hears of its sessions while Icebow sleeps there through Apple's APNs (iOS) or Google's
-Firebase Cloud Messaging (Android). A host hands each notice (a session that needs you, ends its
-turn, has its CI fail or its pull request offer something, and its computer asking to allow
-something) to Icebow's push service, which alone holds Icebow's APNs and FCM signing credentials
-and passes the notice on to Apple or Google. It is a Cloudflare Worker in `services/push`,
-reached at `https://push.icebow.dev`. Neither it, Apple, nor Google reads what a notice says: the
-host seals that with a per-host key derived from the phone's `notices.key` (`ChaCha20-Poly1305`
-with routing AAD), and Icebow opens it on the phone (`packaging/ios/notices` on iOS;
-`packaging/android/notices` on Android). What goes in the clear is only the host and session a
-press opens (plus `"A session has news."` on iOS).
+A phone hears of its sessions while Icebow sleeps there through Apple's APNs (iOS) or Google's Firebase Cloud Messaging
+(Android). A host hands each notice to Icebow's push service, which alone holds Icebow's APNs and FCM signing credentials
+and passes the notice on to Apple or Google. It sends one when:
+
+- a session needs you or ends its turn, its CI fails, or its pull request offers something
+- the computer asks to allow something, or an agent asks for it to be unlocked
+- a Rex terminal needs you, finishes or fails, with the bell on for its server, or a Rex server sends a notice of its own
+- a plugin posts a notice, unless **Notices** is off on its page in **Settings → Plugins**
+
+The service is a Cloudflare Worker in `services/push`, reached at `https://push.icebow.dev`. Neither it, Apple, nor Google
+reads what a notice says: the host seals that with a per-host key derived from the phone's `notices.key`
+(`ChaCha20-Poly1305` with routing AAD), and Icebow opens it on the phone (`packaging/ios/notices` on iOS;
+`packaging/android/notices` on Android). What goes in the clear is only the host and what a press opens: a session, the
+computer's screen, its Rex terminals or the app (plus `"A session has news."` on iOS). An id by which a newer notice
+replaces an older one goes along. For a Rex terminal it names the terminal, and for a plugin it is opaque, made with the
+phone's own key, so the plugin stays unknown to them.
+
 `ICEBOW_PUSH=off` keeps a host from pushing, and `ICEBOW_PUSH=<url>` hands its notices to another
 service. A service of your own can take notices only from your hosts: give it a `PUSH_TOKEN`
 secret (`npx cf workers secrets update PUSH_TOKEN --worker icebow-push --type secret_text`) and each host the same as `ICEBOW_PUSH_TOKEN`.

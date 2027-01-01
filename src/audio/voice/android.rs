@@ -123,9 +123,6 @@ impl Drop for Recognition {
 }
 
 fn post_to_main(task: impl FnOnce(&mut JNIEnv<'_>) + Send + 'static) {
-    if let Ok(mut done) = FINISHED_PROXIES.lock() {
-        done.clear();
-    }
     let task = Arc::new(Mutex::new(Some(Box::new(task) as Box<dyn FnOnce(&mut JNIEnv<'_>) + Send>)));
     let holder: Arc<Mutex<Option<Proxy>>> = Arc::new(Mutex::new(None));
     let holder_cb = Arc::clone(&holder);
@@ -133,6 +130,11 @@ fn post_to_main(task: impl FnOnce(&mut JNIEnv<'_>) + Send + 'static) {
     let posted = nsh::with_env(|env| {
         let runnable = proxy::implement(env, &["java.lang.Runnable"], move |env, method, _args| {
             if method == "run" {
+                // Drain proxies from earlier completed runnables on the single-threaded main looper,
+                // guaranteeing their Java `run()` frames have already returned before dropping.
+                if let Ok(mut done) = FINISHED_PROXIES.lock() {
+                    done.clear();
+                }
                 let f = task.lock().ok().and_then(|mut slot| slot.take());
                 if let Some(f) = f {
                     f(env);

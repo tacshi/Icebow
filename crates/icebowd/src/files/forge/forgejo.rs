@@ -5,7 +5,7 @@
 //! verdicts, commit statuses, branch cleanup, and fail-closed `AuthorTrust` via repository
 //! collaborator permission checks.
 
-use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
@@ -13,7 +13,7 @@ use icebow_proto::{
     GitHubKind, IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull, PullDetail, PullFile, PullRequest,
     PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
-use reqwest::StatusCode;
+use reqwest::Method;
 use serde_json::{Value, json};
 
 use super::{
@@ -21,24 +21,20 @@ use super::{
     auth::ForgeConnectors,
     common::{
         BranchTip, MAX_PAGES, encode_path_segment, ensure_head, first_matching, me_for, merged_branch, parse_iso_ms,
-        repo_named, split_git_remote, split_unified_diff,
+        repo_named, split_unified_diff,
     },
     glob::Glob,
+    rest::{RestClient, SignIn, origin},
 };
-use crate::{
-    files::{
-        self, BranchPr, PrLinkMeta,
-        github::{
-            AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus,
-            checks::{add_unreported, rollup_checks},
-            opened_by, with_reviews,
-        },
+use crate::files::{
+    self, BranchPr, PrLinkMeta,
+    github::{
+        AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus,
+        checks::{add_unreported, rollup_checks},
+        opened_by, split_git_remote, with_reviews,
     },
-    http,
 };
 
-const API_TIMEOUT: Duration = Duration::from_secs(20);
-const MUTATE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How many checks of a commit are read.
 const CHECKS_READ: usize = 50;
 /// The most items a server gives a page unless it is set up otherwise.
@@ -86,7 +82,7 @@ impl ForgejoProvider {
     }
 
     pub(crate) fn detect_remote(&self, folder: &Path) -> Option<ForgeRemote> {
-        let origin = files::git_output(folder, &["remote", "get-url", "origin"])?;
+        let origin = files::origin_address(folder)?;
         self.parse_remote(&origin)
     }
 
@@ -126,76 +122,24 @@ impl ForgejoProvider {
         ctx.target(self.detect_remote(ctx.folder), |host| self.kind_for_host(host))
     }
 
-    fn api_base(&self, kind: ForgeKind, host: &str) -> String {
-        if let Some(base) = &self.api_base_override {
-            return format!("{}/api/v1", base.trim_end_matches('/'));
-        }
-        let env_key = match kind {
+    async fn api(&self, remote: &ForgeRemote) -> Result<RestClient> {
+        let variable = match remote.kind {
             ForgeKind::Codeberg => "ICEBOW_CODEBERG_API_URL",
             _ => "ICEBOW_GITEA_API_URL",
         };
-        if let Ok(env_base) = std::env::var(env_key)
-            && !env_base.trim().is_empty()
-        {
-            return format!("{}/api/v1", env_base.trim().trim_end_matches('/'));
-        }
-        format!("https://{host}/api/v1")
+        let usual = || format!("https://{}", remote.host);
+        let base = format!("{}/api/v1", origin(self.api_base_override.as_deref(), variable, usual));
+        let key = self.connections.credential_with_kind(remote.kind, &remote.host).await;
+        let sign_in = key.map(|(key, by_browser)| if by_browser { SignIn::Bearer(key) } else { SignIn::Token(key) });
+        RestClient::signed_in(remote.kind, &remote.host, base, sign_in, extract_gitea_error)
     }
 
-    async fn require_token(&self, remote: &ForgeRemote) -> Result<(String, bool)> {
-        self.connections.credential_with_kind(remote.kind, &remote.host).await.with_context(|| {
-            format!(
-                "{} is not connected for {}. Connect it in Settings \u{2192} Connectors.",
-                remote.kind.display_name(),
-                remote.host
-            )
-        })
+    async fn get(&self, remote: &ForgeRemote, path: &str) -> Result<Value> {
+        self.api(remote).await?.get(path).await
     }
 
-    fn auth_header(token: &str, is_oauth: bool) -> String {
-        if is_oauth { format!("Bearer {token}") } else { format!("token {token}") }
-    }
-
-    async fn api_json(
-        &self,
-        remote: &ForgeRemote,
-        method: reqwest::Method,
-        path_and_query: &str,
-        body: Option<Value>,
-        timeout: Duration,
-    ) -> Result<Value> {
-        let text = self.api_text(remote, method, path_and_query, body, timeout).await?;
-        if text.trim().is_empty() {
-            return Ok(Value::Null);
-        }
-        serde_json::from_str(&text).with_context(|| format!("{} returned unexpected JSON.", remote.kind.display_name()))
-    }
-
-    async fn api_text(
-        &self,
-        remote: &ForgeRemote,
-        method: reqwest::Method,
-        path_and_query: &str,
-        body: Option<Value>,
-        timeout: Duration,
-    ) -> Result<String> {
-        let (token, is_oauth) = self.require_token(remote).await?;
-        let url = format!("{}{path_and_query}", self.api_base(remote.kind, &remote.host));
-        let client = http::client(timeout)?;
-        let mut req = client.request(method, &url).header("Authorization", Self::auth_header(&token, is_oauth));
-        if let Some(payload) = body {
-            req = req.json(&payload);
-        }
-        let unreached = || format!("Could not reach {} ({}).", remote.kind.display_name(), remote.host);
-        let resp = req.send().await.with_context(unreached)?;
-        let status = resp.status();
-        let text = resp.text().await.with_context(unreached)?;
-        if !status.is_success() {
-            let msg = extract_gitea_error(&text)
-                .unwrap_or_else(|| format!("{} HTTP {}", remote.kind.display_name(), status.as_u16()));
-            bail!("{msg}");
-        }
-        Ok(text)
+    async fn change(&self, remote: &ForgeRemote, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+        self.api(remote).await?.change(method, path, body).await
     }
 
     /// Every item of a paginated list.
@@ -203,7 +147,7 @@ impl ForgejoProvider {
         let mut all = Vec::new();
         for page in 1..=MAX_PAGES {
             let path = format!("{path}?limit=50&page={page}");
-            let told = self.api_json(remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            let told = self.get(remote, &path).await?;
             let items = told.as_array().map(Vec::as_slice).unwrap_or_default();
             all.extend_from_slice(items);
             if items.len() < DEFAULT_PAGE {
@@ -217,7 +161,7 @@ impl ForgejoProvider {
     async fn page(&self, remote: &ForgeRemote, path: &str, per_page: usize, page: u32) -> Result<(Vec<Value>, bool)> {
         let page_of = if page == 1 { String::new() } else { format!("&page={page}") };
         let path = format!("{path}&limit={per_page}{page_of}");
-        let told = self.api_json(remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+        let told = self.get(remote, &path).await?;
         let Value::Array(items) = told else {
             bail!("{} returned unexpected JSON.", remote.kind.display_name());
         };
@@ -227,8 +171,7 @@ impl ForgejoProvider {
 
     async fn fetch_pr_raw(&self, remote: &ForgeRemote, number: u64) -> Result<Value> {
         let (owner, name) = split_owner_repo(&remote.repo)?;
-        self.api_json(remote, reqwest::Method::GET, &format!("/repos/{owner}/{name}/pulls/{number}"), None, API_TIMEOUT)
-            .await
+        self.get(remote, &format!("/repos/{owner}/{name}/pulls/{number}")).await
     }
 
     /// The checks of the pull request's last commit, and while it is open, those its base branch asks
@@ -238,12 +181,12 @@ impl ForgejoProvider {
         let mut checks = Vec::new();
         if let Some(sha) = pr["head"]["sha"].as_str().filter(|sha| !sha.is_empty()) {
             let path = format!("/repos/{owner}/{name}/commits/{sha}/status?limit={CHECKS_READ}");
-            let told = self.api_json(remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            let told = self.get(remote, &path).await?;
             checks = parse_commit_statuses(&told);
         }
         if let Some(base) = pr["base"]["ref"].as_str().filter(|_| pr["state"] == "open" && checks.len() < CHECKS_READ) {
             let path = format!("/repos/{owner}/{name}/branches/{}", encode_path_segment(base));
-            let branch = self.api_json(remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            let branch = self.get(remote, &path).await?;
             add_unreported(&mut checks, required_contexts(&branch), context_matches);
         }
         Ok(checks)
@@ -257,9 +200,7 @@ impl ForgejoProvider {
         let mut inline = Vec::new();
         for review in reviews.iter().filter(|r| r["comments_count"].as_u64().unwrap_or(0) > 0) {
             let Some(id) = review["id"].as_u64() else { continue };
-            let told = self
-                .api_json(remote, reqwest::Method::GET, &format!("{path}/{id}/comments"), None, API_TIMEOUT)
-                .await?;
+            let told = self.get(remote, &format!("{path}/{id}/comments")).await?;
             inline.extend(told.as_array().cloned().unwrap_or_default());
         }
         Ok((reviews, inline))
@@ -268,12 +209,12 @@ impl ForgejoProvider {
     async fn fetch_comments(&self, remote: &ForgeRemote, number: u64) -> Result<Vec<Value>> {
         let (owner, name) = split_owner_repo(&remote.repo)?;
         let path = format!("/repos/{owner}/{name}/issues/{number}/comments");
-        let told = self.api_json(remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+        let told = self.get(remote, &path).await?;
         Ok(told.as_array().cloned().unwrap_or_default())
     }
 
     async fn fetch_viewer_login(&self, remote: &ForgeRemote) -> String {
-        self.api_json(remote, reqwest::Method::GET, "/user", None, API_TIMEOUT)
+        self.get(remote, "/user")
             .await
             .ok()
             .and_then(|v| v["login"].as_str().or_else(|| v["username"].as_str()).map(str::to_owned))
@@ -281,16 +222,9 @@ impl ForgejoProvider {
     }
 
     async fn branch_tip(&self, remote: &ForgeRemote, branch: &str) -> Result<BranchTip> {
-        let (token, is_oauth) = self.require_token(remote).await?;
         let (owner, name) = split_owner_repo(&remote.repo)?;
-        let b = encode_path_segment(branch);
-        let url = format!("{}/repos/{owner}/{name}/branches/{b}", self.api_base(remote.kind, &remote.host));
-        let req = http::client(API_TIMEOUT)?.get(&url).header("Authorization", Self::auth_header(&token, is_oauth));
-        let resp = req.send().await?;
-        if resp.status() == StatusCode::NOT_FOUND {
-            return Ok(BranchTip::Gone);
-        }
-        let body: Value = resp.error_for_status()?.json().await?;
+        let at = format!("/repos/{owner}/{name}/branches/{}", encode_path_segment(branch));
+        let Some(body) = self.api(remote).await?.find(&at).await? else { return Ok(BranchTip::Gone) };
         Ok(BranchTip::At {
             sha: body["commit"]["id"].as_str().unwrap_or_default().to_owned(),
             protected: body["protected"].as_bool().unwrap_or(true),
@@ -315,16 +249,7 @@ impl ForgejoProvider {
             return AuthorTrust::Untrusted;
         };
         let u = encode_path_segment(user);
-        let trust = match self
-            .api_json(
-                remote,
-                reqwest::Method::GET,
-                &format!("/repos/{owner}/{name}/collaborators/{u}/permission"),
-                None,
-                API_TIMEOUT,
-            )
-            .await
-        {
+        let trust = match self.get(remote, &format!("/repos/{owner}/{name}/collaborators/{u}/permission")).await {
             Ok(v) if matches!(v["permission"].as_str(), Some("admin" | "write" | "owner")) => AuthorTrust::Trusted,
             _ => AuthorTrust::Untrusted,
         };
@@ -377,13 +302,7 @@ impl ForgeProvider for ForgejoProvider {
             let remote = self.detect_remote(folder)?;
             let (owner, name) = split_owner_repo(&remote.repo).ok()?;
             let list = self
-                .api_json(
-                    &remote,
-                    reqwest::Method::GET,
-                    &format!("/repos/{owner}/{name}/pulls?state=all&sort=recentupdate&limit=30"),
-                    None,
-                    API_TIMEOUT,
-                )
+                .get(&remote, &format!("/repos/{owner}/{name}/pulls?state=all&sort=recentupdate&limit=30"))
                 .await
                 .ok()?;
             let matched =
@@ -397,13 +316,7 @@ impl ForgeProvider for ForgejoProvider {
             let Some(remote) = self.detect_remote(folder) else { return false };
             let Ok((owner, name)) = split_owner_repo(&remote.repo) else { return false };
             let Ok(list) = self
-                .api_json(
-                    &remote,
-                    reqwest::Method::GET,
-                    &format!("/repos/{owner}/{name}/pulls?state=closed&sort=recentupdate&limit=30"),
-                    None,
-                    API_TIMEOUT,
-                )
+                .get(&remote, &format!("/repos/{owner}/{name}/pulls?state=closed&sort=recentupdate&limit=30"))
                 .await
             else {
                 return false;
@@ -434,16 +347,7 @@ impl ForgeProvider for ForgejoProvider {
         Box::pin(async move {
             let Some(remote) = self.detect_remote(folder) else { return Vec::new() };
             let Ok((owner, name)) = split_owner_repo(&remote.repo) else { return Vec::new() };
-            let Ok(list) = self
-                .api_json(
-                    &remote,
-                    reqwest::Method::GET,
-                    &format!("/repos/{owner}/{name}/pulls?state=open&limit=30"),
-                    None,
-                    API_TIMEOUT,
-                )
-                .await
-            else {
+            let Ok(list) = self.get(&remote, &format!("/repos/{owner}/{name}/pulls?state=open&limit=30")).await else {
                 return Vec::new();
             };
             list.as_array().map(|arr| arr.iter().filter_map(parse_open_pull).collect()).unwrap_or_default()
@@ -595,15 +499,7 @@ impl ForgeProvider for ForgejoProvider {
         Box::pin(async move {
             let remote = self.remote_at(ctx)?;
             let (owner, name) = split_owner_repo(&remote.repo)?;
-            let issue = self
-                .api_json(
-                    &remote,
-                    reqwest::Method::GET,
-                    &format!("/repos/{owner}/{name}/issues/{number}"),
-                    None,
-                    API_TIMEOUT,
-                )
-                .await?;
+            let issue = self.get(&remote, &format!("/repos/{owner}/{name}/issues/{number}")).await?;
             let summary = parse_issue_summary(&issue, &remote).context("Forgejo/Gitea returned an invalid issue.")?;
             let raw_comments = self.fetch_comments(&remote, number).await.unwrap_or_default();
             let comments = raw_comments.iter().filter_map(parse_comment).collect();
@@ -654,7 +550,7 @@ impl ForgeProvider for ForgejoProvider {
             let (owner, name) = split_owner_repo(&remote.repo)?;
             // `/files` lists the files without their patches, so they come from the diff itself.
             let path = format!("/repos/{owner}/{name}/pulls/{number}.diff");
-            let diff = self.api_text(&remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            let diff = self.api(&remote).await?.get_text(&path).await?;
             Ok((live, split_unified_diff(&diff)))
         })
     }
@@ -801,14 +697,8 @@ impl ForgeProvider for ForgejoProvider {
             if !title.is_empty() && method != MergeMethod::Rebase {
                 payload["MergeTitleField"] = json!(title);
             }
-            self.api_json(
-                &remote,
-                reqwest::Method::POST,
-                &format!("/repos/{owner}/{name}/pulls/{number}/merge"),
-                Some(payload),
-                MUTATE_TIMEOUT,
-            )
-            .await?;
+            self.change(&remote, Method::POST, &format!("/repos/{owner}/{name}/pulls/{number}/merge"), Some(payload))
+                .await?;
             Ok(live)
         })
     }
@@ -834,12 +724,11 @@ impl ForgeProvider for ForgejoProvider {
                 ReviewVerdict::RequestChanges => "REQUEST_CHANGES",
                 ReviewVerdict::Comment => "COMMENT",
             };
-            self.api_json(
+            self.change(
                 &remote,
-                reqwest::Method::POST,
+                Method::POST,
                 &format!("/repos/{owner}/{name}/pulls/{number}/reviews"),
                 Some(json!({ "event": event, "body": body.trim(), "commit_id": live })),
-                MUTATE_TIMEOUT,
             )
             .await?;
             Ok(live)
@@ -859,12 +748,11 @@ impl ForgeProvider for ForgejoProvider {
             }
             let remote = self.remote_of(folder)?;
             let (owner, name) = split_owner_repo(&remote.repo)?;
-            self.api_json(
+            self.change(
                 &remote,
-                reqwest::Method::POST,
+                Method::POST,
                 &format!("/repos/{owner}/{name}/issues/{number}/comments"),
                 Some(json!({ "body": body.trim() })),
-                MUTATE_TIMEOUT,
             )
             .await?;
             Ok(())
@@ -876,14 +764,7 @@ impl ForgeProvider for ForgejoProvider {
             let remote = self.remote_of(folder)?;
             let (owner, name) = split_owner_repo(&remote.repo)?;
             let branch = encode_path_segment(id);
-            self.api_json(
-                &remote,
-                reqwest::Method::DELETE,
-                &format!("/repos/{owner}/{name}/branches/{branch}"),
-                None,
-                MUTATE_TIMEOUT,
-            )
-            .await?;
+            self.change(&remote, Method::DELETE, &format!("/repos/{owner}/{name}/branches/{branch}"), None).await?;
             Ok(())
         })
     }
@@ -900,7 +781,7 @@ impl ForgeProvider for ForgejoProvider {
             let title = if new.draft { format!("WIP: {}", new.title) } else { new.title.clone() };
             let payload = json!({ "title": title, "body": new.body, "head": new.head, "base": new.base });
             let path = format!("/repos/{owner}/{name}/pulls");
-            let told = self.api_json(&remote, reqwest::Method::POST, &path, Some(payload), MUTATE_TIMEOUT).await?;
+            let told = self.change(&remote, Method::POST, &path, Some(payload)).await?;
             OpenedPull::of(&told, "number", "/html_url")
         })
     }
@@ -947,8 +828,9 @@ fn pr_is_fork(pr: &Value) -> bool {
 fn parse_mergeability(pr: &Value) -> Mergeability {
     match pr["mergeable"].as_bool() {
         Some(true) => Mergeability::Mergeable,
-        Some(false) => Mergeability::Conflicting,
-        None => Mergeability::Unknown,
+        // It lets no draft be merged, whether there are conflicts or not.
+        Some(false) if !pr_is_draft(pr) => Mergeability::Conflicting,
+        _ => Mergeability::Unknown,
     }
 }
 
@@ -1223,6 +1105,16 @@ mod tests {
             }
         });
         format!("http://{addr}")
+    }
+
+    #[test]
+    fn a_draft_is_not_told_to_conflict_as_forgejo_lets_none_be_merged() {
+        let draft = json!({ "mergeable": false, "draft": true, "title": "WIP: x" });
+        assert_eq!(parse_mergeability(&draft), Mergeability::Unknown);
+        let titled = json!({ "mergeable": false, "title": "WIP: x" });
+        assert_eq!(parse_mergeability(&titled), Mergeability::Unknown);
+        assert_eq!(parse_mergeability(&json!({ "mergeable": false, "title": "x" })), Mergeability::Conflicting);
+        assert_eq!(parse_mergeability(&json!({ "mergeable": true, "title": "x" })), Mergeability::Mergeable);
     }
 
     #[test]

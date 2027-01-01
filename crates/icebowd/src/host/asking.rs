@@ -26,6 +26,16 @@ pub(crate) struct CallerAnswer {
     pub override_chosen: Vec<Chosen>,
 }
 
+/// What came of asking the person for a while.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Reply {
+    Chose(String),
+    /// Nobody answered in that time, so the card is gone.
+    Expired,
+    /// The session was stopped meanwhile.
+    Ended,
+}
+
 /// Where a caller-raised request receives its answer.
 pub(super) enum CallerSink {
     Choice(oneshot::Sender<String>),

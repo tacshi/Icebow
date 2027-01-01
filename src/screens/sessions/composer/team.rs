@@ -2,7 +2,7 @@
 //! multi-computer provider/model/effort catalog, inline Team strip above the Line, and phone `+`
 //! menu state.
 
-use icebow_proto::{AgentOffer, OptionKind, TeamStartMember};
+use icebow_proto::{AgentOffer, AgentTeamAccess, OptionKind, TeamStartMember};
 use nsh_core::prelude::*;
 
 use super::agent::{active_composer_agent, active_model_name};
@@ -45,6 +45,7 @@ fn provider_host_from_offer(
     computer: Option<SharedString>,
     computer_label: SharedString,
     now_ms: f64,
+    manual_only: bool,
 ) -> TeamProviderHost {
     let (models, default_model, default_model_name) = extract_option(&agent.options, OptionKind::Model);
     let (efforts, default_effort, default_effort_name) = extract_option(&agent.options, OptionKind::Effort);
@@ -60,6 +61,7 @@ fn provider_host_from_offer(
         default_effort,
         default_effort_name,
         quota_note: SharedString::from(quota_note),
+        manual_only,
     }
 }
 
@@ -67,6 +69,7 @@ fn provider_host_from_offer(
 /// each host's full model list, reasoning effort options, and quota note.
 pub(in crate::screens::sessions) fn team_provider_choices(desk: Desk) -> Vec<TeamProviderChoice> {
     let current = desk.current();
+    let current_settings = current.settings();
     let mut ordered_hosts: Vec<(Host, bool)> = Vec::new();
     ordered_hosts.push((current, true));
     for peer in desk.hosts() {
@@ -82,7 +85,12 @@ pub(in crate::screens::sessions) fn team_provider_choices(desk: Desk) -> Vec<Tea
         let now_ms = host.now_ms();
         for agent in host.agents().into_iter().filter(|a| a.found && !a.disabled) {
             let signed_out = agent.signed_in == Some(false);
-            let host_entry = provider_host_from_offer(&agent, computer.clone(), comp_label.clone(), now_ms);
+            let manual_only = agent.team_access == AgentTeamAccess::ManualOnly
+                || current_settings
+                    .as_ref()
+                    .is_some_and(|s| s.provider_team_access(&agent.id) == AgentTeamAccess::ManualOnly);
+            let host_entry =
+                provider_host_from_offer(&agent, computer.clone(), comp_label.clone(), now_ms, manual_only);
             if let Some((existing, existing_signed_out)) =
                 providers.iter_mut().find(|(p, _)| p.agent_id.eq_ignore_ascii_case(&agent.id))
             {

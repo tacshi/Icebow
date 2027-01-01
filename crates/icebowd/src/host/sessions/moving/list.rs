@@ -1,6 +1,6 @@
 //! What a session takes along, as the parcel it goes in says, and what each part is called in there.
 
-use icebow_proto::MovedRepo;
+use icebow_proto::{MovedRepo, MovedTeam};
 use serde::{Deserialize, Serialize};
 
 use crate::{agent::memory::Remembered, files::carry::Carried, store::PackedSession};
@@ -20,6 +20,9 @@ pub(super) struct List {
     pub home: String,
     pub places: Vec<Sent>,
     pub session: PackedSession,
+    /// The team it stays a member of.
+    #[serde(default)]
+    pub team: Option<MovedTeam>,
     /// The agent to go on with, as it was asked for.
     pub agent: String,
     /// The memory of its agent, when that comes along.

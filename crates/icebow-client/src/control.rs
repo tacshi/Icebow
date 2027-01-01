@@ -219,6 +219,7 @@ pub fn start_session(host: &Host, options: RunOptions) -> Result<RunResult, Stri
     });
     let connect_deadline = Some(Instant::now() + CONNECT_WAIT);
     let mut sent = false;
+    let mut buffered_sessions: Option<Vec<SessionSummary>> = None;
     let (session, sent_turn) = loop {
         match recv_until(&updates, connect_deadline)? {
             Update::Link(Link::Connected) if !sent => {
@@ -241,6 +242,7 @@ pub fn start_session(host: &Host, options: RunOptions) -> Result<RunResult, Stri
                 }
             }
             Update::Refused(why) => return Err(why),
+            Update::Sessions(list) => buffered_sessions = Some(list),
             Update::Started(id) if sent => break (id, Some(1)),
             _ => {}
         }
@@ -248,7 +250,7 @@ pub fn start_session(host: &Host, options: RunOptions) -> Result<RunResult, Stri
     if !options.wait {
         return Ok(RunResult { session, state: SessionState::Running, reply: None });
     }
-    wait_on_client(host, &client, &updates, session, sent_turn, false, options.timeout)
+    wait_on_client(host, &client, &updates, session, sent_turn, false, options.timeout, buffered_sessions)
 }
 
 /// Sends a follow-up prompt to `session` on `host`, optionally waiting for the turn to complete.
@@ -268,6 +270,7 @@ pub fn send_to_session(
     });
     let connect_deadline = Some(Instant::now() + CONNECT_WAIT);
     let mut asked = false;
+    let mut buffered_sessions: Option<Vec<SessionSummary>> = None;
     let (sent_turn, queued) = loop {
         match recv_until(&updates, connect_deadline)? {
             Update::Link(Link::Connected) if !asked => {
@@ -283,6 +286,7 @@ pub fn send_to_session(
                 }
             }
             Update::Refused(why) => return Err(why),
+            Update::Sessions(list) => buffered_sessions = Some(list),
             Update::Sent { session: of, turn, held, .. } if asked && of == *session => {
                 break (turn, held.is_some());
             }
@@ -292,7 +296,7 @@ pub fn send_to_session(
     if !wait {
         return Ok(RunResult { session: session.clone(), state: SessionState::Running, reply: None });
     }
-    wait_on_client(host, &client, &updates, session.clone(), sent_turn, queued, timeout)
+    wait_on_client(host, &client, &updates, session.clone(), sent_turn, queued, timeout, buffered_sessions)
 }
 
 /// Waits until `session` is no longer running and returns its state and latest reply.
@@ -301,9 +305,10 @@ pub fn wait_for_session(host: &Host, session: &SessionId, timeout: Option<Durati
     let client = Client::connect(host.clone(), move |update| {
         let _ = heard.send(update);
     });
-    wait_on_client(host, &client, &updates, session.clone(), None, false, timeout)
+    wait_on_client(host, &client, &updates, session.clone(), None, false, timeout, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn wait_on_client(
     host: &Host,
     client: &Client,
@@ -312,13 +317,15 @@ fn wait_on_client(
     min_turn: Option<u64>,
     wait_until_drained: bool,
     timeout: Option<Duration>,
+    initial_sessions: Option<Vec<SessionSummary>>,
 ) -> Result<RunResult, String> {
     client.ask(Call::Watch { session: session.clone(), cursor: None });
     let deadline = timeout.map(|limit| Instant::now() + limit);
     let mut saw_steps = false;
     let mut saw_terminal_compaction = false;
     let mut done_without_message_since: Option<Instant> = None;
-    let mut latest_summary: Option<SessionSummary> = None;
+    let mut latest_summary: Option<SessionSummary> =
+        initial_sessions.and_then(|list| list.into_iter().find(|item| item.id == session));
     let mut latest_reply: Option<String> = None;
     let mut latest_turn: u64 = 0;
 

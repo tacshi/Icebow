@@ -15,6 +15,7 @@ pub(crate) mod pattern;
 pub(crate) mod plugin;
 pub(super) mod pr_detect;
 mod registry;
+mod rest;
 
 use std::{future::Future, path::Path, pin::Pin};
 

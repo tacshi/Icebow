@@ -14,9 +14,9 @@ pub(super) use drawer::step_drawer;
 use drawer::{format_command_prompt, format_step_output};
 use seen::Sight;
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
-use icebow_proto::{StepDetail, StepFile, StepKind, StepStatus};
+use icebow_proto::{StepDetail, StepKind, StepStatus};
 use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
 
@@ -49,9 +49,6 @@ const GENERIC_FILENAMES: &[&str] =
     &["mod.rs", "lib.rs", "main.rs", "index.ts", "index.tsx", "index.js", "index.jsx", "__init__.py", "SKILL.md"];
 
 const LOOKING_VERBS: &[&str] = &["Read", "View", "Analyzed", "Analyze"];
-
-const EXTENSIONLESS_FILES: &[&str] =
-    &["Makefile", "Dockerfile", "Containerfile", "Justfile", "Rakefile", "Gemfile", "Podfile", "LICENSE", "README"];
 
 /// Splits trailing file line-change stats (`+N -M`, `+N`, or `-M`) from a step's label so they
 /// can be drawn with tabular diff colors without changing the wire format.
@@ -138,57 +135,6 @@ fn short_file_name(path: &str) -> String {
     }
 }
 
-fn parse_line_suffix(raw: &str) -> (&str, Option<(u32, u32)>) {
-    if let Some((path, frag)) = raw.rsplit_once("#L").or_else(|| raw.rsplit_once("#l"))
-        && let Some(range) = parse_range_numbers(frag)
-    {
-        return (path, Some(range));
-    }
-    if let Some((path, frag)) = raw.rsplit_once(':')
-        && !path.is_empty()
-        && !(path.len() == 1 && path.as_bytes()[0].is_ascii_alphabetic())
-        && let Some(range) = parse_range_numbers(frag)
-    {
-        return (path, Some(range));
-    }
-    (raw, None)
-}
-
-fn parse_range_numbers(frag: &str) -> Option<(u32, u32)> {
-    match frag.split_once('-') {
-        Some((start, end)) => {
-            let start = start.parse::<u32>().ok().filter(|&n| n > 0)?;
-            let end = end.strip_prefix('L').or_else(|| end.strip_prefix('l')).unwrap_or(end);
-            let end = end.parse::<u32>().ok().filter(|&n| n > 0)?;
-            Some((start.min(end), start.max(end)))
-        }
-        None => {
-            let line = frag.parse::<u32>().ok().filter(|&n| n > 0)?;
-            Some((line, line))
-        }
-    }
-}
-
-fn looks_like_file_path(path: &str) -> bool {
-    if path.is_empty()
-        || path.chars().any(char::is_whitespace)
-        || path.ends_with('\u{2026}')
-        || path.ends_with("...")
-        || path.ends_with('/')
-        || path.ends_with('\\')
-        || path.starts_with("http://")
-        || path.starts_with("https://")
-    {
-        return false;
-    }
-    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    if name.is_empty() || name == "." || name == ".." {
-        return false;
-    }
-    let has_ext = name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && !ext.is_empty());
-    has_ext || EXTENSIONLESS_FILES.contains(&name)
-}
-
 /// A step's words as shown: the host's own sentences, and the verb of a command, search or
 /// fetch it named, in the person's language; what the agent wrote stays as written.
 fn step_words(text: &str, detail: Option<&StepDetail>) -> SharedString {
@@ -228,45 +174,28 @@ fn prefixed_file_verb(text: &str) -> Option<String> {
     Some(format!("{prefix}: {verb}"))
 }
 
-/// Resolves a step's clickable file reference either from structured `StepDetail::file` or, for
-/// legacy persisted steps, by parsing `<Verb> <path>[#Lstart-end]` from `text`.
+/// A step's clickable file: the one its detail names, under the verb of its words.
 pub(super) fn step_file_parts(text: &str, detail: Option<&StepDetail>) -> Option<StepFileParts> {
-    let (head, _, _) = split_step_changes(text);
-    if let Some(file) = detail.and_then(|d| d.file.as_ref()) {
-        let path = file.path.trim();
-        if path.is_empty() {
-            return None;
-        }
-        let verb = leading_verb(head)
-            .map(str::to_owned)
-            .or_else(|| prefixed_file_verb(head))
-            .or_else(|| match detail.and_then(|d| d.kind) {
-                Some(StepKind::Read) => Some("Read".to_owned()),
-                Some(StepKind::Edit) => Some("Edit".to_owned()),
-                _ => None,
-            })
-            .unwrap_or_else(|| "File".to_owned());
-        let display = short_file_name(path);
-        let lines = file.lines.map(|range| SharedString::from(format_line_badge(range)));
-        return Some(StepFileParts {
-            verb: SharedString::from(verb),
-            display: SharedString::from(display),
-            lines,
-            target: SharedString::from(file.target()),
-            full_path: SharedString::from(path.to_owned()),
-        });
-    }
-    let verb = leading_verb(head)?;
-    let rest = head[verb.len()..].trim();
-    let (path, lines) = parse_line_suffix(rest);
-    if !looks_like_file_path(path) {
+    let detail = detail?;
+    let file = detail.file.as_ref()?;
+    let path = file.path.trim();
+    if path.is_empty() {
         return None;
     }
-    let file = StepFile { path: path.to_owned(), lines };
+    let (head, _, _) = split_step_changes(text);
+    let verb = leading_verb(head)
+        .map(str::to_owned)
+        .or_else(|| prefixed_file_verb(head))
+        .or_else(|| match detail.kind {
+            Some(StepKind::Read) => Some("Read".to_owned()),
+            Some(StepKind::Edit) => Some("Edit".to_owned()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "File".to_owned());
     Some(StepFileParts {
-        verb: SharedString::from(verb.to_owned()),
+        verb: SharedString::from(verb),
         display: SharedString::from(short_file_name(path)),
-        lines: lines.map(|range| SharedString::from(format_line_badge(range))),
+        lines: file.lines.map(|range| SharedString::from(format_line_badge(range))),
         target: SharedString::from(file.target()),
         full_path: SharedString::from(path.to_owned()),
     })
@@ -305,13 +234,15 @@ pub(super) fn step_key(work_at: usize, entry_at: usize, detail: Option<&StepDeta
     }
 }
 
-pub(super) fn computer_chip(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> impl IntoElement {
+pub(super) fn computer_chip(detail: impl Fn() -> Option<Arc<StepDetail>> + Copy + 'static) -> impl IntoElement {
     let host = move || -> SharedString {
         detail()
-            .and_then(|d| d.computer)
-            .map(|c| c.trim().to_owned())
+            .as_deref()
+            .and_then(|d| d.computer.as_deref())
+            .map(str::trim)
             .filter(|c| !c.is_empty())
             .unwrap_or_default()
+            .to_owned()
             .into()
     };
     when(
@@ -442,13 +373,24 @@ fn step_row(
     on_toggle: impl Fn() + Copy + 'static,
     on_go: impl Fn(Going) + Copy + 'static,
 ) -> View {
-    seen_step_row(words, detail, times, is_moment, expanded, on_toggle, on_go, Vec::new, |_| {}, signal(0))
+    seen_step_row(
+        words,
+        move || detail().map(Arc::new),
+        times,
+        is_moment,
+        expanded,
+        on_toggle,
+        on_go,
+        Vec::new,
+        |_| {},
+        signal(0),
+    )
 }
 
 #[derive(Clone, Copy)]
 struct StepRow {
     words: Stored<Rc<dyn Fn() -> SharedString>>,
-    detail: Stored<Rc<dyn Fn() -> Option<StepDetail>>>,
+    detail: Stored<Rc<dyn Fn() -> Option<Arc<StepDetail>>>>,
     times: Stored<Rc<dyn Fn() -> SharedString>>,
     is_moment: bool,
     expanded: Stored<Rc<dyn Fn() -> bool>>,
@@ -463,7 +405,7 @@ struct StepRow {
 /// runs.
 fn step_tally(
     times: impl Fn() -> SharedString + Copy + 'static,
-    detail: impl Fn() -> Option<StepDetail> + Copy + 'static,
+    detail: impl Fn() -> Option<Arc<StepDetail>> + Copy + 'static,
     height: f32,
 ) -> impl IntoElement {
     let muted =
@@ -500,7 +442,7 @@ fn step_tally(
 #[expect(clippy::too_many_arguments, reason = "each is a signal of its own that the row follows")]
 pub(super) fn seen_step_row(
     words: impl Fn() -> SharedString + Copy + 'static,
-    detail: impl Fn() -> Option<StepDetail> + Copy + 'static,
+    detail: impl Fn() -> Option<Arc<StepDetail>> + Copy + 'static,
     times: impl Fn() -> SharedString + Copy + 'static,
     is_moment: bool,
     expanded: impl Fn() -> bool + Copy + 'static,
@@ -542,11 +484,11 @@ fn seen_step_row_inner(row: StepRow) -> View {
         }
         let text = words();
         let det = detail();
-        step_file_parts(&text, det.as_ref())
+        step_file_parts(&text, det.as_deref())
     });
     let has_file = move || file_parts.with(Option::is_some);
     let expandable = move || detail().is_some_and(|d| d.is_expandable());
-    let status = move || step_status(&words(), detail().as_ref());
+    let status = move || step_status(&words(), detail().as_deref());
     let sight = computed(move || {
         let mut all = pictures().into_iter();
         if let Some(first) = all.next() {
@@ -562,15 +504,15 @@ fn seen_step_row_inner(row: StepRow) -> View {
     });
     let previews = move || sight.get() != Sight::Nothing;
     let full_path = computed(move || file_parts.with(|p| p.as_ref().map(|p| p.full_path.clone()).unwrap_or_default()));
-    let failed_note = computed(move || failure_status_note(detail().as_ref()));
-    let summary = computed(move || if is_moment { None } else { command_summary(&words(), detail().as_ref()) });
+    let failed_note = computed(move || failure_status_note(detail().as_deref()));
+    let summary = computed(move || if is_moment { None } else { command_summary(&words(), detail().as_deref()) });
     let kind = move || {
         if let Some((kind, _)) = summary.get() {
             return kind;
         }
         let text = words();
         let det = detail();
-        classify_step(&text, det.as_ref(), is_moment)
+        classify_step(&text, det.as_deref(), is_moment)
     };
     let base = move || {
         if let Some((_, label)) = summary.get() {
@@ -579,7 +521,7 @@ fn seen_step_row_inner(row: StepRow) -> View {
         let whole = words();
         let (head, added, removed) = split_step_changes(&whole);
         let head = if added.is_some() || removed.is_some() { head } else { &whole };
-        step_words(head, detail().as_ref())
+        step_words(head, detail().as_deref())
     };
 
     let row_body = when(has_file, move || {
@@ -659,13 +601,13 @@ fn seen_step_row_inner(row: StepRow) -> View {
                 let text = base();
                 let det = detail();
                 let where_on = det
-                    .as_ref()
+                    .as_deref()
                     .and_then(|d| d.computer.as_deref())
                     .map(str::trim)
                     .filter(|c| !c.is_empty())
                     .map(|c| tr_args_string("app.turn_step.on_computer", &[("computer", &c)]))
                     .unwrap_or_default();
-                let failed = failure_status_note(det.as_ref());
+                let failed = failure_status_note(det.as_deref());
                 let summary =
                     if failed.is_empty() { format!("{text}{where_on}") } else { format!("{text}{where_on}, {failed}") };
                 Some(SharedString::from(if expanded() {
@@ -772,7 +714,7 @@ fn seen_step_row_inner(row: StepRow) -> View {
 
 #[cfg(test)]
 mod tests {
-    use icebow_proto::StepPromptAnswer;
+    use icebow_proto::{StepFile, StepPromptAnswer};
 
     use super::*;
 
@@ -809,40 +751,21 @@ mod tests {
         assert_eq!(mod_parts.lines.as_deref(), Some("#L42"));
         assert_eq!(mod_parts.target.as_str(), "src/ui/session/mod.rs#L42");
 
-        // Legacy persisted OpenCode steps with bare `"read"` / `"API.md"` fall back to `StepKind` verb.
-        let legacy_read = StepDetail {
+        // Words without a verb of their own take that of the step's kind.
+        let plain_read = StepDetail {
             id: "oc1".into(),
             kind: Some(StepKind::Read),
             file: Some(StepFile { path: "/repo/API.md".into(), lines: None }),
             ..StepDetail::default()
         };
-        let legacy_parts = step_file_parts("read", Some(&legacy_read)).unwrap();
-        assert_eq!(legacy_parts.verb.as_str(), "Read");
-        assert_eq!(legacy_parts.display.as_str(), "API.md");
+        let plain_parts = step_file_parts("read", Some(&plain_read)).unwrap();
+        assert_eq!(plain_parts.verb.as_str(), "Read");
+        assert_eq!(plain_parts.display.as_str(), "API.md");
 
         // Projected OpenCode child-session file steps keep their child prefix and verb.
-        let child_parts = step_file_parts("Explore: Read API.md", Some(&legacy_read)).unwrap();
+        let child_parts = step_file_parts("Explore: Read API.md", Some(&plain_read)).unwrap();
         assert_eq!(child_parts.verb.as_str(), "Explore: Read");
         assert_eq!(child_parts.display.as_str(), "API.md");
-    }
-
-    #[test]
-    fn step_file_parts_falls_back_to_legacy_step_text_without_false_positives() {
-        let parsed = step_file_parts("Edit src/ui/session/turn.rs +12 -4", None).unwrap();
-        assert_eq!(parsed.verb.as_str(), "Edit");
-        assert_eq!(parsed.display.as_str(), "turn.rs");
-        assert_eq!(parsed.target.as_str(), "src/ui/session/turn.rs");
-
-        let with_lines = step_file_parts("Analyzed crates/icebowd/src/store/tests.rs#L560-630", None).unwrap();
-        assert_eq!(with_lines.verb.as_str(), "Analyzed");
-        assert_eq!(with_lines.display.as_str(), "tests.rs");
-        assert_eq!(with_lines.lines.as_deref(), Some("#L560-630"));
-        assert_eq!(with_lines.target.as_str(), "crates/icebowd/src/store/tests.rs#L560-L630");
-
-        assert_eq!(step_file_parts("Delete old.rs", None), None);
-        assert_eq!(step_file_parts("Run cargo test -p icebowd", None), None);
-        assert_eq!(step_file_parts("Read https://example.com/a.rs", None), None);
-        assert_eq!(step_file_parts("Read some long description with spaces", None), None);
     }
 
     #[test]

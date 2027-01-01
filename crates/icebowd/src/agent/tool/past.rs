@@ -1,11 +1,9 @@
 //! The `past_sessions` tool: what was said and done in earlier sessions on this computer.
 
-use std::path::Path;
-
 use icebow_proto::{Call, PastLook, PastSeek, SessionId};
 use serde_json::{Value, json};
 
-use super::format::words;
+use super::{calls::ToolCall, format::words};
 
 pub(super) const PAST_SESSIONS: &str = "past_sessions";
 
@@ -60,9 +58,9 @@ fn alone(given: &Value) -> bool {
     ["query", "file", "session"].iter().all(|key| given[*key].as_str().is_none_or(|text| text.trim().is_empty()))
 }
 
-pub(super) fn look(home: &Path, session: &SessionId, given: &Value) -> Result<String, String> {
+pub(super) fn look(host: &ToolCall, session: &SessionId, given: &Value) -> Result<String, String> {
     let call = Call::PastSessions { session: session.clone(), look: asked(given)? };
-    icebow_client::ask_once(home, call).map(words)
+    host.ask(call).map(words)
 }
 
 #[cfg(test)]

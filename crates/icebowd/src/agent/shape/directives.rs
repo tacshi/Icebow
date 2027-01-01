@@ -397,8 +397,10 @@ fn classify_proposed_plan(buf: &str) -> MatchState {
         return MatchState::Invalid;
     }
     let body = &buf[PROPOSED_PLAN_OPEN.len()..];
-    if let Some(end) = body.find(PROPOSED_PLAN_CLOSE) {
-        let plan = body[..end].trim();
+    // It is asked at each character, so the end can only have just come: to look for it from the start
+    // each time would take ever longer.
+    if let Some(plan) = body.strip_suffix(PROPOSED_PLAN_CLOSE) {
+        let plan = plan.trim();
         if plan.is_empty() {
             return MatchState::Complete(Completed::Strip);
         }

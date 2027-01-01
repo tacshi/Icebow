@@ -290,7 +290,10 @@ async fn run_one_session(deps: &mut SupervisorDeps) -> std::result::Result<Sessi
     let _ = deps.proxy_rx.borrow_and_update();
     let _ = deps.tokens_rx.borrow_and_update();
 
-    let keys = deps.config.read().unwrap_or_else(|p| p.into_inner()).keys.clone();
+    let (keys, token_hashes) = {
+        let config = deps.config.read().unwrap_or_else(|p| p.into_inner());
+        (config.keys.clone(), config.keys.token_hashes(&config.declared))
+    };
     let inbox_id = keys.inbox_id().map_err(|e| SessionError { reason: format!("{e}"), was_ready: false })?;
     let expected_origin =
         canonical_origin(&deps.service_url).map_err(|e| SessionError { reason: format!("{e}"), was_ready: false })?;
@@ -312,7 +315,7 @@ async fn run_one_session(deps: &mut SupervisorDeps) -> std::result::Result<Sessi
     let auth_fut = tokio::time::timeout(AUTH_TIMEOUT, async {
         let nonce = read_challenge(&mut ws, &inbox_id, &expected_origin).await?;
         let sig = keys.sign_auth(&expected_origin, "connect", &nonce)?;
-        let token_hashes = keys.token_hashes()?;
+        let token_hashes = token_hashes?;
         let auth = json!({
             "type": "auth",
             "action": "connect",
@@ -388,13 +391,11 @@ async fn run_one_session(deps: &mut SupervisorDeps) -> std::result::Result<Sessi
                     let _ = ws.close(None).await;
                     return Ok(SessionExit::Cancelled);
                 }
-                let hashes = deps
-                    .config
-                    .read()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .keys
-                    .token_hashes()
-                    .map_err(|e| SessionError { reason: short_error(&e), was_ready: true })?;
+                let hashes = {
+                    let config = deps.config.read().unwrap_or_else(|p| p.into_inner());
+                    config.keys.token_hashes(&config.declared)
+                };
+                let hashes = hashes.map_err(|e| SessionError { reason: short_error(&e), was_ready: true })?;
                 let frame = json!({ "type": "tokens", "tokens": hashes });
                 ws.send(Message::Text(frame.to_string().into()))
                     .await

@@ -8,7 +8,7 @@ use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 use super::{
     Marks,
     plugin_card::PluginEmblems,
-    prose::{Raised, numbered_code_blocks, quotable},
+    prose::{QuoteRoom, Raised, numbered_code_blocks, quotable},
     words,
 };
 use crate::{
@@ -117,8 +117,10 @@ pub(super) fn said(
     let has_bubble = move || !words().trim().is_empty() || !about().is_empty() || prev_run().is_some();
     let raised = Raised::provide();
     let marks = Marks::current();
+    let turn_width = signal(0.0_f32);
     let bubble = when(has_bubble, move || {
         let raised = Raised::provide();
+        provide_context(QuoteRoom::end_aligned(turn_width, 16.0));
         view()
             .test_id("said-bubble")
             .z_index(move || raised.z_index())
@@ -189,6 +191,39 @@ pub(super) fn said(
                 )
         },
     );
+    let ready_video_quote = move |key: &SharedString| -> Option<Quote> {
+        of().files.iter().enumerate().find_map(|(idx, file)| match file {
+            SentFile::Ready(file)
+                if file.place.is_empty()
+                    && is_video(&file.name)
+                    && format!("sent-file {idx} {}", file.name) == key.as_str() =>
+            {
+                Some(Quote::picture(&file.name, &file.in_words()))
+            }
+            _ => None,
+        })
+    };
+    let can_quote_along = move |key: &SharedString| ready_video_quote(key).is_some();
+    let quote_along = move |key: &SharedString| {
+        if let Some(quote) = untracked(|| ready_video_quote(key)) {
+            on_ask(quote);
+        }
+    };
+    let swipe_words = move || {
+        let text = words();
+        if !text.trim().is_empty() {
+            return text;
+        }
+        of().files
+            .iter()
+            .find_map(|file| match file {
+                SentFile::Ready(file) if file.place.is_empty() && is_video(&file.name) => {
+                    Some(SharedString::from(Quote::picture(&file.name, &file.in_words()).words))
+                }
+                _ => None,
+            })
+            .unwrap_or_default()
+    };
     let ready_acts = view().style_when(is_sending, |s| s.hidden()).child(acts);
     let should_enter = animate_enter || untracked(is_sending);
     let turn = view()
@@ -196,6 +231,7 @@ pub(super) fn said(
         .items_end()
         .gap_1p5()
         .pt_1()
+        .on_layout(move |bounds: &Bounds<Points>| turn_width.set(bounds.size.width.0))
         .on_long_press(move || shown.update(|shown| *shown = !*shown))
         .child(when(
             move || from().is_some(),
@@ -217,7 +253,7 @@ pub(super) fn said(
             view()
                 .max_w_full()
                 .style_when(move || along().is_empty(), |s| s.hidden())
-                .child(went_along(along))
+                .child(went_along(along, can_quote_along, quote_along))
                 .child(ring()),
         )
         .child(bubble)
@@ -229,7 +265,7 @@ pub(super) fn said(
     } else {
         turn
     };
-    let row = swipe_to_quote(turn, words, on_ask, "swipe-quote-said").z_index(move || raised.z_index());
+    let row = swipe_to_quote(turn, swipe_words, on_ask, "swipe-quote-said").z_index(move || raised.z_index());
     match marks {
         Some(marks) => marks.place(row),
         None => row,
@@ -494,9 +530,12 @@ fn in_own_words(words: impl Fn() -> SharedString + Copy + 'static, on_ask: impl 
 const QUICK_QUOTE_MAX_CHARS: usize = 280;
 
 /// Normalizes a message into a concise quote snippet for touch swipe-to-quote: its words as they
-/// read, as quoting selected words gives them. A message that is one picture stays a picture.
+/// read, as quoting selected words gives them. A message that is one picture or video stays intact.
 fn quote_snippet(raw: &str) -> String {
-    let words = if Quote::from(raw).quoted_picture().is_some() { raw.to_owned() } else { unmarked(raw) };
+    if Quote::from(raw).quoted_picture().is_some() {
+        return raw.trim().to_owned();
+    }
+    let words = unmarked(raw);
     let joined = words.split_whitespace().collect::<Vec<_>>().join(" ");
     if joined.chars().count() <= QUICK_QUOTE_MAX_CHARS {
         return joined;
@@ -648,6 +687,7 @@ fn sent_quote(
             .map(|(handle, body)| (SharedString::from(format!("@{handle}")), SharedString::from(unmarked(body))))
     });
     let shown = match (picture, role) {
+        (Some((name, _)), _) if is_video(&name) => quoted_video(name),
         (Some((name, address)), _) => quoted_picture(name, address, on_look),
         (None, Some((handle, body))) => view()
             .border_l(px(3.0))
@@ -664,6 +704,24 @@ fn sent_quote(
         .gap_1p5()
         .child(shown)
         .child(when(move || quote.with(|(_, quote)| !quote.reply.is_empty()), move || in_own_words(reply, on_ask)))
+}
+
+/// A video quoted, shown as a compact pill beside the quote's rule instead of a broken image box.
+fn quoted_video(name: SharedString) -> View {
+    let pill = view()
+        .max_w(px(240.0))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .px_2p5()
+        .py_1p5()
+        .rounded(crate::ui::paint::CORNER_MD)
+        .border_1()
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
+        .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Video, 14.0)))
+        .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)));
+    view().border_l(px(3.0)).border_color(crate::ui::paint::BORDER).pl_2p5().items_start().child(pill)
 }
 
 const THUMBNAIL: f32 = 64.0;
@@ -927,6 +985,53 @@ mod tests {
         );
         let picture = "![The chip](<icebow:shown/the%20chip.png>)";
         assert_eq!(quote_snippet(picture), picture);
+        let long_video = format!(
+            "![{}](<icebow:3ca9dcbbdde78ba4/{}>)",
+            "ScreenRecording_01-02-2027 00-56-23_1.mp4",
+            "a".repeat(260) + ".mp4"
+        );
+        assert_eq!(quote_snippet(&long_video), long_video, "media quote URLs must never truncate");
+    }
+
+    #[test]
+    fn a_sent_video_card_can_be_quoted_and_renders_as_a_video_quote_pill() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn VideoQuoteHarness() -> impl IntoElement {
+            let quoted_out = signal(String::new());
+            let body = move || {
+                let msg = move || {
+                    let video = icebow_proto::HandedFile {
+                        name: "ScreenRecording_01-02-2027 00-56-23_1.mp4".into(),
+                        bytes: 4_400_000,
+                        at: "3ca9dcbbdde78ba4".into(),
+                        place: String::new(),
+                    };
+                    let expected = Quote::picture(&video.name, &video.in_words());
+                    Said { files: vec![SentFile::Ready(video)], about: vec![expected], ..Said::default() }
+                };
+                let on_ask = move |q: Quote| quoted_out.set(q.words);
+                view()
+                    .w(px(390.0))
+                    .child(said(msg, || false, false, on_ask, |_, _| {}, view(), signal(false)))
+                    .child(text(move || format!("asked:{}", quoted_out.get())))
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(body)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<VideoQuoteHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(420.0), Points(360.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:quote-sent-video").unwrap();
+        app.press("id:quote-sent-video").unwrap();
+        app.wait_for(
+            "text:asked:![ScreenRecording_01-02-2027 00-56-23_1.mp4](<icebow:3ca9dcbbdde78ba4/ScreenRecording_01-02-2027%2000-56-23_1.mp4>)",
+        )
+        .unwrap();
     }
 
     #[test]

@@ -4,6 +4,7 @@ use std::{
     io,
     pin::Pin,
     task::{Context, Poll},
+    time::Duration,
 };
 
 use anyhow::Result;
@@ -72,6 +73,22 @@ impl LinkConn {
                 let _ = c.closed().await;
             }
             LinkConn::Tsnet(c, _) => c.closed().await,
+        }
+    }
+
+    /// Runs `asks`, which has this connection's other end answer within `patience`. When it does not,
+    /// and says nothing else either, a connection through Tailscale is ended unless it still gives a
+    /// sign of life: TCP alone may take minutes to tell that it leads nowhere. QUIC tells by itself.
+    pub(crate) async fn ask<T>(&self, patience: Duration, asks: impl Future<Output = Option<T>>) -> Option<T> {
+        let LinkConn::Tsnet(c, _) = self else { return tokio::time::timeout(patience, asks).await.ok()? };
+        let heard = c.heard();
+        match tokio::time::timeout(patience, asks).await {
+            Ok(answer) => answer,
+            Err(_) => {
+                let c = c.clone();
+                tokio::spawn(async move { c.end_if_silent_since(heard).await });
+                None
+            }
         }
     }
 
@@ -198,7 +215,7 @@ impl LinkRecv {
             LinkRecv::Quic(r) => {
                 let _ = r.stop(0u32.into());
             }
-            LinkRecv::Tsnet(r) => r.stop(),
+            LinkRecv::Tsnet(_) => {}
         }
     }
 }
@@ -210,95 +227,4 @@ impl AsyncRead for LinkRecv {
             LinkRecv::Tsnet(r) => Pin::new(r).poll_read(cx, buf),
         }
     }
-}
-
-/// Resolves the owning PID of the local client connected to `stream` via `GetExtendedTcpTable`.
-/// Called while the client is still awaiting the 1-byte handshake acknowledgement so its TCP row
-/// is guaranteed to remain `ESTABLISHED` in the kernel table.
-#[cfg(windows)]
-pub(crate) fn loopback_peer_pid(stream: &tokio::net::TcpStream) -> Option<u32> {
-    use std::net::SocketAddr;
-
-    use windows_sys::Win32::{
-        Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR},
-        NetworkManagement::IpHelper::{
-            GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_CONNECTIONS,
-        },
-        Networking::WinSock::AF_INET,
-    };
-
-    let (SocketAddr::V4(server), SocketAddr::V4(client)) = (stream.local_addr().ok()?, stream.peer_addr().ok()?) else {
-        return None;
-    };
-    let client_ip = u32::from_ne_bytes(client.ip().octets());
-    let server_ip = u32::from_ne_bytes(server.ip().octets());
-    let client_port_be = u32::from(client.port().to_be());
-    let server_port_be = u32::from(server.port().to_be());
-
-    let mut byte_len: u32 = 0;
-    let first_rc = unsafe {
-        GetExtendedTcpTable(
-            std::ptr::null_mut(),
-            &mut byte_len,
-            0,
-            u32::from(AF_INET),
-            TCP_TABLE_OWNER_PID_CONNECTIONS,
-            0,
-        )
-    };
-    if first_rc != ERROR_INSUFFICIENT_BUFFER || byte_len == 0 {
-        return None;
-    }
-
-    let mut buf: Vec<u32> = Vec::new();
-    let mut loaded = false;
-    for _ in 0..3 {
-        let alloc_bytes = (byte_len as usize).saturating_add(4096);
-        let words = alloc_bytes.div_ceil(std::mem::size_of::<u32>());
-        buf.resize(words, 0);
-        byte_len = (words * std::mem::size_of::<u32>()) as u32;
-        let rc = unsafe {
-            GetExtendedTcpTable(
-                buf.as_mut_ptr().cast(),
-                &mut byte_len,
-                0,
-                u32::from(AF_INET),
-                TCP_TABLE_OWNER_PID_CONNECTIONS,
-                0,
-            )
-        };
-        if rc == NO_ERROR {
-            loaded = true;
-            break;
-        }
-        if rc != ERROR_INSUFFICIENT_BUFFER {
-            return None;
-        }
-    }
-    if !loaded {
-        return None;
-    }
-
-    let total_bytes = buf.len() * std::mem::size_of::<u32>();
-    if total_bytes < std::mem::size_of::<u32>() {
-        return None;
-    }
-    let table_ptr = buf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
-    let count = unsafe { std::ptr::addr_of!((*table_ptr).dwNumEntries).read() } as usize;
-    let rows_offset = std::mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table);
-    let max_rows = total_bytes.saturating_sub(rows_offset) / std::mem::size_of::<MIB_TCPROW_OWNER_PID>();
-    let rows_ptr = unsafe { std::ptr::addr_of!((*table_ptr).table).cast::<MIB_TCPROW_OWNER_PID>() };
-    let rows = unsafe { std::slice::from_raw_parts(rows_ptr, count.min(max_rows)) };
-
-    for row in rows {
-        if row.dwLocalAddr == client_ip
-            && (row.dwLocalPort & 0xFFFF) == client_port_be
-            && row.dwRemoteAddr == server_ip
-            && (row.dwRemotePort & 0xFFFF) == server_port_be
-            && row.dwOwningPid != 0
-        {
-            return Some(row.dwOwningPid);
-        }
-    }
-    None
 }

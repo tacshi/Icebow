@@ -1,3 +1,5 @@
+//! A repository packed up as git bundles it, with what is not committed beside it.
+
 use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -7,7 +9,17 @@ use anyhow::{Context, Result, bail};
 use icebow_proto::MissedMirror;
 use sha2::{Digest, Sha256};
 
-use super::{git, is_repository, objects, out, word};
+use super::{
+    git::{
+        clone, git,
+        history::is_within,
+        is_object_id, objects, out,
+        refs::{commit_at, git_dir},
+        word,
+    },
+    is_repository,
+    snapshot::take_in,
+};
 
 /// A packaged git repository snapshot (`HEAD` bundle + optional binary diff of uncommitted changes).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,8 +36,7 @@ pub(crate) fn pack(repo: &Path, into: &Path) -> Result<Bundle> {
     if !is_repository(repo) {
         bail!("{} is not a git repository.", repo.display());
     }
-    let head = word(git(repo).args(["rev-parse", "--verify", "HEAD"]))
-        .context("The repository has no HEAD commit to bundle.")?;
+    let head = commit_at(repo, "HEAD").context("The repository has no HEAD commit to bundle.")?;
     std::fs::create_dir_all(into).with_context(|| format!("could not make {}", into.display()))?;
 
     let bundle_path = into.join("repo.bundle");
@@ -85,18 +96,84 @@ pub(crate) fn warm_worktree_path(home: &Path, repo: &Path) -> PathBuf {
     home.join("jobs").join("worktrees").join(repo_hash(repo))
 }
 
+/// Whether `folder` is a checkout by itself, and a worktree of the repository at `of` where that is given.
+/// Only then is what git undoes there nobody else's: a link leads to another's checkout, a `.git` that
+/// is a link or a copy has git move what another has checked out, and from a folder with none, or a
+/// broken one, git goes up to the repository around it.
+fn is_checkout(folder: &Path, of: Option<&Path>) -> bool {
+    if is_link(folder) {
+        return false;
+    }
+    let Ok(dot_git) = folder.join(".git").symlink_metadata() else { return false };
+    // Looked at before git is asked anything there, as it may take a copy for the worktree, moved.
+    let own = if dot_git.is_file() { is_worktree_at(folder) } else { dot_git.is_dir() && of.is_none() };
+    let told = |folder: &Path, what: &str| -> Option<PathBuf> {
+        folder.join(word(git(folder).args(["rev-parse", what])).ok()?).canonicalize().ok()
+    };
+    let at = |folder: &Path| told(folder, "--git-common-dir");
+    own && folder.canonicalize().is_ok_and(|folder| told(&folder, "--show-toplevel") == Some(folder))
+        && of.is_none_or(|of| at(of).is_some() && at(of) == at(folder))
+}
+
+/// Whether the repository that `folder` says it is a worktree of has that worktree there.
+fn is_worktree_at(folder: &Path) -> bool {
+    let Some(kept) = git_dir(folder) else { return false };
+    let Ok(there) = std::fs::read_to_string(kept.join("gitdir")) else { return false };
+    let (there, here) = (kept.join(there.trim_end()).canonicalize(), folder.join(".git").canonicalize());
+    there.is_ok_and(|there| here.is_ok_and(|here| here == there))
+}
+
+/// Whether `at` leads elsewhere: a symbolic link, or a junction of Windows.
+fn is_link(at: &Path) -> bool {
+    at.symlink_metadata().is_ok_and(|about| about.file_type().is_symlink())
+}
+
+/// Whether `path` escapes `root` or crosses any linked ancestor strictly below `root` before its
+/// leaf component.
+fn has_linked_ancestor(root: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(root) else { return true };
+    let mut cur = root.to_path_buf();
+    let mut comps = rel.components().peekable();
+    while let Some(comp) = comps.next() {
+        match comp {
+            std::path::Component::Normal(part) => {
+                if comps.peek().is_none() {
+                    break;
+                }
+                cur.push(part);
+                if is_link(&cur) {
+                    return true;
+                }
+            }
+            std::path::Component::CurDir => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// Clears `folder` with all in it, if it is there: of a link, only that.
+fn clear(folder: &Path) -> Result<()> {
+    if folder.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    std::fs::remove_dir_all(folder).with_context(|| format!("could not clear {}", folder.display()))
+}
+
 fn unpack_warm_worktree(home: &Path, repo: &Path, bundle: &Path) -> Result<PathBuf> {
     let wt = warm_worktree_path(home, repo);
+    if has_linked_ancestor(home, &wt) {
+        bail!("Refusing to use warm worktree under a linked directory: {}", wt.display());
+    }
     if let Some(worktrees) = wt.parent() {
         std::fs::create_dir_all(worktrees).with_context(|| format!("could not make {}", worktrees.display()))?;
     }
 
     let _ = out(git(repo).args(["worktree", "prune"]));
 
-    if !is_repository(&wt) {
-        if wt.exists() {
-            std::fs::remove_dir_all(&wt).with_context(|| format!("could not clear {}", wt.display()))?;
-        }
+    // One made before its repository was cloned again still points into the one that is gone.
+    if !is_checkout(&wt, Some(repo)) {
+        clear(&wt)?;
         out(git(repo).args(["worktree", "add", "--detach"]).arg(&wt).arg("HEAD"))
             .context("Could not create warm build worktree.")?;
     } else {
@@ -116,15 +193,11 @@ fn unpack_warm_worktree(home: &Path, repo: &Path, bundle: &Path) -> Result<PathB
 
 fn unpack_fresh_clone(home: &Path, job_id: &str, bundle: &Path, head: &str) -> Result<PathBuf> {
     let work = home.join("jobs").join(job_id).join("work");
-    if work.exists() {
-        std::fs::remove_dir_all(&work).with_context(|| format!("could not clear {}", work.display()))?;
-    }
+    clear(&work)?;
     if let Some(parent) = work.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("could not make {}", parent.display()))?;
     }
-    let mut clone = super::git_bare();
-    clone.args(["clone", "--quiet", "--"]).arg(bundle).arg(&work);
-    out(&mut clone).context("Could not clone git bundle.")?;
+    clone(bundle, &work).context("Could not clone git bundle.")?;
     let head = head.trim();
     if !head.is_empty() {
         validate_commit_hash(head)?;
@@ -151,13 +224,8 @@ pub(crate) struct IncrementalBundle {
     pub skipped_too_large: bool,
 }
 
-pub(super) fn is_valid_commit_hash(sha: &str) -> bool {
-    let sha = sha.trim();
-    (sha.len() == 40 || sha.len() == 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 fn validate_commit_hash(sha: &str) -> Result<()> {
-    if !is_valid_commit_hash(sha) {
+    if !is_object_id(sha) {
         bail!("Invalid git commit hash: {sha:?}");
     }
     Ok(())
@@ -267,11 +335,11 @@ pub(super) fn commits_at(repo: &Path, names: &[&str]) -> Vec<String> {
 /// diff settings (colours, prefixes, an external tool) are set aside, for `git apply` to read it.
 fn compute_uncommitted_patch(repo: &Path, scratch: &Path) -> Result<Vec<u8>> {
     static MADE: AtomicU64 = AtomicU64::new(0);
-    let git_dir = PathBuf::from(word(git(repo).args(["rev-parse", "--absolute-git-dir"]))?);
+    let kept = git_dir(repo).context("It is no repository.")?;
     let temp_index = scratch.join(format!("index-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::copy(git_dir.join("index"), &temp_index);
+    let _ = std::fs::copy(kept.join("index"), &temp_index);
     let diff = (|| -> Result<Vec<u8>> {
-        out(git(repo).env("GIT_INDEX_FILE", &temp_index).args(["add", "--all", "--", "."]))?;
+        take_in(repo, &temp_index)?;
         out(git(repo).env("GIT_INDEX_FILE", &temp_index).args([
             "diff",
             "--cached",
@@ -306,14 +374,13 @@ pub(crate) fn pack_incremental(
     if !is_repository(repo) {
         bail!("{} is not a git repository.", repo.display());
     }
-    let head = word(git(repo).args(["rev-parse", "--verify", "HEAD"]))
-        .context("The repository has no HEAD commit to bundle.")?;
+    let head = commit_at(repo, "HEAD").context("The repository has no HEAD commit to bundle.")?;
     std::fs::create_dir_all(into).with_context(|| format!("could not make {}", into.display()))?;
 
     let mut valid_have: Vec<String> = Vec::new();
     for candidate in have {
         let sha = candidate.trim();
-        if !is_valid_commit_hash(sha) || valid_have.iter().any(|s| s == sha) {
+        if !is_object_id(sha) || valid_have.iter().any(|s| s == sha) {
             continue;
         }
         if out(git(repo).args(["cat-file", "-e", &format!("{sha}^{{commit}}")])).is_ok() {
@@ -321,10 +388,7 @@ pub(crate) fn pack_incremental(
         }
     }
 
-    let peer_already_has_head = valid_have.iter().any(|h| {
-        h == &head
-            || git(repo).args(["merge-base", "--is-ancestor", &head, h]).output().is_ok_and(|o| o.status.success())
-    });
+    let peer_already_has_head = valid_have.iter().any(|known| is_within(repo, &head, known));
 
     let bundle = if peer_already_has_head {
         None
@@ -382,9 +446,15 @@ pub(crate) fn unpack_sidecar_mirror(
     validate_commit_hash(head)?;
 
     let parent_dir = mirror_dir.parent().context("mirror directory has no parent")?;
+    if is_link(parent_dir)
+        || parent_dir.parent().is_some_and(|p| p.file_name().is_some_and(|n| n == "mirrors") && is_link(p))
+    {
+        bail!("Refusing to use sidecar mirror under a linked directory: {}", mirror_dir.display());
+    }
     std::fs::create_dir_all(parent_dir).with_context(|| format!("could not make {}", parent_dir.display()))?;
 
-    if is_repository(mirror_dir) {
+    let base_repo = base_repo.filter(|repo| is_repository(repo));
+    if is_checkout(mirror_dir, base_repo) {
         let _ = out(git(mirror_dir).args(["reset", "--hard", "HEAD"]));
         let _ = out(git(mirror_dir).args(["clean", "-fd"]));
         if let Some(bundle_path) = bundle {
@@ -394,11 +464,9 @@ pub(crate) fn unpack_sidecar_mirror(
         out(git(mirror_dir).args(["checkout", "--detach", "--force", head]))
             .context("Could not check out mirrored HEAD commit.")?;
         let _ = out(git(mirror_dir).args(["clean", "-fd"]));
-    } else if let Some(repo) = base_repo.filter(|r| is_repository(r)) {
+    } else if let Some(repo) = base_repo {
         let _ = out(git(repo).args(["worktree", "prune"]));
-        if mirror_dir.exists() {
-            std::fs::remove_dir_all(mirror_dir).with_context(|| format!("could not clear {}", mirror_dir.display()))?;
-        }
+        clear(mirror_dir)?;
         out(git(repo).args(["worktree", "add", "--quiet", "--detach"]).arg(mirror_dir).arg("HEAD"))
             .context("Could not create sidecar mirror worktree.")?;
         if let Some(bundle_path) = bundle {
@@ -409,12 +477,8 @@ pub(crate) fn unpack_sidecar_mirror(
             .context("Could not check out mirrored HEAD in worktree.")?;
         let _ = out(git(mirror_dir).args(["clean", "-fd"]));
     } else if let Some(bundle_path) = bundle {
-        if mirror_dir.exists() {
-            std::fs::remove_dir_all(mirror_dir).with_context(|| format!("could not clear {}", mirror_dir.display()))?;
-        }
-        let mut clone = super::git_bare();
-        clone.args(["clone", "--quiet", "--"]).arg(bundle_path).arg(mirror_dir);
-        out(&mut clone).context("Could not clone git bundle into sidecar mirror.")?;
+        clear(mirror_dir)?;
+        clone(bundle_path, mirror_dir).context("Could not clone git bundle into sidecar mirror.")?;
         out(git(mirror_dir).args(["checkout", "--detach", "--force", head]))
             .context("Could not check out mirrored HEAD commit.")?;
     } else {
@@ -436,10 +500,10 @@ pub(crate) fn unpack_sidecar_mirror(
 /// is a linked worktree) and cleans up its empty parent bucket folder under `<home>/mirrors/`.
 pub(crate) fn remove_sidecar_mirror(home: &Path, mirror_dir: &Path) {
     let mirrors_root = sidecar_mirrors_root(home);
-    if !mirror_dir.starts_with(&mirrors_root) {
+    if !mirror_dir.starts_with(&mirrors_root) || has_linked_ancestor(home, mirror_dir) {
         return;
     }
-    if mirror_dir.is_dir() && mirror_dir.join(".git").is_file() {
+    if !is_link(mirror_dir) && is_worktree_at(mirror_dir) {
         // Linked git worktree: unregister from its common git dir before deleting.
         if let Ok(common_git_dir) = word(git(mirror_dir).args(["rev-parse", "--git-common-dir"])) {
             let common = PathBuf::from(common_git_dir);
@@ -448,9 +512,7 @@ pub(crate) fn remove_sidecar_mirror(home: &Path, mirror_dir: &Path) {
             let _ = out(git(&origin).args(["worktree", "prune"]));
         }
     }
-    if mirror_dir.exists() {
-        let _ = std::fs::remove_dir_all(mirror_dir);
-    }
+    let _ = clear(mirror_dir);
     if let Some(bucket) = mirror_dir.parent()
         && bucket.starts_with(&mirrors_root)
         && bucket != mirrors_root
@@ -550,6 +612,220 @@ mod tests {
     }
 
     #[test]
+    fn a_warm_folder_is_made_again_once_its_repository_was_cloned_again() {
+        let root = temp_dir("re-cloned");
+        let (src, repo, home) = (root.join("src"), root.join("repo"), root.join("home"));
+        init_repo(&src);
+        init_repo(&repo);
+        let packed = pack(&src, &root.join("staged")).unwrap();
+        let unpacked = || unpack(&home, "j1", Some(&repo), &packed.bundle, None, &packed.head).unwrap();
+        unpacked();
+        std::fs::remove_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        assert_eq!(std::fs::read_to_string(unpacked().join("hello.txt")).unwrap(), "v1\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_mirror_is_made_again_once_its_repository_was_cloned_again() {
+        let root = temp_dir("mirror-re-cloned");
+        let (src, repo, mirror) = (root.join("src"), root.join("repo"), root.join("mirrors/w1/web"));
+        init_repo(&src);
+        init_repo(&repo);
+        let packed = pack(&src, &root.join("staged")).unwrap();
+        let unpacked =
+            || unpack_sidecar_mirror(&mirror, Some(&repo), Some(&packed.bundle), None, &packed.head).unwrap();
+        unpacked();
+        std::fs::remove_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        assert_eq!(std::fs::read_to_string(unpacked().join("hello.txt")).unwrap(), "v1\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_that_is_no_checkout_of_its_own_never_has_the_repository_around_it_reset() {
+        let root = temp_dir("inside-another");
+        let (src, repo, around) = (root.join("src"), root.join("repo"), root.join("around"));
+        [&src, &repo, &around].into_iter().for_each(|at| init_repo(at));
+        std::fs::write(around.join("hello.txt"), "not committed\n").unwrap();
+        std::fs::write(around.join("new.txt"), "found nowhere else\n").unwrap();
+        let packed = pack(&src, &root.join("staged")).unwrap();
+        let home = around.join("home");
+        let (warm, mirror) = (warm_worktree_path(&home, &repo), sidecar_mirrors_root(&home).join("w1/web"));
+        let unspoiled = |of: &str| {
+            assert_eq!(std::fs::read_to_string(around.join("hello.txt")).unwrap(), "not committed\n", "{of}");
+            assert!(around.join("new.txt").is_file(), "{of}");
+        };
+
+        std::fs::create_dir_all(&warm).unwrap();
+        std::fs::write(warm.join("left.txt"), "left behind\n").unwrap();
+        let _ = unpack(&home, "j1", Some(&repo), &packed.bundle, None, &packed.head);
+        unspoiled("a warm folder");
+        assert_eq!(std::fs::read_to_string(warm.join("hello.txt")).unwrap(), "v1\n");
+
+        // Git looks further up from a `.git` with nothing in it.
+        std::fs::create_dir_all(mirror.join(".git")).unwrap();
+        for base in [None, Some(repo.as_path())] {
+            let _ = unpack_sidecar_mirror(&mirror, base, Some(&packed.bundle), None, &packed.head);
+            unspoiled("a mirror");
+            assert_eq!(std::fs::read_to_string(mirror.join("hello.txt")).unwrap(), "v1\n");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_warm_folder_that_is_a_checkout_of_another_repository_is_made_again() {
+        let root = temp_dir("of-another");
+        let (src, repo, other, home) = (root.join("src"), root.join("repo"), root.join("other"), root.join("home"));
+        [&src, &repo, &other].into_iter().for_each(|at| init_repo(at));
+        let warm = warm_worktree_path(&home, &repo);
+        std::fs::create_dir_all(warm.parent().unwrap()).unwrap();
+        out(git(&other).args(["worktree", "add", "--quiet", "--detach"]).arg(&warm)).unwrap();
+        let packed = pack(&src, &root.join("staged")).unwrap();
+        unpack(&home, "j1", Some(&repo), &packed.bundle, None, &packed.head).unwrap();
+        let of = PathBuf::from(word(git(&warm).args(["rev-parse", "--git-common-dir"])).unwrap());
+        assert_eq!(of.canonicalize().unwrap(), repo.join(".git").canonicalize().unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Makes `at` lead to the folder `to`, in the way that needs no leave on any system.
+    fn link(to: &Path, at: &Path) {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+        #[cfg(windows)]
+        {
+            // `cmd` takes what follows a `/` for a switch.
+            let [at, to] = [at, to].map(|path| path.to_string_lossy().replace('/', "\\"));
+            let mut make = std::process::Command::new("cmd");
+            let made = make.args(["/C", "mklink", "/J", &at, &to]).output().unwrap();
+            assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        }
+    }
+
+    /// What a person has in a repository: its branch, and two files not committed.
+    fn at_work(repo: &Path) -> impl Fn(&str) {
+        std::fs::write(repo.join("hello.txt"), "not committed\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "found nowhere else\n").unwrap();
+        let (repo, head) = (repo.to_path_buf(), std::fs::read_to_string(repo.join(".git/HEAD")).unwrap());
+        move |of: &str| {
+            assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), "not committed\n", "{of}");
+            assert!(repo.join("new.txt").is_file(), "{of}");
+            assert_eq!(std::fs::read_to_string(repo.join(".git/HEAD")).unwrap(), head, "{of}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_leads_to_a_persons_repository_is_let_go_of_and_the_repository_left_alone() {
+        let root = temp_dir("linked");
+        let (src, repo, home) = (root.join("src"), root.join("repo"), root.join("home"));
+        [&src, &repo].into_iter().for_each(|at| init_repo(at));
+        let unspoiled = at_work(&repo);
+        let packed = pack(&src, &root.join("staged")).unwrap();
+        let (warm, mirror) = (warm_worktree_path(&home, &repo), sidecar_mirrors_root(&home).join("w1/web"));
+        let made_anew = |at: &Path, of: &str| {
+            unspoiled(of);
+            assert!(!at.symlink_metadata().unwrap().file_type().is_symlink(), "{of}");
+            assert_eq!(std::fs::read_to_string(at.join("hello.txt")).unwrap(), "v1\n", "{of}");
+        };
+
+        link(&repo, &warm);
+        unpack(&home, "j1", Some(&repo), &packed.bundle, None, &packed.head).unwrap();
+        made_anew(&warm, "a warm folder");
+        for base in [Some(repo.as_path()), None] {
+            let _ = std::fs::remove_dir_all(&mirror);
+            link(&repo, &mirror);
+            unpack_sidecar_mirror(&mirror, base, Some(&packed.bundle), None, &packed.head).unwrap();
+            made_anew(&mirror, "a mirror");
+        }
+        // One that leads nowhere any more is in the way as well.
+        let gone = root.join("gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        std::fs::remove_dir_all(&mirror).unwrap();
+        link(&gone, &mirror);
+        std::fs::remove_dir(&gone).unwrap();
+        unpack_sidecar_mirror(&mirror, None, Some(&packed.bundle), None, &packed.head).unwrap();
+        made_anew(&mirror, "a mirror that led nowhere");
+        assert!(!gone.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_with_the_git_folder_of_another_checkout_never_has_that_one_moved() {
+        let root = temp_dir("borrowed");
+        let (src, repo, home) = (root.join("src"), root.join("repo"), root.join("home"));
+        [&src, &repo].into_iter().for_each(|at| init_repo(at));
+        let unspoiled = at_work(&repo);
+        let theirs = root.join("theirs");
+        out(git(&repo).args(["worktree", "add", "--quiet", "-b", "theirs"]).arg(&theirs)).unwrap();
+        let packed = pack(&src, &root.join("staged")).unwrap();
+        let (warm, mirror) = (warm_worktree_path(&home, &repo), sidecar_mirrors_root(&home).join("w1/web"));
+
+        // A copy of a worktree is taken by git for that worktree.
+        for at in [&warm, &mirror] {
+            std::fs::create_dir_all(at).unwrap();
+            std::fs::copy(theirs.join(".git"), at.join(".git")).unwrap();
+        }
+        unpack(&home, "j1", Some(&repo), &packed.bundle, None, &packed.head).unwrap();
+        unpack_sidecar_mirror(&mirror, None, Some(&packed.bundle), None, &packed.head).unwrap();
+        assert_eq!(word(git(&theirs).args(["branch", "--show-current"])).unwrap(), "theirs");
+        for at in [&warm, &mirror] {
+            assert_eq!(std::fs::read_to_string(at.join("hello.txt")).unwrap(), "v1\n");
+        }
+
+        std::fs::remove_dir_all(&mirror).unwrap();
+        link(&repo.join(".git"), &mirror.join(".git"));
+        unpack_sidecar_mirror(&mirror, None, Some(&packed.bundle), None, &packed.head).unwrap();
+        unspoiled("a folder whose `.git` leads there");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_mirror_that_leads_to_a_persons_worktree_is_removed_without_it() {
+        let root = temp_dir("linked-gone");
+        let (repo, home, theirs) = (root.join("repo"), root.join("home"), root.join("theirs"));
+        init_repo(&repo);
+        out(git(&repo).args(["worktree", "add", "--quiet", "-b", "theirs"]).arg(&theirs)).unwrap();
+        std::fs::write(theirs.join("new.txt"), "found nowhere else\n").unwrap();
+        let mirror = sidecar_mirrors_root(&home).join("w1/web");
+        link(&theirs, &mirror);
+        remove_sidecar_mirror(&home, &mirror);
+        assert!(mirror.symlink_metadata().is_err(), "the link goes");
+        assert!(theirs.join("new.txt").is_file());
+        assert_eq!(word(git(&theirs).args(["branch", "--show-current"])).unwrap(), "theirs");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn linked_ancestor_under_managed_root_is_rejected_before_cleanup_or_reuse() {
+        let root = temp_dir("linked-ancestor");
+        let (src, home, other) = (root.join("src"), root.join("home"), root.join("other"));
+        init_repo(&src);
+        let victim = other.join("web");
+        init_repo(&victim);
+        let unspoiled = at_work(&victim);
+        let packed = pack(&src, &root.join("staged")).unwrap();
+
+        // Linked parent bucket: mirrors/w1 -> other
+        let bucket = sidecar_mirrors_root(&home).join("w1");
+        link(&other, &bucket);
+        let mirror = bucket.join("web");
+        assert!(unpack_sidecar_mirror(&mirror, None, Some(&packed.bundle), None, &packed.head).is_err());
+        unspoiled("unpack_sidecar_mirror must not touch repo under linked bucket");
+        remove_sidecar_mirror(&home, &mirror);
+        unspoiled("remove_sidecar_mirror must not delete repo under linked bucket");
+        assert!(bucket.symlink_metadata().is_ok(), "linked bucket left untouched");
+
+        // Linked warm ancestor: home/jobs/worktrees -> other
+        let worktrees = home.join("jobs").join("worktrees");
+        link(&other, &worktrees);
+        assert!(unpack(&home, "j1", Some(&src), &packed.bundle, None, &packed.head).is_err());
+        unspoiled("unpack_warm_worktree must not touch target under linked ancestor");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn unpack_rejects_non_hex_head_ref() {
         let root = temp_dir("bad-head");
         let src = root.join("src");
@@ -573,9 +849,7 @@ mod tests {
         init_repo(&src);
 
         // Clone src into peer_repo so both share commit c1.
-        let mut clone = super::super::git_bare();
-        clone.args(["clone", "--quiet"]).arg(&src).arg(&peer_repo);
-        out(&mut clone).unwrap();
+        clone(&src, &peer_repo).unwrap();
 
         let have = collect_repo_have_tips(&peer_repo);
         assert!(!have.is_empty());
@@ -626,7 +900,7 @@ mod tests {
         .unwrap();
         assert_eq!(std::fs::read_to_string(mirror_dir.join("hello.txt")).unwrap(), "v2-after-commit\n");
         // Native `git diff c1` works directly inside the mirror worktree.
-        let diff = super::super::git_output(&mirror_dir, &["diff", &c1]).unwrap();
+        let diff = crate::files::git_output(&mirror_dir, &["diff", &c1]).unwrap();
         assert!(diff.contains("v2-after-commit"), "{diff}");
 
         // Removing the mirror unregisters the linked worktree and clears empty bucket directory.

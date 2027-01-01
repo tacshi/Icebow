@@ -1113,6 +1113,39 @@ fn what_a_person_does_themselves_goes_as_the_protocol_document_shows_it() {
             json!({ "session": "w1", "act": "go_on", "parcel": "0123456789abcdef" }),
         ),
         (
+            Call::MoveMember {
+                session: session(),
+                member: crate::SessionId("w2".into()),
+                computer: "ROCKYPC".into(),
+                agent: Some("codex-acp".into()),
+                now: true,
+                left_out: false,
+                wait: 50,
+            },
+            "team.move_member",
+            json!({
+                "session": "w1", "member": "w2", "computer": "ROCKYPC", "agent": "codex-acp", "now": true, "wait": 50
+            }),
+        ),
+        (
+            Call::MoveIn {
+                session: session(),
+                act: crate::MoveInAct::TeamFollows {
+                    root: crate::SessionId("w2".into()),
+                    to: crate::HostId("h2".into()),
+                    computer: "ROCKYPC".into(),
+                    agent_id: "codex-acp".into(),
+                    agent_name: "Codex".into(),
+                    gone: true,
+                },
+            },
+            "sessions.moveIn",
+            json!({
+                "session": "w1", "act": "team_follows", "root": "w2", "to": "h2", "computer": "ROCKYPC",
+                "agent_id": "codex-acp", "agent_name": "Codex", "gone": true
+            }),
+        ),
+        (
             Call::EditFile { session: session(), path: "a.txt".into() },
             "results.editFile",
             json!({ "session": "w1", "path": "a.txt" }),

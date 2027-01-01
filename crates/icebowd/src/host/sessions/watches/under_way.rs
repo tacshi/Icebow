@@ -2,7 +2,7 @@
 //! stopped. Each kind of watch says how it goes through its own `Watching`.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs::File,
     io::Write,
     path::{Path, PathBuf},
@@ -16,10 +16,11 @@ use std::{
 use icebow_proto::{SessionId, Task, TaskState};
 use tokio::sync::oneshot;
 
-use crate::agent::{live, printed};
+use crate::agent::live;
 
 const MAX_LOG_BYTES: usize = 512 * 1024;
 const WAKE_TAIL_LINES: usize = 40;
+const WAKE_TAIL_LINE_CHARS: usize = 400;
 const KEPT_WATCHES: usize = 8;
 
 static NEXT_WATCH_ID: AtomicU64 = AtomicU64::new(1);
@@ -34,6 +35,8 @@ struct Log {
     /// with each start of the host.
     kept: Option<(PathBuf, File)>,
     written: usize,
+    /// The last lines, which are told however much came before them.
+    last: VecDeque<String>,
 }
 
 impl Log {
@@ -44,7 +47,7 @@ impl Log {
         let _ = std::fs::create_dir_all(&folder);
         let path = folder.join(format!("{session}-{id}.log"));
         let kept = File::create(&path).ok().map(|file| (path, file));
-        Self { kept, written: 0 }
+        Self { kept, written: 0, last: VecDeque::new() }
     }
 
     fn path(&self) -> Option<&Path> {
@@ -52,6 +55,13 @@ impl Log {
     }
 
     fn add(&mut self, line: &str) {
+        if self.last.len() == WAKE_TAIL_LINES {
+            self.last.pop_front();
+        }
+        self.last.push_back(match line.char_indices().nth(WAKE_TAIL_LINE_CHARS) {
+            Some((end, _)) => format!("{}\u{2026}", &line[..end]),
+            None => line.to_owned(),
+        });
         let Some((_, file)) = self.kept.as_mut().filter(|_| self.written + line.len() < MAX_LOG_BYTES) else { return };
         if writeln!(file, "{line}").is_ok() {
             let _ = file.flush();
@@ -66,11 +76,7 @@ impl Log {
     }
 
     fn tail(&self) -> String {
-        let Some(Ok((text, _))) = self.path().map(printed) else {
-            return String::new();
-        };
-        let lines: Vec<&str> = text.lines().collect();
-        lines[lines.len().saturating_sub(WAKE_TAIL_LINES)..].join("\n")
+        self.last.iter().map(String::as_str).collect::<Vec<_>>().join("\n")
     }
 }
 
@@ -103,7 +109,7 @@ impl Watching {
         let _ = (&mut self.stop).await;
     }
 
-    /// Adds `line` to what it printed, unless that is too long already.
+    /// Adds `line` to what it printed, of which only so much is kept.
     pub(super) fn print(&mut self, line: &str) {
         self.log.add(line);
     }
@@ -307,8 +313,24 @@ mod tests {
         let mut later = Log::open(&home, &session, "watch-1");
         assert_eq!((later.tail().as_str(), later.path()), ("", None));
         later.add("from now");
-        assert_eq!(later.tail(), "");
+        assert_eq!(later.tail(), "from now", "what it printed itself is told all the same");
         std::fs::set_permissions(&path, writable).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_last_lines_are_the_last_however_much_was_printed() {
+        let home = std::env::temp_dir().join(format!("icebow-watch-tail-{}", std::process::id()));
+        let mut log = Log::open(&home, &SessionId("w-1".into()), "watch-1");
+        for n in 0..60_000 {
+            log.add(&format!("line {n} of many"));
+        }
+        log.add("FAILED: last");
+        let tail = log.tail();
+        assert!(tail.ends_with("line 59999 of many\nFAILED: last"), "{tail}");
+        assert_eq!(tail.lines().count(), WAKE_TAIL_LINES);
+        log.add(&"\u{e9}".repeat(1024 * 1024));
+        assert!(log.tail().len() < 64 * 1024, "one endless line is cut");
         let _ = std::fs::remove_dir_all(&home);
     }
 

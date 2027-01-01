@@ -12,10 +12,8 @@ use std::{
 use icebow_proto::SignIn;
 use serde_json::Value;
 
-use crate::{
-    machine::program::{is_executable, on_path},
-    projects::home_dir,
-};
+use super::on_path::on_path;
+use crate::{machine::program::is_executable, projects::home_dir};
 
 /// A way an agent signs in, with all it runs: the program, its arguments, and what is set for it.
 #[derive(Debug, Clone, PartialEq, Eq)]

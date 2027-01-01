@@ -65,6 +65,9 @@ pub struct TeamTask {
     /// The session that does it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<SessionId>,
+    /// The session that reviews it while it is in review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<SessionId>,
     /// The tasks that have to be done first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<u32>,
@@ -87,10 +90,44 @@ impl TeamTask {
         self.status == TeamTaskStatus::Todo && self.waits_for(all).is_empty()
     }
 
-    /// Whether `member` of the team led by `lead` may change it: the lead may change every task, and
-    /// others those they do or added.
+    /// Whether `member` of the team led by `lead` may edit any field of it: the lead may change
+    /// every task, and others those they do or added.
     pub fn is_open_to(&self, member: &SessionId, lead: &SessionId) -> bool {
         member == lead || self.owner.as_ref() == Some(member) || self.added_by.as_ref() == Some(member)
+    }
+
+    /// Whether `member` is the currently assigned reviewer of an active `In review` task.
+    fn is_active_reviewer(&self, member: &SessionId) -> bool {
+        self.status == TeamTaskStatus::Review && self.reviewer.as_ref() == Some(member)
+    }
+
+    /// Evaluates a reviewer-only edit from `member` (who is not the lead, owner, or creator):
+    /// - `None` when `member` is not the active reviewer of this `In review` task.
+    /// - `Some(true)` when the edit only updates `status` (`Todo`, `Doing`, `Review`, or `Done`)
+    ///   or clears its own `reviewer` field.
+    /// - `Some(false)` when an active reviewer attempts any disallowed change (removal, rewriting
+    ///   `title`/`details`/`owner`/`after`, or reassigning `reviewer`).
+    pub fn allows_reviewer_edit(&self, member: &SessionId, edit: &TeamTaskEdit) -> Option<bool> {
+        if !self.is_active_reviewer(member) {
+            return None;
+        }
+        if edit.title.is_some() || edit.details.is_some() || edit.owner.is_some() || edit.after.is_some() {
+            return Some(false);
+        }
+        if let Some(status) = edit.status
+            && !matches!(
+                status,
+                TeamTaskStatus::Todo | TeamTaskStatus::Doing | TeamTaskStatus::Review | TeamTaskStatus::Done
+            )
+        {
+            return Some(false);
+        }
+        if let Some(reviewer) = &edit.reviewer
+            && !reviewer.0.is_empty()
+        {
+            return Some(false);
+        }
+        Some(true)
     }
 }
 
@@ -109,6 +146,9 @@ pub struct TeamTaskEdit {
     /// The session to do it; an empty one for nobody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<SessionId>,
+    /// The session to review it; an empty one for nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<Vec<u32>>,
     /// The `updated_ms` of the task as it was seen: refused if it changed since then.
@@ -139,11 +179,76 @@ mod tests {
     fn a_status_from_a_newer_icebow_is_unknown_and_what_is_left_out_of_an_edit_is_not_sent() {
         let task: TeamTask = serde_json::from_str(r#"{"id":1,"title":"Sync","status":"parked"}"#).unwrap();
         assert_eq!(task.status, TeamTaskStatus::Unknown);
+        assert_eq!(task.reviewer, None);
         let edit = TeamTaskEdit { task: Some(1), status: Some(TeamTaskStatus::Done), ..TeamTaskEdit::default() };
         assert_eq!(serde_json::to_string(&edit).unwrap(), r#"{"task":1,"status":"done"}"#);
         for name in ["todo", "doing", "review", "done", "removed", "unknown"] {
             let status = TeamTaskStatus::named(name);
             assert_eq!((status.as_str(), serde_json::to_value(status).unwrap()), (name, name.into()));
         }
+    }
+
+    #[test]
+    fn reviewer_round_trips_and_has_strictly_scoped_review_only_edit_permissions() {
+        let lead = SessionId("w-lead".into());
+        let owner = SessionId("w-impl".into());
+        let reviewer = SessionId("w-rev".into());
+        let other = SessionId("w-other".into());
+        let mut task = TeamTask {
+            id: 4,
+            title: "Audit auth".into(),
+            status: TeamTaskStatus::Review,
+            owner: Some(owner.clone()),
+            reviewer: Some(reviewer.clone()),
+            ..TeamTask::default()
+        };
+        let encoded = serde_json::to_string(&task).unwrap();
+        assert!(encoded.contains(r#""reviewer":"w-rev""#), "{encoded}");
+        let decoded: TeamTask = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, task);
+
+        // Full edit access (`is_open_to`) stays restricted to lead / owner / creator (NOT reviewer).
+        assert!(task.is_open_to(&lead, &lead));
+        assert!(task.is_open_to(&owner, &lead));
+        assert!(!task.is_open_to(&reviewer, &lead));
+        assert!(!task.is_open_to(&other, &lead));
+        assert!(task.is_active_reviewer(&reviewer));
+
+        // While In review, reviewer may update status (Done/Doing/Todo/Review) or clear its own reviewer.
+        for allowed in [
+            TeamTaskEdit { task: Some(4), status: Some(TeamTaskStatus::Done), ..TeamTaskEdit::default() },
+            TeamTaskEdit { task: Some(4), status: Some(TeamTaskStatus::Doing), ..TeamTaskEdit::default() },
+            TeamTaskEdit { task: Some(4), status: Some(TeamTaskStatus::Todo), ..TeamTaskEdit::default() },
+            TeamTaskEdit { task: Some(4), reviewer: Some(SessionId(String::new())), ..TeamTaskEdit::default() },
+        ] {
+            assert_eq!(task.allows_reviewer_edit(&reviewer, &allowed), Some(true), "must allow {allowed:?}");
+            assert_eq!(task.allows_reviewer_edit(&other, &allowed), None, "must block non-reviewer {allowed:?}");
+        }
+
+        // Reviewer can NEVER remove, rewrite title/details/owner/after, or reassign reviewer.
+        for forbidden in [
+            TeamTaskEdit { task: Some(4), status: Some(TeamTaskStatus::Removed), ..TeamTaskEdit::default() },
+            TeamTaskEdit { task: Some(4), title: Some("Hijacked".into()), ..TeamTaskEdit::default() },
+            TeamTaskEdit { task: Some(4), details: Some("Changed".into()), ..TeamTaskEdit::default() },
+            TeamTaskEdit { task: Some(4), owner: Some(reviewer.clone()), ..TeamTaskEdit::default() },
+            TeamTaskEdit { task: Some(4), after: Some(vec![1]), ..TeamTaskEdit::default() },
+            TeamTaskEdit { task: Some(4), reviewer: Some(other.clone()), ..TeamTaskEdit::default() },
+        ] {
+            assert_eq!(task.allows_reviewer_edit(&reviewer, &forbidden), Some(false), "must forbid {forbidden:?}");
+        }
+
+        // Once Done, historical reviewer has ZERO edit permissions.
+        task.status = TeamTaskStatus::Done;
+        assert!(!task.is_active_reviewer(&reviewer));
+        assert_eq!(
+            task.allows_reviewer_edit(
+                &reviewer,
+                &TeamTaskEdit { task: Some(4), status: Some(TeamTaskStatus::Doing), ..TeamTaskEdit::default() }
+            ),
+            None
+        );
+
+        let edit = TeamTaskEdit { task: Some(4), reviewer: Some(reviewer), ..TeamTaskEdit::default() };
+        assert_eq!(serde_json::to_string(&edit).unwrap(), r#"{"task":4,"reviewer":"w-rev"}"#);
     }
 }

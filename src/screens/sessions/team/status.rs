@@ -171,6 +171,32 @@ pub(super) fn owner_state(task: &TeamTask, team: &TeamSnapshot, lead: Option<&Te
     owner_state_from(task, &team.root, &team.members, lead)
 }
 
+/// Live display state of `task`'s reviewer, checking both child members and the Lead session.
+pub(super) fn reviewer_state_from(
+    task: &TeamTask,
+    root: &SessionId,
+    members: &[TeamMember],
+    lead: Option<&TeamMember>,
+) -> Option<TeamMemberState> {
+    let reviewer = task.reviewer.as_ref()?;
+    if let Some(member) = members.iter().find(|m| m.session == *reviewer) {
+        return Some(effective_state(member));
+    }
+    if reviewer == root {
+        return lead.map(effective_state);
+    }
+    None
+}
+
+/// Live display state of `task`'s reviewer in `team`.
+pub(super) fn reviewer_state(
+    task: &TeamTask,
+    team: &TeamSnapshot,
+    lead: Option<&TeamMember>,
+) -> Option<TeamMemberState> {
+    reviewer_state_from(task, &team.root, &team.members, lead)
+}
+
 /// Whether `session` owns any unfinished team task (`Todo`, `Doing`, or `Review`).
 pub(super) fn has_open_owned_task_in(session: &SessionId, tasks: &[TeamTask]) -> bool {
     tasks.iter().any(|task| {
@@ -304,6 +330,13 @@ pub(super) fn tasks_tab_activity_from(
             Some(TeamMemberState::NeedsYou) => return TasksTabActivity::NeedsYou,
             Some(state) if task.status == TeamTaskStatus::Doing && is_working(state) => running = true,
             _ => {}
+        }
+        if task.status == TeamTaskStatus::Review {
+            match reviewer_state_from(task, root, members, lead) {
+                Some(TeamMemberState::NeedsYou) => return TasksTabActivity::NeedsYou,
+                Some(state) if is_working(state) => running = true,
+                _ => {}
+            }
         }
     }
     if running { TasksTabActivity::Running } else { TasksTabActivity::Quiet }
@@ -708,5 +741,33 @@ mod tests {
         }
         assert_eq!(team_header_tone_from(&team.members, &team.tasks, None), TreeTone::Done);
         assert_eq!(team_summary_line(&team, None).as_str(), "2 stopped");
+    }
+
+    #[test]
+    fn tasks_tab_activity_surfaces_in_review_reviewer_needs_you_and_working() {
+        let mut team = sample_snapshot();
+        for member in &mut team.members {
+            member.state = TeamMemberState::Waiting;
+            member.tasks.clear();
+        }
+        let mut review_task = task(1, TeamTaskStatus::Review, Some("w-fe"));
+        review_task.reviewer = Some(SessionId("w-gpu".into()));
+        team.tasks = vec![review_task];
+        let waiting_lead = lead_member_from_summary(&lead(SessionState::Done, "Waiting"), &team.title);
+
+        // Waiting owner + waiting reviewer -> Quiet.
+        assert_eq!(tasks_tab_activity(&team, Some(&waiting_lead)), TasksTabActivity::Quiet);
+
+        // Waiting owner + working reviewer -> Running.
+        team.members[1].state = TeamMemberState::Working;
+        assert_eq!(tasks_tab_activity(&team, Some(&waiting_lead)), TasksTabActivity::Running);
+
+        // Waiting owner + NeedsYou reviewer -> NeedsYou (lights up Tasks tab for approval!).
+        team.members[1].state = TeamMemberState::NeedsYou;
+        assert_eq!(tasks_tab_activity(&team, Some(&waiting_lead)), TasksTabActivity::NeedsYou);
+
+        // Done task with NeedsYou former reviewer does NOT re-trigger Tasks tab attention.
+        team.tasks[0].status = TeamTaskStatus::Done;
+        assert_eq!(tasks_tab_activity(&team, Some(&waiting_lead)), TasksTabActivity::Quiet);
     }
 }

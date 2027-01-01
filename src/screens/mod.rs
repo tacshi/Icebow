@@ -50,18 +50,7 @@ fn resolve_plugin_origin(host: crate::host::Host, plugin_id: &str) -> crate::ui:
     crate::ui::PluginOrigin { name, emblem }
 }
 
-fn with_host_schedule<R>(host: crate::host::Host, id: &str, f: impl FnOnce(&icebow_proto::Schedule) -> R) -> Option<R> {
-    if id.is_empty() {
-        return None;
-    }
-    host.with_settings(|settings| {
-        let live = settings?.schedules.as_ref()?.iter().find(|one| one.id == id)?;
-        Some(f(live))
-    })
-}
-
-/// Resolves structured schedule provenance for a scheduled session, falling back to the host's
-/// live schedule list only for older un-enriched sessions whose `when` snapshot is absent.
+/// The schedule that began `session`, as the session keeps it, if one did.
 pub(in crate::screens) fn schedule_origin(
     host: crate::host::Host,
     session: &icebow_proto::SessionSummary,
@@ -70,45 +59,18 @@ pub(in crate::screens) fn schedule_origin(
         return None;
     }
     let meta = session.schedule.as_ref();
-    let id = meta.map(|m| m.id.as_str()).unwrap_or_default();
-    // Complete sessions (new or v10-migrated) carry `when`; only older un-enriched sessions lack
-    // it and need a borrow-only lookup in `host.with_settings(...)`.
-    let needs_live = meta.is_some_and(|m| m.when.is_none() && !m.id.is_empty());
-    let (live_title, live_cadence, live_plugin) = if needs_live {
-        with_host_schedule(host, id, |live| {
-            let title = (!live.title.trim().is_empty()).then(|| live.title.trim().to_owned());
-            let cadence = (!matches!(live.when, icebow_proto::When::Unknown))
-                .then(|| nsh_core::prelude::SharedString::from(settings::schedule_cadence(&live.when)));
-            let plugin = live
-                .plugin
-                .as_ref()
-                .map(|k| k.plugin.as_str())
-                .filter(|pid| icebow_proto::valid_plugin_id(pid))
-                .map(str::to_owned);
-            (title, cadence, plugin)
-        })
-        .unwrap_or((None, None, None))
-    } else {
-        (None, None, None)
-    };
-    let title = meta
-        .map(|m| m.title.trim())
-        .filter(|t| !t.is_empty())
-        .map(str::to_owned)
-        .or(live_title)
-        .unwrap_or_else(|| session.clean_title().to_owned());
+    let title =
+        meta.map(|m| m.title.trim()).filter(|t| !t.is_empty()).unwrap_or_else(|| session.clean_title()).to_owned();
     let cadence = meta
         .and_then(|m| m.when.as_ref())
         .filter(|w| !matches!(w, icebow_proto::When::Unknown))
-        .map(|w| nsh_core::prelude::SharedString::from(settings::schedule_cadence(w)))
-        .or(live_cadence);
-    let plugin_id = meta
+        .map(|w| nsh_core::prelude::SharedString::from(settings::schedule_cadence(w)));
+    let plugin = meta
         .and_then(|m| m.plugin.as_deref())
         .filter(|pid| icebow_proto::valid_plugin_id(pid))
-        .or(live_plugin.as_deref());
-    let plugin = plugin_id.map(|pid| resolve_plugin_origin(host, pid));
+        .map(|pid| resolve_plugin_origin(host, pid));
     Some(ScheduleOrigin {
-        id: nsh_core::prelude::SharedString::from(id.to_owned()),
+        id: nsh_core::prelude::SharedString::from(meta.map(|m| m.id.clone()).unwrap_or_default()),
         title: nsh_core::prelude::SharedString::from(title),
         cadence,
         plugin,
@@ -122,18 +84,7 @@ pub(in crate::screens) fn plugin_origin(
     host: crate::host::Host,
     session: &icebow_proto::SessionSummary,
 ) -> Option<crate::ui::PluginOrigin> {
-    if let Some(plugin_id) = icebow_proto::session_plugin_origin(session) {
-        return Some(resolve_plugin_origin(host, plugin_id));
-    }
-    // Only older un-enriched scheduled sessions (missing `when`) need to consult the host's live
-    // schedule list to discover whether a plugin owns the schedule.
-    let sched = session.schedule.as_ref().filter(|s| s.when.is_none() && !s.id.is_empty())?;
-    let plugin_id = with_host_schedule(host, &sched.id, |live| {
-        let keeper = live.plugin.as_ref()?;
-        icebow_proto::valid_plugin_id(&keeper.plugin).then(|| keeper.plugin.clone())
-    })
-    .flatten()?;
-    Some(resolve_plugin_origin(host, &plugin_id))
+    icebow_proto::session_plugin_origin(session).map(|plugin_id| resolve_plugin_origin(host, plugin_id))
 }
 
 /// Maps a Rex host's icon name to an Icebow vector icon. The name is either one of Icebow's own

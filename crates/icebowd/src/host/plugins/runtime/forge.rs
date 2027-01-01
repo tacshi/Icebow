@@ -2,7 +2,7 @@
 //! host-ownership conflict checks, and subprocess-free `git-credential` manifest lookup.
 
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::super::{
     PluginManager,
-    manifest::{MANIFEST_FILE, PluginManifest, PluginsState},
+    manifest::{PluginManifest, PluginsState, installed_plugins},
 };
 use crate::files::forge::{
     ForgeBridge, ForgeCallError, ForgeConnectors, ForgeFuture, ForgeOAuthSource, PluginForgeDecl,
@@ -132,15 +132,9 @@ pub(crate) fn enabled_plugin_forge_for_host(home: &Path, raw_host: &str) -> Opti
         return None;
     }
     let plugins_root = home.join("plugins");
-    let state = PluginsState::load(&plugins_root);
-    let entries = std::fs::read_dir(&plugins_root).ok()?;
-    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    dirs.sort();
-    for dir in dirs {
-        if !dir.join(MANIFEST_FILE).is_file() {
-            continue;
-        }
-        let Ok(manifest) = PluginManifest::load_installed(&dir) else { continue };
+    let state = PluginsState::saved(&plugins_root).ok()?;
+    for dir in installed_plugins(&plugins_root) {
+        let Ok(manifest) = PluginManifest::load(&dir) else { continue };
         if !state.is_enabled(&manifest.id) {
             continue;
         }

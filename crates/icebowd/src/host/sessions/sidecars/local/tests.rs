@@ -5,10 +5,13 @@ use icebow_proto::{
 };
 
 use super::{
-    MAX_UNTOLD_CHARS, READ_ONLY_DISABLED_TOOLS, SIDECAR_DISABLED_TOOLS, Sessions, Shared, build_diff_pack,
-    build_goal_summary, diff_hash, format_main_delta, latest_untold, resolve_context_mode,
+    MAX_UNTOLD_CHARS, READ_ONLY_DISABLED_TOOLS, SIDECAR_DISABLED_TOOLS, Sessions, build_diff_pack, build_goal_summary,
+    diff_hash, format_main_delta, latest_untold, resolve_context_mode,
 };
-use crate::store::{Taken, Timed};
+use crate::{
+    host::shared::Shared,
+    store::{Taken, Timed},
+};
 
 fn timed(seq: u64, item: Item) -> Timed {
     Timed { seq: Seq(seq), at: seq * 1_000, item }
@@ -201,7 +204,7 @@ fn session_sidecars_binds_lists_replaces_updates_sync_and_unbinds() {
     let first = make("First");
     let second = make("Second");
     let codex = make("Codex");
-    assert!(parent.is_generated());
+    assert!(parent.is_valid());
 
     assert_eq!(Sessions::sidecar_child(&shared, &parent, "claude-agent-acp").unwrap(), None);
     Sessions::bind_sidecar_child(&shared, &parent, "codex-acp", &codex, SidecarContextMode::RepoOnly, 0, "").unwrap();

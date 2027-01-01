@@ -15,10 +15,12 @@ use anyhow::{Result, bail};
 use icebow_proto::{Choice, ChoiceKind, Request, Saying, SessionId, UNLOCK_REQUEST};
 use tokio::sync::{oneshot, watch};
 
-use super::at_most;
-use crate::host::{
-    sessions::Sessions,
-    shared::{Settings, Shared},
+use crate::{
+    agent::waits_for,
+    host::{
+        sessions::Sessions,
+        shared::{Settings, Shared},
+    },
 };
 
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
@@ -79,7 +81,7 @@ impl Unlocks {
         }
         let mut heard = self.ask(session, &name, why)?;
         let waited =
-            tokio::time::timeout(at_most(wait), async { heard.wait_for(Option::is_some).await.map(|_| ()) }).await;
+            tokio::time::timeout(waits_for(wait), async { heard.wait_for(Option::is_some).await.map(|_| ()) }).await;
         let came_to = match waited {
             Ok(Ok(())) => *heard.borrow(),
             Ok(Err(_)) => Some(CameTo::Nothing),

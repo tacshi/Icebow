@@ -65,10 +65,11 @@ impl UsageReport {
     }
 
     /// What is known of the session after this report, `kept` being what was before it: nothing
-    /// until the agent says what its context window holds.
+    /// until the agent says what its context window holds. Agents say it with every step, so a report
+    /// of the same is no news.
     pub(crate) fn over(&self, kept: Option<ContextUsage>) -> Option<ContextUsage> {
         let mut now = kept.or_else(|| self.used.map(|_| ContextUsage::default()))?;
-        if let Some(used) = self.used {
+        if let Some(used) = self.used.filter(|used| *used != now.used || now.updated_ms == 0) {
             now.used = used;
             now.updated_ms = self.at_ms;
         }
@@ -192,6 +193,7 @@ mod tests {
 
         let used = told(&json!({ "sessionUpdate": "usage_update", "used": 30_000 }), 2).over(Some(kept.clone()));
         assert_eq!(used, Some(ContextUsage { used: 30_000, updated_ms: 2, ..kept.clone() }));
+        assert_eq!(told(&full, 3).over(Some(kept.clone())), Some(kept.clone()), "said again, it is no news");
 
         let null = json!({ "sessionUpdate": "usage_update", "size": null, "cost": null, "cumulativeUsage": null });
         let bare = ContextUsage { used: 24_000, updated_ms: 1, ..ContextUsage::default() };

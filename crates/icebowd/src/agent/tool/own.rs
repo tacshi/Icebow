@@ -12,8 +12,8 @@ use serde_json::Value;
 use super::{
     ALLOW, BOARD, BROWSE_MAIN_FILES, BUSY, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW,
     FORGE, GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SCHEDULES, LIST_SIDECARS, LIST_TERMINALS,
-    MANAGE_SCHEDULE, MESSAGE, MESSAGE_REX, PAST_SESSIONS, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN,
-    PROPOSE_PLUGIN, READ_MAIN, READ_MAIN_DIFF, READ_MAIN_FILE, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR,
+    MANAGE_SCHEDULE, MESSAGE, MESSAGE_REX, MOVE_SESSION, PAST_SESSIONS, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT,
+    PREVIEW_OPEN, PROPOSE_PLUGIN, READ_MAIN, READ_MAIN_DIFF, READ_MAIN_FILE, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR,
     READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, SCHEDULE_STATUS, SERVER, SETTINGS, START, START_DEV_SERVER,
     START_REX, STOP_DEV_SERVER, UNLOCK, WAIT, WATCH_BACKGROUND, WATCH_PR, collect_tool_input_objects,
     payload::{sanitize_mcp_input, sanitize_mcp_output_text, strip_untrusted_fence},
@@ -85,7 +85,7 @@ pub(in crate::agent) fn already_told(tool: &str, args: &OwnArgs) -> bool {
     match (tool, args.action.as_deref()) {
         (
             START | MESSAGE | WAIT | RUN_ON_COMPUTER | REMOTE_JOB | CLAIM | RELEASE | ALLOW | UNLOCK | DRAW
-            | CANVAS_OPEN | GH_APPROVAL | CONSULT | MANAGE_SCHEDULE | PROPOSE_PLUGIN,
+            | CANVAS_OPEN | GH_APPROVAL | CONSULT | MANAGE_SCHEDULE | MOVE_SESSION | PROPOSE_PLUGIN,
             _,
         ) => true,
         // The host writes a step for each team task change ("Added task 3: …", "Finished task 3: …").
@@ -104,7 +104,7 @@ pub(in crate::agent) fn already_told(tool: &str, args: &OwnArgs) -> bool {
 pub(in crate::agent) fn step_kind(tool: &str) -> Option<StepKind> {
     match tool {
         LIST | CLAIM | RELEASE | LINK_GITHUB | WATCH_PR | GH_APPROVAL | FORGE | CANVAS_OPEN | CANVAS_UPDATE
-        | CANVAS_READ | START | MESSAGE | WAIT => None,
+        | CANVAS_READ | START | MESSAGE | WAIT | MOVE_SESSION => None,
         LIST_AGENTS | BROWSE_MAIN_FILES | PAST_SESSIONS => Some(StepKind::Search),
         RUN_ON_COMPUTER | REMOTE_JOB | LIST_TERMINALS | READ_TERMINAL | LIST_REX | MESSAGE_REX | READ_REX
         | START_REX | START_DEV_SERVER | STOP_DEV_SERVER => Some(StepKind::Command),
@@ -199,6 +199,7 @@ pub(in crate::agent) fn failed_label(tool: &str, args: &OwnArgs) -> String {
         LIST_AGENTS => "Could not check available models",
         START => "Could not start a session",
         MESSAGE => "Could not message another session",
+        MOVE_SESSION => "Could not move a teammate",
         WAIT => "Could not wait for another session",
         RUN_ON_COMPUTER => "Could not start remote command",
         REMOTE_JOB => "Could not manage remote command",
@@ -549,6 +550,7 @@ mod tests {
             GH_APPROVAL,
             CONSULT,
             MANAGE_SCHEDULE,
+            MOVE_SESSION,
             PROPOSE_PLUGIN,
             "plugin_linear__post_issue_card",
             "plugin_mobile-ota__serve",

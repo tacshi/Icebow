@@ -2,7 +2,7 @@
 //! with a code or vouched for by a paired computer, and one removed here is disowned on the others.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::IpAddr,
     sync::{
         Arc, Mutex, RwLock,
@@ -28,6 +28,7 @@ use crate::{
 const DEVICE_NAME: usize = 40;
 
 const UNASKED: &str = "unasked:";
+const MOVES_UNASKED: &str = "moves-unasked:";
 const PEER_INFO: &str = "peer-info:";
 const VOUCHED: &str = "vouched:";
 const VOUCHED_MOBILE: &str = "vouched-mobile:";
@@ -100,14 +101,16 @@ pub(in crate::host) struct Pairing {
 }
 
 /// The devices this host trusts, in `devices`: each by its key on the link, with the name it
-/// gave and the one a person gave it here.
+/// gave and the one a person gave it here. Only the one that [`Pairing`] has changes them.
 pub(in crate::host) struct Devices {
     shared: Arc<Shared>,
+    /// The keys of them all, once they were read: every word a device says asks for its own.
+    keys: Mutex<Option<HashSet<DeviceId>>>,
 }
 
 impl Devices {
     pub(in crate::host) fn new(shared: Arc<Shared>) -> Self {
-        Self { shared }
+        Self { shared, keys: Mutex::new(None) }
     }
 
     /// Every trusted device, the first paired first. None of them is marked here.
@@ -143,21 +146,25 @@ impl Devices {
     }
 
     fn trusts(&self, device: &DeviceId) -> bool {
-        self.shared
-            .store()
-            .read(|db| {
-                let known: i64 =
-                    db.query_row("SELECT count(*) FROM devices WHERE id = ?1", [&device.0], |row| row.get(0))?;
-                Ok(known > 0)
-            })
-            .unwrap_or(false)
+        let mut keys = self.keys.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if keys.is_none() {
+            *keys = self.all().ok().map(|all| all.into_iter().map(|device| device.id).collect());
+        }
+        keys.as_ref().is_some_and(|keys| keys.contains(device))
+    }
+
+    fn change<T>(&self, change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>) -> Result<T> {
+        // Held until it is written, so that the keys are not read as they were before.
+        let mut keys = self.keys.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *keys = None;
+        self.shared.store().write(change)
     }
 
     /// Trusts `device` under the name it gave, keeping a name a person gave it here.
     pub(in crate::host) fn trust(&self, device: &DeviceId, name: &str) -> Result<()> {
         let now =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-        self.shared.store().write(|tx| {
+        self.change(|tx| {
             tx.execute(
                 "INSERT INTO devices (id, name, added_ms) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET name = ?2",
                 rusqlite::params![device.0, name, now],
@@ -168,14 +175,14 @@ impl Devices {
 
     /// Gives a trusted device a name here, or takes it back. Says whether the device is trusted.
     pub(in crate::host) fn rename(&self, device: &DeviceId, name: Option<&str>) -> Result<bool> {
-        self.shared.store().write(|tx| {
+        self.change(|tx| {
             Ok(tx.execute("UPDATE devices SET given = ?2 WHERE id = ?1", rusqlite::params![device.0, name])? > 0)
         })
     }
 
     /// Trusts `device` no more. Says whether it was trusted.
     fn untrust(&self, device: &DeviceId) -> Result<bool> {
-        self.shared.store().write(|tx| Ok(tx.execute("DELETE FROM devices WHERE id = ?1", [&device.0])? > 0))
+        self.change(|tx| Ok(tx.execute("DELETE FROM devices WHERE id = ?1", [&device.0])? > 0))
     }
 }
 
@@ -625,17 +632,36 @@ impl Pairing {
         let computer = |folder: std::path::PathBuf| {
             let id = icebow_link::host_of(&folder)?;
             let name = icebow_link::host_name(&folder).unwrap_or_else(|| "Another computer".to_owned());
-            Some(Computer { unasked: self.unasked(&id), reach: icebow_link::reach_of(&folder), id, name })
+            let (unasked, moves_unasked) = (self.unasked(&id), self.moves_unasked(&id));
+            Some(Computer { unasked, moves_unasked, reach: icebow_link::reach_of(&folder), id, name })
         };
         icebow_link::others(self.shared.home()).into_iter().filter_map(computer).collect()
     }
 
     pub(in crate::host) fn unasked(&self, computer: &HostId) -> bool {
-        Settings::read(&self.shared, |s| s.get(&format!("{UNASKED}{}", computer.0))).ok().flatten().is_some()
+        self.is_let(UNASKED, computer)
     }
 
     pub(in crate::host) fn set_unasked(&self, computer: &HostId, unasked: bool) -> Result<()> {
-        let key = format!("{UNASKED}{}", computer.0);
+        self.lets(UNASKED, computer, unasked)
+    }
+
+    /// Whether leads here move teammates to `computer` without asking the person: allowed apart from
+    /// starting sessions there.
+    pub(in crate::host) fn moves_unasked(&self, computer: &HostId) -> bool {
+        self.is_let(MOVES_UNASKED, computer)
+    }
+
+    pub(in crate::host) fn set_moves_unasked(&self, computer: &HostId, unasked: bool) -> Result<()> {
+        self.lets(MOVES_UNASKED, computer, unasked)
+    }
+
+    fn is_let(&self, what: &str, computer: &HostId) -> bool {
+        Settings::read(&self.shared, |s| s.get(&format!("{what}{}", computer.0))).ok().flatten().is_some()
+    }
+
+    fn lets(&self, what: &str, computer: &HostId, unasked: bool) -> Result<()> {
+        let key = format!("{what}{}", computer.0);
         Settings::write(&self.shared, |s| if unasked { s.set(&key, "yes") } else { s.unset(&key) })
     }
 
@@ -1345,9 +1371,32 @@ mod tests {
 
     use icebow_proto::TailscaleStatus;
 
+    use icebow_proto::DeviceId;
+
     use super::{
-        TAILSCALE_TTL, TailscaleCache, active_magic_dns, can_reuse_switch_tailscale_cache, tailscale_advert_for_relays,
+        Devices, Shared, TAILSCALE_TTL, TailscaleCache, active_magic_dns, can_reuse_switch_tailscale_cache,
+        tailscale_advert_for_relays,
     };
+
+    #[test]
+    fn a_device_is_known_as_trusted_without_waiting_for_the_store() {
+        let home = std::env::temp_dir().join(format!("icebow-trusted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        let devices = Devices::new(shared.clone());
+        let (phone, other) = (DeviceId("phone".into()), DeviceId("other".into()));
+        assert!(!devices.trusts(&phone));
+        devices.trust(&phone, "Phone").unwrap();
+        assert!(devices.trusts(&phone), "from the moment it is let in");
+        {
+            let _busy = shared.store();
+            assert!(devices.trusts(&phone) && !devices.trusts(&other));
+        }
+        assert!(devices.untrust(&phone).unwrap());
+        assert!(!devices.trusts(&phone), "and no longer once it is removed");
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn stopped_tailscale_never_advertises_cached_magic_dns() {

@@ -3,17 +3,19 @@
 //! what it has (`arriving`), and only once all of it stands there does the first let go, and keeps a
 //! copy for a while (`copies`). Until then nothing here has changed, so a move that fails or is called
 //! off leaves the session where it was. Whether a session can be gone on with here is kept with it in
-//! the store, for the rest of the host to ask.
+//! the store, for the rest of the host to ask. A member of a team stays one, which the computer the
+//! team is led from hears (`team`).
 
 mod arriving;
 mod copies;
 mod leaving;
 mod list;
+mod team;
 
 use std::{path::PathBuf, sync::Arc};
 
 use anyhow::Result;
-use icebow_proto::{HostId, Item, MoveAct, SessionId, SessionMove};
+use icebow_proto::{HostId, Item, MoveAct, SessionId, SessionMove, SessionState};
 use serde_json::Value;
 
 use super::Sessions;
@@ -61,8 +63,15 @@ impl Sessions {
     }
 
     /// Goes on with the turn of `session` that was stopped for a move, `told` of that when it is
-    /// somewhere else now, and of what the person said while it ran that may wait for an answer yet.
-    fn go_on_by_itself(self: &Arc<Self>, session: &SessionId, moment: &str, told: Option<&str>) -> Result<()> {
+    /// somewhere else now, and of what the person said while it ran that may wait for an answer yet. A
+    /// turn that cannot go on is over, as one that failed.
+    fn go_on_by_itself(self: &Arc<Self>, session: &SessionId, moment: &str, told: Option<&str>) {
+        if let Err(why) = self.turn_goes_on(session, moment, told) {
+            self.does_not_go_on(session, &format!("{why:#}"));
+        }
+    }
+
+    fn turn_goes_on(self: &Arc<Self>, session: &SessionId, moment: &str, told: Option<&str>) -> Result<()> {
         let hops = self.store().hops(session)?;
         let (unanswered, files) = self.unanswered_user_steers(session)?.unzip();
         let moment = Item::Step { text: moment.to_owned(), moment: true, detail: None };
@@ -75,6 +84,26 @@ impl Sessions {
         });
         let asked: Vec<&str> = told.into_iter().chain(unanswered.as_deref()).chain([GO_ON]).collect();
         self.ask(session, &asked.join("\n\n"), files.unwrap_or_default(), None, None, None)
+    }
+
+    /// Has a turn that was stopped for a move, and is not gone on with because of `why`, be over: as it
+    /// was stopped, or begun again as it may be by then. Its team hears of it as of any that failed.
+    fn does_not_go_on(&self, session: &SessionId, why: &str) {
+        let why = format!("Could not go on by itself: {why}");
+        crate::host_log!("{}: {why}", session.0);
+        let as_stopped = self.store().fails_to_go_on(session, &why);
+        let over = match as_stopped {
+            Ok(Some(failed)) => {
+                self.tell(Change::Shell(failed));
+                self.moment(session, &why);
+                Ok(())
+            }
+            Ok(None) => self.asking.end(session, SessionState::Stopped, &why).map(drop),
+            Err(why) => Err(why),
+        };
+        if let Err(why) = over {
+            crate::host_log!("{} could not say so: {why:#}", session.0);
+        }
     }
 
     /// The person's name for this computer.

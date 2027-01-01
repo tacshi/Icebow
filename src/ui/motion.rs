@@ -1033,6 +1033,7 @@ thread_local! {
     /// Wall-clock deadline (`unix_ms`) while a docked side pane (sessions sidebar or Right Stage)
     /// is mid-slide, so pinned conversation feeds glide their scroll offset along with the resize
     /// instead of jumping ahead of animated row frames.
+    #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local))]
     static PANE_ANIMATING_UNTIL: Cell<f64> = const { Cell::new(0.0) };
 }
 

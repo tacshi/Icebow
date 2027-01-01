@@ -1,8 +1,9 @@
 //! Local disk cache of a paired remote host's latest sessions, projects, computer name, and
 //! recent session timelines (`<host_home>/snapshot_cache.json`).
 //!
-//! Hydrating synchronously on cold launch lets the app show the last known sessions immediately
-//! instead of blocking behind a full-screen "Connecting..." view while remote transports negotiate.
+//! Hydrating asynchronously off the UI thread on cold launch lets the app show the last known
+//! sessions quickly without blocking cold startup behind synchronous disk I/O or full-screen
+//! "Connecting..." waits while remote transports negotiate.
 //! Every cached entry is keyed to the paired [`HostId`], bounded in count and byte size, written
 //! atomically off the UI thread, and removed whenever the host is unpaired.
 
@@ -88,29 +89,6 @@ fn min_timeline_json_bytes(steps: &[Step]) -> usize {
     total
 }
 
-/// Zero-allocation writer that counts serialized JSON bytes and aborts as soon as `limit` is exceeded.
-#[cfg(test)]
-struct BoundedJsonCounter {
-    written: usize,
-    limit: usize,
-}
-
-#[cfg(test)]
-impl std::io::Write for BoundedJsonCounter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let next = self.written.saturating_add(buf.len());
-        if next > self.limit {
-            return Err(std::io::Error::from(std::io::ErrorKind::WriteZero));
-        }
-        self.written = next;
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// Bounded JSON serializer that collects serialized bytes up to `limit` and aborts immediately once
 /// exceeded, so kept timelines are serialized only once instead of twice.
 struct BoundedJsonVec {
@@ -131,16 +109,6 @@ impl std::io::Write for BoundedJsonVec {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
-}
-
-#[cfg(test)]
-fn json_len_within(steps: &[Step], limit: usize) -> Option<usize> {
-    if min_timeline_json_bytes(steps) > limit {
-        return None;
-    }
-    let mut counter = BoundedJsonCounter { written: 0, limit };
-    serde_json::to_writer(&mut counter, steps).ok()?;
-    Some(counter.written)
 }
 
 enum CachedStepJson {
@@ -229,13 +197,46 @@ pub(super) fn serialize_snapshot_if_current(
     guard: &AtomicU64,
     expected_gen: u64,
 ) -> Option<Vec<u8>> {
+    serialize_snapshot_with_limits(
+        step_cache,
+        host_id,
+        host_name,
+        sessions,
+        projects,
+        open_session,
+        all_steps,
+        guard,
+        expected_gen,
+        MAX_CACHED_SESSIONS,
+        MAX_CACHED_TIMELINES,
+        MAX_SINGLE_TIMELINE_BYTES,
+        MAX_CACHED_TIMELINES_BYTES,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serialize_snapshot_with_limits(
+    step_cache: &StepJsonCache,
+    host_id: Option<HostId>,
+    host_name: Option<String>,
+    sessions: Vec<SessionSummary>,
+    projects: Vec<Project>,
+    open_session: Option<&SessionId>,
+    all_steps: HashMap<SessionId, Arc<Vec<Step>>>,
+    guard: &AtomicU64,
+    expected_gen: u64,
+    max_sessions: usize,
+    max_timelines: usize,
+    max_single_timeline_bytes: usize,
+    max_timelines_bytes: usize,
+) -> Option<Vec<u8>> {
     if guard.load(Ordering::Acquire) != expected_gen {
         return None;
     }
-    let sessions = trim_sessions(sessions, open_session, MAX_CACHED_SESSIONS);
+    let sessions = trim_sessions(sessions, open_session, max_sessions);
     let mut kept_steps: Vec<(SessionId, Arc<[u8]>)> = Vec::new();
     let mut total_bytes = 0usize;
-    if !all_steps.is_empty() {
+    if !all_steps.is_empty() && max_timelines > 0 && max_timelines_bytes > 0 {
         let mut candidates: Vec<&SessionSummary> = sessions.iter().filter(|s| all_steps.contains_key(&s.id)).collect();
         candidates.sort_by_key(|s| {
             let is_open = open_session == Some(&s.id);
@@ -245,12 +246,12 @@ pub(super) fn serialize_snapshot_if_current(
             if guard.load(Ordering::Acquire) != expected_gen {
                 return None;
             }
-            if kept_steps.len() >= MAX_CACHED_TIMELINES {
+            if kept_steps.len() >= max_timelines {
                 break;
             }
             let Some(steps) = all_steps.get(&session.id) else { continue };
-            let remaining = MAX_CACHED_TIMELINES_BYTES.saturating_sub(total_bytes);
-            let cap = MAX_SINGLE_TIMELINE_BYTES.min(remaining);
+            let remaining = max_timelines_bytes.saturating_sub(total_bytes);
+            let cap = max_single_timeline_bytes.min(remaining);
             let Some(raw_json) = serialize_steps_within_cached(step_cache, steps, cap) else { continue };
             total_bytes += raw_json.len();
             kept_steps.push((session.id.clone(), raw_json));
@@ -347,101 +348,6 @@ pub(super) fn trim_sessions_default(
     trim_sessions(sessions, open_session, MAX_CACHED_SESSIONS)
 }
 
-/// Builds a bounded [`HostCache`] snapshot by moving kept timelines out of `all_steps` and bailing
-/// early if `guard` advances past `expected_gen`.
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn build_snapshot_if_current(
-    host_id: Option<HostId>,
-    host_name: Option<String>,
-    sessions: Vec<SessionSummary>,
-    projects: Vec<Project>,
-    open_session: Option<&SessionId>,
-    all_steps: HashMap<SessionId, Vec<Step>>,
-    guard: &AtomicU64,
-    expected_gen: u64,
-) -> Option<HostCache> {
-    if guard.load(Ordering::Acquire) != expected_gen {
-        return None;
-    }
-    let sessions = trim_sessions(sessions, open_session, MAX_CACHED_SESSIONS);
-    let steps = select_timelines_owned(
-        &sessions,
-        open_session,
-        all_steps,
-        MAX_CACHED_TIMELINES,
-        MAX_SINGLE_TIMELINE_BYTES,
-        MAX_CACHED_TIMELINES_BYTES,
-        Some((guard, expected_gen)),
-    )?;
-    Some(HostCache {
-        version: CACHE_VERSION,
-        host_id,
-        host_name: host_name.filter(|name| !name.trim().is_empty()),
-        sessions,
-        projects,
-        steps,
-    })
-}
-
-/// Builds a bounded [`HostCache`] snapshot prioritizing active/non-archived sessions and the most
-/// recently updated timelines within strict count and serialized byte budgets.
-#[cfg(test)]
-pub(super) fn build_snapshot(
-    host_id: Option<HostId>,
-    host_name: Option<String>,
-    sessions: Vec<SessionSummary>,
-    projects: Vec<Project>,
-    open_session: Option<&SessionId>,
-    all_steps: &HashMap<SessionId, Vec<Step>>,
-) -> HostCache {
-    build_snapshot_with_limits(
-        host_id,
-        host_name,
-        sessions,
-        projects,
-        open_session,
-        all_steps,
-        MAX_CACHED_SESSIONS,
-        MAX_CACHED_TIMELINES,
-        MAX_SINGLE_TIMELINE_BYTES,
-        MAX_CACHED_TIMELINES_BYTES,
-    )
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn build_snapshot_with_limits(
-    host_id: Option<HostId>,
-    host_name: Option<String>,
-    sessions: Vec<SessionSummary>,
-    projects: Vec<Project>,
-    open_session: Option<&SessionId>,
-    all_steps: &HashMap<SessionId, Vec<Step>>,
-    max_sessions: usize,
-    max_timelines: usize,
-    max_single_timeline_bytes: usize,
-    max_timelines_bytes: usize,
-) -> HostCache {
-    let sessions = trim_sessions(sessions, open_session, max_sessions);
-    let steps = select_timelines(
-        &sessions,
-        open_session,
-        all_steps,
-        max_timelines,
-        max_single_timeline_bytes,
-        max_timelines_bytes,
-    );
-    HostCache {
-        version: CACHE_VERSION,
-        host_id,
-        host_name: host_name.filter(|name| !name.trim().is_empty()),
-        sessions,
-        projects,
-        steps,
-    }
-}
-
 fn trim_sessions(
     sessions: Vec<SessionSummary>,
     open_session: Option<&SessionId>,
@@ -460,93 +366,150 @@ fn trim_sessions(
     sessions.into_iter().enumerate().filter_map(|(idx, session)| keep.contains(&idx).then_some(session)).collect()
 }
 
-#[cfg(test)]
-fn select_timelines(
-    sessions: &[SessionSummary],
-    open_session: Option<&SessionId>,
-    all_steps: &HashMap<SessionId, Vec<Step>>,
-    max_timelines: usize,
-    max_single_timeline_bytes: usize,
-    max_timelines_bytes: usize,
-) -> HashMap<SessionId, Vec<Step>> {
-    if max_timelines == 0 || max_timelines_bytes == 0 || all_steps.is_empty() {
-        return HashMap::new();
-    }
-    let mut candidates: Vec<&SessionSummary> = sessions.iter().filter(|s| all_steps.contains_key(&s.id)).collect();
-    candidates.sort_by_key(|s| {
-        let is_open = open_session == Some(&s.id);
-        (!is_open, s.archived, std::cmp::Reverse(s.updated_ms))
-    });
-    let mut kept = HashMap::new();
-    let mut total_bytes = 0usize;
-    for session in candidates {
-        if kept.len() >= max_timelines {
-            break;
-        }
-        let Some(steps) = all_steps.get(&session.id) else { continue };
-        let remaining = max_timelines_bytes.saturating_sub(total_bytes);
-        let cap = max_single_timeline_bytes.min(remaining);
-        let Some(size) = json_len_within(steps, cap) else { continue };
-        total_bytes += size;
-        kept.insert(session.id.clone(), steps.clone());
-    }
-    kept
-}
-
-#[cfg(test)]
-fn select_timelines_owned(
-    sessions: &[SessionSummary],
-    open_session: Option<&SessionId>,
-    mut all_steps: HashMap<SessionId, Vec<Step>>,
-    max_timelines: usize,
-    max_single_timeline_bytes: usize,
-    max_timelines_bytes: usize,
-    cancel: Option<(&AtomicU64, u64)>,
-) -> Option<HashMap<SessionId, Vec<Step>>> {
-    if max_timelines == 0 || max_timelines_bytes == 0 || all_steps.is_empty() {
-        return Some(HashMap::new());
-    }
-    let mut candidates: Vec<&SessionSummary> = sessions.iter().filter(|s| all_steps.contains_key(&s.id)).collect();
-    candidates.sort_by_key(|s| {
-        let is_open = open_session == Some(&s.id);
-        (!is_open, s.archived, std::cmp::Reverse(s.updated_ms))
-    });
-    let mut kept = HashMap::new();
-    let mut total_bytes = 0usize;
-    for session in candidates {
-        if let Some((guard, expected)) = cancel
-            && guard.load(Ordering::Acquire) != expected
-        {
-            return None;
-        }
-        if kept.len() >= max_timelines {
-            break;
-        }
-        let Some(steps) = all_steps.remove(&session.id) else { continue };
-        let remaining = max_timelines_bytes.saturating_sub(total_bytes);
-        let cap = max_single_timeline_bytes.min(remaining);
-        let Some(size) = json_len_within(&steps, cap) else { continue };
-        total_bytes += size;
-        kept.insert(session.id.clone(), steps);
-    }
-    Some(kept)
-}
-
-/// Atomically persists `cache` to `<home>/snapshot_cache.json` unless `guard` has advanced past
-/// `expected_gen` (meaning a newer write or a cache clear has superseded this save).
-#[cfg(test)]
-pub(super) fn save_if_current(home: &Path, cache: &HostCache, guard: &AtomicU64, expected_gen: u64) {
-    // A page comes from its host, so it is never shown without it.
-    if IN_BROWSER || guard.load(Ordering::Acquire) != expected_gen {
-        return;
-    }
-    let Ok(bytes) = serde_json::to_vec(cache) else { return };
-    write_atomic_if_current(home, &bytes, guard, expected_gen);
-}
-
 /// Removes any cached snapshot file in `home`.
 pub(super) fn clear(home: &Path) {
     let _ = std::fs::remove_file(cache_path(home));
+}
+
+impl super::Host {
+    pub(super) fn hydrate_cached_snapshot(self, cached: HostCache, expected_gen: u64, expected_host: &HostId) {
+        use icebow_proto::ProjectId;
+        use nsh_core::prelude::*;
+
+        if self.ended.get_untracked()
+            || self.sessions_heard.get_untracked()
+            || matches!(self.link.get_untracked(), icebow_client::Link::Unpaired)
+            || self.cache_gen.with(|g| g.load(Ordering::Acquire)) != expected_gen
+            || icebow_link::host_of(self.place().home()).as_ref() != Some(expected_host)
+        {
+            return;
+        }
+        let HostCache { host_name, sessions, projects, steps, .. } = cached;
+        let session_ids: HashSet<SessionId> = sessions.iter().map(|s| s.id.clone()).collect();
+        let chosen: Vec<ProjectId> = projects
+            .iter()
+            .max_by_key(|project| {
+                sessions
+                    .iter()
+                    .filter(|session| session.projects.contains(&project.name))
+                    .map(|session| session.updated_ms)
+                    .fold(project.added_ms, u64::max)
+            })
+            .map(|project| vec![project.id.clone()])
+            .unwrap_or_default();
+        batch(|| {
+            if let Some(name) = host_name
+                && self.host_name.with_untracked(|cur| cur.is_none())
+            {
+                self.host_name.set(Some(SharedString::from(name)));
+            }
+            for (id, step_list) in steps {
+                let sig = self.steps_signal(&id);
+                if sig.with_untracked(Option::is_none) {
+                    sig.set(Some(Arc::new(step_list)));
+                }
+            }
+            if !projects.is_empty() && self.projects.with_untracked(Vec::is_empty) {
+                self.projects.set(projects);
+                if self.chosen.with_untracked(Vec::is_empty) && !self.chose_none_explicit.get_untracked() {
+                    self.chosen.set(chosen);
+                }
+            }
+            if !sessions.is_empty() && self.sessions.with_untracked(Vec::is_empty) {
+                self.sync_session_signals(&sessions);
+                self.session_ids.set(session_ids);
+                self.sessions.set(sessions);
+                self.sessions_structure_rev.update(|v| *v = v.wrapping_add(1));
+                self.sidecars_rev.update(|v| *v = v.wrapping_add(1));
+            }
+        });
+    }
+
+    pub(super) fn mark_cache_dirty(self) {
+        use nsh_core::prelude::*;
+
+        if !self.cache_enabled || self.ended.get_untracked() || !self.sessions_heard.get_untracked() {
+            return;
+        }
+        self.cache_dirty.replace(true);
+        let next_gen = self.cache_gen.with(|g| g.fetch_add(1, Ordering::AcqRel).wrapping_add(1));
+        self.owner.run(|| {
+            set_timeout(CACHE_WRITE_DEBOUNCE, move || {
+                self.flush_cache_if_current(next_gen);
+            });
+        });
+    }
+
+    fn flush_cache_if_current(self, expected_gen: u64) {
+        if !self.cache_enabled || self.cache_dirty.try_with(|d| *d) != Some(true) {
+            return;
+        }
+        let still_current = self.cache_gen.try_with(|g| g.load(Ordering::Acquire) == expected_gen) == Some(true);
+        if still_current && !self.ended.get_untracked() {
+            self.write_cache_async(expected_gen);
+        }
+    }
+
+    pub(crate) fn flush_cache_now(self) {
+        if !self.cache_enabled || self.ended.get_untracked() || !self.cache_dirty.get() {
+            return;
+        }
+        let next_gen = self.cache_gen.with(|g| g.fetch_add(1, Ordering::AcqRel).wrapping_add(1));
+        self.write_cache_async(next_gen);
+    }
+
+    fn write_cache_async(self, write_gen: u64) {
+        self.cache_dirty.replace(false);
+        let home = self.place().home().clone();
+        let host_name = self.host_name.get_untracked().map(|s| s.to_string());
+        let sessions = self.sessions.get_untracked();
+        let projects = self.projects.get_untracked();
+        let open_session = self.open.get_untracked();
+        let trimmed = trim_sessions_default(sessions, open_session.as_ref());
+        // Clone only the `Arc` handles on the UI thread (O(1) per timeline, zero deep copy).
+        let steps: HashMap<SessionId, Arc<Vec<Step>>> = self.steps.with(|all| {
+            trimmed
+                .iter()
+                .filter_map(|s| {
+                    let sig = all.get(&s.id)?;
+                    let list = sig.with_untracked(|steps| steps.as_ref().map(Arc::clone))?;
+                    Some((s.id.clone(), list))
+                })
+                .collect()
+        });
+        let guard = self.cache_gen.with(|g| Arc::clone(g));
+        let step_cache = self.step_json_cache.with(|c| Arc::clone(c));
+        self.task(async move {
+            let _ = icebow_ground::off_thread(move || {
+                if guard.load(Ordering::Acquire) != write_gen {
+                    return;
+                }
+                let Some(host_id) = icebow_link::host_of(&home) else { return };
+                build_and_save_if_current(
+                    &step_cache,
+                    &home,
+                    Some(host_id),
+                    host_name,
+                    trimmed,
+                    projects,
+                    open_session.as_ref(),
+                    steps,
+                    &guard,
+                    write_gen,
+                );
+            })
+            .await;
+        });
+    }
+
+    pub(super) fn clear_cache(self) {
+        self.cache_dirty.replace(false);
+        self.cache_gen.with(|g| g.fetch_add(1, Ordering::AcqRel));
+        self.step_json_cache.with(|c| c.clear());
+        if self.elsewhere {
+            clear(self.place().home());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -662,21 +625,31 @@ mod tests {
         let host_a = HostId("a".repeat(64));
         let host_b = HostId("b".repeat(64));
         let guard = AtomicU64::new(1);
+        let step_cache = StepJsonCache::default();
 
         let mut steps = HashMap::new();
-        steps.insert(SessionId("w1".into()), vec![step("Hello world", 1)]);
-        let snap = build_snapshot(
+        steps.insert(SessionId("w1".into()), Arc::new(vec![step("Hello world", 1)]));
+        let sessions = vec![summary("w1", 5_000, false)];
+        let projects = vec![project("Icebow")];
+        build_and_save_if_current(
+            &step_cache,
+            &home,
             Some(host_a.clone()),
             Some("RockyMac".into()),
-            vec![summary("w1", 5_000, false)],
-            vec![project("Icebow")],
+            sessions.clone(),
+            projects.clone(),
             None,
-            &steps,
+            steps,
+            &guard,
+            1,
         );
-        save_if_current(&home, &snap, &guard, 1);
 
         let loaded = load(&home, Some(&host_a)).expect("matching host should load cache");
-        assert_eq!(loaded, snap);
+        assert_eq!(loaded.host_id, Some(host_a.clone()));
+        assert_eq!(loaded.host_name.as_deref(), Some("RockyMac"));
+        assert_eq!(loaded.sessions, sessions);
+        assert_eq!(loaded.projects, projects);
+        assert_eq!(loaded.steps.get(&SessionId("w1".into())).map(Vec::len), Some(1));
         assert_eq!(load(&home, Some(&host_b)), None, "mismatched host must ignore cache");
         assert_eq!(load(&home, None), None, "unpaired host must ignore cache");
 
@@ -709,22 +682,28 @@ mod tests {
         let home = temp_home("guard");
         let host = HostId("a".repeat(64));
         let guard = AtomicU64::new(2);
-        let snap = build_snapshot(
+        let step_cache = StepJsonCache::default();
+        build_and_save_if_current(
+            &step_cache,
+            &home,
             Some(host.clone()),
             Some("Mac".into()),
             vec![summary("w1", 10, false)],
             vec![],
             None,
-            &HashMap::new(),
+            HashMap::new(),
+            &guard,
+            1,
         );
-        save_if_current(&home, &snap, &guard, 1);
         assert_eq!(load(&home, Some(&host)), None, "stale gen write must not touch disk");
         let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
-    fn build_snapshot_enforces_session_count_and_timeline_budgets() {
+    fn serialize_snapshot_enforces_session_count_and_timeline_budgets() {
         let host = HostId("a".repeat(64));
+        let guard = AtomicU64::new(1);
+        let step_cache = StepJsonCache::default();
         let sessions = vec![
             summary("old_active", 100, false),
             summary("archived_new", 900, true),
@@ -733,31 +712,34 @@ mod tests {
             summary("huge_active", 700, false),
         ];
         let mut all_steps = HashMap::new();
-        all_steps.insert(SessionId("open_old".into()), vec![step("open", 1)]);
-        all_steps.insert(SessionId("recent_active".into()), vec![step("recent", 1)]);
-        all_steps.insert(SessionId("huge_active".into()), vec![step(&"x".repeat(4_000), 1)]);
-        all_steps.insert(SessionId("old_active".into()), vec![step("old", 1)]);
-        all_steps.insert(SessionId("archived_new".into()), vec![step("archived", 1)]);
-        all_steps.insert(SessionId("orphan".into()), vec![step("orphan", 1)]);
+        all_steps.insert(SessionId("open_old".into()), Arc::new(vec![step("open", 1)]));
+        all_steps.insert(SessionId("recent_active".into()), Arc::new(vec![step("recent", 1)]));
+        all_steps.insert(SessionId("huge_active".into()), Arc::new(vec![step(&"x".repeat(4_000), 1)]));
+        all_steps.insert(SessionId("old_active".into()), Arc::new(vec![step("old", 1)]));
+        all_steps.insert(SessionId("archived_new".into()), Arc::new(vec![step("archived", 1)]));
+        all_steps.insert(SessionId("orphan".into()), Arc::new(vec![step("orphan", 1)]));
 
         let open_id = SessionId("open_old".into());
-        let snap = build_snapshot_with_limits(
+        let bytes = serialize_snapshot_with_limits(
+            &step_cache,
             Some(host),
             Some("RockyMac".into()),
             sessions,
             vec![],
             Some(&open_id),
-            &all_steps,
+            all_steps,
+            &guard,
+            1,
             4,
             2,
             1_024,
             4_096,
-        );
+        )
+        .expect("serialize succeeds");
+        let snap: HostCache = serde_json::from_slice(&bytes).expect("valid HostCache json");
 
         let kept_ids: Vec<&str> = snap.sessions.iter().map(|s| s.id.0.as_str()).collect();
-        // Open session + all non-archived sessions kept; archived dropped when capped at 4.
         assert_eq!(kept_ids, vec!["old_active", "open_old", "recent_active", "huge_active"]);
-        // Open session prioritized first, then recent_active (huge_active skipped for exceeding single cap, max 2 timelines).
         assert_eq!(snap.steps.len(), 2);
         assert!(snap.steps.contains_key(&SessionId("open_old".into())));
         assert!(snap.steps.contains_key(&SessionId("recent_active".into())));
@@ -766,14 +748,16 @@ mod tests {
     }
 
     #[test]
-    fn build_snapshot_if_current_bails_when_generation_advances_and_matches_limits() {
+    fn serialize_snapshot_if_current_bails_when_generation_advances() {
         let host = HostId("a".repeat(64));
         let mut steps = HashMap::new();
-        steps.insert(SessionId("w1".into()), vec![step("Hello world", 1)]);
+        steps.insert(SessionId("w1".into()), Arc::new(vec![step("Hello world", 1)]));
         let guard = AtomicU64::new(5);
+        let step_cache = StepJsonCache::default();
 
         assert_eq!(
-            build_snapshot_if_current(
+            serialize_snapshot_if_current(
+                &step_cache,
                 Some(host.clone()),
                 Some("RockyMac".into()),
                 vec![summary("w1", 100, false)],
@@ -787,8 +771,9 @@ mod tests {
             "stale generation must skip snapshot building"
         );
 
-        let snap = build_snapshot_if_current(
-            Some(host.clone()),
+        let bytes = serialize_snapshot_if_current(
+            &step_cache,
+            Some(host),
             Some("RockyMac".into()),
             vec![summary("w1", 100, false)],
             vec![],
@@ -798,6 +783,7 @@ mod tests {
             5,
         )
         .expect("current generation builds snapshot");
+        let snap: HostCache = serde_json::from_slice(&bytes).expect("valid HostCache json");
         assert_eq!(snap.steps.len(), 1);
         assert!(snap.steps.contains_key(&SessionId("w1".into())));
     }

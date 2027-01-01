@@ -11,7 +11,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use icebow_client::Delivered;
 use icebow_proto::{
     AGENT_AUTO, AGENT_CUSTOM, Call, HandedFile, HostId, Item, MoveInAct, MoveLook, MoveMet, MoveStage, MoveStop,
-    MovedRepo, SessionId, SessionMove, SessionSummary, session_error::ensure_sentence,
+    MovedRepo, SessionId, SessionMove, SessionSummary, is_stopped_to_go_on, session_error::ensure_sentence,
+    stopped_to_go_on,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,6 +33,7 @@ use crate::{
         sessions::{Sessions, recover::now_ms},
         shared::{Change, Going, Stands},
     },
+    store::MemberGoesOn,
 };
 
 /// How often a turn that is waited for is looked at.
@@ -180,8 +182,11 @@ impl Sessions {
         if known.role.is_some() {
             bail!("A session beside another stays where that one is.")
         }
-        if known.team.is_some() {
-            bail!("A session with a team stays on the computer its team knows.")
+        if known.team.as_ref().is_some_and(|team| team.is_root) {
+            bail!(
+                "This session leads a team, so it stays on {}, where the team\u{2019}s board is. Its teammates can move.",
+                self.own_name()
+            )
         }
         if known.moving.as_ref().is_some_and(SessionMove::is_copy) {
             return self.store().stays_here(&known.id);
@@ -297,15 +302,21 @@ impl Sessions {
     async fn meet(&self, session: &SessionId, asked: &Asked, places: &[Place], fetch: bool) -> Result<MoveMet> {
         // What one agent remembers is not another's to go on from, even where both are Claude Code.
         let memory = self.memory_of(session).filter(|_| asked.agent == self.agent_to_ask_for(session));
+        let team = self.team_to_keep(session)?;
+        if let Some(team) = &team {
+            self.ask_team_to_follow(session, team, &asked.to, &asked.computer).await?;
+        }
+        let has_team = team.is_some();
         let act = MoveInAct::Meet {
             repos: places.iter().map(|place| place.repo.clone()).collect(),
             fetch,
             agent: asked.agent.clone(),
             memory: memory.map(|(memory, _)| memory.kind().to_owned()),
+            team,
         };
         let met = self.ask_there(session, asked, act, if fetch { FETCHES } else { MEETS }).await?;
         let met: MoveMet = serde_json::from_value(met).context("The other computer did not say how it can go on.")?;
-        if met.have.len() != places.len() {
+        if met.have.len() != places.len() || (has_team && !met.keeps_team) {
             bail!("{} runs another version of Icebow. Update it, then try again.", asked.computer)
         }
         Ok(met)
@@ -376,7 +387,7 @@ impl Sessions {
         self.store().keep_left_as(session, &serde_json::to_string(&packed.left)?)?;
         moved.stage = MoveStage::Starting;
         self.tell_move(session, &moved)?;
-        self.have_it_go_on_there(session, moved, parcel).await
+        self.have_it_go_on_there(session, asked, moved, parcel).await
     }
 
     /// Waits until `session` can leave, and has nothing new begin in it here from then on. `asked` is
@@ -431,22 +442,24 @@ impl Sessions {
     /// Stops what `session` does here, and says whether a turn was stopped that goes on elsewhere.
     fn stop_to_move(self: &Arc<Self>, session: &SessionId, asked: &Asked) -> Result<bool> {
         let known = self.store().summary(session)?.context("It is no longer on this computer.")?;
-        let stopped = if known.in_a_turn() {
-            self.agent_leaves(session)?;
-            let why = format!("Stopped to go on at {}.", asked.computer);
-            let ended = self.end_turn_for(session, &why, None)?;
-            let retried = known.retrying();
+        self.agent_leaves(session)?;
+        if !known.in_a_turn() {
+            return Ok(false);
+        }
+        let says = stopped_to_go_on(&asked.computer);
+        if self.end_turn_for(session, &says, None)? {
             self.forget_recovery(session);
-            ended || retried
-        } else {
-            self.agent_leaves(session)?;
-            false
-        };
-        Ok(stopped)
+            return Ok(true);
+        }
+        // Between two tries there is no turn to end.
+        let retried = self.store().retries_elsewhere(session, &says)?;
+        let goes_on = retried.is_some();
+        retried.into_iter().for_each(|retried| self.tell(Change::Shell(retried)));
+        Ok(goes_on)
     }
 
     /// Packs all `session` takes along into one file, leaving out what the other computer has.
-    fn pack(&self, session: &SessionId, asked: &Asked, places: &[Place], met: &MoveMet) -> Result<Packed> {
+    fn pack(self: &Arc<Self>, session: &SessionId, asked: &Asked, places: &[Place], met: &MoveMet) -> Result<Packed> {
         let home = self.shared.home();
         let out = aside(home, "out", session);
         let _ = std::fs::remove_dir_all(&out);
@@ -503,6 +516,7 @@ impl Sessions {
             too_large.append(&mut parcel.takes(&format!("{ATTACHED}/{id}"), &folder));
         }
         left_behind.append(&mut too_large);
+        packed.owed = self.owes_report(&known);
         // After the person's own files, which come first where there is no room for all.
         let packed_memory = match self.memory_of(session).filter(|_| met.remembers) {
             Some((memory, known_by)) => memory.pack(&known_by, &out, &mut parcel)?,
@@ -523,6 +537,7 @@ impl Sessions {
             home: home.to_string_lossy().into_owned(),
             places: sent,
             session: packed,
+            team: self.team_to_keep(session)?,
             agent: asked.agent.clone(),
             remembered,
             goes_on: asked.stopped || known.paused.is_some(),
@@ -615,6 +630,7 @@ impl Sessions {
     async fn have_it_go_on_there(
         self: &Arc<Self>,
         session: &SessionId,
+        asked: &Asked,
         moved: SessionMove,
         parcel: String,
     ) -> Result<()> {
@@ -624,6 +640,7 @@ impl Sessions {
         };
         self.answered(&moved.host, call, unreached).await.map_err(|why| anyhow!(why))?;
 
+        self.have_its_team_follow(session, asked);
         self.watches.stop_all(session);
         self.terminals.forget(session);
         self.results.close_doors(session);
@@ -639,6 +656,47 @@ impl Sessions {
         }
         self.prune_empty_session_dirs(session);
         Ok(())
+    }
+
+    /// Has the team of `session` know where it goes on. A computer that is not reached is told later, also
+    /// after a restart: what was asked is kept until then, and the copy here says that it waits.
+    fn have_its_team_follow(self: &Arc<Self>, session: &SessionId, asked: &Asked) {
+        let (weak, session, asked) = (Arc::downgrade(self), session.clone(), asked.clone());
+        let Ok(kept) = serde_json::to_string(&asked) else { return };
+        tokio::spawn(async move {
+            let (mut pause, mut knows) = (ASKS_AGAIN.0, false);
+            while let Some(host) = weak.upgrade() {
+                let moved = host.store().move_of(&session).ok().flatten();
+                let left = |moved: &SessionMove| matches!(moved.stage, MoveStage::Starting | MoveStage::Left);
+                if !moved.is_some_and(|moved| left(&moved) && moved.host == asked.to) {
+                    return;
+                }
+                let goes_on = MemberGoesOn {
+                    member: &session,
+                    from: None,
+                    to: &asked.to,
+                    computer: &asked.computer,
+                    agent_id: &asked.agent,
+                    agent_name: &asked.named,
+                };
+                let told = if knows { Ok(()) } else { host.tell_team_it_goes_on(goes_on).await };
+                knows = told.is_ok();
+                let why = told.err().map(|why| ensure_sentence(&format!("{why:#}")));
+                if let Some(why) = &why {
+                    crate::host_log!("the team of {} cannot follow it yet: {why}", session.0);
+                }
+                let waits = host.store().team_waits(&session, &kept, why.as_deref());
+                if let Ok(Some(event)) = waits {
+                    host.tell(Change::Shell(event));
+                    if knows {
+                        return;
+                    }
+                }
+                drop(host);
+                tokio::time::sleep(if knows { LOOKS } else { pause }).await;
+                pause = (pause * 2).min(ASKS_AGAIN.1);
+            }
+        });
     }
 
     /// Leaves only a copy of `session` here. What was said as it was on its way follows it first, and
@@ -718,12 +776,9 @@ impl Sessions {
         if let Err(why) = told {
             crate::host_log!("{} could not say that it stayed: {why:#}", session.0);
         }
-        let went_on = if asked.stopped {
-            self.go_on_by_itself(session, "Went on here", None)
-        } else {
-            self.release(session).map(drop)
-        };
-        if let Err(why) = went_on {
+        if asked.stopped {
+            self.go_on_by_itself(session, "Went on here", None);
+        } else if let Err(why) = self.release(session) {
             crate::host_log!("{} did not go on where it stayed: {why:#}", session.0);
         }
         if let Some(parcel) = asked.parcel.clone() {
@@ -744,10 +799,19 @@ impl Sessions {
                     let host = Arc::clone(self);
                     runtime.spawn(async move {
                         let parcel = asked.parcel.clone().unwrap_or_default();
-                        if let Err(why) = host.have_it_go_on_there(&session, moved, parcel).await {
+                        if let Err(why) = host.have_it_go_on_there(&session, &asked, moved, parcel).await {
                             host.stays(&session, &asked, Some(format!("{why:#}"))).await;
                         }
                     });
+                }
+                (MoveStage::Left, Some(asked)) => self.have_its_team_follow(&session, &asked),
+                (MoveStage::Came | MoveStage::Stayed, _) => {
+                    // The restart came right as its turn was to go on.
+                    let known = self.store().summary(&session).ok().flatten();
+                    if known.is_some_and(|known| is_stopped_to_go_on(&known.says)) {
+                        self.does_not_go_on(&session, &format!("Icebow restarted on {}.", self.own_name()));
+                    }
+                    self.tell_what_is_owed(&session);
                 }
                 (_, asked) if moved.can_cancel() => {
                     let _ = std::fs::remove_dir_all(aside(self.shared.home(), "out", &session));

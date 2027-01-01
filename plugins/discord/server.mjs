@@ -1,31 +1,43 @@
+import crypto from 'node:crypto';
+
 import {
   buildSessionCreateArgs,
   chunkMessage,
   createBridgeStore,
   createKeyedQueue,
   createSerialLock,
+  fetchJsonWithRetry,
   formatApprovalNotice,
   formatQuestionNotice,
   formatThreadModelSwitch,
   getLiveSession,
   hostCall,
+  isNotConnectedError,
   isSessionLive,
   resolveChatFollowup,
   resolveChatNewSession,
   resolveExplicitProjectWithModel,
   resolveHookTarget,
   resolveTurnReplyText,
+  safeSlice,
   serve,
+  sleep,
 } from './sdk.mjs';
 
 const DISCORD_API_URL = (process.env.DISCORD_API_URL || 'https://discord.com/api/v10').replace(/\/+$/, '');
 const DISCORD_GATEWAY_OVERRIDE = (process.env.DISCORD_GATEWAY_URL || '').trim();
 const NOT_CONNECTED_MSG = 'Discord is not connected. Connect your Discord account in Settings → Connectors.';
+const NOT_BOT_TOKEN_MSG =
+  'Discord channel tools and Gateway listening require a Discord Bot token. Connect a Bot token in Settings → Connectors → Discord.';
 const MAX_BINDINGS = 200;
 const MAX_HANDLED_SEQS = 256;
 const MAX_RATE_LIMIT_RETRIES = 6;
+const MAX_TRANSIENT_RETRIES = 3;
+const RETRY_BASE_MS = Math.max(10, Number(process.env.DISCORD_RETRY_MS ?? 200) || 200);
 const DEBOUNCE_MS = Math.max(0, Number(process.env.DISCORD_DEBOUNCE_MS ?? 750) || 0);
 const CHUNK_PACE_MS = Math.max(0, Number(process.env.DISCORD_PACE_MS ?? 250) || 0);
+const MIN_HEARTBEAT_MS = Math.max(20, Number(process.env.DISCORD_MIN_HEARTBEAT_MS ?? 5000) || 5000);
+const INITIAL_BACKOFF_MS = Math.max(20, Number(process.env.DISCORD_BACKOFF_MS ?? 1000) || 1000);
 const TYPING_INTERVAL_MS = 8000;
 const TYPING_MAX_MS = 5 * 60 * 1000;
 const STEPS_INTERVAL_MS = Math.max(20, Number(process.env.DISCORD_STEPS_MS ?? 2500) || 2500);
@@ -81,16 +93,12 @@ const gw = {
   jitterTimer: null,
   heartbeatAcked: true,
   reconnectTimer: null,
-  backoffMs: 1000,
+  backoffMs: INITIAL_BACKOFF_MS,
   useContentIntent: true,
   pausedForAuth: false,
   warnedNoUsers: false,
   warnedAuth: false,
 };
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function parseIdSet(raw) {
   const out = new Set();
@@ -106,9 +114,8 @@ async function requireAuth(requireBot = false) {
   try {
     res = await hostCall('auth.get_token', { auth_id: 'discord' });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg === NOT_CONNECTED_MSG || msg.includes('No connected ')) throw new Error(NOT_CONNECTED_MSG);
-    throw err instanceof Error ? err : new Error(msg);
+    if (isNotConnectedError(err, NOT_CONNECTED_MSG)) throw new Error(NOT_CONNECTED_MSG);
+    throw err instanceof Error ? err : new Error(String(err));
   }
   const token = typeof res?.access_token === 'string' ? res.access_token.trim() : '';
   if (!token) throw new Error(NOT_CONNECTED_MSG);
@@ -117,43 +124,32 @@ async function requireAuth(requireBot = false) {
     return `Bot ${raw}`;
   }
   if (requireBot) {
-    throw new Error(
-      'Discord channel tools and Gateway listening require a Discord Bot token. Connect a Bot token in Settings → Connectors → Discord.',
-    );
+    throw new Error(NOT_BOT_TOKEN_MSG);
   }
   return `Bearer ${token}`;
 }
 
-async function discordRequest(auth, method, path, body, { retryRateLimit = false } = {}) {
-  for (let attempt = 0; attempt <= (retryRateLimit ? MAX_RATE_LIMIT_RETRIES : 0); attempt += 1) {
-    const headers = { authorization: auth };
-    const init = { method, headers, signal: AbortSignal.timeout(10000) };
-    if (body !== undefined) {
-      headers['content-type'] = 'application/json';
-      init.body = JSON.stringify(body);
-    }
-    const resp = await fetch(`${DISCORD_API_URL}${path}`, init);
-    let data = null;
-    try {
-      data = await resp.json();
-    } catch {
-      // Endpoints like /typing return 204 No Content.
-    }
-    if (resp.status === 429 && retryRateLimit && attempt < MAX_RATE_LIMIT_RETRIES) {
-      const headerRetry = Number(resp.headers.get('retry-after') || 0);
-      const bodyRetry = Number(data?.retry_after || 0);
-      const retrySecs = Math.max(0.05, bodyRetry || headerRetry || 1);
-      await sleep(Math.min(60000, Math.ceil(retrySecs * 1000) + 100));
-      continue;
-    }
-    if (!resp.ok) {
-      const detail = data?.message || '';
-      const said = detail ? `Discord API HTTP ${resp.status}: ${detail}` : `Discord API HTTP ${resp.status}`;
-      throw Object.assign(new Error(said), { status: resp.status });
-    }
-    return data;
+async function discordRequest(auth, method, path, body, { retryRateLimit = false, retryTransient = false } = {}) {
+  const headers = { authorization: auth };
+  const init = { method, headers };
+  if (body !== undefined) {
+    headers['content-type'] = 'application/json';
+    init.body = JSON.stringify(body);
   }
-  throw new Error('Discord API rate limit retries exhausted.');
+  const { resp, data } = await fetchJsonWithRetry(`${DISCORD_API_URL}${path}`, init, {
+    timeoutMs: 10000,
+    retryRateLimit,
+    retryTransient,
+    maxRateLimitRetries: MAX_RATE_LIMIT_RETRIES,
+    maxTransientRetries: MAX_TRANSIENT_RETRIES,
+    baseDelayMs: RETRY_BASE_MS,
+  });
+  if (!resp.ok) {
+    const detail = data?.message || '';
+    const said = detail ? `Discord API HTTP ${resp.status}: ${detail}` : `Discord API HTTP ${resp.status}`;
+    throw Object.assign(new Error(said), { status: resp.status });
+  }
+  return data;
 }
 
 function cleanSnowflake(raw, label) {
@@ -197,6 +193,10 @@ function stopAllTyping() {
   typingTimers.clear();
 }
 
+function createNonce() {
+  return crypto.randomBytes(8).toString('hex');
+}
+
 function messageBody(content, replyToId = '') {
   const body = { content, allowed_mentions: { parse: [] } };
   if (replyToId) body.message_reference = { message_id: replyToId, fail_if_not_exists: false };
@@ -208,8 +208,11 @@ async function postToChannelNow(channelId, text, replyToId = '') {
   const chunks = chunkMessage(text, 1950, 2000);
   for (let i = 0; i < chunks.length; i += 1) {
     if (i > 0 && CHUNK_PACE_MS > 0) await sleep(CHUNK_PACE_MS);
-    const body = messageBody(chunks[i], i === 0 ? replyToId : '');
-    await discordRequest(auth, 'POST', `/channels/${channelId}/messages`, body, { retryRateLimit: true });
+    const body = { ...messageBody(chunks[i], i === 0 ? replyToId : ''), nonce: createNonce(), enforce_nonce: true };
+    await discordRequest(auth, 'POST', `/channels/${channelId}/messages`, body, {
+      retryRateLimit: true,
+      retryTransient: true,
+    });
   }
 }
 
@@ -537,6 +540,7 @@ function removeSteps(sessionId, channelId) {
       const auth = await requireAuth(true);
       await discordRequest(auth, 'DELETE', `/channels/${channelId}/messages/${posted.messageId}`, undefined, {
         retryRateLimit: true,
+        retryTransient: true,
       });
     } catch {
       // Best effort.
@@ -564,7 +568,10 @@ function foldSteps(sessionId, channelId, { turn = 0, finished = true, total = nu
       const line = `-# ${finished ? 'Worked for' : 'Stopped after'} ${took}${countSteps(count)}`;
       const auth = await requireAuth(true);
       const path = `/channels/${channelId}/messages/${posted.messageId}`;
-      await discordRequest(auth, 'PATCH', path, messageBody(line), { retryRateLimit: true });
+      await discordRequest(auth, 'PATCH', path, messageBody(line), {
+        retryRateLimit: true,
+        retryTransient: true,
+      });
     } catch {
       // Best effort.
     }
@@ -808,7 +815,7 @@ async function handleInboundMessage(msg) {
   if (!isDm && !isBoundThread && config.create_threads !== false) {
     try {
       const auth = await requireAuth(true);
-      const threadName = combined.replace(/\s+/g, ' ').slice(0, 90) || 'Icebow session';
+      const threadName = safeSlice(combined.replace(/\s+/g, ' '), 90).trimEnd() || 'Icebow session';
       const thread = await discordRequest(auth, 'POST', `/channels/${channelId}/messages/${msg.id}/threads`, {
         name: threadName,
         auto_archive_duration: 1440,
@@ -886,7 +893,7 @@ function closeGateway(resetSession = false) {
 function scheduleReconnect(delayMs) {
   if (gw.reconnectTimer || gw.pausedForAuth || !config.listen_enabled || !ownsHost) return;
   const wait = delayMs ?? gw.backoffMs;
-  gw.backoffMs = Math.min(30000, Math.max(1000, gw.backoffMs * 2));
+  gw.backoffMs = Math.min(30000, Math.max(INITIAL_BACKOFF_MS, gw.backoffMs * 2));
   gw.reconnectTimer = setTimeout(() => {
     gw.reconnectTimer = null;
     void connectGateway();
@@ -899,15 +906,15 @@ function gatewayWsUrl(base) {
 }
 
 async function resolveGatewayUrl(auth) {
-  if (DISCORD_GATEWAY_OVERRIDE) return gatewayWsUrl(DISCORD_GATEWAY_OVERRIDE);
-  if (gw.resumeUrl && gw.sessionId) return gatewayWsUrl(gw.resumeUrl);
+  if (DISCORD_GATEWAY_OVERRIDE) return { url: gatewayWsUrl(DISCORD_GATEWAY_OVERRIDE), usedResumeUrl: false };
+  if (gw.resumeUrl && gw.sessionId) return { url: gatewayWsUrl(gw.resumeUrl), usedResumeUrl: true };
   try {
-    const info = await discordRequest(auth, 'GET', '/gateway/bot');
-    if (info?.url) return gatewayWsUrl(info.url);
+    const info = await discordRequest(auth, 'GET', '/gateway/bot', undefined, { retryTransient: true });
+    if (info?.url) return { url: gatewayWsUrl(info.url), usedResumeUrl: false };
   } catch {
     // Fall back to default Discord Gateway endpoint.
   }
-  return gatewayWsUrl('wss://gateway.discord.gg');
+  return { url: gatewayWsUrl('wss://gateway.discord.gg'), usedResumeUrl: false };
 }
 
 async function connectGateway() {
@@ -930,27 +937,32 @@ async function connectGateway() {
   const epoch = gw.epoch;
   let auth;
   let url;
+  let usedResumeUrl = false;
   try {
     try {
       auth = await requireAuth(true);
       gw.warnedAuth = false;
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       if (!gw.warnedAuth) {
         gw.warnedAuth = true;
-        process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+        process.stderr.write(`${msg}\n`);
+      }
+      if (!isNotConnectedError(err, NOT_CONNECTED_MSG) && msg !== NOT_BOT_TOKEN_MSG) {
+        scheduleReconnect();
       }
       return;
     }
     if (epoch !== gw.epoch || !config.listen_enabled || !ownsHost) return;
 
-    url = await resolveGatewayUrl(auth);
+    ({ url, usedResumeUrl } = await resolveGatewayUrl(auth));
     if (epoch !== gw.epoch || !config.listen_enabled || !ownsHost) return;
   } catch (err) {
     process.stderr.write(`Discord Gateway setup failed: ${err?.message || err}\n`);
     scheduleReconnect();
     return;
   } finally {
-    if (!gw.ws) gw.connecting = false;
+    if (epoch === gw.epoch && !gw.ws) gw.connecting = false;
   }
 
   const rawToken = auth.replace(/^Bot\s+/i, '').trim();
@@ -958,13 +970,15 @@ async function connectGateway() {
   try {
     ws = new WebSocket(url);
   } catch (err) {
-    gw.connecting = false;
+    if (epoch === gw.epoch) gw.connecting = false;
+    if (usedResumeUrl) gw.resumeUrl = '';
     process.stderr.write(`Discord Gateway connect failed: ${err?.message || err}\n`);
     scheduleReconnect();
     return;
   }
   gw.ws = ws;
   gw.connecting = true;
+  let handshakeSucceeded = false;
 
   const sendPayload = (payload) => {
     if (gw.ws === ws && ws.readyState === WebSocket.OPEN) {
@@ -994,15 +1008,22 @@ async function connectGateway() {
     }
     if (typeof msg.s === 'number') gw.lastSeq = msg.s;
     if (msg.op === 10) {
-      const interval = Math.max(5000, Number(msg.d?.heartbeat_interval) || 41250);
+      const interval = Math.max(MIN_HEARTBEAT_MS, Number(msg.d?.heartbeat_interval) || 41250);
       gw.heartbeatAcked = true;
       clearHeartbeat();
       const beat = () => {
+        if (gw.ws !== ws || epoch !== gw.epoch) return;
         if (!gw.heartbeatAcked) {
+          // Immediately abandon dead half-open socket without waiting for its close handshake.
+          gw.ws = null;
+          gw.connecting = false;
+          clearHeartbeat();
+          if (usedResumeUrl && !handshakeSucceeded) gw.resumeUrl = '';
+          scheduleReconnect();
           try {
             ws.close(4000, 'heartbeat_timeout');
           } catch {
-            // Ignore.
+            // Ignore close error on dead socket.
           }
           return;
         }
@@ -1011,9 +1032,12 @@ async function connectGateway() {
       };
       gw.jitterTimer = setTimeout(() => {
         gw.jitterTimer = null;
+        if (gw.ws !== ws || epoch !== gw.epoch) return;
         beat();
+        if (gw.ws === ws && epoch === gw.epoch) {
+          gw.heartbeatTimer = setInterval(beat, interval);
+        }
       }, Math.floor(Math.random() * Math.min(interval, 5000)));
-      gw.heartbeatTimer = setInterval(beat, interval);
       if (gw.sessionId && gw.lastSeq !== null) {
         sendPayload({ op: 6, d: { token: rawToken, session_id: gw.sessionId, seq: gw.lastSeq } });
       } else {
@@ -1059,10 +1083,14 @@ async function connectGateway() {
     }
     if (msg.op === 0) {
       if (msg.t === 'READY') {
+        handshakeSucceeded = true;
         gw.botUserId = String(msg.d?.user?.id || '');
         gw.sessionId = String(msg.d?.session_id || '');
         gw.resumeUrl = String(msg.d?.resume_gateway_url || '');
-        gw.backoffMs = 1000;
+        gw.backoffMs = INITIAL_BACKOFF_MS;
+      } else if (msg.t === 'RESUMED') {
+        handshakeSucceeded = true;
+        gw.backoffMs = INITIAL_BACKOFF_MS;
       } else if (msg.t === 'MESSAGE_CREATE') {
         void handleInboundMessage(msg.d);
       }
@@ -1074,6 +1102,9 @@ async function connectGateway() {
     gw.ws = null;
     gw.connecting = false;
     clearHeartbeat();
+    if (usedResumeUrl && !handshakeSucceeded) {
+      gw.resumeUrl = '';
+    }
     const code = Number(event.code || 0);
     if (code === 4014 && gw.useContentIntent) {
       gw.useContentIntent = false;
@@ -1083,7 +1114,7 @@ async function connectGateway() {
       process.stderr.write(
         'Discord Gateway refused Message Content Intent (4014); falling back to @mentions and DMs. Enable Message Content Intent in the Discord Developer Portal for thread replies without @mentions.\n',
       );
-      scheduleReconnect(1000);
+      scheduleReconnect(INITIAL_BACKOFF_MS);
       return;
     }
     if (FATAL_CLOSE_CODES.has(code) || code === 4014) {
@@ -1210,8 +1241,8 @@ async function handleTool(tool, args = {}) {
       auth,
       'POST',
       `/channels/${channelId}/messages`,
-      { content, allowed_mentions: { parse: [] } },
-      { retryRateLimit: true },
+      { content, allowed_mentions: { parse: [] }, nonce: createNonce(), enforce_nonce: true },
+      { retryRateLimit: true, retryTransient: true },
     );
     return { text: `Posted Discord message ${created?.id || ''} to channel ${channelId}.` };
   }

@@ -480,13 +480,13 @@ fn repeated_own_tool_reads_fold_while_failed_own_calls_stay_separate() {
         Entry::Step {
             text: "Read the team board".into(),
             times: 3,
-            detail: Some(StepDetail {
+            detail: Some(std::sync::Arc::new(StepDetail {
                 id: "b1".into(),
                 kind: Some(StepKind::Comment),
                 tool: board_tool("read"),
                 output: Some("v3".into()),
                 ..StepDetail::default()
-            }),
+            })),
         }
     );
     assert_eq!(
@@ -494,7 +494,7 @@ fn repeated_own_tool_reads_fold_while_failed_own_calls_stay_separate() {
         Entry::Step {
             text: "Checked your computers".into(),
             times: 2,
-            detail: Some(StepDetail {
+            detail: Some(std::sync::Arc::new(StepDetail {
                 id: "c1".into(),
                 tool: Some(Box::new(icebow_proto::StepTool {
                     server: Some("icebow".into()),
@@ -503,23 +503,31 @@ fn repeated_own_tool_reads_fold_while_failed_own_calls_stay_separate() {
                 })),
                 output: Some("RAM 6 GB".into()),
                 ..StepDetail::default()
-            }),
+            })),
         }
     );
     assert_eq!(
         work.entries[2],
-        Entry::Step { text: "Read pull request".into(), times: 1, detail: steps[5].detail.clone() }
+        Entry::Step {
+            text: "Read pull request".into(),
+            times: 1,
+            detail: steps[5].detail.clone().map(std::sync::Arc::new)
+        }
     );
     assert_eq!(
         work.entries[3],
-        Entry::Step { text: "Read pull request".into(), times: 1, detail: steps[6].detail.clone() }
+        Entry::Step {
+            text: "Read pull request".into(),
+            times: 1,
+            detail: steps[6].detail.clone().map(std::sync::Arc::new)
+        }
     );
     assert_eq!(
         work.entries[4],
         Entry::Step {
             text: "Could not read CI logs: No linked pull request.".into(),
             times: 1,
-            detail: Some(failed_detail.clone()),
+            detail: Some(std::sync::Arc::new(failed_detail.clone())),
         }
     );
     assert_eq!(
@@ -527,7 +535,7 @@ fn repeated_own_tool_reads_fold_while_failed_own_calls_stay_separate() {
         Entry::Step {
             text: "Could not read CI logs: No linked pull request.".into(),
             times: 1,
-            detail: Some(failed_detail),
+            detail: Some(std::sync::Arc::new(failed_detail)),
         }
     );
     assert_eq!(work.steps(), 9);
@@ -568,6 +576,33 @@ fn work_after_a_message_mid_turn_is_timed_from_that_message_and_work_cut_short_i
     let stopped = build(&steps, Now { stopped: true, begun_ms: 1_000, ..Now::default() }, None);
     let Block::Work(cut) = &stopped[2] else { panic!("work") };
     assert_eq!((cut.stands, cut.to_ms - cut.from_ms), (Stands::Stopped, 1_000));
+}
+
+#[test]
+fn live_work_from_ms_never_exceeds_running_step_started_ms() {
+    let mut long_wait = step(By::Agent, "Waiting for background build", 1_000);
+    long_wait.detail = Some(StepDetail {
+        id: "wait-1".into(),
+        kind: Some(StepKind::Tool),
+        status: icebow_proto::StepStatus::Running,
+        started_ms: Some(1_000),
+        ..StepDetail::default()
+    });
+    // Mid-turn steer/board wake advances `now.since_ms` past an already-running step's `started_ms`.
+    let blocks = build(
+        &[long_wait],
+        Now { live: true, begun_ms: 1_000, since_ms: 361_000, busy_since_ms: Some(361_000), ..Now::default() },
+        Some(Said { text: "Ship release".into(), at: 1_000, ..Said::default() }),
+    );
+    let Some(Block::Work(live)) = blocks.last() else { panic!("expected live work block") };
+    let now_ms = 545_000_u64; // 9m 4s after 1_000, only 3m 4s after 361_000
+    assert_eq!(live.from_ms, 1_000, "Work.from_ms must not jump past an earlier running step's started_ms");
+    let step_ms = live.doing_took_ms(now_ms).expect("live running step has elapsed duration");
+    assert!(
+        now_ms.saturating_sub(live.from_ms) >= step_ms,
+        "turn elapsed ({}) must be >= live step elapsed ({step_ms})",
+        now_ms.saturating_sub(live.from_ms)
+    );
 }
 
 fn entry(text: &str) -> Entry {
@@ -617,12 +652,12 @@ fn the_step_under_way_tells_its_own_time_not_the_turns() {
     let command = Entry::Step {
         text: "Check speech on Windows".into(),
         times: 1,
-        detail: Some(StepDetail {
+        detail: Some(std::sync::Arc::new(StepDetail {
             kind: Some(icebow_proto::StepKind::Command),
             status: icebow_proto::StepStatus::Running,
             started_ms: Some(200_000),
             ..StepDetail::default()
-        }),
+        })),
     };
     let work = |busy: Option<&str>, busy_since_ms| Work {
         entries: vec![command.clone(), note("Now the Mac.")],
@@ -721,7 +756,7 @@ fn live_work_falls_back_to_in_progress_todos_when_busy_and_last_step_are_absent(
 }
 
 #[test]
-fn a_picture_belongs_to_the_step_it_names_or_to_the_one_just_before_named_after_it() {
+fn a_picture_belongs_to_the_step_it_names() {
     let looked = |id: &str, path: &str| {
         let file = icebow_proto::StepFile { path: path.into(), lines: None };
         let detail = StepDetail { id: id.into(), file: Some(file), ..StepDetail::default() };
@@ -735,11 +770,9 @@ fn a_picture_belongs_to_the_step_it_names_or_to_the_one_just_before_named_after_
     let steps = [
         looked("a", "/tmp/gptview.png"),
         kept("gptview.png", "shown", Some("a")),
-        looked("b", "/tmp/gptview.png"),
-        kept("gptview 2.png", "shown", None),
-        looked("c", "/tmp/other.png"),
+        looked("b", "/tmp/chart.png"),
         kept("chart.png", "shown", None),
-        kept("Pasted image.png", "0123456789abcdef", Some("c")),
+        kept("Pasted image.png", "0123456789abcdef", Some("b")),
     ];
     let attached = Attached { from: "http://h/".into(), files: Vec::new() };
     let blocks = build(&steps, Now { attached: Some(attached), ..Now::default() }, first());
@@ -752,7 +785,7 @@ fn a_picture_belongs_to_the_step_it_names_or_to_the_one_just_before_named_after_
             _ => None,
         })
         .collect();
-    assert_eq!(paired, [(Some("a"), false), (Some("b"), false), (None, false), (Some("c"), true)]);
+    assert_eq!(paired, [(Some("a"), false), (None, false), (Some("b"), true)]);
 }
 
 #[test]
@@ -1180,7 +1213,7 @@ fn busy_matching_running_step_says_waiting_on_and_exposes_detail() {
     );
     let Block::Work(work) = &waiting_for[1] else { panic!("live work") };
     assert_eq!(work.doing().as_deref(), Some("Waiting for cargo test --lib ui::settings::tests to finish"));
-    assert_eq!(work.doing_detail().map(|(_, d)| d.id), Some("call_339".into()));
+    assert_eq!(work.doing_detail().map(|(_, d)| d.id.clone()), Some("call_339".into()));
 
     let truncated = build(
         &steps,
@@ -1195,7 +1228,7 @@ fn busy_matching_running_step_says_waiting_on_and_exposes_detail() {
     );
     let Block::Work(work) = &truncated[1] else { panic!("live work") };
     assert_eq!(work.doing().as_deref(), Some("Waiting for cargo test --lib ui::set\u{2026}"));
-    assert_eq!(work.doing_detail().map(|(_, d)| d.id), Some("call_339".into()));
+    assert_eq!(work.doing_detail().map(|(_, d)| d.id.clone()), Some("call_339".into()));
 
     // Completed steps, generic busy labels, parallel summaries, and resource locks do not match.
     for non_matching in [
@@ -1295,4 +1328,268 @@ fn updated_plugin_card_with_same_plugin_and_card_id_updates_in_place() {
     assert_eq!(later_cards.len(), 2, "later turn should keep its own fresh card");
     assert_eq!(later_cards[0].subtitle.as_ref(), "Todo · High");
     assert_eq!(later_cards[1].subtitle.as_ref(), "Done · High");
+}
+
+#[test]
+#[ignore]
+fn bench_timeline_build_streaming_turn() {
+    let big_output = "output line: compiling module with diagnostics and trace\n".repeat(80);
+    let make_tool_step = |seq: u64, at: u64| Step {
+        seq,
+        detail: Some(StepDetail {
+            id: format!("call-{seq}"),
+            kind: Some(StepKind::Command),
+            status: icebow_proto::StepStatus::Done,
+            output: Some(big_output.clone()),
+            ..StepDetail::default()
+        }),
+        ..step(By::Agent, &format!("cargo check #{seq}"), at)
+    };
+
+    // Case A: Multi-turn session (10 completed turns + active streaming turn)
+    let mut multi: Vec<Step> = Vec::new();
+    let mut seq = 1_u64;
+    for turn in 0..10_u64 {
+        multi.push(Step { seq, ..step(By::Person, &format!("Turn {turn} prompt"), 1_000 + turn * 10_000) });
+        seq += 1;
+        for j in 0..8_u64 {
+            multi.push(make_tool_step(seq, 1_100 + turn * 10_000 + j * 100));
+            seq += 1;
+        }
+        multi
+            .push(Step { seq, ..step(By::Answer, &format!("Turn {turn} answer with `code`."), 9_000 + turn * 10_000) });
+        seq += 1;
+    }
+    multi.push(Step { seq, ..step(By::Person, "Active streaming turn", 200_000) });
+    seq += 1;
+    for j in 0..60_u64 {
+        multi.push(make_tool_step(seq, 200_100 + j * 100));
+        seq += 1;
+    }
+
+    let start_multi = std::time::Instant::now();
+    let mut multi_blocks = 0_usize;
+    let mut live_steps = multi.clone();
+    live_steps.push(make_tool_step(seq, 210_000));
+    for tick in 0..200_u64 {
+        if let Some(last) = live_steps.last_mut()
+            && let Some(d) = last.detail.as_mut()
+        {
+            last.at = 210_000 + tick;
+            d.status = icebow_proto::StepStatus::Running;
+            d.output = Some(format!("{big_output}\ntick {tick}"));
+        }
+        let blocks = build(
+            &live_steps,
+            Now { live: true, since_ms: 200_000, saying: Some(format!("Streaming reply {tick}")), ..Now::default() },
+            None,
+        );
+        multi_blocks += blocks.len();
+    }
+    let elapsed_multi = start_multi.elapsed();
+
+    // Case B: Turn 1 streaming (0 prior By::Person, 80 steps)
+    let mut turn1: Vec<Step> = (1..=80_u64).map(|i| make_tool_step(i, 1_000 + i * 100)).collect();
+    let start_turn1 = std::time::Instant::now();
+    let mut turn1_blocks = 0_usize;
+    for tick in 0..200_u64 {
+        turn1.push(make_tool_step(81 + tick, 20_000 + tick));
+        let blocks = build(
+            &turn1,
+            Now { live: true, begun_ms: 1_000, since_ms: 1_000, ..Now::default() },
+            Some(Said { text: "First turn".into(), at: 1_000, ..Said::default() }),
+        );
+        turn1_blocks += blocks.len();
+        turn1.pop();
+    }
+    let elapsed_turn1 = start_turn1.elapsed();
+    eprintln!(
+        "BENCH timeline_build_streaming_turn: multi_turn(200 ticks)={:?} (blocks={multi_blocks}), turn1(200 ticks)={:?} (blocks={turn1_blocks})",
+        elapsed_multi, elapsed_turn1
+    );
+}
+
+#[test]
+fn prefix_cache_detects_equal_length_output_mutation() {
+    let long_a = format!("{}AAAA{}", "x".repeat(400), "y".repeat(400));
+    let long_b = format!("{}BBBB{}", "x".repeat(400), "y".repeat(400));
+    assert_eq!(long_a.len(), long_b.len());
+
+    let make_steps = |out: &str| {
+        vec![
+            Step { seq: 1, ..step(By::Person, "Turn 1", 1_000) },
+            Step {
+                seq: 2,
+                detail: Some(StepDetail {
+                    id: "cmd-1".into(),
+                    kind: Some(StepKind::Command),
+                    status: icebow_proto::StepStatus::Done,
+                    command: Some("cargo test".into()),
+                    output: Some(out.to_owned()),
+                    ..StepDetail::default()
+                }),
+                ..step(By::Agent, "Run tests", 1_500)
+            },
+            Step { seq: 3, ..step(By::Answer, "Turn 1 done", 2_000) },
+            Step { seq: 4, ..step(By::Person, "Turn 2", 3_000) },
+            Step { seq: 5, ..step(By::Agent, "Working", 3_500) },
+        ]
+    };
+
+    let first_build = build(&make_steps(&long_a), Now { live: true, since_ms: 3_000, ..Now::default() }, None);
+    let second_build = build(&make_steps(&long_b), Now { live: true, since_ms: 3_000, ..Now::default() }, None);
+
+    let extract_output = |blocks: &[Block]| -> String {
+        let Block::Work(work) = &blocks[1] else { panic!("expected Turn 1 Work block") };
+        let Entry::Step { detail, .. } = &work.entries[0] else { panic!("expected command step") };
+        detail.as_ref().and_then(|d| d.output.as_deref()).unwrap_or("").to_owned()
+    };
+    assert_eq!(extract_output(&first_build), long_a);
+    assert_eq!(
+        extract_output(&second_build),
+        long_b,
+        "prefix cache must not serve stale output when an equal-length middle region mutates"
+    );
+}
+
+#[test]
+fn prefix_cache_detects_plugin_card_action_payload_mutation() {
+    let make_steps = |action_id: &str, action_label: &str| {
+        vec![
+            Step { seq: 1, ..step(By::Person, "Turn 1", 1_000) },
+            Step {
+                seq: 2,
+                plugin_card: Some(icebow_client::PluginCardRef {
+                    plugin: "linear".into(),
+                    card_id: "card-1".into(),
+                    subtitle: "ENG-42".into(),
+                    body: "Issue details".into(),
+                    blocks: Vec::new(),
+                    tone: icebow_proto::PluginCardTone::Neutral,
+                    actions: vec![icebow_proto::PluginCardAction {
+                        id: action_id.into(),
+                        label: action_label.into(),
+                        primary: true,
+                        open_canvas: String::new(),
+                    }],
+                }),
+                ..step(By::PluginCard, "Linear Issue", 1_500)
+            },
+            Step { seq: 3, ..step(By::Answer, "Shown", 2_000) },
+            Step { seq: 4, ..step(By::Person, "Turn 2", 3_000) },
+            Step { seq: 5, ..step(By::Agent, "Next", 3_500) },
+        ]
+    };
+
+    let first_build =
+        build(&make_steps("approve", "Approve"), Now { live: true, since_ms: 3_000, ..Now::default() }, None);
+    let second_build =
+        build(&make_steps("dismiss", "Dismiss"), Now { live: true, since_ms: 3_000, ..Now::default() }, None);
+
+    let extract_action = |blocks: &[Block]| -> (String, String) {
+        let card = blocks
+            .iter()
+            .find_map(|b| match b {
+                Block::PluginCard(c) => Some(c),
+                _ => None,
+            })
+            .expect("plugin card block");
+        let act = &card.actions[0];
+        (act.id.clone(), act.label.clone())
+    };
+    assert_eq!(extract_action(&first_build), ("approve".into(), "Approve".into()));
+    assert_eq!(
+        extract_action(&second_build),
+        ("dismiss".into(), "Dismiss".into()),
+        "prefix cache must detect replaced plugin card actions of equal count and length"
+    );
+}
+
+#[test]
+fn live_work_from_ms_ignores_old_completed_steps_when_running_step_is_newer() {
+    let old_done = Step {
+        seq: 1,
+        detail: Some(StepDetail {
+            id: "done-old".into(),
+            kind: Some(StepKind::Command),
+            status: icebow_proto::StepStatus::Done,
+            started_ms: Some(1_000),
+            ..StepDetail::default()
+        }),
+        ..step(By::Agent, "Old completed step", 2_000)
+    };
+    let newer_running = Step {
+        seq: 2,
+        detail: Some(StepDetail {
+            id: "run-new".into(),
+            kind: Some(StepKind::Command),
+            status: icebow_proto::StepStatus::Running,
+            started_ms: Some(100_000),
+            ..StepDetail::default()
+        }),
+        ..step(By::Agent, "Fresh running step", 100_000)
+    };
+
+    let blocks = build(
+        &[old_done, newer_running],
+        Now { live: true, since_ms: 100_000, begun_ms: 100_000, busy: Some("Running".into()), ..Now::default() },
+        None,
+    );
+    let Block::Work(work) = &blocks[0] else { panic!("expected live Work block") };
+    assert_eq!(
+        work.from_ms, 100_000,
+        "live Work.from_ms must not backdate to an old completed step's started_ms (got {})",
+        work.from_ms
+    );
+}
+
+#[test]
+fn prefix_cache_retains_single_entry_per_session_across_appends_and_caps_sessions() {
+    clear_turn_prefix_cache();
+    let mut steps: Vec<Step> =
+        (1..=10_u64).map(|i| Step { seq: i, ..step(By::Agent, &format!("s{i}"), i * 100) }).collect();
+    let first_a = Some(Said { text: "Session A".into(), at: 10, ..Said::default() });
+
+    // Growing one session across 20 appends must extend its single cache slot in place rather than
+    // retaining 20 deep copies of prior prefix steps.
+    for next_seq in 11..=30_u64 {
+        steps.push(Step { seq: next_seq, ..step(By::Agent, &format!("s{next_seq}"), next_seq * 100) });
+        let blocks = build(&steps, Now { live: true, begun_ms: 10, since_ms: 10, ..Now::default() }, first_a.clone());
+        assert!(!blocks.is_empty());
+        assert_eq!(
+            turn_prefix_cache_len(),
+            1,
+            "growing session must occupy exactly 1 cache slot after append seq={next_seq}"
+        );
+    }
+
+    // Mutating an earlier prefix step in the same session replaces that same single slot in place.
+    steps[2].text = "mutated step 3".into();
+    let _ = build(&steps, Now { live: true, begun_ms: 10, since_ms: 10, ..Now::default() }, first_a);
+    assert_eq!(turn_prefix_cache_len(), 1, "prefix mutation on same session must replace slot in place");
+
+    // Switching across 6 distinct sessions caps the cache at MAX_PREFIX_CACHE_ENTRIES (4).
+    for session_idx in 0..6_u64 {
+        let distinct_steps: Vec<Step> = (1..=12_u64)
+            .map(|i| Step {
+                seq: i,
+                ..step(By::Agent, &format!("sess-{session_idx}-step-{i}"), 1_000 * (session_idx + 1) + i)
+            })
+            .collect();
+        let _ = build(
+            &distinct_steps,
+            Now {
+                live: true,
+                begun_ms: 1_000 * (session_idx + 1),
+                since_ms: 1_000 * (session_idx + 1),
+                ..Now::default()
+            },
+            Some(Said {
+                text: format!("Session {session_idx}").into(),
+                at: 1_000 * (session_idx + 1),
+                ..Said::default()
+            }),
+        );
+    }
+    assert_eq!(turn_prefix_cache_len(), 4, "prefix cache must cap distinct sessions at 4");
 }

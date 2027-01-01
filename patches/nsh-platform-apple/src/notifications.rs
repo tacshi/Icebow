@@ -56,7 +56,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        OnceLock,
+        Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -102,6 +102,26 @@ const CATEGORY: &str = "nsh.actions:";
 /// `UNNotificationActionOptionForeground`: the button brings the app to the
 /// front.
 const FOREGROUND: usize = 1 << 2;
+
+/// The default `threadIdentifier` applied to notifications NSH shows, when set via
+/// [`set_default_thread_id`].
+static DEFAULT_THREAD_ID: Mutex<Option<String>> = Mutex::new(None);
+
+/// Sets the default `threadIdentifier` applied to notifications NSH shows, so they group
+/// together with remote pushes and custom notifications using the same thread. Pass `""` to
+/// clear it.
+pub fn set_default_thread_id(thread_id: impl Into<String>) {
+    let id = thread_id.into();
+    let mut slot = DEFAULT_THREAD_ID.lock().unwrap_or_else(|e| e.into_inner());
+    *slot = (!id.is_empty()).then_some(id);
+}
+
+fn default_thread_id() -> Option<String> {
+    DEFAULT_THREAD_ID
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
 
 /// The longest side in pixels the backends load an icon at. The system
 /// shows it at about 40 points, and as wide as the notification once the
@@ -1030,22 +1050,21 @@ fn attachment(path: &Path) -> Result<Retained<AnyObject>, String> {
     made.map_err(|e| e.localizedDescription().to_string())
 }
 
-/// Asks the framework to show `notification` with the image file `icon`;
-/// `done` hears why it did not, on a queue of the framework's.
-fn add(
-    center: &AnyObject,
+/// Builds the `UNNotificationRequest` NSH submits for `notification` with the optional image file `icon`.
+#[doc(hidden)]
+pub fn build_request(
     notification: &Notification,
     icon: Option<&Path>,
-    done: impl Fn(Option<String>) + 'static,
-) {
-    install();
+) -> Option<Retained<AnyObject>> {
+    if !framework() {
+        return None;
+    }
     let (Some(content), Some(request), Some(sound)) = (
         AnyClass::get(c"UNMutableNotificationContent"),
         AnyClass::get(c"UNNotificationRequest"),
         AnyClass::get(c"UNNotificationSound"),
     ) else {
-        done(Some("the framework has no notifications".to_owned()));
-        return;
+        return None;
     };
     let attachment = icon.and_then(|path| {
         attachment(path)
@@ -1058,6 +1077,10 @@ fn add(
         let content: Retained<AnyObject> = msg_send![content, new];
         let () = msg_send![&*content, setTitle: &*NSString::from_str(&notification.title)];
         let () = msg_send![&*content, setBody: &*NSString::from_str(&notification.body)];
+        if let Some(thread_id) = default_thread_id() {
+            let () =
+                msg_send![&*content, setThreadIdentifier: &*NSString::from_str(&thread_id)];
+        }
         let marker = NSString::from_str(MARKER);
         let yes = NSNumber::new_bool(true);
         let info = NSDictionary::<NSString, AnyObject>::from_slices(&[&*marker], &[yes.as_ref()]);
@@ -1105,10 +1128,29 @@ fn add(
             content: &*content,
             trigger: trigger
         ];
-        let done = RcBlock::new(move |error: *mut NSError| {
-            // SAFETY: an error of the call or nil.
-            done(error.as_ref().map(|e| e.localizedDescription().to_string()));
-        });
+        Some(request)
+    }
+}
+
+/// Asks the framework to show `notification` with the image file `icon`;
+/// `done` hears why it did not, on a queue of the framework's.
+fn add(
+    center: &AnyObject,
+    notification: &Notification,
+    icon: Option<&Path>,
+    done: impl Fn(Option<String>) + 'static,
+) {
+    install();
+    let Some(request) = build_request(notification, icon) else {
+        done(Some("the framework has no notifications".to_owned()));
+        return;
+    };
+    let done = RcBlock::new(move |error: *mut NSError| {
+        // SAFETY: an error of the call or nil.
+        done(unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string()));
+    });
+    // SAFETY: documented method and block signature.
+    unsafe {
         let () = msg_send![
             center,
             addNotificationRequest: &*request,
@@ -1646,5 +1688,30 @@ mod tests {
     #[should_panic(expected = "main thread")]
     fn setting_a_handler_off_the_main_thread_panics() {
         set_foreign_handler(Recorder(Rc::default()));
+    }
+
+    #[test]
+    fn default_thread_id_applies_to_built_requests_and_clears_when_empty() {
+        let notice = Notification::new("session:w1:/tmp", "Tides", "Done");
+        let thread_of = |request: &AnyObject| -> String {
+            // SAFETY: documented properties of `UNNotificationRequest` and `UNNotificationContent`.
+            unsafe {
+                let content: Retained<AnyObject> = msg_send![request, content];
+                let thread: Retained<NSString> = msg_send![&*content, threadIdentifier];
+                thread.to_string()
+            }
+        };
+
+        set_default_thread_id("");
+        let unthreaded = build_request(&notice, None).expect("request");
+        assert_eq!(thread_of(&unthreaded), "");
+
+        set_default_thread_id("icebow");
+        let grouped = build_request(&notice, None).expect("request");
+        assert_eq!(thread_of(&grouped), "icebow");
+
+        set_default_thread_id("");
+        let cleared = build_request(&notice, None).expect("request");
+        assert_eq!(thread_of(&cleared), "");
     }
 }

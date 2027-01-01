@@ -168,6 +168,9 @@ fn call(row: &Row, value: &str, settings: &HostSettings, projects: &[Project]) -
         "auto-allow:" => {
             Call::Unasked { host: HostId(if id == HERE { THIS_COMPUTER.to_owned() } else { id }), unasked: on }
         }
+        "auto-move:" => {
+            Call::MovesUnasked { host: HostId(if id == HERE { THIS_COMPUTER.to_owned() } else { id }), unasked: on }
+        }
         "project:" if on => Call::AddProject { path: id },
         "project:" => {
             let project = projects.iter().find(|project| Path::new(&project.path) == Path::new(&id));
@@ -257,6 +260,10 @@ mod tests {
         assert_eq!(
             told(&settings, "auto-allow:here", "true"),
             Call::Unasked { host: HostId(THIS_COMPUTER.into()), unasked: true }
+        );
+        assert_eq!(
+            told(&settings, "auto-move:here", "true"),
+            Call::MovesUnasked { host: HostId(THIS_COMPUTER.into()), unasked: true }
         );
         assert_eq!(told(&settings, "project:/code/new", "true"), Call::AddProject { path: "/code/new".into() });
         assert_eq!(

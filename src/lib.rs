@@ -8,7 +8,7 @@ mod prefs;
 
 pub(crate) use audio::{sound, voice};
 pub(crate) use desk::plugins;
-pub use prefs::i18n::translations;
+pub use prefs::i18n::{startup_translations, translations};
 pub(crate) use prefs::{i18n, keybindings};
 mod presence;
 mod program;
@@ -20,6 +20,8 @@ mod terminal;
 mod timeline;
 mod ui;
 
+#[cfg(test)]
+pub(crate) use program::test_support;
 pub(crate) use program::updates;
 pub(crate) use remote::{looking, simulator, unlock};
 pub(crate) use timeline::drafts;

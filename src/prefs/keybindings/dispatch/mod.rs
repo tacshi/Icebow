@@ -1166,9 +1166,13 @@ impl Keybindings {
     /// Whether `trigger` now closes something ahead of the active card.
     fn dismisses_first(self, trigger: &Binding) -> bool {
         let _ = self.handlers_version.get();
+        let keys_of = self.keys_of.get();
         let gates: Vec<ActionGate> = self.handlers.with(|map| {
             let entries = map.get(&ActionId::NavDismiss).into_iter().flatten();
-            entries.filter(|entry| entry.before_cards).filter_map(|entry| entry.active.clone()).collect()
+            entries
+                .filter(|entry| entry.before_cards && keys_of.reaches(entry.in_overlay))
+                .filter_map(|entry| entry.active.clone())
+                .collect()
         });
         gates.iter().any(|open| open()) && self.bound_to(trigger).contains(&ActionId::NavDismiss)
     }
@@ -1189,10 +1193,26 @@ impl Keybindings {
         self.a_handler_is_active(&[action], keys_of)
     }
 
+    fn has_multiple_visible_cards(self) -> bool {
+        let _ = self.cards_version.get();
+        let keys_of = self.keys_of.get();
+        let reach = CardReach::of(keys_of, self.nav.mode(), self.nav.active_trapping_scope_id());
+        self.cards
+            .try_with(|cards| {
+                cards.iter().filter(|c| reach.covers(c) && c.visible.is_none_or(|gate| gate.get())).take(2).count() >= 2
+            })
+            .unwrap_or(false)
+    }
+
     fn any_conditional_handler_active(self, actions: &[ActionId]) -> bool {
         let keys_of = self.keys_of.get();
         if self.is_recording.get() || self.quick_bind.with(Option::is_some) || keys_of == KeysOf::Nobody {
             return false;
+        }
+        if actions.iter().any(|a| matches!(a, ActionId::CardPrevCard | ActionId::CardNextCard))
+            && self.has_multiple_visible_cards()
+        {
+            return true;
         }
         if actions.iter().any(|a| a.scope() == ActionScope::Card) && self.active_card_handles(actions) {
             return true;
@@ -1404,6 +1424,7 @@ impl Keybindings {
         self.last_input.set(LastInput::Keyboard);
         self.used_shortcut.set(true);
         if self.composer_confirm_active.get_untracked()
+            && !self.keys_of.get_untracked().covers_sessions()
             && let Some(stroke) = target.keystroke(current_os)
             && stroke.modifiers == nsh_core::keymap::Modifiers::default()
         {
@@ -1478,7 +1499,8 @@ impl Keybindings {
                 other => !on_list || other.scope() != ActionScope::Card,
             });
         }
-        let composer_confirm = self.composer_confirm_active.get_untracked();
+        let composer_confirm =
+            self.composer_confirm_active.get_untracked() && !self.keys_of.get_untracked().covers_sessions();
         matched.sort_by_key(|action| {
             if composer_confirm
                 && matches!(action, ActionId::ComposerSend | ActionId::ComposerSendTo | ActionId::NavDismiss)

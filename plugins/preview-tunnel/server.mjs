@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { createInterface } from 'node:readline';
 
 import { hostCall, serve } from './sdk.mjs';
 
@@ -100,14 +101,30 @@ function appendLog(entry, line) {
   if (entry.logs.length > 30) entry.logs.shift();
 }
 
+function clearTunnelHandles(entry) {
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+  if (entry.expiry) {
+    clearTimeout(entry.expiry);
+    entry.expiry = null;
+  }
+  if (entry.rlOut) {
+    entry.rlOut.close();
+    entry.rlOut = null;
+  }
+  if (entry.rlErr) {
+    entry.rlErr.close();
+    entry.rlErr = null;
+  }
+}
+
 function stopTunnel(port) {
   const entry = tunnels.get(port);
   if (!entry) return false;
   tunnels.delete(port);
-  if (entry.timer) clearTimeout(entry.timer);
-  if (entry.expiry) clearTimeout(entry.expiry);
-  if (entry.rlOut) entry.rlOut.close();
-  if (entry.rlErr) entry.rlErr.close();
+  clearTunnelHandles(entry);
   if (entry.child && !entry.child.killed) {
     entry.child.kill('SIGTERM');
   }
@@ -228,6 +245,7 @@ function startCloudflared(port, label, session, minutes) {
     let settled = false;
 
     const timer = setTimeout(async () => {
+      if (tunnels.get(port) !== entry) return;
       if (!settled) {
         settled = true;
         await pushCanvasState();
@@ -237,6 +255,7 @@ function startCloudflared(port, label, session, minutes) {
     entry.timer = timer;
 
     const onLine = async (line) => {
+      if (tunnels.get(port) !== entry) return;
       appendLog(entry, line);
       const match = String(line).match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
       if (match && !entry.url) {
@@ -253,35 +272,44 @@ function startCloudflared(port, label, session, minutes) {
       }
     };
 
-    entry.rlOut = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    entry.rlErr = createInterface({ input: child.stderr, crlfDelay: Infinity });
-    entry.rlOut.on('line', onLine);
-    entry.rlErr.on('line', onLine);
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      if (entry.rlOut) entry.rlOut.close();
-      if (entry.rlErr) entry.rlErr.close();
-      if (tunnels.get(port) === entry) tunnels.delete(port);
-      if (!settled) {
-        settled = true;
-        reject(new Error(`Failed to launch cloudflared: ${err.message}`));
-      }
-    });
-    child.on('exit', async (code) => {
-      if (entry.rlOut) entry.rlOut.close();
-      if (entry.rlErr) entry.rlErr.close();
+    try {
+      entry.rlOut = createInterface({ input: child.stdout, crlfDelay: Infinity });
+      entry.rlErr = createInterface({ input: child.stderr, crlfDelay: Infinity });
+      entry.rlOut.on('line', onLine);
+      entry.rlErr.on('line', onLine);
+      child.on('error', (err) => {
+        clearTunnelHandles(entry);
+        if (tunnels.get(port) === entry) tunnels.delete(port);
+        if (!settled) {
+          settled = true;
+          reject(new Error(`Failed to launch cloudflared: ${err.message}`));
+        }
+      });
+      child.on('exit', async (code) => {
+        clearTunnelHandles(entry);
+        if (tunnels.get(port) === entry) {
+          entry.status = 'stopped';
+          appendLog(entry, `cloudflared exited (${code ?? 'signal'})`);
+          tunnels.delete(port);
+          await pushCanvasState();
+        }
+        if (!settled) {
+          settled = true;
+          reject(new Error(`cloudflared exited early (code ${code ?? 'unknown'}).`));
+        }
+      });
+    } catch (err) {
       if (tunnels.get(port) === entry) {
-        entry.status = 'stopped';
-        appendLog(entry, `cloudflared exited (${code ?? 'signal'})`);
-        tunnels.delete(port);
-        await pushCanvasState();
+        stopTunnel(port);
+      } else {
+        clearTunnelHandles(entry);
+        if (entry.child && !entry.child.killed) entry.child.kill('SIGTERM');
       }
       if (!settled) {
         settled = true;
-        clearTimeout(timer);
-        reject(new Error(`cloudflared exited early (code ${code ?? 'unknown'}).`));
+        reject(err);
       }
-    });
+    }
   });
 }
 
@@ -356,6 +384,7 @@ function startTailscale(port, label, session, provider, minutes) {
     let settled = false;
 
     const timer = setTimeout(async () => {
+      if (tunnels.get(port) !== entry) return;
       if (!settled) {
         settled = true;
         if (!entry.url && fallbackUrl) {
@@ -369,11 +398,12 @@ function startTailscale(port, label, session, provider, minutes) {
     entry.timer = timer;
 
     const onLine = async (line) => {
+      if (tunnels.get(port) !== entry) return;
       appendLog(entry, line);
       // Tailscale waits for the person here; the address would answer nothing yet.
       if (/not enabled on your tailnet/i.test(String(line)) && !settled) {
         settled = true;
-        stopTunnel(port);
+        if (tunnels.get(port) === entry) stopTunnel(port);
         await pushCanvasState();
         reject(
           new Error(
@@ -397,44 +427,65 @@ function startTailscale(port, label, session, provider, minutes) {
       }
     };
 
-    entry.rlOut = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    entry.rlErr = createInterface({ input: child.stderr, crlfDelay: Infinity });
-    entry.rlOut.on('line', onLine);
-    entry.rlErr.on('line', onLine);
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      if (entry.rlOut) entry.rlOut.close();
-      if (entry.rlErr) entry.rlErr.close();
-      if (tunnels.get(port) === entry) tunnels.delete(port);
-      if (!settled) {
-        settled = true;
-        reject(new Error(`Failed to launch tailscale ${way}: ${err.message}`));
-      }
-    });
-    child.on('exit', async (code) => {
-      if (entry.rlOut) entry.rlOut.close();
-      if (entry.rlErr) entry.rlErr.close();
-      if (tunnels.get(port) === entry) {
-        if (code === 0 && (entry.url || fallbackUrl)) {
-          if (!entry.url) entry.url = fallbackUrl;
-          entry.status = 'live';
-          if (!settled) {
-            settled = true;
-            clearTimeout(timer);
-            await pushCanvasState();
-            resolve(entry);
-          }
-          return;
+    try {
+      entry.rlOut = createInterface({ input: child.stdout, crlfDelay: Infinity });
+      entry.rlErr = createInterface({ input: child.stderr, crlfDelay: Infinity });
+      entry.rlOut.on('line', onLine);
+      entry.rlErr.on('line', onLine);
+      child.on('error', (err) => {
+        clearTunnelHandles(entry);
+        if (tunnels.get(port) === entry) tunnels.delete(port);
+        if (!settled) {
+          settled = true;
+          reject(new Error(`Failed to launch tailscale ${way}: ${err.message}`));
         }
-        tunnels.delete(port);
-        await pushCanvasState();
+      });
+      child.on('exit', async (code) => {
+        if (entry.rlOut) {
+          entry.rlOut.close();
+          entry.rlOut = null;
+        }
+        if (entry.rlErr) {
+          entry.rlErr.close();
+          entry.rlErr = null;
+        }
+        if (tunnels.get(port) === entry) {
+          if (code === 0 && (entry.url || fallbackUrl)) {
+            if (!entry.url) entry.url = fallbackUrl;
+            entry.status = 'live';
+            if (!settled) {
+              settled = true;
+              if (entry.timer) {
+                clearTimeout(entry.timer);
+                entry.timer = null;
+              }
+              await pushCanvasState();
+              resolve(entry);
+            }
+            return;
+          }
+          clearTunnelHandles(entry);
+          tunnels.delete(port);
+          await pushCanvasState();
+        }
+        if (!settled) {
+          settled = true;
+          clearTunnelHandles(entry);
+          reject(new Error(`tailscale ${way} exited early (code ${code ?? 'unknown'}).`));
+        }
+      });
+    } catch (err) {
+      if (tunnels.get(port) === entry) {
+        stopTunnel(port);
+      } else {
+        clearTunnelHandles(entry);
+        if (entry.child && !entry.child.killed) entry.child.kill('SIGTERM');
       }
       if (!settled) {
         settled = true;
-        clearTimeout(timer);
-        reject(new Error(`tailscale ${way} exited early (code ${code ?? 'unknown'}).`));
+        reject(err);
       }
-    });
+    }
   });
 }
 

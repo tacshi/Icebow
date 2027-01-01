@@ -185,12 +185,14 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
         let picture = quote.with_untracked(|quote| {
             quote.quoted_picture().map(|(name, address)| (name.to_owned(), address.to_owned()))
         });
-        let has_picture = picture.is_some();
+        let is_video_quote = picture.as_ref().is_some_and(|(name, _)| crate::timeline::is_video(name));
+        let has_picture = picture.is_some() && !is_video_quote;
         let flat = |words: &str| words.split_whitespace().collect::<Vec<_>>().join(" ");
         let role = quote.with_untracked(|quote| {
             quote.quoted_sidecar().map(|(handle, body)| (handle.to_owned(), flat(&unmarked(body))))
         });
         let what = match (&picture, &role) {
+            (Some((name, _)), _) if is_video_quote => name.clone(),
             (Some((name, _)), _) if name.is_empty() => "a picture".to_owned(),
             (Some((name, _)), _) => tr_args_string("app.ui_line.the_picture_name", &[("name", &name)]),
             (None, Some((handle, body))) => format!("@{handle}: {body}"),
@@ -218,6 +220,11 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
         };
         let failed = signal(false);
         let mark = match (&picture, &role) {
+            (Some(_), _) if is_video_quote => view()
+                .flex_shrink_0()
+                .text_color(crate::ui::paint::MUTED_FG)
+                .child(icon(Icon::Video, 13.0))
+                .into_element(),
             (Some((_, address)), _) => {
                 let address = address.clone();
                 let picture_at = picture_at.clone();

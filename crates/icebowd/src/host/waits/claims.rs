@@ -15,8 +15,8 @@ use tokio::{
     time::Instant,
 };
 
-use super::at_most;
 use crate::{
+    agent::waits_for,
     host::{
         devices::Simulators,
         sessions::Sessions,
@@ -181,7 +181,7 @@ impl Claims {
             bail!("claim needs `what`: the thing to claim, in a few plain words.")
         }
         let (cached_label, mut label_complete) = self.resolve_cached_label(&what);
-        let until = Instant::now() + at_most(wait);
+        let until = Instant::now() + waits_for(wait);
         let mut changes = self.shared.listen();
         let mut waiting = false;
         loop {

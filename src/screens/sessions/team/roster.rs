@@ -9,7 +9,7 @@ use nsh_core::{FadingEdge, prelude::*};
 
 use super::{
     BOARD_COLUMN, FocusedMember, InMain, Panel, PillTone, TeamTab, member_custom_branch, member_display_name,
-    member_tree_steps, pill_chip, resolve_member_host,
+    member_tree_steps, moves_from, open_move, pill_chip, resolve_member_host,
     status::{self, TasksTabActivity},
     task_progress_bar,
 };
@@ -21,8 +21,8 @@ use crate::{
     ui::{
         INSTANT, Icon, Ink, NavFocusable, STRONG, Type, branch_status_mark, concise_outcome, disclosure_chevron,
         fingers, format_elapsed_ms, icon, ink, inset_row_divider, inset_step_rail_list, label, live_clock_ms,
-        live_settled, mono, pressable, quiet_panel_card, stage_scroll, stop_circle_button, touch_target, tree_divider,
-        tree_header_glyph,
+        live_settled, mono, pressable, quiet_panel_card, small_icon_button_sized, stage_scroll, stop_circle_button,
+        touch_target, tree_divider, tree_header_glyph,
     },
 };
 
@@ -201,6 +201,7 @@ fn team_roster_branch(
     let card_test_id =
         stored(if is_lead { "team-member-card-lead".to_owned() } else { format!("team-member-card-{}", sid.get().0) });
     let stop_test_id = stored(if is_lead { "team-stop-lead".to_owned() } else { format!("team-stop-{}", sid.get().0) });
+    let move_test_id = stored(format!("team-move-{}", sid.get().0));
 
     let is_active = computed(move || status::member_is_display_active(&member()));
     let tone = computed(move || tasks_list.with(|t| status::member_row_tone_from(&member(), t, is_lead)));
@@ -343,6 +344,25 @@ fn team_roster_branch(
             })
         },
     );
+    let from = computed(move || {
+        let m = member();
+        moves_from(desk, root_host, m.host.as_ref(), &m.session)
+    });
+    let move_btn = when(
+        move || from.get().is_some(),
+        move || {
+            let name = move || {
+                let title = member_display_name(&member());
+                tr_args("app.sessions_team.move_m_title_to", &[("m_title", &title)])
+            };
+            let side = if touch { 28.0 } else { 24.0 };
+            small_icon_button_sized(Icon::MoveTo, side, name).test_id(&move_test_id.get()).on_press(move || {
+                if let Some(host) = from.get_untracked() {
+                    open_move(desk, host, &sid.get());
+                }
+            })
+        },
+    );
     let chevron = when(
         move || !shown_beside(),
         || {
@@ -363,6 +383,7 @@ fn team_roster_branch(
         .min_h(px(22.0))
         .flex_shrink_0()
         .pointer_events(PointerEvents::BoxNone)
+        .child(view().flex_shrink_0().pointer_events(PointerEvents::Auto).child(move_btn))
         .child(view().flex_shrink_0().pointer_events(PointerEvents::Auto).child(stop_btn))
         .child(view().pointer_events(PointerEvents::None).accessibility_elements_hidden(true).child(chevron));
 

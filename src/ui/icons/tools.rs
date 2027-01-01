@@ -5,6 +5,8 @@
 //! `<filter>`, or `<text>`) so NSH's vector renderer draws them crisply at 12–32pt across
 //! macOS, Windows, Linux, iOS, and Android in light and dark themes.
 
+use std::sync::OnceLock;
+
 use super::data_url;
 
 /// Width over height of [`terminal_badge_source`]'s tile.
@@ -14,9 +16,14 @@ pub(super) const TERMINAL_BADGE_ASPECT: f32 = 19.0 / 15.0;
 /// dark, glossy screen wider than it is tall, in a thin dark outline. Its colors are its own, the
 /// same in every theme.
 pub(super) fn terminal_badge_source() -> String {
-    data_url(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-0.5 -0.5 19 15" preserveAspectRatio="none"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3E4044"/><stop offset="0.25" stop-color="#3B3D41"/><stop offset="0.45" stop-color="#2F3236"/><stop offset="0.6" stop-color="#2C2E32"/><stop offset="1" stop-color="#2A2C30"/></linearGradient><radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="9" cy="0" r="8.5"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.18"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></radialGradient><linearGradient id="shine" gradientUnits="userSpaceOnUse" x1="1.5" y1="0" x2="16.5" y2="0"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0"/><stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.28"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></linearGradient></defs><rect x="-0.5" y="-0.5" width="19" height="15" rx="4.5" fill="#000000" fill-opacity="0.24"/><rect width="18" height="14" rx="4" fill="url(#bg)"/><rect width="18" height="14" rx="4" fill="url(#glow)"/><rect x="1.5" y="0.75" width="15" height="0.75" fill="url(#shine)"/><rect x="0.25" y="0.25" width="17.5" height="13.5" rx="3.75" fill="none" stroke="#000000" stroke-opacity="0.18" stroke-width="0.5"/><path d="M5.46 3.94 8.46 6.84 5.46 9.75M8.75 9.94h4" fill="none" stroke="#83F18C" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
-    )
+    static CACHED: OnceLock<String> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            data_url(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-0.5 -0.5 19 15" preserveAspectRatio="none"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3E4044"/><stop offset="0.25" stop-color="#3B3D41"/><stop offset="0.45" stop-color="#2F3236"/><stop offset="0.6" stop-color="#2C2E32"/><stop offset="1" stop-color="#2A2C30"/></linearGradient><radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="9" cy="0" r="8.5"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.18"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></radialGradient><linearGradient id="shine" gradientUnits="userSpaceOnUse" x1="1.5" y1="0" x2="16.5" y2="0"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0"/><stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.28"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></linearGradient></defs><rect x="-0.5" y="-0.5" width="19" height="15" rx="4.5" fill="#000000" fill-opacity="0.24"/><rect width="18" height="14" rx="4" fill="url(#bg)"/><rect width="18" height="14" rx="4" fill="url(#glow)"/><rect x="1.5" y="0.75" width="15" height="0.75" fill="url(#shine)"/><rect x="0.25" y="0.25" width="17.5" height="13.5" rx="3.75" fill="none" stroke="#000000" stroke-opacity="0.18" stroke-width="0.5"/><path d="M5.46 3.94 8.46 6.84 5.46 9.75M8.75 9.94h4" fill="none" stroke="#83F18C" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
+            )
+        })
+        .clone()
 }
 
 /// Recognized program, package manager, runtime, or coding agent running inside a Rex terminal pane.
@@ -462,11 +469,16 @@ impl ToolIcon {
 
     /// Full-bleed `24x24` app-badge tile SVG `data:` URL for Rex's sidebar stacked icon deck.
     pub fn badge_source(self) -> String {
-        let (top, bottom, glyph) = self.badge_parts();
-        let markup = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{top}"/><stop offset="1" stop-color="{bottom}"/></linearGradient></defs><rect width="24" height="24" fill="url(#bg)"/>{glyph}</svg>"##
-        );
-        data_url(&markup)
+        static CACHE: [OnceLock<String>; 41] = [const { OnceLock::new() }; 41];
+        CACHE[self as usize]
+            .get_or_init(|| {
+                let (top, bottom, glyph) = self.badge_parts();
+                let markup = format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{top}"/><stop offset="1" stop-color="{bottom}"/></linearGradient></defs><rect width="24" height="24" fill="url(#bg)"/>{glyph}</svg>"##
+                );
+                data_url(&markup)
+            })
+            .clone()
     }
 
     fn badge_parts(self) -> (&'static str, &'static str, &'static str) {

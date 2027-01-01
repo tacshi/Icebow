@@ -378,10 +378,11 @@ impl NodeView for Chip {
 }
 
 /// `blocks` with what their words name as chips: a link whose words name a file
-/// (`[@moon.rs](src/moon.rs)`), and a session `naming` knows by its id (`w4`, `w7 on The studio PC`).
+/// (`[@moon.rs](src/moon.rs)`), and a session `naming` knows by its id (`w-4k9m2x`,
+/// `w-4k9m2x on The studio PC`).
 fn chipped(schema: &Schema, blocks: &Fragment, naming: Option<&Naming>) -> Fragment {
     let computers = naming.map(|naming| naming.computers()).unwrap_or_default();
-    let known = |id: &str, on: Option<&str>| naming.and_then(|naming| naming.named(id, on));
+    let known = |id: &str, on: Option<&str>| naming.is_some_and(|naming| naming.named(id, on).is_some());
     let reading = Chipping { schema, computers: &computers, known: &known, names: MarkdownNames::default() };
     Fragment::from((0..blocks.child_count()).map(|at| reading.node(blocks.child(at))).collect::<Vec<_>>())
 }
@@ -389,7 +390,7 @@ fn chipped(schema: &Schema, blocks: &Fragment, naming: Option<&Naming>) -> Fragm
 struct Chipping<'a> {
     schema: &'a Schema,
     computers: &'a [SharedString],
-    known: &'a dyn Fn(&str, Option<&str>) -> Option<super::mention::Named>,
+    known: &'a dyn Fn(&str, Option<&str>) -> bool,
     names: MarkdownNames,
 }
 
@@ -429,13 +430,12 @@ impl Chipping<'_> {
         let mut read = Vec::new();
         let mut from = 0;
         for name in names::names_in(words, self.computers) {
-            let Some(chip) = (self.known)(&name.id, name.on.as_deref()).and_then(|named| {
-                let on = name.on.as_deref().or(named.on.as_deref()).map(|on| (ON, on));
-                let given: Vec<(&str, &str)> = std::iter::once((ID, name.id.as_str())).chain(on).collect();
-                self.atom(SESSION, &given, marks.clone())
-            }) else {
+            if !(self.known)(&name.id, name.on.as_deref()) {
                 continue;
-            };
+            }
+            let on = name.on.as_deref().map(|on| (ON, on));
+            let given: Vec<(&str, &str)> = std::iter::once((ID, name.id.as_str())).chain(on).collect();
+            let Some(chip) = self.atom(SESSION, &given, marks.clone()) else { continue };
             if name.at.start > from {
                 read.push(self.schema.text(&words[from..name.at.start], marks.clone()));
             }
@@ -687,8 +687,8 @@ fn chip_doc(session: &EditorSession, naming: Option<&Naming>) -> bool {
                 } else if marked(&names.code).is_none() {
                     let marks = child.marks().to_vec();
                     for found in names::names_in(words, &computers) {
-                        if let Some(named) = naming.named(&found.id, found.on.as_deref()) {
-                            let on = found.on.as_deref().or(named.on.as_deref()).map(|on| (ON, on));
+                        if naming.named(&found.id, found.on.as_deref()).is_some() {
+                            let on = found.on.as_deref().map(|on| (ON, on));
                             let given: Vec<(&str, &str)> = std::iter::once((ID, found.id.as_str())).chain(on).collect();
                             if let Some(chip) = atom(schema, SESSION, &given, marks.clone()) {
                                 let from = at + utf16_len(&words[..found.at.start]);
@@ -720,8 +720,8 @@ fn is_trailing_mention_punct(c: char) -> bool {
     matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '"' | '\u{201d}' | '\u{2019}')
 }
 
-/// If the caret sits right after a space following a known session reference (e.g. `w1275 ` or
-/// `w191, `), replaces that reference in place with a session chip while keeping the trailing
+/// If the caret sits right after a space following a known session reference (e.g. `w-4k9m2x `
+/// or `w-4k9m2x, `), replaces that reference in place with a session chip while keeping the trailing
 /// punctuation, space, and caret position intact.
 fn chip_before_space(session: &EditorSession, naming: Option<&Naming>) -> bool {
     if session.composing() {
@@ -769,10 +769,10 @@ fn chip_before_space(session: &EditorSession, naming: Option<&Naming>) -> bool {
             if !trimmed[found.at.end..].chars().all(is_trailing_mention_punct) {
                 return false;
             }
-            let Some(named) = naming.named(&found.id, found.on.as_deref()) else {
+            if naming.named(&found.id, found.on.as_deref()).is_none() {
                 return false;
-            };
-            let on = found.on.as_deref().or(named.on.as_deref()).map(|on| (ON, on));
+            }
+            let on = found.on.as_deref().map(|on| (ON, on));
             let given: Vec<(&str, &str)> = std::iter::once((ID, found.id.as_str())).chain(on).collect();
             let Some(chip) = atom(state.schema(), SESSION, &given, child.marks().to_vec()) else {
                 return false;
@@ -792,8 +792,8 @@ fn chip_before_space(session: &EditorSession, naming: Option<&Naming>) -> bool {
 }
 
 /// Detects when a user transaction just inserted a trailing space at a collapsed caret (e.g.
-/// pressing Space, or iOS double-space inserting `. `), while ignoring deletions, chip undos (even
-/// for 2-char IDs like `w1`), and programmatic document replacements.
+/// pressing Space, or iOS double-space inserting `. `), while ignoring deletions, chip undos, and
+/// programmatic document replacements.
 fn inserted_space_at_caret(tr: &Transaction, old: &EditorState, new: &EditorState) -> bool {
     if !tr.doc_changed() {
         return false;

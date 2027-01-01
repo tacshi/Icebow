@@ -3,8 +3,8 @@
 //! Syncs `BuiltIn`, `GitHub`, `RemoteUrl`, `Mcp`, and newly installed or explicitly shared `Custom`
 //! plugins (the latter via on-demand `icebow/2` bundle relay, never inside `shared_config.json`),
 //! along with non-secret config values, write-only secret versions, platform allowlists, single-host
-//! schedule ownership, and deletion tombstones. `LocalDir` and pre-existing unshared `Custom` plugins
-//! remain host-local.
+//! schedule ownership, and deletion tombstones. `LocalDir` and unshared `Custom` plugins remain
+//! host-local.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,11 +22,12 @@ use icebow_proto::{
 use serde_json::Value;
 
 use super::super::{
-    INSTALL_SEQ, PluginManager, PluginSlot, builtin,
+    PluginManager, PluginSlot, builtin,
+    folder::staging::Staged,
     manifest::{
         FetchPolicy, MANIFEST_FILE, NOTICES, PluginManifest, PluginRecord, PluginSource, PluginsState, StoredSecretSync,
     },
-    triggers::now_unix_ms,
+    triggers::later_than,
     updates::{hash_plugin_dir, is_ignored_plugin_entry},
 };
 use crate::host::shared::Change;
@@ -37,8 +38,11 @@ const SYNC_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 /// may say as much as it likes.
 const MAX_DESCRIPTION_CHARS: usize = 400;
 
-fn bump_ms(prev: u64) -> u64 {
-    now_unix_ms().max(prev.saturating_add(1))
+/// The version of a secret changed at `now_ms`: the time itself, so that it only ever grows. Were they
+/// counted instead, a secret cleared and set again, or set on two computers, would have a version that
+/// stood for another one before. None is version 0.
+fn version_of(is_set: bool, now_ms: u64) -> u64 {
+    if is_set { now_ms } else { 0 }
 }
 
 pub(in crate::host::plugins) fn current_os_platform() -> &'static str {
@@ -80,7 +84,7 @@ fn is_supported_here(id: &str, desired: &SyncedPlugin) -> bool {
 }
 
 /// Returns whether a locally installed plugin copy is managed by cross-computer sync.
-/// `LocalDir` plugins and pre-existing/unshared `Custom` plugins (`synced_origin == false`) are
+/// `LocalDir` plugins and unshared `Custom` plugins (`synced_origin == false`) are
 /// never overwritten, deleted, or published automatically by sync.
 pub(in crate::host::plugins) fn is_sync_owned(source: &PluginSource, rec: Option<&PluginRecord>) -> bool {
     match source {
@@ -197,7 +201,7 @@ fn ensure_desired_entry<'a>(
     let entry = st.desired_or_default(id);
     if entry.updated_ms == 0 || entry.deleted {
         let prev = entry.updated_ms.max(entry.purged_ms);
-        let ts = bump_ms(prev);
+        let ts = later_than(prev);
         entry.updated_ms = ts;
         entry.purged_ms = entry.purged_ms.max(if entry.deleted { ts } else { 0 });
         entry.source = Some(synced_source);
@@ -226,124 +230,6 @@ fn ensure_desired_entry<'a>(
 }
 
 impl PluginManager {
-    /// Seeds `synced_desired` with `updated_ms = 1` for pre-existing portable user plugins on
-    /// upgrade, while leaving untouched auto-seeded disabled built-ins (`preview-tunnel`) at `0`
-    /// so a fresh host never overrides or resurrects fleet state.
-    pub(in crate::host::plugins) fn migrate_legacy_sync_state(&self) {
-        let slots: Vec<Arc<PluginSlot>> =
-            self.slots.read().unwrap_or_else(|p| p.into_inner()).values().cloned().collect();
-        let seeded: std::collections::HashSet<&str> = builtin::seeded_ids().collect();
-        let mut changed = false;
-        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        for slot in slots {
-            let id = &slot.manifest.id;
-            let source = match st.record(id).map(|r| r.source.clone()) {
-                Some(s) => s,
-                None if builtin::is_built_in(id) => PluginSource::BuiltIn,
-                // Record-less non-builtin slots stay local-only rather than migrating retroactively.
-                None => continue,
-            };
-            // Never migrate pre-existing `Custom` or `LocalDir` plugins retroactively: only
-            // `Custom` plugins installed or explicitly shared after this change get synced.
-            if matches!(source, PluginSource::Custom | PluginSource::LocalDir { .. }) {
-                continue;
-            }
-            if st.record(id).is_some_and(|r| r.updated_ms > 0) || st.desired(id).is_some() {
-                continue;
-            }
-            let overrides = slot.storage.raw_config_overrides();
-            let has_secret = self.has_plugin_secrets(id);
-            let is_untouched_seeded =
-                seeded.contains(id.as_str()) && !slot.enabled && overrides.is_empty() && !has_secret;
-            if is_untouched_seeded {
-                continue;
-            }
-            let Some(synced_source) = to_synced_source(&source, &slot.dir) else {
-                continue;
-            };
-            let installed_hash = {
-                let existing = st.record(id).map(|r| r.installed_hash.clone()).unwrap_or_default();
-                if existing.is_empty() { hash_plugin_dir(&slot.dir).unwrap_or_default() } else { existing }
-            };
-            let mut config = BTreeMap::new();
-            for (k, v) in overrides.into_iter().filter(|(k, _)| !slot.manifest.keeps_config_here(k)) {
-                config.insert(k, SyncedConfigValue { updated_ms: 1, value: v });
-            }
-            let mut secrets = BTreeMap::new();
-            for sec in &slot.manifest.secrets {
-                if self.secrets.is_configured(id, &sec.key) {
-                    secrets.insert(
-                        sec.key.clone(),
-                        SyncedSecretMeta { updated_ms: 1, configured: true, secret_version: 1 },
-                    );
-                }
-            }
-            let rec = st.record_mut(id);
-            rec.updated_ms = 1;
-            rec.source = source;
-            rec.synced_origin = true;
-            if rec.installed_hash.is_empty() {
-                rec.installed_hash = installed_hash.clone();
-            }
-            for k in config.keys() {
-                rec.config_updated_ms.insert(k.clone(), 1);
-            }
-            for k in secrets.keys() {
-                rec.secrets.insert(
-                    k.clone(),
-                    StoredSecretSync { updated_ms: 1, configured: true, secret_version: 1, local_secret_version: 1 },
-                );
-            }
-            let mut entry = SyncedPlugin {
-                updated_ms: 1,
-                source: Some(synced_source),
-                installed_hash,
-                platforms: normalize_platforms(&slot.manifest.platforms),
-                schedule_host: slot.manifest.runs_on_one_host().then(|| self.own_host_id()).flatten(),
-                enabled: slot.enabled,
-                config,
-                secrets,
-                ..SyncedPlugin::default()
-            };
-            describe(&mut entry, &slot.manifest);
-            *st.desired_or_default(id) = entry;
-            changed = true;
-        }
-        if changed {
-            let _ = st.save(&self.plugins_root);
-        }
-    }
-
-    /// Adds the icon and the description to records from before they kept them. The record is made just
-    /// later than it was, so that it spreads and yet any change made to it elsewhere since still wins.
-    pub(in crate::host::plugins) fn describe_older_records(&self) {
-        let slots: Vec<Arc<PluginSlot>> =
-            self.slots.read().unwrap_or_else(|p| p.into_inner()).values().cloned().collect();
-        let mut changed = false;
-        for slot in slots {
-            let id = &slot.manifest.id;
-            let source = self.resolved_source(&slot);
-            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if !is_sync_owned(&source, st.record(id)) {
-                continue;
-            }
-            let Some(entry) = st.desired_mut(id).filter(|p| p.updated_ms > 0 && !p.deleted && p.icon.is_none()) else {
-                continue;
-            };
-            describe(entry, &slot.manifest);
-            entry.updated_ms += 1;
-            let ts = entry.updated_ms;
-            if st.record(id).is_some() {
-                let rec = st.record_mut(id);
-                rec.updated_ms = rec.updated_ms.max(ts);
-            }
-            changed = true;
-        }
-        if changed {
-            let _ = self.state.lock().unwrap_or_else(|p| p.into_inner()).save(&self.plugins_root);
-        }
-    }
-
     /// Returns this host's stable cryptographic identifier (`HostId`), or `None` if `host.key`
     /// has not been generated yet.
     pub(in crate::host::plugins) fn own_host_id(&self) -> Option<String> {
@@ -376,7 +262,7 @@ impl PluginManager {
         let Some(own_id) = self.own_host_id() else {
             return true;
         };
-        let ts = bump_ms(entry.updated_ms);
+        let ts = later_than(entry.updated_ms);
         entry.updated_ms = ts;
         entry.schedule_host = Some(own_id);
         if let Some(rec) = st.record(id).cloned() {
@@ -416,7 +302,7 @@ impl PluginManager {
         let prev =
             st.record(id).map_or(0, |r| r.updated_ms).max(st.desired(id).map_or(0, |p| p.updated_ms.max(p.purged_ms)));
         let was_deleted = st.desired(id).is_some_and(|p| p.deleted);
-        let ts = bump_ms(prev);
+        let ts = later_than(prev);
         let rec = st.record_mut(id);
         rec.updated_ms = ts;
         rec.synced_origin = true;
@@ -457,7 +343,7 @@ impl PluginManager {
     ) {
         let id = &manifest.id;
         let prev = st.record(id).map_or(0, |r| r.updated_ms).max(st.desired(id).map_or(0, |p| p.updated_ms));
-        let ts = bump_ms(prev);
+        let ts = later_than(prev);
         if let Some(entry) = ensure_desired_entry(st, manifest, source, plugin_dir, own_host_id, enabled) {
             entry.updated_ms = entry.updated_ms.max(ts);
             entry.enabled = enabled;
@@ -484,7 +370,7 @@ impl PluginManager {
             .unwrap_or(0)
             .max(st.desired(id).and_then(|p| p.config.get(key)).map_or(0, |c| c.updated_ms))
             .max(st.desired(id).map_or(0, |p| p.purged_ms));
-        let ts = bump_ms(prev);
+        let ts = later_than(prev);
         if let Some(entry) = ensure_desired_entry(st, manifest, source, plugin_dir, own_host_id, enabled) {
             let final_ts = ts.max(entry.purged_ms.saturating_add(1));
             entry.config.insert(key.to_owned(), SyncedConfigValue { updated_ms: final_ts, value });
@@ -513,7 +399,7 @@ impl PluginManager {
             .unwrap_or(0)
             .max(st.desired(id).and_then(|p| p.tool_auto_allow.get(tool)).map_or(0, |c| c.updated_ms))
             .max(st.desired(id).map_or(0, |p| p.purged_ms));
-        let ts = bump_ms(prev);
+        let ts = later_than(prev);
         if let Some(entry) = ensure_desired_entry(st, manifest, source, plugin_dir, own_host_id, enabled) {
             let final_ts = ts.max(entry.purged_ms.saturating_add(1));
             entry
@@ -541,7 +427,7 @@ impl PluginManager {
             .record(id)
             .map_or(0, |r| r.notices_updated_ms)
             .max(st.desired(id).map_or(0, |p| p.notices.updated_ms.max(p.purged_ms)));
-        let ts = bump_ms(prev);
+        let ts = later_than(prev);
         if let Some(entry) = ensure_desired_entry(st, manifest, source, plugin_dir, own_host_id, enabled) {
             let final_ts = ts.max(entry.purged_ms.saturating_add(1));
             entry.notices = SyncedBool { updated_ms: final_ts, value: notices_enabled };
@@ -567,11 +453,10 @@ impl PluginManager {
         let prev_rec = st.record(id).and_then(|r| r.secrets.get(key).cloned()).unwrap_or_default();
         let prev_des = st.desired(id).and_then(|p| p.secrets.get(key).cloned()).unwrap_or_default();
         let prev_ts = prev_rec.updated_ms.max(prev_des.updated_ms).max(st.desired(id).map_or(0, |p| p.purged_ms));
-        let ts = bump_ms(prev_ts);
-        let next_version =
-            if configured { prev_rec.secret_version.max(prev_des.secret_version).saturating_add(1).max(1) } else { 0 };
+        let ts = later_than(prev_ts.max(prev_rec.secret_version).max(prev_des.secret_version));
         if let Some(entry) = ensure_desired_entry(st, manifest, source, plugin_dir, own_host_id, enabled) {
             let final_ts = ts.max(entry.purged_ms.saturating_add(1));
+            let next_version = version_of(configured, final_ts);
             entry.secrets.insert(
                 key.to_owned(),
                 SyncedSecretMeta { updated_ms: final_ts, configured, secret_version: next_version },
@@ -604,11 +489,10 @@ impl PluginManager {
         let prev_rec = st.record(id).and_then(|r| r.webhook_inbox.clone()).unwrap_or_default();
         let prev_des = st.desired(id).and_then(|p| p.webhook_inbox.clone()).unwrap_or_default();
         let prev_ts = prev_rec.updated_ms.max(prev_des.updated_ms).max(st.desired(id).map_or(0, |p| p.purged_ms));
-        let ts = bump_ms(prev_ts);
-        let next_version =
-            if configured { prev_rec.secret_version.max(prev_des.secret_version).saturating_add(1).max(1) } else { 0 };
+        let ts = later_than(prev_ts.max(prev_rec.secret_version).max(prev_des.secret_version));
         if let Some(entry) = ensure_desired_entry(st, manifest, source, plugin_dir, own_host_id, enabled) {
             let final_ts = ts.max(entry.purged_ms.saturating_add(1));
+            let next_version = version_of(configured, final_ts);
             entry.webhook_inbox =
                 Some(SyncedSecretMeta { updated_ms: final_ts, configured, secret_version: next_version });
             let rec_ts = entry.updated_ms;
@@ -625,7 +509,7 @@ impl PluginManager {
 
     pub(in crate::host::plugins) fn record_local_remove_in(st: &mut PluginsState, id: &str) {
         let prev = st.desired(id).map_or(0, |p| p.updated_ms.max(p.purged_ms));
-        let ts = bump_ms(prev);
+        let ts = later_than(prev);
         *st.desired_or_default(id) = SyncedPlugin {
             updated_ms: ts,
             source: None,
@@ -1127,33 +1011,24 @@ impl PluginManager {
                 if manifest_json.len() > MAX_SYNCED_MCP_MANIFEST_BYTES {
                     bail!("Synced MCP manifest for `{id}` exceeds {MAX_SYNCED_MCP_MANIFEST_BYTES} bytes.");
                 }
-                std::fs::create_dir_all(&self.plugins_root)?;
-                let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
-                let staging = self.plugins_root.join(format!(".sync-mcp-{id}-{}-{seq}", std::process::id()));
-                let _ = std::fs::remove_dir_all(&staging);
-                std::fs::create_dir_all(&staging)?;
+                let staging = Staged::new(&self.plugins_root)?;
                 std::fs::write(staging.join(MANIFEST_FILE), manifest_json)?;
-                let res = async {
-                    let parsed = PluginManifest::load(&staging)?;
-                    if parsed.tier != PluginTier::Mcp {
-                        bail!("Synced MCP manifest for `{id}` must declare tier `mcp`.");
-                    }
-                    if parsed.id != id {
-                        bail!("Synced MCP manifest id `{}` does not match `{id}`.", parsed.id);
-                    }
-                    let want = expected_hash.trim();
-                    if !want.is_empty() {
-                        let actual = hash_plugin_dir(&staging)?;
-                        if !actual.eq_ignore_ascii_case(want) {
-                            bail!("{HASH_MISMATCH_PREFIX} expected {want}, got {actual}");
-                        }
-                    }
-                    self.install_from_dir_inner(&staging, PluginSource::Mcp, enabled, Some(id), false).await?;
-                    Ok(())
+                let parsed = PluginManifest::load(&staging)?;
+                if parsed.tier != PluginTier::Mcp {
+                    bail!("Synced MCP manifest for `{id}` must declare tier `mcp`.");
                 }
-                .await;
-                let _ = std::fs::remove_dir_all(&staging);
-                res
+                if parsed.id != id {
+                    bail!("Synced MCP manifest id `{}` does not match `{id}`.", parsed.id);
+                }
+                let want = expected_hash.trim();
+                if !want.is_empty() {
+                    let actual = hash_plugin_dir(&staging)?;
+                    if !actual.eq_ignore_ascii_case(want) {
+                        bail!("{HASH_MISMATCH_PREFIX} expected {want}, got {actual}");
+                    }
+                }
+                self.install_from_dir_inner(&staging, PluginSource::Mcp, enabled, Some(id), false).await?;
+                Ok(())
             }
             SyncedPluginSource::Bundle { .. } | SyncedPluginSource::Unknown => {
                 bail!("Unsupported plugin source.")
@@ -1239,43 +1114,28 @@ impl PluginManager {
             bail!("Plugin bundle exceeds {} KiB.", MAX_PLUGIN_BUNDLE_BYTES / 1024);
         }
 
-        std::fs::create_dir_all(&self.plugins_root)?;
-        let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
-        let staging = self.plugins_root.join(format!(".sync-bundle-{id}-{}-{seq}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&staging);
-        std::fs::create_dir_all(&staging)?;
-        let effective_enabled = local_override.unwrap_or(desired.enabled);
-        let res = async {
-            for (rel, bytes) in &bundle.files {
-                if !is_clean_bundle_rel_path(rel) {
-                    bail!("Invalid relative path `{rel}` in plugin bundle.");
-                }
-                let dst = staging.join(rel);
-                if let Some(parent) = dst.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(&dst, &bytes.0)?;
+        let staging = Staged::new(&self.plugins_root)?;
+        for (rel, bytes) in &bundle.files {
+            if !is_clean_bundle_rel_path(rel) {
+                bail!("Invalid relative path `{rel}` in plugin bundle.");
             }
-            let actual = hash_plugin_dir(&staging)?;
-            if !actual.eq_ignore_ascii_case(&want) {
-                self.set_hash_mismatch(&id, &want);
-                bail!("{HASH_MISMATCH_PREFIX} expected {want}, got {actual}");
+            let dst = staging.join(rel);
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)?;
             }
-            let parsed = PluginManifest::load(&staging)?;
-            if parsed.id != id {
-                bail!("Bundled plugin id `{}` does not match `{id}`.", parsed.id);
-            }
-            self.install_from_dir_inner(&staging, PluginSource::Custom, effective_enabled, Some(&id), false).await?;
-            {
-                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                st.record_mut(&id).synced_origin = true;
-                let _ = st.save(&self.plugins_root);
-            }
-            Ok(())
+            std::fs::write(&dst, &bytes.0)?;
         }
-        .await;
-        let _ = std::fs::remove_dir_all(&staging);
-        res?;
+        let actual = hash_plugin_dir(&staging)?;
+        if !actual.eq_ignore_ascii_case(&want) {
+            self.set_hash_mismatch(&id, &want);
+            bail!("{HASH_MISMATCH_PREFIX} expected {want}, got {actual}");
+        }
+        let parsed = PluginManifest::load(&staging)?;
+        if parsed.id != id {
+            bail!("Bundled plugin id `{}` does not match `{id}`.", parsed.id);
+        }
+        let enabled = local_override.unwrap_or(desired.enabled);
+        self.install_from_dir_inner(&staging, PluginSource::Custom, enabled, Some(&id), false).await?;
         self.clear_sync_state(&id);
         self.sync_notify.notify_one();
         self.shared.tell(Change::Settings);
@@ -1356,7 +1216,7 @@ impl PluginManager {
             if entry.deleted {
                 bail!("Plugin `{id}` has been removed.");
             }
-            let ts = bump_ms(entry.updated_ms);
+            let ts = later_than(entry.updated_ms);
             entry.updated_ms = ts;
             entry.schedule_host = next_owner;
             if let Some(rec) = st.record(id).cloned() {
@@ -1440,22 +1300,19 @@ impl PluginManager {
             if !slot.manifest.secrets.iter().any(|s| s.key == key) {
                 continue;
             }
-            let allowed = {
-                let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            {
+                // Held throughout: what is set here meanwhile would be written over.
+                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 let desired_ok = st
                     .desired(plugin)
                     .filter(|p| !p.deleted)
                     .and_then(|p| p.secrets.get(key))
                     .is_some_and(|sm| sm.configured && sm.secret_version == entry.secret_version);
                 let local_v = st.record(plugin).and_then(|r| r.secrets.get(key)).map_or(0, |s| s.local_secret_version);
-                desired_ok && entry.secret_version > local_v
-            };
-            if !allowed {
-                continue;
-            }
-            self.secrets.set(plugin, key, Some(&entry.value)).with_context(|| format!("store {plugin}.{key}"))?;
-            {
-                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                if !desired_ok || entry.secret_version <= local_v {
+                    continue;
+                }
+                self.secrets.set(plugin, key, Some(&entry.value)).with_context(|| format!("store {plugin}.{key}"))?;
                 let desired_ts = st.desired(plugin).and_then(|p| p.secrets.get(key)).map_or(0, |sm| sm.updated_ms);
                 let rec = st.record_mut(plugin);
                 let sec = rec.secrets.entry(key.to_owned()).or_default();

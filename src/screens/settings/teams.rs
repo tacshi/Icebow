@@ -37,7 +37,7 @@ pub(super) fn fleet_providers_of(host_settings: &[Option<HostSettings>]) -> Vec<
     for s in host_settings.iter().flatten() {
         for agent in &s.agents {
             if agent.found && !agent.disabled && !out.iter().any(|p| p.id == agent.id) {
-                out.push(TeamProvider { id: agent.id.clone(), name: agent.called().to_owned() });
+                out.push(TeamProvider { id: agent.id.clone(), name: agent.name.clone() });
             }
         }
     }

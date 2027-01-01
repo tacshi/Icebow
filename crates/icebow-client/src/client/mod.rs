@@ -85,6 +85,9 @@ struct Shared {
     /// said again on each connection.
     pushed: Mutex<Option<Call>>,
     asked: Mutex<Vec<Asked>>,
+    /// JSON-RPC id of the latest `Call::ReadFile` sent on this client, so superseded responses
+    /// (including out-of-order A → B → A replies) are dropped before reaching `Host`.
+    latest_read_file_id: AtomicU64,
     /// What the person said that the host has not answered, kept across connections.
     outbox: Outbox,
     /// Whether the host of the current connection takes what is said with a `once` key at most once.
@@ -93,6 +96,8 @@ struct Shared {
     asks_apps: AtomicBool,
     /// Whether this client is an app that answers when it is asked.
     is_app: AtomicBool,
+    /// Emit O(1) incremental `SessionUpdated`/`SessionGone`/`StepDelta` updates after initial snapshots/replays.
+    incremental: AtomicBool,
     closed: AtomicBool,
     doors: Doors,
     heard: AtomicU64,
@@ -198,6 +203,12 @@ enum Asking {
     /// host-side failures surface on that pane instead of leaving it stuck on `"Starting…"`.
     OpenTerminal {
         tag: Option<String>,
+    },
+    /// Reads a linked file of `session`; remembers the exact requested `path` so replies can be
+    /// correlated even when the host remaps origin paths into a session worktree or symlink target.
+    ReadFile {
+        session: SessionId,
+        path: String,
     },
     Other,
 }
@@ -308,6 +319,7 @@ impl Shared {
             Call::OpenTerminal { tag, .. } | Call::Run { tag, .. } | Call::SignIn { tag, .. } => {
                 Asking::OpenTerminal { tag: tag.clone() }
             }
+            Call::ReadFile { session, path } => Asking::ReadFile { session: session.clone(), path: path.clone() },
             _ => Asking::Other,
         };
         self.awaited(call, asking).is_some()
@@ -324,6 +336,9 @@ impl Shared {
         let mut pending = self.asked();
         if !self.ask_with_id(id, call) {
             return false;
+        }
+        if matches!(asking, Asking::ReadFile { .. }) {
+            self.latest_read_file_id.store(id, Ordering::Release);
         }
         pending.push(Asked { id, asking });
         true
@@ -394,6 +409,7 @@ impl Shared {
         watched.push(session.clone());
         drop(watched);
         for old in evicted {
+            self.cursors.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&old);
             let _ = self.ask(Call::Unwatch { session: old });
         }
         let cursor = self.cursors.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(session).copied();
@@ -467,11 +483,12 @@ impl Shared {
     /// subscription, sends an idempotent `Call::Subscribe { cursor }` plus a `Call::Watch` for the
     /// most-recently-focused session so any shell or timeline updates missed while suspended catch
     /// up immediately even if the underlying socket survived.
-    fn probe_connection(&self, resync: bool) -> bool {
+    fn probe_connection(&self, resync: bool) -> BestEffortSend {
         if resync && self.subscribe_full.load(Ordering::Acquire) && self.subscribe_synced.load(Ordering::Acquire) {
             let cursor = *self.shell_cursor.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if self.awaited(Call::Subscribe { cursor }, Asking::Subscribe).is_none() {
-                return false;
+            match self.awaited_best_effort(Call::Subscribe { cursor }, Asking::Subscribe) {
+                BestEffortSend::Sent => {}
+                other => return other,
             }
             let active = self.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).last().cloned();
             if let Some(session) = active {
@@ -480,9 +497,10 @@ impl Shared {
                 let _ =
                     self.awaited_best_effort(Call::Watch { session: session.clone(), cursor }, Asking::Watch(session));
             }
-            return true;
+            return BestEffortSend::Sent;
         }
-        self.ask(Call::Devices {})
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.ask_with_id_best_effort(id, Call::Devices {})
     }
 }
 
@@ -493,10 +511,25 @@ pub struct Client {
 
 impl Client {
     pub fn connect(host: Host, hear: impl FnMut(Update) + Send + 'static) -> Self {
-        Self::connect_with(host, SubscribeMode::Full, hear)
+        Self::connect_inner(host, SubscribeMode::Full, false, hear)
+    }
+
+    /// Connects in full subscription mode, emitting O(1) incremental `SessionUpdated`,
+    /// `SessionGone`, and `StepDelta` updates after initial snapshots and replays.
+    pub fn connect_incremental(host: Host, hear: impl FnMut(Update) + Send + 'static) -> Self {
+        Self::connect_inner(host, SubscribeMode::Full, true, hear)
     }
 
     pub fn connect_with(host: Host, subscribe: SubscribeMode, hear: impl FnMut(Update) + Send + 'static) -> Self {
+        Self::connect_inner(host, subscribe, false, hear)
+    }
+
+    fn connect_inner(
+        host: Host,
+        subscribe: SubscribeMode,
+        incremental: bool,
+        hear: impl FnMut(Update) + Send + 'static,
+    ) -> Self {
         let code = match &host {
             Host::Linked { code, .. } => code.clone(),
             Host::Here(_) => None,
@@ -513,11 +546,14 @@ impl Client {
             following: Mutex::new(Vec::new()),
             pushed: Mutex::new(None),
             asked: Mutex::new(Vec::new()),
+            latest_read_file_id: AtomicU64::new(0),
             outbox: Outbox::default(),
             said_once: AtomicBool::new(false),
             asks_apps: AtomicBool::new(false),
             is_app: AtomicBool::new(false),
+            incremental: AtomicBool::new(incremental),
             closed: AtomicBool::new(false),
+            #[cfg_attr(target_arch = "wasm32", allow(clippy::default_constructed_unit_structs))]
             doors: Doors::default(),
             heard: AtomicU64::new(0),
             read_activity: Arc::new(AtomicU64::new(0)),

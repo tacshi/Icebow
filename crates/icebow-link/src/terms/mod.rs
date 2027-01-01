@@ -4,11 +4,11 @@ use icebow_proto::{ProxyMode, ProxySettings};
 use serde::{Deserialize, Serialize};
 
 mod code;
-mod ticket;
+mod tsnet;
 
 pub use self::{
-    code::Code,
-    ticket::{Given, NotACode, Ticket},
+    code::{Code, Given, NotACode, Ticket},
+    tsnet::{TsnetConfig, validate_tsnet_control_url, validate_tsnet_hostname},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,15 +103,4 @@ pub struct SubprocessProxyEnv {
     pub mode: ProxyMode,
     pub remove: Vec<&'static str>,
     pub set: Vec<(&'static str, String)>,
-}
-
-/// Persisted built-in Tailscale configuration stored at `<ICEBOW_HOME>/tsnet/config.json`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TsnetConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hostname: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub control_url: Option<String>,
 }

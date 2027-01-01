@@ -1,12 +1,11 @@
 mod acp;
-mod always;
 mod browser;
 mod catalog;
 mod desktop;
 mod dialect;
 mod form;
-mod guardian;
 mod out;
+mod permits;
 mod ran;
 mod shape;
 mod stand_in;
@@ -23,8 +22,7 @@ use std::{
 use icebow_proto::{AgentCommand, AgentOption, CompactMode, CompactionStatus, CompactionTrigger, Point, Request};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-pub(crate) use acp::{Probed, TerminalLogin, is_agent_peer_pid};
-pub(crate) use always::Grant;
+pub(crate) use acp::{Probed, TerminalLogin, agent_peer_session, is_agent_peer_pid};
 pub(crate) use browser::Browser;
 pub(crate) use catalog::{
     Account, AgentPrefs, Agents, Login, QuotaOutcome, command_line, own_login, pins_release, routing, sdk_release,
@@ -32,14 +30,18 @@ pub(crate) use catalog::{
 pub use catalog::{KnownAgent, Listing, profiles};
 pub(crate) use desktop::Desktop;
 pub(crate) use dialect::{Dialect, memory};
-pub(crate) use guardian::{AmbiguousClassifier, ClassifierFuture, PluginClassifier, Verdict as GuardianVerdict};
 pub(crate) use out::Out;
+pub(crate) use permits::{
+    always::Grant,
+    guardian::{AmbiguousClassifier, ClassifierFuture, PluginClassifier, Verdict as GuardianVerdict},
+};
 pub(crate) use shape::{ALLOW_WHILE_PLANNING, DirectivePiece, UsageReport, cap_step_output, opening, split_directives};
 pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;
 pub(crate) use tool::{
-    ANON_CALL_PREFIX, FORGE_TOOLS, GITHUB_TOOLS, READ_PLUGIN_SKILL, REMOTE_JOB_TOOLS, REX_TOOLS, SIDECAR_ONLY_TOOLS,
-    WatchKind, format_elapsed, load_now, sync_plugin_tool_policies, told_dev_server_started,
+    ANON_CALL_PREFIX, FORGE_TOOLS, GITHUB_TOOLS, LONGEST_WAIT, READ_PLUGIN_SKILL, REMOTE_JOB_TOOLS, REX_TOOLS,
+    SIDECAR_ONLY_TOOLS, WatchKind, format_elapsed, load_now, sync_plugin_tool_policies, told_dev_server_started,
+    waits_for,
 };
 
 /// How long an agent told to stop has to end its turn by itself.
@@ -178,6 +180,11 @@ impl Words {
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     }
 
+    /// Whether [`Self::snapshot`] gives any, without a copy of them all.
+    pub(crate) fn has_prose(&self) -> bool {
+        !self.0.lock().unwrap_or_else(|e| e.into_inner()).text.trim_start().is_empty()
+    }
+
     /// Full accumulated text including any pending incomplete prefix (for end-of-turn checks).
     pub(crate) fn snapshot_all(&self) -> Option<String> {
         let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -239,6 +246,8 @@ impl Default for InstructionSource {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Start {
+    /// Owning Icebow session ID (used to authenticate local MCP calls from this agent's process tree).
+    pub session: Option<icebow_proto::SessionId>,
     pub folders: Vec<PathBuf>,
     pub agent_session: Option<String>,
     pub outbox: PathBuf,

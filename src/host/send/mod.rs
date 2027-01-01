@@ -300,6 +300,13 @@ impl Host {
     }
 
     pub(crate) fn asking(&self) -> bool {
+        self.asking.get().unwrap_or(false)
+    }
+
+    /// Authoritative remote system-prompt state (`None` while disconnected / before the first
+    /// `Update::Asking` on a connection; `Some(false)` on authoritative dismissal; `Some(true)`
+    /// while a prompt is active).
+    pub(crate) fn asking_state(&self) -> Option<bool> {
         self.asking.get()
     }
 
@@ -967,8 +974,7 @@ impl Host {
         prediction_for(&open)
     }
 
-    pub(crate) fn go_back(&self, going: Going) {
-        let Some(session) = self.open.get_untracked() else { return };
+    pub(crate) fn go_back_in(&self, session: SessionId, going: Going) {
         let asked = match going {
             Going::Fork { before, words } => {
                 self.drafts.hold_for_fork(words.map(|words| words.to_string()));
@@ -1085,7 +1091,6 @@ impl Host {
     ) -> (Unsent, bool, Option<u64>) {
         batch(|| {
             let taken = self.drafts.take(text);
-            self.branching.set(None);
             let mut optimistic_follow_up = false;
             let mut pending_follow_up_message = None;
             if let Some(session_id) = open {
@@ -1095,6 +1100,7 @@ impl Host {
                 pending_follow_up_message =
                     self.add_pending_follow_up_message(session_id, &taken, self.elsewhere && has_local);
             } else {
+                self.branching.set(None);
                 let title = Self::starting_title(&taken);
                 if !title.is_empty() {
                     let seq = self.start_seq.with(|seq| {

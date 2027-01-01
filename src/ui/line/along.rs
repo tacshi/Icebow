@@ -4,7 +4,7 @@ use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
-use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, platform::Os, prelude::*};
+use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, element::desktop::MenuItem, platform::Os, prelude::*};
 
 use crate::{
     keybindings::{NavZone, focus_scope},
@@ -14,7 +14,7 @@ use crate::{
         layout::system_menu,
         motion,
         status::muted_ring,
-        text::{STRONG, Type, label},
+        text::{STRONG, Type, label, selection_menu},
     },
 };
 
@@ -277,9 +277,58 @@ pub fn along_row(
     )
 }
 
-pub fn went_along(all: impl Fn() -> Vec<Along> + Copy + 'static) -> impl IntoElement {
-    let tile = |thing: ReadSignal<Along>, _| {
-        card(thing).pr_3().accessible(true).label(move || thing.with(|thing| thing.says(true)))
+pub fn went_along(
+    all: impl Fn() -> Vec<Along> + Copy + 'static,
+    can_quote: impl Fn(&SharedString) -> bool + Copy + 'static,
+    on_quote: impl Fn(&SharedString) + Copy + 'static,
+) -> impl IntoElement {
+    let tile = move |thing: ReadSignal<Along>, _| {
+        let key = thing.with_untracked(|thing| thing.key.clone());
+        let key_check = key.clone();
+        let is_quotable = move || can_quote(&key_check);
+        dynamic(move || {
+            let key = key.clone();
+            if is_quotable() {
+                untracked(|| {
+                    let press_key = key.clone();
+                    let nav_key = key.clone();
+                    let menu_key = key.clone();
+                    let quote_icon =
+                        view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Quote, 13.0));
+                    nsh_base::button()
+                        .test_id("quote-sent-video")
+                        .rounded(crate::ui::paint::CORNER_MD)
+                        .focus_visible(focus_ring)
+                        .active(|s| s.scale(motion::press_scale(true)))
+                        .transition_transform()
+                        .duration(motion::duration_ms(motion::INSTANT))
+                        .accessibility_label(move || Some(thing.with(|thing| thing.says(true))))
+                        .accessibility_hint(Some(tr("sessions.turn.prose.quote")))
+                        .context_menu(move || {
+                            let menu_key = menu_key.clone();
+                            selection_menu(vec![
+                                MenuItem::new(tr_string("sessions.turn.prose.quote"))
+                                    .on_select(move || on_quote(&menu_key)),
+                            ])
+                        })
+                        .on_press(move || on_quote(&press_key))
+                        .nav_focus_in_scope(10, 36, false, move || {
+                            on_quote(&nav_key);
+                            true
+                        })
+                        .child(card(thing).pr_2p5().child(quote_icon))
+                        .into_element()
+                })
+            } else {
+                untracked(|| {
+                    card(thing)
+                        .pr_3()
+                        .accessible(true)
+                        .label(move || thing.with(|thing| thing.says(true)))
+                        .into_element()
+                })
+            }
+        })
     };
     when(
         move || !all().is_empty(),

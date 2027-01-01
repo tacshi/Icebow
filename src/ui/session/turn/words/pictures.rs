@@ -36,6 +36,88 @@ pub(super) fn may_show(words: &str) -> bool {
     words.contains("![") || words.as_bytes().windows(4).any(|four| four.eq_ignore_ascii_case(b"<img"))
 }
 
+/// Replaces every non-HTTP(S) `Inline::Image` anywhere in `document` (including blockquotes,
+/// lists, tables, details, footnotes, links, and nested formatting/custom nodes) with a plain
+/// `[Image]` / `[Image: alt]` text placeholder before rendering or picture extraction.
+pub(super) fn strip_non_http_images(document: &mut Document) {
+    strip_non_http_in_blocks(&mut document.blocks);
+    for footnote in &mut document.footnotes {
+        strip_non_http_in_blocks(&mut footnote.children);
+    }
+}
+
+fn strip_non_http_in_blocks(blocks: &mut [Block]) {
+    for block in blocks {
+        match block {
+            Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+                strip_non_http_in_inlines(content);
+            }
+            Block::Blockquote { children, .. } => strip_non_http_in_blocks(children),
+            Block::List { items, .. } => {
+                for item in items {
+                    strip_non_http_in_blocks(&mut item.children);
+                }
+            }
+            Block::CodeBlock(code) => strip_non_http_in_inlines(&mut code.content),
+            Block::Table(table) => {
+                for cell in &mut table.head {
+                    strip_non_http_in_inlines(&mut cell.content);
+                }
+                for row in &mut table.rows {
+                    for cell in row {
+                        strip_non_http_in_inlines(&mut cell.content);
+                    }
+                }
+            }
+            Block::Details { summary, children, .. } => {
+                strip_non_http_in_inlines(summary);
+                strip_non_http_in_blocks(children);
+            }
+            Block::Custom(node) => {
+                strip_non_http_in_inlines(&mut node.content);
+                strip_non_http_in_blocks(&mut node.children);
+            }
+            Block::Math { .. } | Block::Rule | _ => {}
+        }
+    }
+}
+
+fn strip_non_http_in_inlines(inlines: &mut [Inline]) {
+    for inline in inlines {
+        match inline {
+            Inline::Image(img) => {
+                if !crate::ui::is_safe_http_url(&img.src) {
+                    let alt = img.alt.trim();
+                    let text = if alt.is_empty() { "[Image]".to_owned() } else { format!("[Image: {alt}]") };
+                    *inline = Inline::Text { text };
+                }
+            }
+            Inline::Strong { content }
+            | Inline::Emphasis { content }
+            | Inline::Strikethrough { content }
+            | Inline::Underline { content }
+            | Inline::Highlight { content, .. }
+            | Inline::SearchMatch { content, .. }
+            | Inline::TextStyle { content, .. }
+            | Inline::Superscript { content }
+            | Inline::Small { content }
+            | Inline::Subscript { content }
+            | Inline::Link { content, .. } => strip_non_http_in_inlines(content),
+            Inline::Custom(node) => {
+                strip_non_http_in_inlines(&mut node.content);
+                strip_non_http_in_blocks(&mut node.children);
+            }
+            Inline::Text { .. }
+            | Inline::Code { .. }
+            | Inline::Keyboard { .. }
+            | Inline::Math { .. }
+            | Inline::Break
+            | Inline::FootnoteReference { .. }
+            | _ => {}
+        }
+    }
+}
+
 /// `document` with the pictures its paragraphs show set apart: each run of them a [`PICTURES`]
 /// block, between the words before it and those after it.
 pub(super) fn set_apart(document: &mut Document) {
@@ -383,5 +465,80 @@ mod tests {
             resolved_app.screen().layout("id:markdown-picture-image")?.ok_or("markdown-picture-image missing")?.bounds;
         assert!(bounds.size.width.0 > 0.0 && bounds.size.height.0 > 0.0, "expected non-zero image bounds: {bounds:?}");
         Ok(())
+    }
+
+    fn collect_image_srcs(blocks: &[Block], out: &mut Vec<String>) {
+        fn walk_inlines(inlines: &[Inline], out: &mut Vec<String>) {
+            for inline in inlines {
+                match inline {
+                    Inline::Image(img) => out.push(img.src.clone()),
+                    Inline::Strong { content }
+                    | Inline::Emphasis { content }
+                    | Inline::Strikethrough { content }
+                    | Inline::Underline { content }
+                    | Inline::Highlight { content, .. }
+                    | Inline::SearchMatch { content, .. }
+                    | Inline::TextStyle { content, .. }
+                    | Inline::Superscript { content }
+                    | Inline::Small { content }
+                    | Inline::Subscript { content }
+                    | Inline::Link { content, .. } => walk_inlines(content, out),
+                    Inline::Custom(node) => {
+                        walk_inlines(&node.content, out);
+                        collect_image_srcs(&node.children, out);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for block in blocks {
+            match block {
+                Block::Paragraph { content, .. } | Block::Heading { content, .. } => walk_inlines(content, out),
+                Block::Blockquote { children, .. } => collect_image_srcs(children, out),
+                Block::List { items, .. } => items.iter().for_each(|i| collect_image_srcs(&i.children, out)),
+                Block::Table(table) => {
+                    table.head.iter().for_each(|c| walk_inlines(&c.content, out));
+                    table.rows.iter().flat_map(|r| r.iter()).for_each(|c| walk_inlines(&c.content, out));
+                }
+                Block::Details { summary, children, .. } => {
+                    walk_inlines(summary, out);
+                    collect_image_srcs(children, out);
+                }
+                Block::Custom(node) => {
+                    walk_inlines(&node.content, out);
+                    collect_image_srcs(&node.children, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn strip_non_http_images_removes_unsafe_images_in_containers_refs_tables_and_html() {
+        let md = "\
+> ![secret][x]
+>
+> [x]: file:///etc/passwd
+
+| col |
+| --- |
+| ![local](/tmp/leak.png) |
+
+<details><summary>![sum](file:///sum.png)</summary>
+
+<img src=\"file:///html.png\" alt=\"h\">
+
+</details>
+
+Safe: ![ok](https://example.com/ok.png) and [![badge](file:///badge.png)](https://example.com)";
+        let mut doc = TextView::parse(md.to_owned(), None, None);
+        strip_non_http_images(&mut doc);
+        set_apart(&mut doc);
+        let mut srcs = Vec::new();
+        collect_image_srcs(&doc.blocks, &mut srcs);
+        for f in &doc.footnotes {
+            collect_image_srcs(&f.children, &mut srcs);
+        }
+        assert_eq!(srcs, vec!["https://example.com/ok.png"]);
     }
 }

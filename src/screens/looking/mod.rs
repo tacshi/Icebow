@@ -431,10 +431,27 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
         cleanup(move || kb.set_remote_screen_capturing(false));
     }
 
+    // Remember the last sized `Looking` snapshot so unmount cleanup can still release drag lock
+    // even if `host.looking()` was already cleared before `cleanup` runs.
+    let last_sized_looking = stored(untracked(|| {
+        let cur = looking();
+        cur.size().is_some().then_some(cur)
+    }));
+    effect(move || {
+        let cur = looking();
+        if cur.size().is_some() {
+            last_sized_looking.replace(Some(cur));
+        }
+    });
+
     // Release any active drag lock if the viewer unmounts cleanly.
     cleanup(move || {
         let current = untracked(looking);
-        remote_controls.release_drag_lock(host, &current);
+        if current.size().is_some() {
+            remote_controls.release_drag_lock(host, &current);
+        } else if let Some(prev) = last_sized_looking.with(|slot| slot.clone()) {
+            remote_controls.release_drag_lock(host, &prev);
+        }
     });
 
     let was_locked = stored(false);

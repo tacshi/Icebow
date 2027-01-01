@@ -92,7 +92,7 @@ fn host_installs_and_runs_bundled_and_fixture_plugins_end_to_end() {
     let opened = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
-            session: SessionId("w1".into()),
+            session: SessionId("w-1a5sfj".into()),
             plugin: "preview-tunnel".into(),
             tool: "open".into(),
             arguments: json!({ "port": 4321, "provider": "loopback", "label": "docs" }),
@@ -249,7 +249,7 @@ fn host_installs_and_runs_bundled_and_fixture_plugins_end_to_end() {
     let created_issue = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
-            session: SessionId("w1".into()),
+            session: SessionId("w-1a5sfj".into()),
             plugin: "linear".into(),
             tool: "create_issue".into(),
             arguments: json!({ "title": "Verify Phase 3 Settings UI", "priority": "High" }),
@@ -271,7 +271,7 @@ fn host_installs_and_runs_bundled_and_fixture_plugins_end_to_end() {
     let pulse_recorded = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
-            session: SessionId("w1".into()),
+            session: SessionId("w-1a5sfj".into()),
             plugin: "ops-pulse".into(),
             tool: "record_pulse".into(),
             arguments: json!({ "status": "healthy", "summary": "All systems green", "remaining_pct": 88 }),
@@ -341,7 +341,7 @@ rl.on('line', (line) => {
     let sum_ans = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
-            session: SessionId("w1".into()),
+            session: SessionId("w-1a5sfj".into()),
             plugin: "math-mcp".into(),
             tool: "sumpair".into(),
             arguments: json!({ "a": 19, "b": 23 }),

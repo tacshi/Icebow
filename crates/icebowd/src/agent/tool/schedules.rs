@@ -1,22 +1,17 @@
 //! The `list_schedules`, `manage_schedule`, and `schedule_status` tools: work a computer begins
 //! by itself at set times.
 
-use std::{path::Path, time::Duration};
-
 use icebow_proto::{Call, ScheduleAct, SessionId};
 use serde_json::{Value, json};
 
-use super::format::words;
+use super::{
+    calls::{ToolCall, seconds, seconds_schema},
+    format::words,
+};
 
 pub(super) const LIST_SCHEDULES: &str = "list_schedules";
 pub(super) const MANAGE_SCHEDULE: &str = "manage_schedule";
 pub(super) const SCHEDULE_STATUS: &str = "schedule_status";
-
-/// How long the person is asked, unless told otherwise, in seconds.
-const USUAL_WAIT: u64 = 50;
-const LONGEST_WAIT: u64 = 600;
-/// How long reaching another computer and changing it may take besides, in seconds.
-const REACHING: u64 = 120;
 
 pub(super) fn schemas() -> [Value; 3] {
     let computer = json!({
@@ -73,7 +68,7 @@ pub(super) fn schemas() -> [Value; 3] {
                 "quiet_when_clear": { "type": "boolean" },
                 "memory": { "type": "string", "enum": ["fresh", "last_summary"] },
                 "paused": { "type": "boolean" },
-                "seconds": { "type": "integer" }
+                "seconds": seconds_schema()
             },
             "required": ["action"]
         }
@@ -98,29 +93,29 @@ fn computer(given: &Value) -> String {
     given["computer"].as_str().unwrap_or_default().trim().to_owned()
 }
 
-pub(super) fn list(home: &Path, given: &Value) -> Result<String, String> {
+pub(super) fn list(host: &ToolCall, given: &Value) -> Result<String, String> {
     let id = given["id"].as_str().map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned);
-    icebow_client::ask_once(home, Call::ListSchedules { computer: computer(given), id }).map(words)
+    host.ask(Call::ListSchedules { computer: computer(given), id }).map(words)
 }
 
 fn asked(given: &Value) -> Result<ScheduleAct, String> {
     serde_json::from_value(given.clone()).map_err(|why| format!("{MANAGE_SCHEDULE}: {why}."))
 }
 
-pub(super) fn manage(home: &Path, session: &SessionId, given: &Value) -> Result<String, String> {
+pub(super) fn manage(host: &ToolCall, session: &SessionId, given: &Value) -> Result<String, String> {
     let act = asked(given)?;
-    let wait = given["seconds"].as_u64().filter(|wait| *wait > 0).unwrap_or(USUAL_WAIT).min(LONGEST_WAIT);
+    let wait = seconds(given);
     let call = Call::ActOnSchedule { session: session.clone(), computer: computer(given), act, wait };
-    icebow_client::ask_once_with_timeout(home, call, Duration::from_secs(wait + REACHING)).map(words)
+    host.ask_waiting(call, wait).map(words)
 }
 
-pub(super) fn status(home: &Path, session: &SessionId, given: &Value) -> Result<String, String> {
+pub(super) fn status(host: &ToolCall, session: &SessionId, given: &Value) -> Result<String, String> {
     let quiet = given["quiet"]
         .as_bool()
         .ok_or_else(|| format!("{SCHEDULE_STATUS} needs `quiet` as a boolean (true or false)."))?;
     let summary = given["summary"].as_str().unwrap_or_default().trim().to_owned();
     let call = Call::ReportScheduleOutcome { session: session.clone(), quiet, summary };
-    let answer = icebow_client::ask_once(home, call)?;
+    let answer = host.ask(call)?;
     if answer["recorded"].as_bool() == Some(true) {
         if quiet {
             Ok("Recorded as all clear. When this turn finishes, Icebow will skip notifications and archive the session quietly if quiet-when-clear is enabled.".to_owned())

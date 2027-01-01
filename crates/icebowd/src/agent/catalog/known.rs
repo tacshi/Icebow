@@ -12,9 +12,10 @@ use super::{
     account::{self, Account},
     codex,
     install::{ACP_REGISTRY, CLAUDE_CODE, Installed, Listing, Lists, Offered, claude_code, newer},
+    on_path::{look_again, on_path},
     quota,
 };
-use crate::machine::program::{is_executable, on_path};
+use crate::machine::program::is_executable;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownAgent {
@@ -29,7 +30,42 @@ pub struct KnownAgent {
 /// computer.
 const AGY_RELEASES: &str = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
 
+/// Canonical `(id, display_name)` pairs for all built-in ACP agents, usable without probing `PATH`.
+const BUILTIN_PROVIDERS: &[(&str, &str)] = &[
+    ("claude-agent-acp", "Claude Code"),
+    ("codex-acp", "Codex"),
+    ("agy", "agy"),
+    ("opencode", "OpenCode"),
+    ("grok", "Grok Build"),
+    ("copilot", "GitHub Copilot"),
+    ("pi-acp", "Pi"),
+    ("droid", "Factory Droid"),
+    ("amp-acp", "Amp"),
+    ("traecli", "Trae"),
+    ("omp", "OMP"),
+    ("kiro-cli", "Kiro"),
+    ("qwen", "Qwen Code"),
+    ("kimi", "Kimi Code"),
+    ("cline", "Cline"),
+    ("auggie", "Auggie"),
+    ("kilo", "Kilo Code"),
+    ("junie", "Junie"),
+    ("vibe-acp", "Mistral Vibe"),
+    ("devin", "Devin"),
+];
+
 impl KnownAgent {
+    /// Resolves a built-in provider ID, display name, or `@handle` alias (e.g. `"codex"` ->
+    /// `"codex-acp"`, `"claude"` -> `"claude-agent-acp"`) without probing `PATH`.
+    pub fn canonical_id(wanted: &str) -> Option<&'static str> {
+        let wanted = wanted.trim();
+        if wanted.is_empty() {
+            return None;
+        }
+        icebow_proto::find_provider(BUILTIN_PROVIDERS.iter().copied(), wanted, |&(id, name)| (id, name))
+            .map(|(id, _)| id)
+    }
+
     /// Each agent Icebow knows: its id (also the folder its copies go in, and the name Icebow gives
     /// a program it gets alone), its name, the command that runs the person's own install, and
     /// where Icebow gets copies of it. Claude Code's and Codex's ACP servers are in the ACP
@@ -538,6 +574,7 @@ impl Agents {
                 now.checked = None;
             }
         }
+        look_again();
     }
 
     pub(crate) fn name_of(&self, id: &str) -> Option<String> {

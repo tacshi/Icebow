@@ -413,6 +413,7 @@ export function createHandler(fetchImpl = (...args) => globalThis.fetch(...args)
         }
 
         let upstreamResp;
+        let text;
         try {
           upstreamResp = await fetchImpl(provider.tokenUrl, {
             method: "POST",
@@ -421,13 +422,14 @@ export function createHandler(fetchImpl = (...args) => globalThis.fetch(...args)
             redirect: "manual",
             signal: AbortSignal.timeout(15_000),
           });
+          if (upstreamResp.status >= 300 && upstreamResp.status < 400) {
+            upstreamResp.body?.cancel?.().catch?.(() => {});
+            return Response.json({ error: "upstream token endpoint attempted redirect" }, { status: 502 });
+          }
+          text = await upstreamResp.text();
         } catch {
           return Response.json({ error: "upstream token endpoint unreachable" }, { status: 502 });
         }
-        if (upstreamResp.status >= 300 && upstreamResp.status < 400) {
-          return Response.json({ error: "upstream token endpoint attempted redirect" }, { status: 502 });
-        }
-        const text = await upstreamResp.text();
         try {
           JSON.parse(text);
         } catch {

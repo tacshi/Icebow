@@ -18,7 +18,8 @@ use icebow_proto::{Call, Frame, Hello, Reader, agree, try_encode_wire};
 use serde_json::Value;
 
 use super::{
-    Asking, Host, Keeper, NO_ANSWER, NOT_OPEN, Next, Out, Shared, SubscribeMode, UNANSWERED, VERSIONS, emit,
+    Asking, BestEffortSend, Host, Keeper, NO_ANSWER, NOT_OPEN, Next, Out, Shared, SubscribeMode, UNANSWERED, VERSIONS,
+    emit,
     frames::next,
     patience::{ANSWERS, SLEEP_JUMP_THRESHOLD, wall_now_ms},
 };
@@ -176,8 +177,8 @@ impl Shared {
         let _clear_probe = ClearProbeGen(&self.probing_gen, conn_gen);
         let heard = self.heard.load(Ordering::Relaxed);
         let read_activity = self.read_activity.load(Ordering::Acquire);
-        let sent_probe = if has_send { self.probe_connection(true) } else { false };
-        if has_send && !sent_probe {
+        let probe = if has_send { self.probe_connection(true) } else { BestEffortSend::Disconnected };
+        if has_send && matches!(probe, BestEffortSend::Disconnected) {
             if self.conn_gen.load(Ordering::Acquire) == conn_gen {
                 self.wake_keeper(true);
             }
@@ -186,7 +187,7 @@ impl Shared {
         let _probing = ProbingGuard::enter(&self.watchdog_probing);
         let asked = Instant::now();
         let retry_at = budget / 2;
-        let mut retried = !sent_probe;
+        let mut retried = !has_send;
         loop {
             if self.conn_gen.load(Ordering::Acquire) != conn_gen {
                 return;
@@ -413,7 +414,7 @@ impl Keeper {
                                 && wall_idle.saturating_sub(mono_idle) >= SLEEP_JUMP_THRESHOLD);
                         let _probing = ProbingGuard::enter(&shared.watchdog_probing);
                         let before_activity = shared.read_activity.load(Ordering::Acquire);
-                        if !shared.probe_connection(woke_from_sleep) {
+                        if matches!(shared.probe_connection(woke_from_sleep), BestEffortSend::Disconnected) {
                             return;
                         }
                         let probe_started = Instant::now();
@@ -435,7 +436,7 @@ impl Keeper {
                             }
                             if !retried && probe_started.elapsed() >= retry_at {
                                 retried = true;
-                                if !shared.probe_connection(false) {
+                                if matches!(shared.probe_connection(false), BestEffortSend::Disconnected) {
                                     return;
                                 }
                             }

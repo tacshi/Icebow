@@ -259,7 +259,7 @@ fn remote_key_for(event: &KeyEvent, mac_client: bool) -> Option<RemoteKey> {
         return None;
     }
     let primary = if mac_client { event.modifiers.cmd } else { event.modifiers.ctrl };
-    let extra_ctrl = mac_client && event.modifiers.ctrl && !event.modifiers.cmd;
+    let extra_ctrl = mac_client && event.modifiers.ctrl;
     let modifiers = KeyModifiers {
         shift: event.modifiers.shift,
         ctrl: extra_ctrl,
@@ -768,7 +768,29 @@ fn screen_picture_with_options(
                         ScreenGestureMode::Pending
                             | ScreenGestureMode::RightClickPending
                             | ScreenGestureMode::TrackpadMove
+                            | ScreenGestureMode::Dragging
                     ) {
+                        if current.mode == ScreenGestureMode::Dragging {
+                            if trackpad {
+                                let (cx, cy) = cursor.get_untracked();
+                                on_action(ScreenAction::Pointer {
+                                    x: cx,
+                                    y: cy,
+                                    phase: PointerPhase::Up,
+                                    button: MouseButton::Left,
+                                });
+                            } else if let Some((x, y)) = share_point(current.last_point, true) {
+                                on_action(ScreenAction::Pointer {
+                                    x,
+                                    y,
+                                    phase: PointerPhase::Up,
+                                    button: MouseButton::Left,
+                                });
+                            }
+                            on_action(ScreenAction::Dragging(false));
+                            origin_shown.set(false);
+                            mark_shown.set(false);
+                        }
                         current.hold_round = None;
                         current.mode = ScreenGestureMode::TwoFingerPending;
                         current.origin = mid;
@@ -1556,6 +1578,10 @@ struct Pictures {
 
 impl Pictures {
     fn arrived(&mut self, source: SharedString) {
+        if source.is_empty() {
+            *self = Self::default();
+            return;
+        }
         if self.sources[self.shown] == source {
             self.newest = self.shown;
             return;

@@ -1,6 +1,6 @@
 //! macOS menu bar icon (`NSStatusBar` + `NSMenu`) rendering the Icebow mark.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::VecDeque};
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -60,12 +60,14 @@ impl TrayTarget {
     }
 }
 
+/// Bounded ring of retired `TrayTarget` instances so rapid state updates while a menu is open
+/// never release the target referenced by the open menu's items.
+const MAX_RETIRED_TARGETS: usize = 16;
+
 struct Controller {
     item: Retained<NSStatusItem>,
     target: Retained<TrayTarget>,
-    /// Retained across menu rebuilds so an already-open menu's items keep dispatching
-    /// against the action list they were built with.
-    prev_target: Option<Retained<TrayTarget>>,
+    retired_targets: VecDeque<Retained<TrayTarget>>,
     last_tone: Option<TrayTone>,
     last_state: Option<TrayState>,
 }
@@ -287,7 +289,7 @@ fn apply_on_main(mtm: MainThreadMarker, state: TrayState) {
             let bar = NSStatusBar::systemStatusBar();
             let item = bar.statusItemWithLength(NSVariableStatusItemLength);
             let target = TrayTarget::new(mtm);
-            Controller { item, target, prev_target: None, last_tone: None, last_state: None }
+            Controller { item, target, retired_targets: VecDeque::new(), last_tone: None, last_state: None }
         });
 
         if controller.last_state.as_ref() == Some(&state) {
@@ -307,7 +309,11 @@ fn apply_on_main(mtm: MainThreadMarker, state: TrayState) {
         let next_target = TrayTarget::new(mtm);
         let menu = build_menu(mtm, &next_target, &state);
         controller.item.setMenu(Some(&menu));
-        controller.prev_target = Some(std::mem::replace(&mut controller.target, next_target));
+        let old = std::mem::replace(&mut controller.target, next_target);
+        controller.retired_targets.push_back(old);
+        while controller.retired_targets.len() > MAX_RETIRED_TARGETS {
+            controller.retired_targets.pop_front();
+        }
         controller.last_state = Some(state);
     });
 }

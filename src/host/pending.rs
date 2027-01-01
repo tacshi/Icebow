@@ -224,6 +224,23 @@ pub(super) fn reconcile_pending_sends(pending: &mut HashMap<SessionId, PendingFo
     });
 }
 
+/// Checks whether an incremental update for `summary.id` settles that session's pending send,
+/// without touching pending sends belonging to any other session.
+pub(super) fn has_settled_pending_send_for(
+    pending: &HashMap<SessionId, PendingFollowUp>,
+    summary: &SessionSummary,
+) -> bool {
+    pending.get(&summary.id).is_some_and(|entry| !pending_send_remains(entry, summary))
+}
+
+/// Reconciles only `summary.id`'s pending send during an incremental update, preserving all other
+/// sessions' pending sends.
+pub(super) fn reconcile_pending_send_for(pending: &mut HashMap<SessionId, PendingFollowUp>, summary: &SessionSummary) {
+    if pending.get(&summary.id).is_some_and(|entry| !pending_send_remains(entry, summary)) {
+        pending.remove(&summary.id);
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) struct PendingStart {
     /// Monotonic sequence identifying this optimistic start's page so it keeps the same

@@ -20,11 +20,11 @@ use icebow_proto::{
 use serde_json::{Value, json};
 
 use super::{
-    CanvasUpsert, INSTALL_SEQ, PluginManager, PluginSlot,
+    CanvasUpsert, PluginManager, PluginSlot,
+    folder::{is_safe_relative, staging::Staged},
     intercept::is_valid_manifest_env_key,
     manifest::{
-        DeclaredOpener, DeclaredProvider, MANIFEST_FILE, McpTransport, NOTICES, PluginManifest, PluginSource,
-        SCHEDULES, is_safe_relative,
+        DeclaredOpener, DeclaredProvider, MANIFEST_FILE, McpTransport, NOTICES, PluginManifest, PluginSource, SCHEDULES,
     },
     runtime::subprocess::PluginApprovalPrompt,
     sandbox::{Unasked, network::NetworkPermission},
@@ -390,75 +390,12 @@ pub(super) fn synthesize_mcp_manifest_json(id: &str, name: Option<&str>, spec: M
 
 /// Validated temporary staging directory for Creator Mode (`propose_plugin`).
 pub(crate) struct StagedPluginProposal {
-    pub(super) dir: PathBuf,
-    cleanup_dir: Option<PathBuf>,
+    pub(super) dir: Staged,
     pub(super) manifest: PluginManifest,
     pub(super) file_names: Vec<String>,
     pub(super) manifest_raw: String,
     pub(super) file_details: Vec<RequestDetail>,
     pub(super) has_stored_secrets: bool,
-}
-
-impl Drop for StagedPluginProposal {
-    fn drop(&mut self) {
-        if let Some(dir) = self.cleanup_dir.take() {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-}
-
-fn new_private_proposal_dir(plugins_root: &Path, id: &str) -> Result<PathBuf> {
-    std::fs::create_dir_all(plugins_root)?;
-    let seq = PROPOSAL_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp_dir = plugins_root.join(format!(".proposal-{id}-{}-{seq}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    std::fs::create_dir_all(&temp_dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&temp_dir, std::fs::Permissions::from_mode(0o700));
-    }
-    Ok(temp_dir)
-}
-
-fn placeholder_manifest(id: &str) -> PluginManifest {
-    PluginManifest {
-        id: id.to_owned(),
-        name: id.to_owned(),
-        version: "0.1.0".into(),
-        description: String::new(),
-        icon: None,
-        icebow: String::new(),
-        update: None,
-        tier: PluginTier::Declarative,
-        platforms: Vec::new(),
-        runtime: Default::default(),
-        inject: Vec::new(),
-        permissions: Default::default(),
-        strict: false,
-        observe_own_turns: false,
-        hooks: Vec::new(),
-        interceptors: Vec::new(),
-        canvases: Vec::new(),
-        tools: Vec::new(),
-        commands: Vec::new(),
-        actions: Vec::new(),
-        sources: Vec::new(),
-        config: Vec::new(),
-        secrets: Vec::new(),
-        schedules: Vec::new(),
-        scheduled_sessions: Vec::new(),
-        webhooks: Vec::new(),
-        openers: Vec::new(),
-        dock: Vec::new(),
-        auth: Vec::new(),
-        forges: Vec::new(),
-        providers: Vec::new(),
-        recognizers: Vec::new(),
-        skills: None,
-        resolved_skills: Vec::new(),
-        shipped_schedules: Vec::new(),
-    }
 }
 
 fn copy_bounded_proposal_tree(
@@ -534,33 +471,14 @@ pub(super) fn stage_plugin_proposal(
     if !valid_plugin_id(id) {
         bail!("Invalid plugin id `{id}`.");
     }
+    let dir = Staged::new(plugins_root)?;
+    let mut names = Vec::with_capacity(proposal.files.len());
     match (&proposal.source_dir, proposal.files.is_empty()) {
         (Some(src_raw), true) => {
             // Snapshot `source_dir` into a private staging directory BEFORE validating or showing
             // the approval card so subsequent edits in the session worktree cannot alter what installs.
             let candidate = resolve_session_source_dir(src_raw, session_folders)?;
-            let temp_dir = new_private_proposal_dir(plugins_root, id)?;
-            let mut guard = StagedPluginProposal {
-                dir: temp_dir.clone(),
-                cleanup_dir: Some(temp_dir.clone()),
-                manifest: placeholder_manifest(id),
-                file_names: Vec::new(),
-                manifest_raw: String::new(),
-                file_details: Vec::new(),
-                has_stored_secrets,
-            };
-            let mut names = Vec::new();
-            let mut total_bytes = 0usize;
-            copy_bounded_proposal_tree(&candidate, &candidate, &temp_dir, &mut names, &mut total_bytes)?;
-            names.sort();
-            guard.manifest = PluginManifest::load(&temp_dir)?;
-            if guard.manifest.id != id {
-                bail!("Manifest `id` (`{}`) does not match proposal `id` (`{id}`).", guard.manifest.id);
-            }
-            guard.manifest_raw = std::fs::read_to_string(temp_dir.join(MANIFEST_FILE)).unwrap_or_default();
-            guard.file_details = collect_staged_file_details(&temp_dir, &names, &guard.manifest_raw);
-            guard.file_names = names;
-            Ok(guard)
+            copy_bounded_proposal_tree(&candidate, &candidate, &dir, &mut names, &mut 0)?;
         }
         (None, false) => {
             if proposal.files.len() > MAX_PROPOSAL_FILES {
@@ -570,41 +488,29 @@ pub(super) fn stage_plugin_proposal(
             if total_bytes > MAX_PROPOSAL_TOTAL_BYTES {
                 bail!("Plugin proposal exceeds {} KB.", MAX_PROPOSAL_TOTAL_BYTES / 1024);
             }
-            let temp_dir = new_private_proposal_dir(plugins_root, id)?;
-            let mut guard = StagedPluginProposal {
-                dir: temp_dir.clone(),
-                cleanup_dir: Some(temp_dir.clone()),
-                manifest: placeholder_manifest(id),
-                file_names: Vec::new(),
-                manifest_raw: String::new(),
-                file_details: Vec::new(),
-                has_stored_secrets,
-            };
-            let mut names = Vec::with_capacity(proposal.files.len());
             for (rel, body) in &proposal.files {
                 let rel_path = Path::new(rel);
                 if !is_safe_relative(rel_path) {
                     bail!("Proposal file path `{rel}` must be a clean relative path.");
                 }
-                let dst = temp_dir.join(rel_path);
+                let dst = dir.join(rel_path);
                 if let Some(parent) = dst.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
                 std::fs::write(&dst, body)?;
                 names.push(rel.clone());
             }
-            names.sort();
-            guard.manifest = PluginManifest::load(&temp_dir)?;
-            if guard.manifest.id != id {
-                bail!("Manifest `id` (`{}`) does not match proposal `id` (`{id}`).", guard.manifest.id);
-            }
-            guard.manifest_raw = std::fs::read_to_string(temp_dir.join(MANIFEST_FILE)).unwrap_or_default();
-            guard.file_details = collect_staged_file_details(&temp_dir, &names, &guard.manifest_raw);
-            guard.file_names = names;
-            Ok(guard)
         }
         _ => bail!("`propose_plugin` save action requires either `files` or `source_dir` (not both)."),
     }
+    names.sort();
+    let manifest = PluginManifest::load(&dir)?;
+    if manifest.id != id {
+        bail!("Manifest `id` (`{}`) does not match proposal `id` (`{id}`).", manifest.id);
+    }
+    let manifest_raw = std::fs::read_to_string(dir.join(MANIFEST_FILE)).unwrap_or_default();
+    let file_details = collect_staged_file_details(&dir, &names, &manifest_raw);
+    Ok(StagedPluginProposal { dir, manifest, file_names: names, manifest_raw, file_details, has_stored_secrets })
 }
 
 fn resolve_session_source_dir(raw: &str, session_folders: &[PathBuf]) -> Result<PathBuf> {
@@ -1003,15 +909,9 @@ impl PluginManager {
         spec: McpSpec<'_>,
     ) -> Result<PluginSummary> {
         let manifest_text = synthesize_mcp_manifest_json(id, name, spec)?;
-        std::fs::create_dir_all(&self.plugins_root)?;
-        let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
-        let staging = self.plugins_root.join(format!(".mcp-stage-{id}-{}-{seq}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&staging);
-        std::fs::create_dir_all(&staging)?;
+        let staging = Staged::new(&self.plugins_root)?;
         std::fs::write(staging.join(MANIFEST_FILE), manifest_text)?;
-        let res = self.install_from_dir_with_source(&staging, PluginSource::Mcp, false).await;
-        let _ = std::fs::remove_dir_all(&staging);
-        res
+        self.install_from_dir_with_source(&staging, PluginSource::Mcp, false).await
     }
 
     pub(crate) fn stage_proposal(
@@ -1165,13 +1065,12 @@ mod tests {
     use super::*;
 
     fn stage_inline(dir: &Path, manifest: Value) -> StagedPluginProposal {
-        std::fs::create_dir_all(dir).unwrap();
         let raw = serde_json::to_string_pretty(&manifest).unwrap();
+        let dir = Staged::new(dir).unwrap();
         std::fs::write(dir.join(MANIFEST_FILE), &raw).unwrap();
-        let parsed = PluginManifest::load(dir).unwrap();
+        let parsed = PluginManifest::load(&dir).unwrap();
         StagedPluginProposal {
-            dir: dir.to_path_buf(),
-            cleanup_dir: None,
+            dir,
             manifest: parsed,
             file_names: vec![MANIFEST_FILE.into()],
             manifest_raw: raw,

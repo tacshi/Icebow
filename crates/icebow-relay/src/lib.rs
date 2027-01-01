@@ -1,4 +1,6 @@
 mod preflight;
+#[cfg(test)]
+mod test_home;
 mod token;
 
 use std::{
@@ -243,22 +245,19 @@ mod tests {
 
     #[test]
     fn prepare_cert_cache_dir_locks_down_home_and_certificates_directories() {
-        let home = std::env::temp_dir().join(format!("mf-relay-certs-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
+        let home = test_home::TestHome::new("certs");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&*home, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let certs = prepare_cert_cache_dir(&home).unwrap();
         assert!(certs.is_dir());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(&*home).unwrap().permissions().mode() & 0o777, 0o700);
             assert_eq!(std::fs::metadata(&certs).unwrap().permissions().mode() & 0o777, 0o700);
         }
-        let _ = std::fs::remove_dir_all(&home);
     }
 }

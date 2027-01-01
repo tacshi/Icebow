@@ -1,9 +1,9 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::VecDeque};
 
 use ghostty_vt::{
-    screen::{Cell, CellContentTag, CellWide, Screen},
+    screen::{Cell, CellContentTag, CellWide, Screen, TrackedGridRef},
     style::{Style, StyleColor, Underline},
-    terminal::{Event, Mode, Options, Point, PointCoordinate, Terminal},
+    terminal::{Event, Mode, Options, Point, PointCoordinate, PointSpace, Terminal},
 };
 use nsh_base::{
     TerminalColor, TerminalCursor, TerminalEmulator, TerminalEmulatorEvent, TerminalLine, TerminalModes,
@@ -20,8 +20,69 @@ const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 struct Kept {
-    history: Vec<Option<TerminalLine>>,
+    history: VecDeque<Option<TerminalLine>>,
+    /// Pinned reference to a known scrollback line (`(y, tracked)` in `PointSpace::Screen`) so
+    /// when the scrollback ring is full we shift out only the exact number of evicted front lines
+    /// instead of wiping all 5,000 cached history rows on every chunk.
+    anchor: Option<(usize, TrackedGridRef)>,
     screen: Vec<Option<TerminalLine>>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ClearParseState {
+    #[default]
+    Ground,
+    Esc,
+    Csi {
+        param: u16,
+        has_digit: bool,
+        saw_three: bool,
+    },
+}
+
+/// Streaming parser for `CSI ... 3 ... J` (clear scrollback) and `ESC c` (`RIS` full reset) so
+/// split sequences across arbitrary chunk boundaries (e.g. `\x1b[3` + `J`) still invalidate history.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct ScrollbackClearTracker {
+    state: ClearParseState,
+}
+
+impl ScrollbackClearTracker {
+    fn reset(&mut self) {
+        self.state = ClearParseState::Ground;
+    }
+
+    fn feed(&mut self, bytes: &[u8]) -> bool {
+        let mut cleared = false;
+        for &byte in bytes {
+            self.state = match (self.state, byte) {
+                (_, 0x1b) => ClearParseState::Esc,
+                (ClearParseState::Esc, b'c') => {
+                    cleared = true;
+                    ClearParseState::Ground
+                }
+                (ClearParseState::Esc, b'[') => ClearParseState::Csi { param: 0, has_digit: false, saw_three: false },
+                (ClearParseState::Csi { param, saw_three, .. }, b'0'..=b'9') => ClearParseState::Csi {
+                    param: param.saturating_mul(10).saturating_add(u16::from(byte - b'0')),
+                    has_digit: true,
+                    saw_three,
+                },
+                (ClearParseState::Csi { param, has_digit, saw_three }, b';') => ClearParseState::Csi {
+                    param: 0,
+                    has_digit: false,
+                    saw_three: saw_three || (has_digit && param == 3),
+                },
+                (ClearParseState::Csi { param, has_digit, saw_three }, b'J') => {
+                    if saw_three || (has_digit && param == 3) {
+                        cleared = true;
+                    }
+                    ClearParseState::Ground
+                }
+                _ => ClearParseState::Ground,
+            };
+        }
+        cleared
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +218,7 @@ pub(super) struct Ghostty {
     events: Vec<TerminalEmulatorEvent>,
     kept: RefCell<Kept>,
     blink: CursorBlinkTracker,
+    clear_tracker: ScrollbackClearTracker,
 }
 
 impl Ghostty {
@@ -171,6 +233,7 @@ impl Ghostty {
             events: Vec::new(),
             kept: RefCell::default(),
             blink: CursorBlinkTracker::default(),
+            clear_tracker: ScrollbackClearTracker::default(),
         })
     }
 
@@ -178,16 +241,56 @@ impl Ghostty {
         self.term.scrollback_rows().unwrap_or(0)
     }
 
+    fn pin_history_anchor(&self, kept: &mut Kept, history_rows: usize) {
+        if history_rows == 0 || kept.history.is_empty() {
+            kept.anchor = None;
+            return;
+        }
+        let target_y = history_rows - 1;
+        if kept.anchor.as_ref().is_some_and(|(y, _)| *y == target_y) {
+            return;
+        }
+        kept.anchor = u32::try_from(target_y)
+            .ok()
+            .and_then(|y| self.term.track_grid_ref(Point::Screen(PointCoordinate { x: 0, y })).ok())
+            .map(|tracked| (target_y, tracked));
+    }
+
     fn forget_screen(&self, history_before: usize, cleared_history: bool) {
         let mut kept = self.kept.borrow_mut();
         kept.screen.clear();
         let history_now = self.scrolled_off();
-        if cleared_history
-            || history_now < history_before
-            || (self.max_scrollback > 0 && history_now >= self.max_scrollback)
-        {
+        if cleared_history || history_now == 0 || history_now < history_before {
             kept.history.clear();
+            kept.anchor = None;
+            return;
         }
+        if self.max_scrollback > 0 && history_now >= self.max_scrollback && !kept.history.is_empty() {
+            let shifted = kept.anchor.as_ref().and_then(|(old_y, tracked)| {
+                let coord = tracked.point(PointSpace::Screen).ok()??;
+                let new_y = coord.y as usize;
+                (new_y <= *old_y).then_some((*old_y - new_y, new_y))
+            });
+            match shifted {
+                Some((evicted, new_y)) => {
+                    if evicted > 0 {
+                        let drop_count = evicted.min(kept.history.len());
+                        kept.history.drain(..drop_count);
+                    }
+                    if let Some((y, _)) = kept.anchor.as_mut() {
+                        *y = new_y;
+                    }
+                    if kept.history.len() > history_now {
+                        kept.history.truncate(history_now);
+                    }
+                }
+                None => {
+                    kept.history.clear();
+                    kept.anchor = None;
+                }
+            }
+        }
+        self.pin_history_anchor(&mut kept, history_now);
     }
 
     fn read(&self, index: usize) -> TerminalLine {
@@ -283,41 +386,16 @@ fn style_of(style: Style) -> TerminalStyle {
     drawn
 }
 
-/// Detects whether `bytes` contains `CSI 3 J` (clear scrollback) or `ESC c` (`RIS` full reset)
-/// so cached `kept.history` lines are invalidated even when new lines scroll off in the same chunk.
-fn contains_scrollback_clear(bytes: &[u8]) -> bool {
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == 0x1b {
-            match bytes.get(i + 1) {
-                Some(b'c') => return true,
-                Some(b'[') => {
-                    let start = i + 2;
-                    let mut end = start;
-                    while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b';') {
-                        end += 1;
-                    }
-                    if bytes.get(end) == Some(&b'J')
-                        && bytes[start..end].split(|&b| b == b';').any(|param| param == b"3")
-                    {
-                        return true;
-                    }
-                    i = end;
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
 impl TerminalEmulator for Ghostty {
     fn feed(&mut self, bytes: &[u8]) {
         let compacted = icebow_proto::compact_viewport_repaints(bytes, self.size.rows);
         let bytes = compacted.as_ref();
         let before = self.scrolled_off();
-        let cleared_history = contains_scrollback_clear(bytes);
+        {
+            let mut kept = self.kept.borrow_mut();
+            self.pin_history_anchor(&mut kept, before);
+        }
+        let cleared_history = self.clear_tracker.feed(bytes);
         self.term.vt_write(bytes);
         self.blink.feed(bytes);
         self.forget_screen(before, cleared_history);
@@ -353,18 +431,24 @@ impl TerminalEmulator for Ghostty {
         let (at, in_history) = if index < history { (index, true) } else { (index - history, false) };
         if let Some(line) = {
             let kept = self.kept.borrow();
-            let rows = if in_history { &kept.history } else { &kept.screen };
-            rows.get(at).cloned().flatten()
+            if in_history { kept.history.get(at).cloned().flatten() } else { kept.screen.get(at).cloned().flatten() }
         } {
             return line;
         }
         let line = self.read(index);
         let mut kept = self.kept.borrow_mut();
-        let rows = if in_history { &mut kept.history } else { &mut kept.screen };
-        if rows.len() <= at {
-            rows.resize(at + 1, None);
+        if in_history {
+            if kept.history.len() <= at {
+                kept.history.resize(at + 1, None);
+            }
+            kept.history[at] = Some(line.clone());
+            self.pin_history_anchor(&mut kept, history);
+        } else {
+            if kept.screen.len() <= at {
+                kept.screen.resize(at + 1, None);
+            }
+            kept.screen[at] = Some(line.clone());
         }
-        rows[at] = Some(line.clone());
         line
     }
 
@@ -430,6 +514,7 @@ impl Restore for Ghostty {
         self.size = TerminalSize::new(cols, rows);
         self.term = restored;
         self.blink.reset(snap_blinking.then_some(true), self.modes().alternate_screen);
+        self.clear_tracker.reset();
         self.events.clear();
         *self.kept.borrow_mut() = Kept::default();
         Ok(Some(consumed))
@@ -723,5 +808,57 @@ mod tests {
         let mut client2 = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
         client2.restore(blinking_snap.as_ref()).unwrap().unwrap();
         assert_eq!(client2.cursor().unwrap().blinking, Some(true));
+    }
+
+    #[test]
+    fn full_scrollback_preserves_cached_history_and_shifts_evicted_rows() {
+        let mut emu = Ghostty::new(TerminalSize::new(20, 3), 5).unwrap();
+        for i in 0..10 {
+            emu.feed(format!("line-{i}\r\n").as_bytes());
+        }
+        let history_len = emu.scrolled_off();
+        assert!(history_len >= 5, "scrollback should be full: {history_len}");
+        // Populate the full history cache.
+        let before: Vec<String> = (0..history_len).map(|i| emu.line(i).text()).collect();
+        assert_eq!(emu.kept.borrow().history.iter().filter(|l| l.is_some()).count(), history_len);
+
+        // In-place screen repaint without scrolling must NOT wipe any cached history lines.
+        emu.feed(b"\x1b[1;1Hrepaint");
+        assert_eq!(
+            emu.kept.borrow().history.iter().filter(|l| l.is_some()).count(),
+            history_len,
+            "in-place screen update at full scrollback must keep cached history intact"
+        );
+
+        // Scrolling 1 new line evicts only 1 cached history line, keeping the rest cached and accurate.
+        emu.feed(b"\x1b[3;1H\r\nline-10\r\n");
+        let kept_after = emu.kept.borrow().history.iter().filter(|l| l.is_some()).count();
+        assert!(kept_after > 0, "small scroll at full scrollback must preserve un-evicted cached history");
+        let after: Vec<String> = (0..emu.scrolled_off()).map(|i| emu.line(i).text()).collect();
+        assert_ne!(after, before);
+        // Fresh read from Ghostty grid must match cached `line()` for every history row.
+        for (idx, cached_text) in after.iter().enumerate() {
+            assert_eq!(*cached_text, emu.read(idx).text(), "row {idx} cache mismatch after shift");
+        }
+    }
+
+    #[test]
+    fn split_csi_3j_across_chunks_clears_cached_scrollback() {
+        let mut emu = Ghostty::new(TerminalSize::new(20, 3), 20).unwrap();
+        for i in 0..8 {
+            emu.feed(format!("old-{i}\r\n").as_bytes());
+        }
+        assert!(emu.scrolled_off() > 0);
+        let _ = emu.line(0);
+        assert!(!emu.kept.borrow().history.is_empty());
+
+        // Split `\x1b[3J` across two chunks AND immediately scroll new lines in the same second chunk.
+        emu.feed(b"\x1b[3");
+        emu.feed(b"J\x1b[2J\x1b[Hnew-0\r\nnew-1\r\nnew-2\r\nnew-3\r\nnew-4\r\n");
+        assert!(
+            emu.line(0).text().contains("new-"),
+            "split CSI 3 J must invalidate cached old scrollback, got {:?}",
+            emu.line(0).text()
+        );
     }
 }

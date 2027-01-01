@@ -344,6 +344,7 @@ pub fn attach_heard(host: &Host, file: &Path, heard: &dyn Fn(&str, u64) -> bool)
 
 fn give(host: &Host, files: &[PathBuf], heard: &dyn Fn(&str, u64) -> bool) -> Result<Vec<Given>, String> {
     let mut asking = Asking::open(host)?;
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::default_constructed_unit_structs))]
     let doors = Doors::default();
     if let Some(way) = asking.line.way.take() {
         doors.go(way);

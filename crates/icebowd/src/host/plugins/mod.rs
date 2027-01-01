@@ -5,9 +5,9 @@
 //! JSON-RPC 2.0, runs bounded synchronous `plugin.intercept` pre-hooks with a 5-strike circuit
 //! breaker, executes durable schedules, and drains `Seq` post-hooks from `state.sqlite`.
 
-mod assets;
 mod connectors;
 mod extensions;
+mod folder;
 mod intercept;
 mod lifecycle;
 mod manifest;
@@ -15,7 +15,6 @@ mod outbox;
 mod runtime;
 mod sandbox;
 mod scope;
-mod skills;
 mod sources;
 #[cfg(test)]
 mod tests;
@@ -69,13 +68,18 @@ pub(crate) use self::{
 };
 use self::{
     extensions::ProviderQuotaStore,
+    folder::{
+        read_plugin_asset,
+        skills::{ResolvedSkill, format_skill_index, read_plugin_skill_file},
+        staging::{self, Staged},
+    },
     lifecycle::{
         builtin, sync,
         updates::{self, copy_plugin_source_to_staging, hash_plugin_dir},
     },
     manifest::{
-        CachedUpdateCheck, MANIFEST_FILE, McpTransport, PluginManifest, PluginSource, PluginsState, ResolvedSeedCanvas,
-        SCHEDULES, read_plugin_asset,
+        CachedUpdateCheck, McpTransport, PluginManifest, PluginSource, PluginsState, ResolvedSeedCanvas, SCHEDULES,
+        installed_plugins,
     },
     outbox::Outbox,
     runtime::{
@@ -83,7 +87,7 @@ use self::{
         calls::CallGuard,
         dictations::{Dictations, PluginSpeech},
         dispatch::spawn_persistent_supervisor,
-        mcp_bridge::{McpBridgeProcess, StreamableHttpMcpClient},
+        mcp::{McpBridgeProcess, StreamableHttpMcpClient, tools::McpTools},
         node::NodeRuntime,
         notices::{Notices, PluginNotices},
         schedules::KeptSchedules,
@@ -96,11 +100,8 @@ use self::{
     },
     sandbox::{Unasked, network::SharedNetworkPolicy},
     scope::{EffectScope, PluginStorage},
-    skills::{format_skill_index, read_plugin_skill_file},
     triggers::{Schedules, StoredSchedule, now_unix_ms},
 };
-
-static INSTALL_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 enum SlotBackend {
@@ -142,6 +143,8 @@ struct PluginSlot {
     supervisor_started: AtomicBool,
     secret_gen: AtomicU64,
     scope: Arc<Mutex<EffectScope>>,
+    /// What its MCP server offers, if it runs one.
+    mcp_tools: Arc<McpTools>,
     storage: Arc<PluginStorage>,
     secrets: Arc<SecretVault>,
     connectors: Arc<HostConnectors>,
@@ -308,9 +311,6 @@ impl PluginSlot {
                 {
                     lines.push(sandbox_trouble.to_owned());
                 }
-                if let Some(deprecated) = self.manifest.deprecated_trouble() {
-                    lines.push(deprecated.to_owned());
-                }
                 lines.join("\n")
             },
             platforms: sync::normalize_platforms(&self.manifest.platforms),
@@ -404,7 +404,7 @@ impl PluginSlot {
                 self.manifest.id
             )));
         }
-        let mut guard = self.backend.lock().await;
+        let mut guard = self.backend.clone().lock_owned().await;
         if self.decommissioned.load(Ordering::SeqCst) {
             return Err(RpcCallError::App(format!("Plugin `{}` was reloaded or disabled.", self.manifest.id)));
         }
@@ -427,10 +427,13 @@ impl PluginSlot {
             .map_err(RpcCallError::App)?;
         let ctx = self.build_host_context(bridge, triggers);
         let child_env = self.manifest.runtime.resolve_child_env(&self.manifest.id, &self.secrets);
-        let spawned =
-            PluginProcess::spawn(icebow_home, &self.dir, &command, &child_env, &self.manifest.permissions, ctx).await?;
-        *guard = SlotBackend::Subprocess { proc: spawned.clone(), secret_gen: cur_secret_gen, roots: cur_roots };
-        Ok(spawned)
+        let (home, dir, permissions) = (icebow_home.to_path_buf(), self.dir.clone(), self.manifest.permissions.clone());
+        see_through(async move {
+            let spawned = PluginProcess::spawn(&home, &dir, &command, &child_env, &permissions, ctx).await?;
+            *guard = SlotBackend::Subprocess { proc: spawned.clone(), secret_gen: cur_secret_gen, roots: cur_roots };
+            Ok(spawned)
+        })
+        .await
     }
 
     async fn ensure_mcp_process(
@@ -445,7 +448,7 @@ impl PluginSlot {
         if self.manifest.tier != PluginTier::Mcp {
             return Err(RpcCallError::App(format!("Plugin `{}` is not an MCP-tier plugin.", self.manifest.id)));
         }
-        let mut guard = self.backend.lock().await;
+        let mut guard = self.backend.clone().lock_owned().await;
         if self.decommissioned.load(Ordering::SeqCst) {
             return Err(RpcCallError::App(format!("Plugin `{}` was reloaded or disabled.", self.manifest.id)));
         }
@@ -467,11 +470,14 @@ impl PluginSlot {
             .map_err(RpcCallError::App)?;
         let ctx = self.build_host_context(bridge, triggers);
         let child_env = self.manifest.runtime.resolve_child_env(&self.manifest.id, &self.secrets);
-        let spawned =
-            McpBridgeProcess::spawn(icebow_home, &self.dir, &command, &child_env, &self.manifest.permissions, ctx)
-                .await?;
-        *guard = SlotBackend::Mcp { proc: spawned.clone(), secret_gen: cur_secret_gen, roots: cur_roots };
-        Ok(spawned)
+        let (home, dir, permissions) = (icebow_home.to_path_buf(), self.dir.clone(), self.manifest.permissions.clone());
+        let tools = self.mcp_tools.clone();
+        see_through(async move {
+            let spawned = McpBridgeProcess::spawn(&home, &dir, &command, &child_env, &permissions, ctx, tools).await?;
+            *guard = SlotBackend::Mcp { proc: spawned.clone(), secret_gen: cur_secret_gen, roots: cur_roots };
+            Ok(spawned)
+        })
+        .await
     }
 
     async fn ensure_mcp_http(
@@ -500,7 +506,7 @@ impl PluginSlot {
         let ctx = self.build_host_context(bridge, triggers);
         let url = self.manifest.runtime.url.clone().unwrap_or_default();
         let auth = self.manifest.runtime.auth.as_deref().and_then(|id| ctx.declared_auth.get(id).cloned());
-        let client = StreamableHttpMcpClient::connect(url, auth, ctx).await?;
+        let client = StreamableHttpMcpClient::connect(url, auth, ctx, self.mcp_tools.clone()).await?;
         *guard = SlotBackend::McpHttp { client: client.clone() };
         Ok(client)
     }
@@ -534,8 +540,15 @@ impl PluginSlot {
     ) -> Option<std::result::Result<T, ForgeCallError>> {
         let guard = CallGuard::acquire(&self.scope)?;
         let started = Instant::now();
-        let timed_out = |_| Err(RpcCallError::timed_out(&self.manifest.id, method, timeout));
-        let answer = tokio::time::timeout(timeout, call).await.unwrap_or_else(timed_out);
+        let Ok(answer) = tokio::time::timeout(timeout, call).await else {
+            let timed_out = Err(RpcCallError::timed_out(&self.manifest.id, method, timeout));
+            // One that is still starting has not been asked yet, which is nothing to hold against it.
+            let is_starting = self.backend.try_lock().is_err();
+            if !is_starting {
+                guard.finish(started.elapsed(), &timed_out);
+            }
+            return Some(timed_out.map_err(ForgeCallError::from));
+        };
         guard.finish(started.elapsed(), &answer);
         Some(answer.map_err(ForgeCallError::from))
     }
@@ -687,16 +700,19 @@ impl PluginSlot {
     }
 }
 
-struct StagedUpdate {
-    dir: PathBuf,
-    staged_hash: String,
-    source: PluginSource,
+/// Has the start of a plugin go on when the call it is for no longer waits: a call with a short limit
+/// would otherwise end every start of a plugin that takes longer.
+async fn see_through<T: Send + 'static>(
+    start: impl Future<Output = std::result::Result<T, RpcCallError>> + Send + 'static,
+) -> std::result::Result<T, RpcCallError> {
+    let cut_short = |why| Err(RpcCallError::Transport(format!("The plugin's start was cut short: {why}")));
+    tokio::spawn(start).await.unwrap_or_else(cut_short)
 }
 
-impl Drop for StagedUpdate {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+struct StagedUpdate {
+    dir: Staged,
+    staged_hash: String,
+    source: PluginSource,
 }
 
 type SessionOrigin = (String, Option<Value>);
@@ -768,6 +784,9 @@ impl PluginManager {
     ) -> Result<Arc<Self>> {
         let plugins_root = home.join("plugins");
         let data_root = plugins_root.join("data");
+        let installed = PluginsState::saved(&plugins_root).ok();
+        // Where nobody can say what was installed, it all comes back, and is off.
+        staging::recover(&plugins_root, |id| installed.as_ref().is_none_or(|all| all.record(id).is_some()));
         let secrets = Arc::new(SecretVault::open(&plugins_root)?);
         let state = PluginsState::load(&plugins_root);
         let mgr = Arc::new(Self {
@@ -808,8 +827,6 @@ impl PluginManager {
         mgr.seed_built_ins();
         mgr.sync_built_ins();
         mgr.discover_installed();
-        mgr.migrate_legacy_sync_state();
-        mgr.describe_older_records();
         Ok(mgr)
     }
 
@@ -929,22 +946,17 @@ impl PluginManager {
     }
 
     fn discover_installed(&self) {
-        let Ok(entries) = std::fs::read_dir(&self.plugins_root) else { return };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() || !path.join(MANIFEST_FILE).is_file() {
-                continue;
-            }
-            let enabled = PluginManifest::load_installed(&path)
+        for path in installed_plugins(&self.plugins_root) {
+            let enabled = PluginManifest::load(&path)
                 .ok()
                 .is_some_and(|m| self.state.lock().unwrap_or_else(|p| p.into_inner()).is_enabled(&m.id));
-            match self.prepare_slot_installed(&path, enabled) {
+            match self.prepare_slot(&path, enabled) {
                 Ok((slot, seeds)) => {
                     if slot.enabled
                         && let Err(why) = self.check_forge_host_conflicts(&slot.manifest.id, &slot.manifest)
                     {
                         crate::host_log!("disabling conflicting forge plugin {}: {why:#}", slot.manifest.id);
-                        if let Ok((disabled, _)) = self.prepare_slot_installed(&path, false) {
+                        if let Ok((disabled, _)) = self.prepare_slot(&path, false) {
                             disabled.scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(format!("{why:#}"));
                             let _ = self.commit_slot_swap(disabled, Vec::new(), false);
                         }
@@ -961,24 +973,12 @@ impl PluginManager {
 
     /// Loads and validates a plugin slot and its seed canvas assets without mutating live host state.
     fn prepare_slot(&self, dir: &Path, enabled: bool) -> Result<(Arc<PluginSlot>, Vec<ResolvedSeedCanvas>)> {
-        self.prepare_slot_with(dir, enabled, false)
-    }
-
-    /// Like [`Self::prepare_slot`], for plugins already installed on disk (tolerates removed `mesh`
-    /// with a `trouble` line).
-    fn prepare_slot_installed(&self, dir: &Path, enabled: bool) -> Result<(Arc<PluginSlot>, Vec<ResolvedSeedCanvas>)> {
-        self.prepare_slot_with(dir, enabled, true)
-    }
-
-    fn prepare_slot_with(
-        &self,
-        dir: &Path,
-        enabled: bool,
-        allow_removed_mesh: bool,
-    ) -> Result<(Arc<PluginSlot>, Vec<ResolvedSeedCanvas>)> {
-        let manifest =
-            if allow_removed_mesh { PluginManifest::load_installed(dir)? } else { PluginManifest::load(dir)? };
-        let storage = Arc::new(PluginStorage::open(&self.data_root, &manifest.id)?);
+        let manifest = PluginManifest::load(dir)?;
+        // The process it has had so far may still save something while it closes.
+        let storage = match self.get_slot(&manifest.id) {
+            Ok(before) => before.storage.clone(),
+            Err(_) => Arc::new(PluginStorage::open(&self.data_root, &manifest.id)?),
+        };
         let seeds = if enabled { manifest.seed_canvases(dir)? } else { Vec::new() };
         let mut scope_inner = EffectScope::default();
         let notices_enabled = {
@@ -1016,6 +1016,7 @@ impl PluginManager {
             supervisor_started: AtomicBool::new(false),
             secret_gen: AtomicU64::new(0),
             scope: Arc::new(Mutex::new(scope_inner)),
+            mcp_tools: Arc::default(),
             storage,
             secrets: self.secrets.clone(),
             connectors: self.connectors.clone(),
@@ -1104,7 +1105,12 @@ impl PluginManager {
             let (old_canvases, old_jobs, old_haptics) = {
                 let mut g = old.scope.lock().unwrap_or_else(|p| p.into_inner());
                 let canvases = g.tracked_canvases();
-                let jobs = if !fresh.enabled { g.drain_running_jobs() } else { Vec::new() };
+                let jobs = if fresh.enabled {
+                    fresh.scope.lock().unwrap_or_else(|p| p.into_inner()).take_over_jobs(&g);
+                    Vec::new()
+                } else {
+                    g.drain_running_jobs()
+                };
                 let haptics = g.take_haptics_active();
                 (canvases, jobs, haptics)
             };
@@ -1305,7 +1311,7 @@ impl PluginManager {
 
     pub(crate) fn skill_index_prompt(&self) -> Option<String> {
         let guard = self.slots.read().unwrap_or_else(|p| p.into_inner());
-        let mut entries: Vec<(&str, &skills::ResolvedSkill)> = guard
+        let mut entries: Vec<(&str, &ResolvedSkill)> = guard
             .values()
             .filter(|slot| slot.enabled)
             .flat_map(|slot| slot.manifest.resolved_skills.iter().map(move |skill| (slot.manifest.id.as_str(), skill)))
@@ -1406,32 +1412,15 @@ impl PluginManager {
 
         std::fs::create_dir_all(&self.plugins_root)
             .with_context(|| format!("could not create {}", self.plugins_root.display()))?;
-        let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
-        let staging = self.plugins_root.join(format!(".installing-{plugin_id}-{}-{seq}", std::process::id()));
-        let backup = self.plugins_root.join(format!(".backup-{plugin_id}-{}-{seq}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&staging);
-        let _ = std::fs::remove_dir_all(&backup);
 
         // Copy and validate inside staging BEFORE touching any existing installation.
-        if let Err(why) = copy_plugin_source_to_staging(source, &staging) {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(why);
+        let staging = Staged::new(&self.plugins_root)?;
+        copy_plugin_source_to_staging(source, &staging)?;
+        self.prepare_slot(&staging, target_enabled)?;
+        if target_enabled {
+            self.check_forge_host_conflicts(&plugin_id, &prelim)?;
         }
-        if let Err(why) = self.prepare_slot(&staging, target_enabled) {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(why);
-        }
-        if target_enabled && let Err(why) = self.check_forge_host_conflicts(&plugin_id, &prelim) {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(why);
-        }
-        let installed_hash = match hash_plugin_dir(&staging) {
-            Ok(h) => h,
-            Err(why) => {
-                let _ = std::fs::remove_dir_all(&staging);
-                return Err(why);
-            }
-        };
+        let installed_hash = hash_plugin_dir(&staging)?;
 
         // Stop any running process on the existing slot before touching `dst`, holding its backend
         // lock across the swap so Windows releases directory handles and no concurrent call respawns
@@ -1443,6 +1432,7 @@ impl PluginManager {
         };
 
         let dst = self.plugins_root.join(&plugin_id);
+        let backup = staging::aside(&self.plugins_root, &plugin_id)?;
         let had_existing = dst.exists();
         if had_existing {
             folders::move_folder(&dst, &backup)
@@ -1450,7 +1440,6 @@ impl PluginManager {
                 .with_context(|| format!("could not back up existing {}", dst.display()))?;
         }
         if let Err(why) = folders::move_folder(&staging, &dst).await {
-            let _ = std::fs::remove_dir_all(&staging);
             if had_existing {
                 let _ = folders::move_folder(&backup, &dst).await;
             }
@@ -1477,6 +1466,10 @@ impl PluginManager {
                 st.undismiss_builtin(&plugin_id);
             }
             st.upsert_install(&plugin_id, target_enabled, install_source.clone(), installed_hash.clone());
+            if !record_sync && install_source == PluginSource::Custom {
+                // It comes from a paired computer, and so do the keys of its webhooks.
+                st.record_mut(&plugin_id).synced_origin = true;
+            }
             if record_sync && is_portable {
                 Self::record_local_install_in(
                     &mut st,
@@ -1526,19 +1519,9 @@ impl PluginManager {
         if !valid_plugin_id(trimmed) {
             bail!("Invalid plugin id `{trimmed}`.");
         }
-        std::fs::create_dir_all(&self.plugins_root)?;
-        let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
-        let staging = self.plugins_root.join(format!(".builtin-stage-{trimmed}-{}-{seq}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&staging);
-        if let Err(why) = builtin::stage(trimmed, &staging) {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(why);
-        }
-        let res = self
-            .install_from_dir_inner(&staging, PluginSource::BuiltIn, target_enabled, Some(trimmed), record_sync)
-            .await;
-        let _ = std::fs::remove_dir_all(&staging);
-        res
+        let staging = Staged::new(&self.plugins_root)?;
+        builtin::stage(trimmed, &staging)?;
+        self.install_from_dir_inner(&staging, PluginSource::BuiltIn, target_enabled, Some(trimmed), record_sync).await
     }
 
     pub(crate) async fn remove(&self, id: &str) -> Result<bool> {
@@ -1592,7 +1575,7 @@ impl PluginManager {
         let _guard = lock.lock().await;
 
         let cur = self.get_slot(id)?;
-        let (fresh, seeds) = self.prepare_slot_installed(&cur.dir, cur.enabled)?;
+        let (fresh, seeds) = self.prepare_slot(&cur.dir, cur.enabled)?;
         if fresh.enabled {
             self.check_forge_host_conflicts(&fresh.manifest.id, &fresh.manifest)?;
         }
@@ -1641,7 +1624,7 @@ impl PluginManager {
         let was_disabled = !cur.enabled;
         let source = self.resolved_source(&cur);
         let own_host_id = self.own_host_id();
-        let (fresh, seeds) = self.prepare_slot_installed(&cur.dir, enabled)?;
+        let (fresh, seeds) = self.prepare_slot(&cur.dir, enabled)?;
         if enabled {
             self.check_forge_host_conflicts(&fresh.manifest.id, &fresh.manifest)?;
         }
@@ -1783,7 +1766,11 @@ impl PluginManager {
             };
             let next_ms = spec.compute_next_ms(now).unwrap_or_else(|| now.saturating_add(60_000));
             let Ok(slot) = self.get_slot(&row.plugin) else {
-                let _ = self.triggers.cancel(&row.plugin, &row.id);
+                if self.state.lock().unwrap_or_else(|p| p.into_inner()).record(&row.plugin).is_some() {
+                    self.triggers.ran(&row, row.last_run_ms, next_ms, "the plugin could not be loaded");
+                } else {
+                    let _ = self.triggers.cancel(&row.plugin, &row.id);
+                }
                 continue;
             };
             if !slot.enabled || slot.scope.lock().unwrap_or_else(|p| p.into_inner()).is_breaker_open_now() {

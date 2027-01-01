@@ -45,7 +45,6 @@ impl crate::ui::Mentions for Knows {
             title: "Stable project sort order".into(),
             folders: Vec::new(),
             state: icebow_proto::SessionState::Done,
-            on: None,
         })
     }
 
@@ -58,11 +57,11 @@ impl crate::ui::Mentions for Knows {
     fn open_file(&self, _: &str) {}
 }
 
-/// `text` put in the Line, as its chips (`session w12`, `file src/moon.rs`) and words, and as it
+/// `text` put in the Line, as its chips (`session w-12xg6f`, `file src/moon.rs`) and words, and as it
 /// is written back.
 fn put_in(text: &str) -> (Vec<String>, String) {
     let schema = as_typed().schema().clone();
-    let naming: Naming = Rc::new(Knows(&[("w12", None), ("w7", Some("The studio PC"))]));
+    let naming: Naming = Rc::new(Knows(&[("w-12xg6f", None), ("w-7h2vrc", Some("The studio PC"))]));
     let blocks = chipped(&schema, &blocks_of(&schema, text).unwrap(), Some(&naming));
     let doc = schema.node("doc", None, blocks, Vec::new()).unwrap();
     let mut chips = Vec::new();
@@ -80,25 +79,30 @@ fn put_in(text: &str) -> (Vec<String>, String) {
 
 #[test]
 fn what_names_a_session_or_a_file_is_a_chip_written_back_as_it_was() {
-    let text = "Check w12 and [@moon.rs](src/moon.rs), then w7 on The studio PC";
+    let text = "Check w-12xg6f and [@moon.rs](src/moon.rs), then w-7h2vrc on The studio PC";
     let (chips, written) = put_in(text);
-    assert_eq!(chips, ["session w12", "file src/moon.rs", "session w7The studio PC"]);
+    assert_eq!(chips, ["session w-12xg6f", "file src/moon.rs", "session w-7h2vrcThe studio PC"]);
     assert_eq!(written, text);
-    let (chips, written) = put_in("Read [@my notes.md](<notes/my notes.md>) **like w12**");
-    assert_eq!(chips, ["file notes/my notes.md", "session w12"]);
-    assert_eq!(written, "Read [@my notes.md](<notes/my notes.md>) **like w12**");
+    let (chips, written) = put_in("Read [@my notes.md](<notes/my notes.md>) **like w-12xg6f**");
+    assert_eq!(chips, ["file notes/my notes.md", "session w-12xg6f"]);
+    assert_eq!(written, "Read [@my notes.md](<notes/my notes.md>) **like w-12xg6f**");
 }
 
 #[test]
 fn a_chip_just_picked_leaves_its_space_to_go_on_from() {
     assert_eq!(put_in("Check [@tides.csv](tides.csv) ").1, "Check [@tides.csv](tides.csv) ");
-    assert_eq!(put_in("**Check** w12 ").1, "**Check** w12 ");
-    assert_eq!(put_in("Check w12 ").1, "Check w12 ");
+    assert_eq!(put_in("**Check** w-12xg6f ").1, "**Check** w-12xg6f ");
+    assert_eq!(put_in("Check w-12xg6f ").1, "Check w-12xg6f ");
 }
 
 #[test]
 fn an_unknown_id_code_and_a_link_to_a_page_stay_words() {
-    for text in ["w9 is gone", "Merged `icebow/w12` and `w12`", "See [@docs](https://example.com)", "icebow/w12"] {
+    for text in [
+        "w-9zt5ms is gone",
+        "Merged `icebow/w-12xg6f` and `w-12xg6f`",
+        "See [@docs](https://example.com)",
+        "icebow/w-12xg6f",
+    ] {
         let (chips, written) = put_in(text);
         assert!(chips.is_empty(), "{text}: {chips:?}");
         assert_eq!(written, text);
@@ -189,8 +193,8 @@ fn inserting_a_chip_at_the_caret_keeps_following_lines_and_caret_position() {
     let session = editor_with(text);
     // Paragraph 2 content starts at 11; "Take care of the issue in @w" is 28 chars -> caret at 39.
     move_caret(&session, 39);
-    assert!(insert_chip(&session, SESSION, &[(ID, "w12")]));
-    let expected = "Line one\nTake care of the issue in w12 \nBefore starting, cleanup stale worktrees";
+    assert!(insert_chip(&session, SESSION, &[(ID, "w-12xg6f")]));
+    let expected = "Line one\nTake care of the issue in w-12xg6f \nBefore starting, cleanup stale worktrees";
     assert_eq!(markdown_of(session.state().doc()), expected);
     // Caret sits right after the inserted chip (1) + space (1): 11 + 26 + 2 = 39.
     assert_eq!(session.state().selection().head(), 39);
@@ -199,8 +203,8 @@ fn inserting_a_chip_at_the_caret_keeps_following_lines_and_caret_position() {
     // When a space already follows the '@', no duplicate space is added.
     let mid = editor_with("Check @ and go");
     move_caret(&mid, 1 + 7); // right after '@'
-    assert!(insert_chip(&mid, SESSION, &[(ID, "w12")]));
-    assert_eq!(markdown_of(mid.state().doc()), "Check w12 and go");
+    assert!(insert_chip(&mid, SESSION, &[(ID, "w-12xg6f")]));
+    assert_eq!(markdown_of(mid.state().doc()), "Check w-12xg6f and go");
     assert_eq!(mid.state().selection().head(), 1 + 6 + 2);
 }
 
@@ -225,9 +229,9 @@ fn a_command_picked_replaces_what_is_typed_of_it_and_keeps_the_chip_before_it() 
 
 #[test]
 fn pasting_a_copied_message_chips_known_sessions_and_preserves_selection() {
-    let naming: Naming = Rc::new(Knows(&[("w12", None), ("w7", Some("The studio PC"))]));
+    let naming: Naming = Rc::new(Knows(&[("w-12xg6f", None), ("w-7h2vrc", Some("The studio PC"))]));
     let session = editor_with("");
-    let pasted = "https://github.com/longbridge/nsh/releases/tag/v0.8.0\nTake care of the issue in w12\nBefore starting, cleanup stale worktrees";
+    let pasted = "https://github.com/longbridge/nsh/releases/tag/v0.8.0\nTake care of the issue in w-12xg6f\nBefore starting, cleanup stale worktrees";
     assert!(session.paste_text(pasted));
     assert!(chip_doc(&session, Some(&naming)));
     let doc = session.state().doc().clone();
@@ -238,77 +242,14 @@ fn pasting_a_copied_message_chips_known_sessions_and_preserves_selection() {
         }
         true
     });
-    assert_eq!(chips, ["w12"]);
+    assert_eq!(chips, ["w-12xg6f"]);
     assert_eq!(markdown_of(&doc), pasted);
     assert_eq!(session.state().selection().head(), Selection::at_end(&doc).head());
 }
 
 #[test]
-fn pasting_a_bare_cross_machine_session_qualifies_the_chip() {
-    struct RemoteBare;
-    impl crate::ui::Mentions for RemoteBare {
-        fn computers(&self) -> Vec<SharedString> {
-            vec!["ROCKYPC".into()]
-        }
-        fn named(&self, id: &str, on: Option<&str>) -> Option<crate::ui::Named> {
-            (id == "w191" && on.is_none()).then(|| crate::ui::Named {
-                title: "Debating Subagent Roles and Models".into(),
-                folders: vec!["Icebow".into()],
-                state: icebow_proto::SessionState::Running,
-                on: Some("ROCKYPC".into()),
-            })
-        }
-        fn open(&self, _: &str, _: Option<&str>) {}
-        fn opens_files(&self) -> bool {
-            false
-        }
-        fn open_file(&self, _: &str) {}
-    }
-    let naming: Naming = Rc::new(RemoteBare);
-    let session = editor_with("");
-    assert!(session.paste_text("Changed in w191 now"));
-    assert!(chip_doc(&session, Some(&naming)));
-    assert_eq!(markdown_of(session.state().doc()), "Changed in w191 on ROCKYPC now");
-}
-
-#[test]
-fn typing_space_after_session_id_auto_chips_local_and_remote_references() {
-    struct MixedNaming;
-    impl crate::ui::Mentions for MixedNaming {
-        fn computers(&self) -> Vec<SharedString> {
-            vec!["ROCKYPC".into()]
-        }
-        fn named(&self, id: &str, on: Option<&str>) -> Option<crate::ui::Named> {
-            match (id, on) {
-                ("w1275", None) => Some(crate::ui::Named {
-                    title: "Connecting Icebow And Rex Via Tailscale".into(),
-                    folders: vec!["Icebow".into()],
-                    state: icebow_proto::SessionState::Running,
-                    on: None,
-                }),
-                ("w191", None) => Some(crate::ui::Named {
-                    title: "Debating Subagent Roles and Models".into(),
-                    folders: vec!["Icebow".into()],
-                    state: icebow_proto::SessionState::Running,
-                    on: Some("ROCKYPC".into()),
-                }),
-                ("w1", None) => Some(crate::ui::Named {
-                    title: "First".into(),
-                    folders: Vec::new(),
-                    state: icebow_proto::SessionState::Done,
-                    on: None,
-                }),
-                _ => None,
-            }
-        }
-        fn open(&self, _: &str, _: Option<&str>) {}
-        fn opens_files(&self) -> bool {
-            false
-        }
-        fn open_file(&self, _: &str) {}
-    }
-
-    let naming: Naming = Rc::new(MixedNaming);
+fn typing_space_after_a_session_named_makes_it_a_chip() {
+    let naming: Naming = Rc::new(Knows(&[("w-127vkb", None), ("w-7h2vrc", Some("The studio PC"))]));
     let session_chips = |doc: &Node| -> Vec<(String, Option<String>)> {
         let mut out = Vec::new();
         doc.descendants(&mut |node, _, _, _| {
@@ -322,10 +263,10 @@ fn typing_space_after_session_id_auto_chips_local_and_remote_references() {
         out
     };
 
-    // Typing a space right after `w1275` chips it and leaves the caret right after the space.
+    // Typing a space right after `w-127vkb` chips it and leaves the caret right after the space.
     let typed_space = Arc::new(AtomicBool::new(false));
     let schema = as_typed().schema().clone();
-    let blocks = blocks_of(&schema, "Fix the wrong reference, tell w1275").unwrap();
+    let blocks = blocks_of(&schema, "Fix the wrong reference, tell w-127vkb").unwrap();
     let doc = schema.node("doc", None, blocks, Vec::new()).unwrap();
     let state = EditorState::create(
         EditorStateConfig::new(schema.clone())
@@ -341,35 +282,35 @@ fn typing_space_after_session_id_auto_chips_local_and_remote_references() {
     editor.dispatch(tr).unwrap();
     assert!(typed_space.swap(false, Ordering::Relaxed));
     assert!(chip_before_space(&editor, Some(&naming)));
-    assert_eq!(session_chips(editor.state().doc()), vec![("w1275".to_owned(), None)]);
-    assert_eq!(markdown_of(editor.state().doc()), "Fix the wrong reference, tell w1275 ");
+    assert_eq!(session_chips(editor.state().doc()), vec![("w-127vkb".to_owned(), None)]);
+    assert_eq!(markdown_of(editor.state().doc()), "Fix the wrong reference, tell w-127vkb ");
     assert_eq!(editor.state().selection().head(), Selection::at_end(editor.state().doc()).head());
 
-    // Cross-machine `w191` followed by punctuation + space chips as `w191 on ROCKYPC` and keeps `, `.
-    let editor = editor_with("Changed in w191, ");
+    // A session named with its computer, followed by punctuation + space, chips and keeps `, `.
+    let editor = editor_with("Changed in w-7h2vrc on The studio PC, ");
     let end = Selection::at_end(editor.state().doc()).head();
     move_caret(&editor, end);
     assert!(chip_before_space(&editor, Some(&naming)));
-    assert_eq!(session_chips(editor.state().doc()), vec![("w191".to_owned(), Some("ROCKYPC".to_owned()))]);
-    assert_eq!(markdown_of(editor.state().doc()), "Changed in w191 on ROCKYPC, ");
+    assert_eq!(session_chips(editor.state().doc()), vec![("w-7h2vrc".to_owned(), Some("The studio PC".to_owned()))]);
+    assert_eq!(markdown_of(editor.state().doc()), "Changed in w-7h2vrc on The studio PC, ");
 
-    // Typing `@w1275 ` must NOT chip `w1275` leaving a stray `@`.
-    let at_editor = editor_with("Check @w1275 ");
+    // Typing `@w-127vkb ` must NOT chip `w-127vkb` leaving a stray `@`.
+    let at_editor = editor_with("Check @w-127vkb ");
     move_caret(&at_editor, Selection::at_end(at_editor.state().doc()).head());
     assert!(!chip_before_space(&at_editor, Some(&naming)));
     assert!(session_chips(at_editor.state().doc()).is_empty());
 
-    // Joined paths (`icebow/w1275 `) and unknown IDs (`w9999 `) stay plain text.
-    for plain in ["Branch icebow/w1275 ", "Unknown w9999 "] {
+    // Joined paths (`icebow/w-127vkb `) and unknown IDs (`w-999zzz `) stay plain text.
+    for plain in ["Branch icebow/w-127vkb ", "Unknown w-999zzz "] {
         let e = editor_with(plain);
         move_caret(&e, Selection::at_end(e.state().doc()).head());
         assert!(!chip_before_space(&e, Some(&naming)), "{plain}");
         assert!(session_chips(e.state().doc()).is_empty());
     }
 
-    // Reverting a 2-char `[w1] ` chip back to plain `w1 ` does NOT falsely trigger `WatchTypedSpace`.
+    // Reverting a `[w-1a5sfj] ` chip back to plain `w-1a5sfj ` does NOT falsely trigger `WatchTypedSpace`.
     let flag = Arc::new(AtomicBool::new(false));
-    let chip = atom(&schema, SESSION, &[(ID, "w1")], Vec::new()).unwrap();
+    let chip = atom(&schema, SESSION, &[(ID, "w-1a5sfj")], Vec::new()).unwrap();
     let para = schema
         .node(
             &MarkdownNames::default().paragraph,
@@ -386,7 +327,7 @@ fn typing_space_after_session_id_auto_chips_local_and_remote_references() {
     let undo_editor = EditorSession::new(state, NodeViews::new());
     move_caret(&undo_editor, Selection::at_end(undo_editor.state().doc()).head());
     let mut undo_tr = undo_editor.state().tr();
-    undo_tr.replace_with(1, 2, Fragment::from(vec![schema.text("w1", Vec::new())])).unwrap();
+    undo_tr.replace_with(1, 2, Fragment::from(vec![schema.text("w-1a5sfj", Vec::new())])).unwrap();
     undo_editor.dispatch(undo_tr).unwrap();
     assert!(!flag.load(Ordering::Relaxed));
 }

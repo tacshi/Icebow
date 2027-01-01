@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use icebow_client::{Client, ForgeItem, Link, Printed, Said, Step, Update};
+use icebow_client::{Client, ForgeItem, Link, Printed, Said, Step, StepDelta, Update};
 use icebow_link::{Given, Invitation};
 use icebow_proto::{
     AgentCommand, AgentOffer, AgentOption, AppAct, ArtifactFile, Base, Branches, Branching, Brought, BrowseSort, Call,
@@ -32,9 +32,8 @@ use crate::{
     timeline::{self, Block, Folds, Going, HostClock, Now},
 };
 
-#[cfg(test)]
-pub(crate) use files::pictures::image_preview_url_with;
-pub(crate) use files::pictures::{MAX_AUTO_IMAGE_PREVIEW, is_image_name, is_image_path};
+pub(crate) use files::pictures::{MAX_AUTO_IMAGE_PREVIEW, image_preview_url, is_image_name, is_image_path};
+pub(crate) use sessions::HostLoad;
 pub(crate) use types::{
     Background, CanvasKey, Files, ForgeReposCacheState, IncomingPreviewCommand, OpenedFile, Pictures, Place,
     PluginAnswerEntry, Pointed, Reviewed, RexCache, Saved, Shown, Tunnel, artifact_match_rank, canonical_remote_key,
@@ -429,6 +428,8 @@ pub(crate) struct Host {
     sessions: Signal<Vec<SessionSummary>>,
     /// Incremented only on membership, ordering, or non-streaming summary metadata changes.
     sessions_structure_rev: Signal<u64>,
+    /// Cached active-session workload counters subscribed only to `sessions_structure_rev`.
+    host_load: Memo<HostLoad>,
     /// Incremented only on membership, sidecar (`role.is_some()`), or archived changes.
     sidecars_rev: Signal<u64>,
     session_by_id: Stored<HashMap<SessionId, Signal<Option<SessionSummary>>>>,
@@ -539,7 +540,9 @@ pub(crate) struct Host {
     opened_file: Signal<Option<OpenedFile>>,
     /// An image file read in flight, routed straight to the preview layer when ready.
     pending_picture_file: Stored<Option<(SessionId, String)>>,
-    read_file_in_flight: Stored<usize>,
+    /// The latest `(session, requested_path)` sent via `Call::ReadFile`, so reordered or stale
+    /// `Update::FileRead` responses cannot clobber the active request.
+    read_file_target: Stored<Option<(SessionId, String)>>,
     saved_linked: Signal<HashMap<(SessionId, String), Saved>>,
     /// Cached user-facing artifacts per session, ordered most recently modified first.
     artifacts: Signal<HashMap<SessionId, Vec<ArtifactFile>>>,
@@ -562,7 +565,7 @@ pub(crate) struct Host {
     updating: Signal<Option<(Vec<AgentOffer>, bool)>>,
     permissions: Signal<Option<Permissions>>,
     looking: Signal<Option<Looking>>,
-    asking: Signal<bool>,
+    asking: Signal<Option<bool>>,
     asking_at_computer: Signal<bool>,
     password_ask: Signal<Option<PasswordAsk>>,
     activity: Signal<HostActivity>,
@@ -593,6 +596,7 @@ pub(crate) struct Host {
     plugin_answer_seq: Stored<u64>,
     plugin_update_preview: Signal<Option<icebow_proto::PluginUpdatePreview>>,
     preview_commands: Signal<Vec<IncomingPreviewCommand>>,
+    preview_command_seq: Stored<u64>,
     app_asks: Signal<Vec<(String, AppAct)>>,
     sounds: Signal<AskedSounds>,
     notices: Signal<Vec<PluginNoticeCommand>>,
@@ -712,33 +716,12 @@ impl Host {
             let (heard, updates) = tokio::sync::mpsc::unbounded_channel();
             let elsewhere = matches!(place, Place::Elsewhere { .. });
             let paired_now = elsewhere && icebow_link::paired(place.home());
-            let cached = if cache_enabled && paired_now {
-                cache::load(place.home(), icebow_link::host_of(place.home()).as_ref())
-            } else {
-                None
-            };
-            let (cached_name, initial_sessions, initial_projects, initial_steps_map) = match cached {
-                Some(c) => (c.host_name, c.sessions, c.projects, c.steps),
-                None => (None, Vec::new(), Vec::new(), HashMap::new()),
-            };
-            let initial_host_name: Option<SharedString> = cached_name
-                .or_else(|| paired_now.then(|| icebow_link::host_name(place.home())).flatten())
-                .map(SharedString::from);
-            let initial_session_ids: HashSet<SessionId> = initial_sessions.iter().map(|s| s.id.clone()).collect();
-            let initial_steps: HashMap<SessionId, Signal<Option<Arc<Vec<Step>>>>> =
-                initial_steps_map.into_iter().map(|(id, steps)| (id, signal(Some(Arc::new(steps))))).collect();
-            let initial_chosen: Vec<ProjectId> = initial_projects
-                .iter()
-                .max_by_key(|project| {
-                    initial_sessions
-                        .iter()
-                        .filter(|session| session.projects.contains(&project.name))
-                        .map(|session| session.updated_ms)
-                        .fold(project.added_ms, u64::max)
-                })
-                .map(|project| vec![project.id.clone()])
-                .unwrap_or_default();
-            let client = Client::connect(place.host(), move |update| {
+            let initial_host_name: Option<SharedString> =
+                paired_now.then(|| icebow_link::host_name(place.home())).flatten().map(SharedString::from);
+            let cache_home = place.home().clone();
+            let cache_expected_host =
+                (cache_enabled && paired_now).then(|| icebow_link::host_of(&cache_home)).flatten();
+            let client = Client::connect_incremental(place.host(), move |update| {
                 let _ = heard.send(update);
             });
             client.answers_as_app();
@@ -746,6 +729,12 @@ impl Host {
             let link = signal(Link::Connecting);
             let ended = signal(false);
             let owner = Owner::current();
+            let sessions = signal(Vec::new());
+            let sessions_structure_rev = signal(0);
+            let host_load = computed(move || {
+                let _ = sessions_structure_rev.get();
+                sessions.with_untracked(|all| HostLoad::from_sessions(all))
+            });
             let host = Self {
                 shells: Shells::new(client, link, !elsewhere),
                 simulators: Simulators::new(client, ended, owner),
@@ -755,6 +744,7 @@ impl Host {
                 plugin_answer_seq: stored(0),
                 plugin_update_preview: signal(None),
                 preview_commands: signal(Vec::new()),
+                preview_command_seq: stored(0),
                 app_asks: signal(Vec::new()),
                 sounds: signal(AskedSounds::default()),
                 notices: signal(Vec::new()),
@@ -772,15 +762,16 @@ impl Host {
                 cache_gen: stored(Arc::new(AtomicU64::new(0))),
                 step_json_cache: stored(Arc::new(cache::StepJsonCache::default())),
                 transport: signal(None),
-                sessions: signal(initial_sessions),
-                sessions_structure_rev: signal(0),
+                sessions,
+                sessions_structure_rev,
+                host_load,
                 sidecars_rev: signal(0),
                 session_by_id: stored(HashMap::new()),
-                session_ids: signal(initial_session_ids),
+                session_ids: signal(HashSet::new()),
                 sessions_heard: signal(false),
                 flush_drafts_after_snapshot: stored(false),
-                projects: signal(initial_projects),
-                chosen: signal(initial_chosen),
+                projects: signal(Vec::new()),
+                chosen: signal(Vec::new()),
                 chosen_cloud_repo: signal(None),
                 chose_none_explicit: signal(false),
                 agent: signal(None),
@@ -823,7 +814,7 @@ impl Host {
                 found: signal(None),
                 found_query: stored(None),
                 patched: signal(None),
-                steps: stored(initial_steps),
+                steps: stored(HashMap::new()),
                 fleeting: stored(HashMap::new()),
                 timeline_rev: stored(HashMap::new()),
                 sent_along: signal(HashMap::new()),
@@ -856,7 +847,7 @@ impl Host {
                 reviewing: signal(None),
                 opened_file: signal(None),
                 pending_picture_file: stored(None),
-                read_file_in_flight: stored(0),
+                read_file_target: stored(None),
                 saved_linked: signal(HashMap::new()),
                 artifacts: signal(HashMap::new()),
                 pending_artifact_open: stored(None),
@@ -873,7 +864,7 @@ impl Host {
                 updating: signal(None),
                 permissions: signal(None),
                 looking: signal(None),
-                asking: signal(false),
+                asking: signal(None),
                 asking_at_computer: signal(false),
                 password_ask: signal(None),
                 activity: signal(HostActivity::default()),
@@ -898,6 +889,22 @@ impl Host {
                 owner,
                 root_owner,
             };
+            if let Some(expected_host) = cache_expected_host {
+                let hydrate_gen = host.cache_gen.with(|g| g.load(Ordering::Acquire));
+                if listen {
+                    // Hydrate `snapshot_cache.json` off the UI thread so cold startup never blocks
+                    // on disk I/O or JSON parsing before the first frame paints.
+                    let expected_for_apply = expected_host.clone();
+                    spawn(async move {
+                        let loaded = off_thread(move || cache::load(&cache_home, Some(&expected_host))).await.flatten();
+                        if let Some(cached) = loaded {
+                            host.hydrate_cached_snapshot(cached, hydrate_gen, &expected_for_apply);
+                        }
+                    });
+                } else if let Some(cached) = cache::load(&cache_home, Some(&expected_host)) {
+                    host.hydrate_cached_snapshot(cached, hydrate_gen, &expected_host);
+                }
+            }
             if listen {
                 host.arm_offline_grace();
                 host.spawn_update_loop(updates);
@@ -916,17 +923,59 @@ impl Host {
     fn spawn_update_loop(self, mut updates: tokio::sync::mpsc::UnboundedReceiver<Update>) {
         spawn(async move {
             const MAX_COALESCE_BATCH: usize = 64;
+            const STREAM_FRAME_MS: f64 = 16.0;
             let mut pending = Vec::with_capacity(16);
+            let mut last_flush_ms = unix_ms() - STREAM_FRAME_MS;
             while let Some(first) = updates.recv().await {
                 if self.ended.get_untracked() {
                     break;
                 }
                 pending.clear();
+                let mut stream_only = hear::is_coalescable_streaming_update(&first);
                 pending.push(first);
                 while pending.len() < MAX_COALESCE_BATCH {
                     match updates.try_recv() {
-                        Ok(next) => pending.push(next),
+                        Ok(next) => {
+                            stream_only &= hear::is_coalescable_streaming_update(&next);
+                            pending.push(next);
+                        }
                         Err(_) => break,
+                    }
+                }
+                // Trailing-edge 60Hz (16ms) coalescing for rapid streaming updates: the first
+                // update after >= 16ms flushes with zero latency; subsequent sub-frame bursts
+                // wait out the remainder of the 16ms frame unless an interactive/control update arrives.
+                if stream_only && pending.len() < MAX_COALESCE_BATCH {
+                    let elapsed = (unix_ms() - last_flush_ms).max(0.0);
+                    if elapsed < STREAM_FRAME_MS {
+                        let deadline_ms = last_flush_ms + STREAM_FRAME_MS;
+                        while pending.len() < MAX_COALESCE_BATCH {
+                            let remaining = deadline_ms - unix_ms();
+                            if remaining <= 0.5 {
+                                break;
+                            }
+                            let wait = Duration::from_millis(remaining.ceil() as u64);
+                            tokio::select! {
+                                biased;
+                                maybe = updates.recv() => match maybe {
+                                    Some(next) => {
+                                        let urgent = !hear::is_coalescable_streaming_update(&next);
+                                        pending.push(next);
+                                        if urgent {
+                                            break;
+                                        }
+                                    }
+                                    None => break,
+                                },
+                                () = timer(wait) => break,
+                            }
+                        }
+                        while pending.len() < MAX_COALESCE_BATCH {
+                            match updates.try_recv() {
+                                Ok(next) => pending.push(next),
+                                Err(_) => break,
+                            }
+                        }
                     }
                 }
                 if pending.len() == 1 {
@@ -944,6 +993,7 @@ impl Host {
                         }
                     });
                 }
+                last_flush_ms = unix_ms();
             }
         });
     }
@@ -952,11 +1002,11 @@ impl Host {
         spawn(async move {
             loop {
                 timer(TICK).await;
-                if self.ended.get_untracked() {
+                if untracked(|| self.ended.try_get()).unwrap_or(true) {
                     break;
                 }
                 if untracked(lifecycle) != Lifecycle::Background {
-                    self.now_ms.set(self.clock().now_ms());
+                    let _ = self.now_ms.try_set(self.clock().now_ms());
                 }
             }
         });
@@ -964,6 +1014,11 @@ impl Host {
 
     pub(crate) fn trying(&self) -> bool {
         self.trying.get()
+    }
+
+    /// Lightweight structural active-session workload counters for fleet routing.
+    pub(crate) fn load(&self) -> HostLoad {
+        self.host_load.get()
     }
 
     pub(crate) fn place(&self) -> Place {
@@ -1016,90 +1071,6 @@ impl Host {
         });
     }
 
-    pub(super) fn mark_cache_dirty(self) {
-        if !self.cache_enabled || self.ended.get_untracked() || !self.sessions_heard.get_untracked() {
-            return;
-        }
-        self.cache_dirty.replace(true);
-        let next_gen = self.cache_gen.with(|g| g.fetch_add(1, Ordering::AcqRel).wrapping_add(1));
-        self.owner.run(|| {
-            set_timeout(cache::CACHE_WRITE_DEBOUNCE, move || {
-                self.flush_cache_if_current(next_gen);
-            });
-        });
-    }
-
-    fn flush_cache_if_current(self, expected_gen: u64) {
-        if !self.cache_enabled || self.cache_dirty.try_with(|d| *d) != Some(true) {
-            return;
-        }
-        let still_current = self.cache_gen.try_with(|g| g.load(Ordering::Acquire) == expected_gen) == Some(true);
-        if still_current && !self.ended.get_untracked() {
-            self.write_cache_async(expected_gen);
-        }
-    }
-
-    pub(crate) fn flush_cache_now(self) {
-        if !self.cache_enabled || self.ended.get_untracked() || !self.cache_dirty.get() {
-            return;
-        }
-        let next_gen = self.cache_gen.with(|g| g.fetch_add(1, Ordering::AcqRel).wrapping_add(1));
-        self.write_cache_async(next_gen);
-    }
-
-    fn write_cache_async(self, write_gen: u64) {
-        self.cache_dirty.replace(false);
-        let home = self.place().home().clone();
-        let host_name = self.host_name.get_untracked().map(|s| s.to_string());
-        let sessions = self.sessions.get_untracked();
-        let projects = self.projects.get_untracked();
-        let open_session = self.open.get_untracked();
-        let trimmed = cache::trim_sessions_default(sessions, open_session.as_ref());
-        // Clone only the `Arc` handles on the UI thread (O(1) per timeline, zero deep copy).
-        let steps: HashMap<SessionId, Arc<Vec<Step>>> = self.steps.with(|all| {
-            trimmed
-                .iter()
-                .filter_map(|s| {
-                    let sig = all.get(&s.id)?;
-                    let list = sig.with_untracked(|steps| steps.as_ref().map(Arc::clone))?;
-                    Some((s.id.clone(), list))
-                })
-                .collect()
-        });
-        let guard = self.cache_gen.with(|g| Arc::clone(g));
-        let step_cache = self.step_json_cache.with(|c| Arc::clone(c));
-        self.task(async move {
-            let _ = off_thread(move || {
-                if guard.load(Ordering::Acquire) != write_gen {
-                    return;
-                }
-                let Some(host_id) = icebow_link::host_of(&home) else { return };
-                cache::build_and_save_if_current(
-                    &step_cache,
-                    &home,
-                    Some(host_id),
-                    host_name,
-                    trimmed,
-                    projects,
-                    open_session.as_ref(),
-                    steps,
-                    &guard,
-                    write_gen,
-                );
-            })
-            .await;
-        });
-    }
-
-    fn clear_cache(self) {
-        self.cache_dirty.replace(false);
-        self.cache_gen.with(|g| g.fetch_add(1, Ordering::AcqRel));
-        self.step_json_cache.with(|c| c.clear());
-        if self.elsewhere {
-            cache::clear(self.place().home());
-        }
-    }
-
     fn forget_sessions_and_drafts(&self) {
         self.step_json_cache.with(|c| c.clear());
         self.sessions.set(Vec::new());
@@ -1110,11 +1081,28 @@ impl Host {
         self.sessions_heard.set(false);
         self.projects.set(Vec::new());
         self.chosen.set(Vec::new());
+        self.chosen_cloud_repo.set(None);
         self.chose_none_explicit.set(false);
         self.agent.set(None);
         self.branching.set(None);
         self.branches.set(None);
         self.chooses_branches.set(false);
+        self.supports_board.set(false);
+        self.supports_team_tasks.set(false);
+        self.supports_team_start.set(false);
+        self.supports_managed_repos.set(false);
+        self.moves_sessions.set(false);
+        self.supports_auto_merge.set(false);
+        self.rewinds_files.set(false);
+        self.switches_mid_turn.set(false);
+        self.git.forget();
+        self.words.forget();
+        self.forge_repos.set(ForgeReposCacheState::default());
+        self.managed_statuses.set(HashMap::new());
+        self.managed_errors.set(HashMap::new());
+        self.teams.set(hear::Teams::default());
+        self.answering.forget();
+        self.after_acts.with(HashMap::clear);
         self.sent_along.set(HashMap::new());
         self.pending_first_attachments.set(HashMap::new());
         self.pending_sends.set(HashMap::new());
@@ -1155,6 +1143,7 @@ impl Host {
         self.preview_commands.set(Vec::new());
         self.app_asks.set(Vec::new());
         self.sounds.set(AskedSounds::afresh());
+        self.notices.set(Vec::new());
         self.dictated.replace(None);
         self.source_items.set(None);
         self.source_query_seq.set(0);
@@ -1164,7 +1153,7 @@ impl Host {
         self.opened_file.set(None);
         self.file_edits.retain(|_| false);
         self.pending_picture_file.replace(None);
-        self.read_file_in_flight.replace(0);
+        self.read_file_target.replace(None);
         self.saved_linked.set(HashMap::new());
         self.artifacts.set(HashMap::new());
         self.pending_artifact_open.replace(None);
@@ -1181,7 +1170,7 @@ impl Host {
         self.updating.set(None);
         self.permissions.set(None);
         self.looking.set(None);
-        self.asking.set(false);
+        self.asking.set(None);
         self.asking_at_computer.set(false);
         self.password_ask.set(None);
         self.activity.set(HostActivity::default());
@@ -1189,6 +1178,7 @@ impl Host {
         self.host_name.set(None);
         self.home.set(None);
         self.shows_screen.set(false);
+        self.screen_control.set(false);
         self.devices.set(Vec::new());
         self.computers.set(Vec::new());
         self.invited.set(None);

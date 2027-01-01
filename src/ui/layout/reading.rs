@@ -48,6 +48,7 @@ pub struct Reading {
     body: ElementRef,
     /// How much of the conversation is there to see, less than all of it only as a long way is cut short.
     shade: AnimatedValue,
+    owner: Stored<Owner>,
     follow: Stored<Follow>,
     follows: Signal<bool>,
     seen: Signal<Seen>,
@@ -61,6 +62,7 @@ impl Reading {
             list: element_ref(),
             body: element_ref(),
             shade: animated_value(1.0),
+            owner: stored(Owner::current()),
             follow: stored(Follow::default()),
             follows: signal(true),
             seen: signal(Seen::default()),
@@ -73,9 +75,13 @@ impl Reading {
         self.seen.get()
     }
 
+    pub fn try_seen(self) -> Option<Seen> {
+        self.seen.try_get()
+    }
+
     /// `scroll` with `body` to read in it, all it scrolls. It stays put as `body` grows while `paused`,
     /// and `on_moved` hears that what shows of it changed.
-    pub(super) fn holds(
+    pub(crate) fn holds(
         self,
         scroll: Scroll,
         body: View,
@@ -139,8 +145,15 @@ impl Reading {
     }
 
     /// Whether it keeps to its end as it grows.
-    pub(super) fn follows(self) -> bool {
+    pub(crate) fn follows(self) -> bool {
         self.follows.get()
+    }
+
+    /// Whether the viewport is genuinely scrolled up away from the end (and not following it).
+    /// Returns `false` when the scroll content fits in the viewport or sits near the bottom, even
+    /// if follow was released for a no-op reveal.
+    pub(crate) fn scrolled_up(self) -> bool {
+        !self.follows() && self.seen.with(|s| s.end() - s.at > super::follow::NEAR)
     }
 
     /// Changes how it follows its end, and says what `change` does.
@@ -150,6 +163,16 @@ impl Reading {
             self.follows.set(follows);
         }
         told
+    }
+
+    fn try_settle(self, change: impl FnOnce(&mut Follow)) {
+        if let Some(follows) = self.follow.try_with(|follow| {
+            change(follow);
+            follow.follows()
+        }) && untracked(|| self.follows.try_get()) != Some(follows)
+        {
+            let _ = self.follows.try_set(follows);
+        }
     }
 
     /// The person takes hold of it, wherever it was going.
@@ -209,6 +232,27 @@ impl Reading {
     pub fn to_end(self) {
         self.taken(Follow::resume_following);
         self.list.scroll_to_end(!reduce_motion());
+    }
+
+    /// Reveals `target` inside the scroll view while releasing auto-follow so layout passes do not
+    /// yank back to the bottom; if the reveal turns out to be a no-op because the viewport stayed
+    /// at the bottom, reconciles auto-follow back on so future content still follows cleanly.
+    pub(crate) fn reveal_target(self, target: ElementRef, align: ScrollAlignment) {
+        let before = self.seen.get_untracked();
+        self.taken(Follow::release_follow);
+        target.reveal(RevealOptions::default().vertical(align).animated(!reduce_motion()));
+        let _ = self.owner.try_with(|owner| {
+            owner.run(|| {
+                drop(set_timeout(std::time::Duration::from_millis(120), move || {
+                    if let Some(now) = untracked(|| self.seen.try_get())
+                        && now.is_at(before.at)
+                        && now.end() - now.at <= super::follow::NEAR
+                    {
+                        self.try_settle(Follow::reconcile_at_end);
+                    }
+                }));
+            });
+        });
     }
 
     /// Whether it is still going where [`Self::go_to`] sent it.

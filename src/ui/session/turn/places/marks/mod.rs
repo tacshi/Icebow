@@ -172,10 +172,14 @@ impl Marks {
 
     /// Goes to the message at `place`.
     fn go(self, place: usize) {
-        self.wanted.set(Some(place));
+        if !self.wanted.try_set(Some(place)) {
+            return;
+        }
         // It may only just have been made, and laid out by then.
         request_animation_frame(move |_| {
-            let Some(spot) = self.spots.with_untracked(|spots| spots.get(&place).copied()) else { return };
+            let Some(spot) = untracked(|| self.spots.try_get()).and_then(|spots| spots.get(&place).copied()) else {
+                return;
+            };
             drop(spawn(async move {
                 let Some(depth) = self.reading.depth_of(spot.message).await else { return };
                 if untracked(|| self.wanted.try_get()).flatten() == Some(place) {
@@ -186,12 +190,12 @@ impl Marks {
     }
 
     fn arrive(self, place: usize) {
-        let at = untracked(|| self.reading.seen()).at;
-        self.reached.set(Some((place, at)));
-        self.lit.set(Some(place));
+        let Some(seen) = untracked(|| self.reading.try_seen()) else { return };
+        let _ = self.reached.try_set(Some((place, seen.at)));
+        let _ = self.lit.try_set(Some(place));
         drop(set_timeout(Duration::from_millis(motion::LANDS as u64), move || {
             if untracked(|| self.lit.try_get()).flatten() == Some(place) {
-                self.lit.set(None);
+                let _ = self.lit.try_set(None);
             }
         }));
     }

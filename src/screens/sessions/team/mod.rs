@@ -22,8 +22,8 @@ use crate::{
     ui::{
         BarAction, BarButton, GIVES_WAY, INSTANT, Icon, Ink, NavFocusable, SINK, STRONG, Size, TreeStep,
         TreeStepStatus, TreeTone, Type, Variant, blur_tint, button, crisp_ring, fingers, focus_ring, icon,
-        icon_text_button, ink, is_own_worktree_branch, label, panes, small_icon_button, step_rail_list, tool_button,
-        touch_hit_slop, touch_target, tree_meta_text,
+        icon_text_button, ink, is_own_worktree_branch, label, panes, press_scale, small_icon_button, step_rail_list,
+        tool_button, touch_hit_slop, touch_target, tree_meta_text,
     },
 };
 
@@ -239,6 +239,18 @@ fn resolve_member_host(desk: Desk, root_host: Host, member_host_id: Option<&Host
         Some(id) => desk.host_by_id(id),
         None => Some(root_host),
     }
+}
+
+/// The computer that `session`, known to its team on `on`, can be moved from now.
+fn moves_from(desk: Desk, root_host: Host, on: Option<&HostId>, session: &SessionId) -> Option<Host> {
+    let host = resolve_member_host(desk, root_host, on)?;
+    host.session(session).filter(|session| desk.can_move(host, session)).map(|_| host)
+}
+
+/// Opens `session` in Main with the panel that moves it, which belongs to it there.
+fn open_move(desk: Desk, host: Host, session: &SessionId) {
+    desk.open_move(host, session);
+    desk.stage().reveal_main_composer();
 }
 
 /// The member the docked panel shows in place of its tabs.
@@ -665,8 +677,46 @@ pub(super) struct Entry {
 
 impl Entry {
     pub(super) fn field(self, draft: Signal<String>, send: impl Fn() + Copy + 'static) -> View {
-        self.field_with(draft, send, None::<AnyElement>, |el| {
-            el.on_change(move |v: &str| draft.set(v.to_owned())).on_submit(move |_: &str| send())
+        let input_ref = element_ref();
+        let leading = self.lead_icon.map(|glyph| {
+            let touch = fingers();
+            let size = if touch { 30.0 } else { 24.0 };
+            let slop = touch_hit_slop(size);
+            let scale = press_scale(true);
+            let spoken = self.spoken;
+            let written = move || draft.with(|text| !text.trim().is_empty());
+            let trigger = move || {
+                if draft.with_untracked(|text| text.trim().is_empty()) {
+                    input_ref.focus();
+                } else {
+                    send();
+                }
+            };
+            nsh_base::button()
+                .test_id(&format!("{}-lead", self.test_ids[0]))
+                .focusable(false)
+                .size(px(size))
+                .when(!is_desktop(), |b| b.hit_slop(slop))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.0))
+                .transition_all()
+                .duration(INSTANT)
+                .ease_out()
+                .active(move |s| s.scale(scale))
+                .style_when(written, |s| s.bg(crate::ui::paint::LIVE_WASH).text_color(crate::ui::paint::LIVE))
+                .style_when(move || !written(), |s| s.text_color(crate::ui::paint::MUTED_FG))
+                .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+                .focus_visible(focus_ring)
+                .accessibility_label(move || Some(tr(spoken)))
+                .on_press(trigger)
+                .child(icon(glyph, 14.0))
+        });
+        self.field_with(draft, send, leading, move |el| {
+            el.element_ref(&input_ref)
+                .on_change(move |v: &str| draft.set(v.to_owned()))
+                .on_submit(move |_: &str| send())
         })
     }
 
@@ -937,6 +987,10 @@ impl Surface for TeamSurface {
                 }
                 if let Some(fm) = opened_member(desk, focused, ctx) {
                     let member_title = fm.title.clone();
+                    let (lookup_sid, on) = (fm.session.clone(), fm.host.clone());
+                    let from =
+                        computed(move || moves_from(desk, active_team_target(desk)?.0, on.as_ref(), &lookup_sid));
+                    let moved_sid = stored(fm.session.clone());
                     let lookup_sid = fm.session;
                     let subtitle =
                         computed(move || {
@@ -974,6 +1028,19 @@ impl Surface for TeamSurface {
                                 .min_w(px(0.0))
                                 .text_color(crate::ui::paint::MUTED_FG),
                         )
+                        .child(view().flex_1())
+                        .child(when(
+                            move || from.get().is_some(),
+                            move || {
+                                small_icon_button(Icon::MoveTo, || tr("app.moving.move_to_ellipsis"))
+                                    .test_id("team-member-move")
+                                    .on_press(move || {
+                                        if let Some(host) = from.get_untracked() {
+                                            open_move(desk, host, &moved_sid.get());
+                                        }
+                                    })
+                            },
+                        ))
                         .into_element();
                 }
                 untracked(move || switcher_tab_bar(desk, tab, focused, false, auto_opened_tasks))
@@ -1114,6 +1181,20 @@ impl Surface for TeamSurface {
             if hide {
                 focused.set(None);
             }
+        });
+        // One that moves while it is open here is followed to the computer it goes on at.
+        effect(move || {
+            let went = team.with(|team| {
+                let ((root_host, snap), fm) = (team.as_ref()?, focused.get()?);
+                let host = snap.members.iter().find(|m| m.session == fm.session)?.host.clone();
+                (host != fm.host).then_some((*root_host, FocusedMember { host, ..fm.clone() }, fm.host))
+            });
+            let Some((root_host, fm, was)) = went else { return };
+            let at = |host: Option<&HostId>| untracked(|| resolve_member_host(desk, root_host, host));
+            if let Some((from, to)) = at(was.as_ref()).zip(at(fm.host.as_ref())) {
+                desk.reply_goes_to(&fm.session, from, to);
+            }
+            focused.set(Some(fm));
         });
         // What was written here to a member goes along to Main once that shows it instead.
         let shown_in_main = computed(move || {
