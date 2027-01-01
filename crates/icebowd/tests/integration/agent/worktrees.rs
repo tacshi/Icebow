@@ -920,7 +920,7 @@ fn agy_provider_instructions_and_git_piece_reach_worktree_sessions() {
             Update::Message { text, .. } if text.starts_with("Told: ") => Some(text.clone()),
             _ => None,
         });
-        assert!(told.contains("You are in Icebow."), "{place}: {told}");
+        assert!(told.contains("Copy files to hand over"), "{place}: {told}");
         assert_eq!(told.contains("Icebow removes it after merge"), has_git, "{place}: {told}");
         assert_eq!(told.contains("Run git push outside the sandbox."), has_agy_words, "{place}: {told}");
         ended(&updates, &session, SessionState::Done);

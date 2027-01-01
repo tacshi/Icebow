@@ -248,6 +248,29 @@ pub fn resolve_provider_handle<'a>(query: &str, handles: &'a [ProviderHandle]) -
         .or_else(|| handles.iter().find(|h| h.aliases.iter().any(|a| a == &q) || h.name.eq_ignore_ascii_case(&q)))
 }
 
+/// The one of `agents`, each with the id and name `named` gives, that `wanted` calls by id, name or
+/// handle. An id or name goes before another's handle, unless `wanted` starts with `@`. `agents`
+/// are all that are enabled, as a handle taken twice is numbered by their order.
+pub fn find_provider<T>(
+    agents: impl IntoIterator<Item = T>,
+    wanted: &str,
+    named: impl Fn(&T) -> (&str, &str),
+) -> Option<T> {
+    let wanted = wanted.trim();
+    let mut agents: Vec<T> = agents.into_iter().collect();
+    let called = |agent: &T| {
+        let (id, name) = named(agent);
+        id == wanted || name.eq_ignore_ascii_case(wanted)
+    };
+    let exact = if wanted.starts_with('@') { None } else { agents.iter().position(called) };
+    let at = exact.or_else(|| {
+        let handles = provider_handles(agents.iter().map(&named));
+        let matched = resolve_provider_handle(wanted, &handles)?;
+        handles.iter().position(|handle| handle == matched)
+    })?;
+    Some(agents.swap_remove(at))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,6 +288,24 @@ mod tests {
         assert!(!valid_sidecar_handle("w-4k9m2x"));
         assert_eq!(provider_handle("main", "My Custom"), "my-custom");
         assert!(valid_sidecar_handle(&provider_handle("123", "456")));
+    }
+
+    #[test]
+    fn a_provider_is_found_by_id_name_or_handle_and_an_at_sign_means_its_handle() {
+        let agents = [
+            ("claude-agent-acp", "Claude Code"),
+            ("codex-acp", "Codex"),
+            ("w-4k9m2x", "Claude"),
+            ("w-7p3q8r", "Codex"),
+        ];
+        let found = |wanted: &str| find_provider(agents, wanted, |agent| *agent).map(|(id, _)| id);
+        for wanted in ["claude-agent-acp", "claude code", "@claude", " @Claude "] {
+            assert_eq!(found(wanted), Some("claude-agent-acp"), "{wanted}");
+        }
+        assert_eq!(found("Claude"), Some("w-4k9m2x"), "a name goes before another's handle");
+        assert_eq!((found("codex"), found("@codex")), (Some("codex-acp"), Some("codex-acp")));
+        assert_eq!(found("@codex-2"), Some("w-7p3q8r"), "two of one name are told apart by handle");
+        assert_eq!((found("heron"), found("@"), found("")), (None, None, None));
     }
 
     #[test]

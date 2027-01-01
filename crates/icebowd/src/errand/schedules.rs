@@ -12,7 +12,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use icebow_proto::{
     AgentOffer, Base, Branching, Call, Choice, ChoiceKind, Chosen, Event, Gate, KeeperState, Memory, Missed, OnMiss,
     OnOverlap, OptionKind, Project, ProjectId, Request, Schedule, ScheduleAct, ScheduleWords, SessionId, When,
-    match_option_choice,
+    find_provider, match_option_choice,
 };
 use serde_json::Value;
 
@@ -99,9 +99,8 @@ impl On {
     }
 
     fn agent(&self, wanted: &str) -> Result<String> {
-        let wanted = wanted.trim_start_matches('@');
         let offered = || self.agents.iter().filter(|it| it.found && !it.disabled);
-        let found = offered().find(|it| it.id == wanted || it.name.eq_ignore_ascii_case(wanted));
+        let found = find_provider(offered(), wanted, |it| (&it.id, &it.name));
         found.map(|it| it.id.clone()).with_context(|| {
             let known: Vec<&str> = offered().map(|it| it.name.as_str()).collect();
             format!("No enabled agent called {wanted} on {}. There is: {}.", self.name, known.join(", "))

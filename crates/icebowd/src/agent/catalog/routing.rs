@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 pub(crate) use icebow_proto::routing::{HealthTier, LOW_QUOTA_PCT};
 use icebow_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentTeamAccess, Described, DescribedAgent, HostSettings, MachineInfo,
-    MachineResources, MemoryPressure, SessionState, SessionSummary,
+    MachineResources, MemoryPressure, SessionState, SessionSummary, find_provider,
     routing::{
         active_session_load, agent_active_load as shared_agent_active_load, agent_health_tier,
         glance_remaining_pct as shared_glance_remaining_pct, is_offer_spent, quota_headroom_bucket, signed_in_rank,
@@ -637,10 +637,8 @@ fn best_described_agent<'a>(
     let trimmed = requested_agent.map(str::trim).filter(|s| !s.is_empty());
     let explicit_auto = trimmed.is_some_and(|s| s.eq_ignore_ascii_case(AGENT_AUTO));
     if let Some(wanted) = trimmed.filter(|_| !explicit_auto) {
-        return computer.agent_details.iter().find(|a| {
-            (a.id == wanted || a.name.eq_ignore_ascii_case(wanted))
-                && a.team_access != AgentTeamAccess::ManualOnly
-                && described_health(a) != HealthTier::Unavailable
+        return find_provider(&computer.agent_details, wanted, |a| (&a.id, &a.name)).filter(|a| {
+            a.team_access != AgentTeamAccess::ManualOnly && described_health(a) != HealthTier::Unavailable
         });
     }
     let host_auto = computer.config.as_ref().is_none_or(|c| c.auto_agent);
@@ -1303,6 +1301,19 @@ mod tests {
         );
         let picked = rank_computers(&[busy_computer, idle_computer], None, Some("auto"), &[]).unwrap();
         assert_eq!(picked.name, "IdleBox");
+    }
+
+    #[test]
+    fn a_computer_is_picked_for_an_agent_called_by_its_handle() {
+        let with = |name: &str, id: &str, agent: &str| {
+            let agents = vec![described_agent(id, agent, Some(true), Some(90))];
+            described_computer(name, false, &["metal"], 0, agents, &[])
+        };
+        let computers = [with("QuillBox", "quill", "Quill"), with("ClaudeBox", "claude-agent-acp", "Claude Code")];
+        for wanted in ["@claude", "claude", "Claude Code", "claude-agent-acp"] {
+            let picked = rank_computers(&computers, None, Some(wanted), &[]).unwrap();
+            assert_eq!(picked.name, "ClaudeBox", "{wanted}");
+        }
     }
 
     #[test]

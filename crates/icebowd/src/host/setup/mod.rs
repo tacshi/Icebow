@@ -495,9 +495,9 @@ impl Setup {
             .iter()
             .zip(handles)
             .map(|(offer, h)| match offer.team_access {
-                AgentTeamAccess::Allowed => format!("{} (@{}, id: {})", h.name, h.handle, h.agent_id),
-                AgentTeamAccess::Ask => format!("{} (@{}, id: {}, asks first)", h.name, h.handle, h.agent_id),
-                AgentTeamAccess::ManualOnly => format!("{} (@{}, id: {}, manual only)", h.name, h.handle, h.agent_id),
+                AgentTeamAccess::Allowed => format!("{} (@{})", h.name, h.handle),
+                AgentTeamAccess::Ask => format!("{} (@{}, asks first)", h.name, h.handle),
+                AgentTeamAccess::ManualOnly => format!("{} (@{}, manual only)", h.name, h.handle),
             })
             .collect();
         format!("{}.", listed.join(", "))
@@ -894,7 +894,7 @@ impl Setup {
         if hosts.is_empty() {
             return String::new();
         }
-        format!("{}. Browse their repositories, PRs and issues with `forge`; no checkout needed.", hosts.join(", "))
+        format!("{}. Browse them with `forge`; no checkout needed.", hosts.join(", "))
     }
 
     // Settings and session prompts are synchronous. Keep the last confirmed CLI account

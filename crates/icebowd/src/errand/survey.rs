@@ -9,6 +9,7 @@ use icebow_client::{Client, Link, SubscribeMode, Update};
 use icebow_proto::{
     AGENT_AUTO, AgentModelChoice, AgentOffer, Call, Computer, Described, DescribedAgent, DescribedConfig, Event,
     HostSettings, JobSummary, MachineResources, OptionKind, Project, SessionState, SessionSummary, active_option_name,
+    find_provider,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -525,8 +526,11 @@ pub(crate) async fn list_agents(
     let wanted = agent_filter.map(str::trim).filter(|s| !s.is_empty());
     let filtered: Vec<&AgentOffer> = match wanted {
         Some(filter) => {
-            let matched: Vec<&AgentOffer> =
+            let mut matched: Vec<&AgentOffer> =
                 enabled.iter().copied().filter(|a| a.id == filter || a.name.eq_ignore_ascii_case(filter)).collect();
+            if matched.is_empty() {
+                matched.extend(find_provider(enabled.iter().copied(), filter, |a| (&a.id, &a.name)));
+            }
             if matched.is_empty() {
                 let names: Vec<String> = enabled.iter().map(|a| format!("{} ({})", a.name, a.id)).collect();
                 let available = if names.is_empty() {

@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use icebow_proto::{AGENT_AUTO, AgentOption, Cells, OptionKind, Shell};
+use icebow_proto::{AGENT_AUTO, AgentOption, Cells, OptionKind, Shell, find_provider};
 
 use super::{AGENT, COMMANDS, LOGINS, OFFERS, Probe, Setup};
 use crate::{
@@ -170,15 +170,13 @@ impl Setup {
     pub(in crate::host) async fn probe_agents_now(self: &Arc<Self>, only: Option<&str>) {
         let disabled = self.disabled_agents();
         let wanted = only.map(str::trim).filter(|s| !s.is_empty());
-        let targets: Vec<(String, Vec<String>, BTreeMap<String, String>)> = self
-            .agents
-            .offers()
+        let mut offers = self.agents.offers();
+        offers.retain(|offer| offer.found && !disabled.contains(&offer.id));
+        if let Some(wanted) = wanted {
+            offers = find_provider(offers, wanted, |offer| (&offer.id, &offer.name)).into_iter().collect();
+        }
+        let targets: Vec<(String, Vec<String>, BTreeMap<String, String>)> = offers
             .into_iter()
-            .filter(|offer| {
-                offer.found
-                    && !disabled.contains(&offer.id)
-                    && wanted.is_none_or(|w| offer.id == w || offer.name.eq_ignore_ascii_case(w))
-            })
             .filter_map(|offer| {
                 let (name, command) = self.agents.start(&offer.id)?;
                 Some((name, command, self.agents.env_of(&offer.id)))

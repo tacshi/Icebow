@@ -2975,7 +2975,6 @@
     "workflow_name": "워크플로 · %{name}",
     "working": "작업 중…",
     "working_in_another_session": "다른 세션에서 작업 중…",
-    "working_inside_icebow": "Icebow 안에서 작업하기",
     "working_without_a_project": "프로젝트 없이 작업하기",
     "works_on_a_new_branch_branch_in_a_folder": "별도 폴더의 새 브랜치 %{branch}에서 작업",
     "works_on_a_new_branch_from_from_branch_i": "별도 폴더에서 %{from} 기반의 새 브랜치 %{branch}에서 작업",

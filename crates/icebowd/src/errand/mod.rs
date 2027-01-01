@@ -19,7 +19,8 @@ use icebow_client::{Client, SubscribeMode};
 use icebow_proto::{
     AGENT_AUTO, AgentModelChoice, AgentOffer, AgentTeamAccess, Asker, Branching, Choice, ChoiceKind, Chosen, Computer,
     Errand, ErrandOffer, ErrandState, HostId, HostSettings, OptionKind, RemoteJob, Request, RequestDetail, Saying,
-    SessionId, SessionSummary, StartMode, THIS_COMPUTER, TeamStart, TeamTask, active_option_name, match_option_choice,
+    SessionId, SessionSummary, StartMode, THIS_COMPUTER, TeamStart, TeamTask, active_option_name, find_provider,
+    match_option_choice,
 };
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 
@@ -495,8 +496,7 @@ fn resolve_launch_with_access(
 
     let (offer, routed_provider, routing_note) = match explicit_agent {
         Some(wanted) if !explicit_auto => {
-            if let Some(found) = enabled.iter().copied().find(|a| a.id == wanted || a.name.eq_ignore_ascii_case(wanted))
-            {
+            if let Some(found) = find_provider(enabled.iter().copied(), wanted, |a| (&a.id, &a.name)) {
                 if found.team_access == AgentTeamAccess::ManualOnly {
                     bail!(
                         "{} is set to manual-only and cannot be started by agents. {}",
@@ -505,9 +505,7 @@ fn resolve_launch_with_access(
                     );
                 }
                 (found, false, None)
-            } else if let Some(known) =
-                effective_settings.agents.iter().find(|a| a.id == wanted || a.name.eq_ignore_ascii_case(wanted))
-            {
+            } else if let Some(known) = find_provider(&effective_settings.agents, wanted, |a| (&a.id, &a.name)) {
                 let why = if !known.found { "is not installed" } else { "is turned off" };
                 bail!("{} {why} on {}. {}", known.name, aim.computer, healthy_alternatives(&enabled, &known.id));
             } else {
@@ -1733,6 +1731,17 @@ mod tests {
         assert_eq!(resolved.default_model, "Sonnet 4.6");
         assert!(resolved.non_default);
         assert!(resolved.low_quota.is_none());
+
+        // Its handle, as agents are told it, names it too, also when it cannot be started.
+        for handle in ["@claude", "claude"] {
+            req.agent = Some(handle.into());
+            let called = resolve_launch(&req, &settings, &empty).unwrap().unwrap();
+            assert_eq!(called.agent_id, "claude-agent-acp", "{handle}");
+        }
+        let mut off = aim(Place::Here, None);
+        off.agent = Some("@agy".into());
+        let err = resolve_launch(&off, &settings, &empty).unwrap_err().to_string();
+        assert!(err.contains("Antigravity is turned off"), "{err}");
 
         // Trigger 2 fires only when agents are kept to the defaults.
         assert!(pause_reason(&resolved, AgentModelChoice::Any).is_none());

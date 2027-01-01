@@ -81,15 +81,7 @@ const fn theirs(id: &'static str, name: &'static str, words: &'static str, goes:
     Piece { id, name, words, goes, then: None, changeable: true }
 }
 
-const PIECES: [Piece; 10] = [
-    Piece {
-        id: "icebow",
-        name: "Working inside Icebow",
-        words: "You are in Icebow. Icebow shows your reply\u{2019}s first sentence as the session summary.",
-        goes: Goes::Every,
-        then: None,
-        changeable: false,
-    },
+const PIECES: [Piece; 9] = [
     working("machine", "This computer", "This computer:", Goes::Every, Tail::Machine),
     working("providers", "Available providers", "Available providers on this host:", Goes::Tools, Tail::Providers),
     working("rex", "Rex servers", "Rex servers:", Goes::Tools, Tail::Rex),
@@ -114,22 +106,21 @@ const PIECES: [Piece; 10] = [
         "Icebow\u{2019}s tools",
         "`icebow` MCP tools cover sessions (`start_session`, `consult`), a team's `board`, paired computers, live UI \
          (`canvas_*`, `preview_*`), dev servers, schedules, Rex, GitHub, and Icebow's own `settings`. Look one up only \
-         when the request needs it. When asked to start a new session or a new team for separate work, use \
-         `start_session` (`mode: \"standalone\"` or `\"new_team\"`) rather than taking over this session. Don't poll, \
-         sleep in the foreground, or end idle: `watch_background` wakes you when a command or CI run ends, \
-         `watch_pull_request` when your PR fails CI or conflicts. `claim` the screen, a shared push, or the one \
-         simulator you're using (`simulator <UDID>`, not all simulators) only during use, then `release_claim`. If \
-         it's taken, use another device if RAM allows. If you need the screen and it is locked, call `ask_to_unlock`, \
-         not just say so: it reaches the person's phone.",
+         when the request needs it. When asked for a separate session or a new team, use `start_session` (`mode: \
+         \"standalone\"` or `\"new_team\"`), not this session. Don't poll, sleep in the foreground, or end idle: \
+         `watch_background` wakes you when a command or CI run ends, `watch_pull_request` when your PR fails CI or \
+         conflicts. `claim` the screen, a shared push, or your simulator (`simulator <UDID>`, not all simulators) only \
+         during use, then `release_claim`; if taken, use another device if RAM allows. If you need the screen and it \
+         is locked, call `ask_to_unlock`: it reaches the person's phone.",
         Goes::Tools,
     ),
     theirs(
         "no-project",
         "Working without a project",
-        "This session has no project; its working folder is only a shared scratch folder. If you can answer from what \
-         you know or what is above, answer right away. Otherwise go straight to the one tool, file or command the \
-         request needs. Open a skill or tool description only when you are about to use it. Don't look through the \
-         home folder, shell settings or other projects unless the request is about them.",
+        "This session has no project, only a shared scratch folder. If you can answer from what you know or what is \
+         above, do so right away. Otherwise go straight to the one tool, file or command the request needs, opening a \
+         skill or tool description only to use it. Don't look through the home folder, shell settings or other \
+         projects unless the request is about them.",
         Goes::NoProject,
     ),
     theirs(
@@ -403,7 +394,7 @@ mod tests {
     fn an_agent_hears_of_repository_and_tool_pieces_only_when_its_session_has_them() {
         let theirs = Theirs::default();
         let machine = "Studio PC (Windows 11, x86_64 \u{b7} 16 cores \u{b7} 64 GB RAM)";
-        let providers = "Claude Code (@claude, id: claude-agent-acp), Codex (@codex, id: codex-acp).";
+        let providers = "Claude Code (@claude), Codex (@codex).";
         let rex = "LinuxBox (2 sessions, 1 blocked). Call `list_rex`, `start_rex`, `message_rex`, or `read_rex`.";
         let forges = "codeberg.org (rockyshi). Browse them with `forge`.";
         let here =
@@ -545,7 +536,7 @@ mod tests {
         );
         assert!(!of("handing").changeable && of("tidying").changeable);
         assert_eq!(of("tools").goes_to, "To sessions with Icebow\u{2019}s tools");
-        assert_eq!(of("icebow").goes_to, "");
+        assert_eq!(of("machine").goes_to, "");
         assert_eq!(of("tidying").goes_to, "To sessions in a git repository");
         assert_eq!(of("no-project").goes_to, "To sessions with no project");
         assert!(of("no-project").changeable);

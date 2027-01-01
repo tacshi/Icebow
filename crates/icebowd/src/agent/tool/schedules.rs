@@ -21,7 +21,7 @@ const REACHING: u64 = 120;
 pub(super) fn schemas() -> [Value; 3] {
     let computer = json!({
         "type": "string",
-        "description": "Computer name from list_computers; omit for this computer."
+        "description": "Name from list_computers; omit for here."
     });
     let list = json!({
         "name": LIST_SCHEDULES,
