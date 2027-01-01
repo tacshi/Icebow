@@ -12,12 +12,13 @@ use crate::{
     DialError, bridge,
     carrier::{
         ALPN, Open, address, allows_ip_for_relays, allows_public_fallback, alternate_relay_urls,
-        cached_client_endpoint, default_public_relay_urls, identity, recover_client_endpoint, resolve_address, runtime,
+        cached_client_endpoint, candidates, default_public_relay_urls, identity, recover_client_endpoint, runtime,
         send_open,
     },
     conn::{LinkConn, LinkRecv, LinkSend},
     doors::Way,
-    kept, nearby,
+    kept,
+    nearby::{self, lan},
     relays::{Relays, relays_of},
     tailscale,
 };
@@ -118,7 +119,7 @@ async fn connect_tsnet_candidate(
             return Err(err.error);
         }
     };
-    let connection = LinkConn::Tsnet(conn);
+    let connection = LinkConn::from(conn);
     let (send, recv, taken) = match open_control_stream(&connection).await {
         Ok(streams) => streams,
         Err(err) => {
@@ -347,10 +348,11 @@ where
         } else {
             Vec::new()
         };
+        let began = tokio::time::Instant::now();
         // Start `tsnet:` dials immediately without waiting on OS MagicDNS resolution.
         let tsnet_non_nudgeable = Arc::new(AtomicUsize::new(0));
         for (entry, target_host, port) in &tsnet_targets {
-            race.spawn(connect_tsnet_candidate(
+            let dialing = connect_tsnet_candidate(
                 home_owned.clone(),
                 key.clone(),
                 target_id,
@@ -358,19 +360,19 @@ where
                 target_host.clone(),
                 *port,
                 Arc::clone(&tsnet_non_nudgeable),
-            ));
+            );
+            let reach = reach.clone();
+            race.spawn(async move {
+                let dialed = dialing.await?;
+                lan::head_start(began, &reach).await;
+                Ok(dialed)
+            });
         }
         let has_tsnet = !tsnet_targets.is_empty();
-        let resolve_host = host.clone();
-        let resolve_reach = reach.clone();
-        let quic_ep = primary_ep.clone();
-        race.spawn(async move {
-            let resolved = resolve_address(&resolve_host, &resolve_reach).await?;
-            if resolved.addrs.is_empty() && has_tsnet {
-                anyhow::bail!("no QUIC addresses for Tailscale host");
-            }
-            connect_candidate(quic_ep, 0, resolved, Vec::new()).await
-        });
+        for to in candidates(static_to.clone(), &reach, has_tsnet) {
+            let quic_ep = primary_ep.clone();
+            race.spawn(async move { connect_candidate(quic_ep, 0, to.await?, Vec::new()).await });
+        }
         let to = static_to;
 
         // Race the local daemon's already-established peer link concurrently with the direct dial
@@ -580,6 +582,11 @@ where
         if paired.is_provisional() || healed != reach_for_clear {
             let _ = kept::keep(&home_owned, &host_for_clear, &healed);
         }
+        connection.seek_lan(host_for_clear, move || {
+            // It may have told of other places since.
+            let (key, relays, reach) = (key.clone(), relays.clone(), kept::reach_of(&home_owned));
+            async move { Some((cached_client_endpoint(key, &relays).await.ok()?, reach)) }
+        });
         Ok(line_from_streams(send, recv, Some(connection.clone()), Some(connection), active_ep))
     })
 }

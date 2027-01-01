@@ -333,8 +333,13 @@ impl TsnetConn {
         self.inner.closed_rx.borrow().clone()
     }
 
+    /// Becomes why this connection ended, once it has. It does not keep the connection.
+    pub(crate) fn ends(&self) -> watch::Receiver<Option<String>> {
+        self.inner.closed_rx.clone()
+    }
+
     pub(crate) async fn closed(&self) {
-        let mut rx = self.inner.closed_rx.clone();
+        let mut rx = self.ends();
         while rx.borrow().is_none() {
             if rx.changed().await.is_err() {
                 break;

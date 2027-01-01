@@ -911,13 +911,8 @@ impl Keeper {
         });
     }
 
-    /// Where this device reaches what the host serves at `address`, if it does.
     fn reached(&self, address: &str) -> Option<String> {
-        let (port, path) = address.strip_prefix("http://127.0.0.1:")?.split_once('/')?;
-        if path.bytes().any(|b| b <= b' ' || b == 0x7f) {
-            return None;
-        }
-        result_at(&self.host, &self.shared.doors, port.parse().ok()?, path)
+        reached(&self.host, &self.shared.doors, address)
     }
 
     /// The same, telling the person when it cannot be reached.
@@ -931,6 +926,15 @@ impl Keeper {
         }
         reached
     }
+}
+
+/// Where this device reaches what `host` serves at `address`, if it does.
+pub(crate) fn reached(host: &Host, doors: &Doors, address: &str) -> Option<String> {
+    let (port, path) = address.strip_prefix("http://127.0.0.1:")?.split_once('/')?;
+    if path.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        return None;
+    }
+    result_at(host, doors, port.parse().ok()?, path)
 }
 
 mod answered;

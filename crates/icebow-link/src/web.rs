@@ -154,10 +154,6 @@ pub fn ask_leave_to_look() {}
 pub struct Way(());
 
 impl Way {
-    pub fn transport(&self) -> Option<Transport> {
-        None
-    }
-
     pub fn watch_transport(&self, _: impl FnMut(Transport) + Send + 'static) {}
 }
 

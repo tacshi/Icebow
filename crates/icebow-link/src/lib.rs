@@ -113,6 +113,7 @@ where
 pub async fn network_changed() {
     proxy::invalidate_os_proxy_cache();
     carrier::nudge_client_endpoints().await;
+    nearby::lan::look_again();
 }
 
 /// Updates the process-wide proxy settings. Returns `true` if they changed, and then drops the

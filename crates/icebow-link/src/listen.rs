@@ -15,15 +15,20 @@ use iroh::{
     endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler, Router},
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::{mpsc, watch},
+};
 
 use crate::{
-    Invitation, Ticket,
+    Invitation, Ticket, Transport,
     bridge::{PeerBridgeOpened, PeerBridgeReq, spawn_peer_bridge},
     carrier::{self, ALPN, Hears, Open, Says},
     conn::{ConnId, LinkConn, LinkRecv, LinkSend},
     dial::{Line, line_from_streams},
     doors::connect_loopback,
+    kept, local,
+    nearby::lan,
     pairing::Offers,
     proxy,
     relays::{self, Relays},
@@ -43,6 +48,89 @@ pub trait Gate: Send + Sync + 'static {
 
     fn allows_local_peer_pid(&self, _pid: u32) -> bool {
         true
+    }
+}
+
+/// Which of the two computers made a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Made {
+    Here,
+    There,
+}
+
+/// The links between this host and the other computers, one of each making at most.
+#[derive(Clone, Default)]
+struct Peers {
+    links: Arc<watch::Sender<HashMap<(HostId, Made), LinkConn>>>,
+}
+
+impl Peers {
+    /// The link that what is opened to `peer` goes by.
+    fn live(&self, peer: &HostId) -> Option<LinkConn> {
+        let links = self.links.borrow();
+        let made = |made| links.get(&(peer.clone(), made)).filter(|link| link.close_reason().is_none()).cloned();
+        made(Made::There).or_else(|| made(Made::Here))
+    }
+
+    /// Keeps `link`, in place of an earlier one of the same making, which it closes.
+    fn keep(&self, peer: &HostId, made: Made, link: &LinkConn) {
+        let mut replaced = None;
+        self.links.send_modify(|links| replaced = links.insert((peer.clone(), made), link.clone()));
+        if let Some(old) = replaced.filter(|old| old.stable_id() != link.stable_id()) {
+            old.close(0, b"replaced");
+        }
+    }
+
+    /// Lets go of the link `id`, unless another took its place.
+    fn let_go(&self, peer: &HostId, made: Made, id: ConnId) {
+        let place = (peer.clone(), made);
+        self.links.send_if_modified(|links| {
+            links.get(&place).is_some_and(|link| link.stable_id() == id) && links.remove(&place).is_some()
+        });
+    }
+
+    /// Closes the links to `peer`, or to every computer.
+    fn close(&self, peer: Option<&HostId>, why: &[u8]) {
+        let mut gone = Vec::new();
+        self.links.send_modify(|links| {
+            gone.extend(links.extract_if(|(of, _), _| peer.is_none_or(|peer| of == peer)).map(|(_, link)| link));
+        });
+        for link in gone {
+            link.close(0, why);
+        }
+    }
+
+    /// Says how what is opened to `peer` goes, now and each time that changes, also as another link
+    /// takes over, until there is none. Nothing when there is none now.
+    fn ways(&self, peer: &HostId) -> Option<mpsc::UnboundedReceiver<Transport>> {
+        self.live(peer)?;
+        let (tell, told) = mpsc::unbounded_channel();
+        let (peers, peer) = (self.clone(), peer.clone());
+        tokio::spawn(async move {
+            let mut changes = peers.links.subscribe();
+            let follow = async {
+                loop {
+                    changes.mark_unchanged();
+                    let Some(link) = peers.live(&peer) else { return };
+                    let goes = async {
+                        let tell = |way| {
+                            let _ = tell.send(way);
+                        };
+                        link.clone().watch_transport(tell).await;
+                        link.closed().await;
+                    };
+                    tokio::select! {
+                        () = goes => {}
+                        _ = changes.changed() => {}
+                    }
+                }
+            };
+            tokio::select! {
+                () = tell.closed() => {}
+                () = follow => {}
+            }
+        });
+        Some(told)
     }
 }
 
@@ -143,8 +231,7 @@ pub struct Linked {
     reach_tx: tokio::sync::watch::Sender<Vec<String>>,
     offers: Arc<Offers>,
     connections: Arc<Mutex<HashMap<ConnId, LinkConn>>>,
-    reverse_peers: Arc<Mutex<HashMap<HostId, LinkConn>>>,
-    outbound_peers: Arc<Mutex<HashMap<HostId, LinkConn>>>,
+    peers: Peers,
 }
 
 impl Linked {
@@ -202,34 +289,23 @@ impl Linked {
         }
         drop(connections);
         let peer_id = HostId(device.0.clone());
-        if let Some(conn) = self.reverse_peers.lock().unwrap_or_else(|e| e.into_inner()).remove(&peer_id) {
-            conn.close(0, b"device removed");
-        }
-        if let Some(conn) = self.outbound_peers.lock().unwrap_or_else(|e| e.into_inner()).remove(&peer_id) {
-            conn.close(0, b"device removed");
-        }
+        self.peers.close(Some(&peer_id), b"device removed");
     }
 
     fn live_peer_connection(&self, peer: &HostId) -> Option<LinkConn> {
-        {
-            let mut reverse = self.reverse_peers.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(conn) = reverse.get(peer) {
-                if conn.close_reason().is_none() {
-                    return Some(conn.clone());
-                }
-                reverse.remove(peer);
-            }
-        }
-        {
-            let mut outbound = self.outbound_peers.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(conn) = outbound.get(peer) {
-                if conn.close_reason().is_none() {
-                    return Some(conn.clone());
-                }
-                outbound.remove(peer);
-            }
-        }
-        None
+        self.peers.live(peer)
+    }
+
+    /// Has `conn`, a link to `peer`, go over the local network from when there is a way.
+    fn seek_lan(&self, conn: &LinkConn, peer: &HostId, reach: &[String]) {
+        let (linked, to, reach) = (self.clone(), peer.clone(), reach.to_vec());
+        conn.seek_lan(peer.clone(), move || {
+            // It may have told of other places since.
+            let kept = linked.home.as_ref().map(|home| kept::reach_of(&local::other(home, &to)));
+            let reach = kept.filter(|kept| !kept.is_empty()).unwrap_or_else(|| reach.clone());
+            let linked = linked.clone();
+            async move { Some((linked.peer_endpoint_for(&relays::relays_of(&reach)).await?, reach)) }
+        });
     }
 
     async fn open_control_on(&self, conn: &LinkConn) -> Option<(LinkSend, LinkRecv)> {
@@ -278,6 +354,7 @@ impl Linked {
         };
         let static_addr = carrier::address(peer, reach).ok()?;
         let target_id = static_addr.id;
+        let began = tokio::time::Instant::now();
         let mut race: tokio::task::JoinSet<Option<LinkConn>> = tokio::task::JoinSet::new();
 
         // Spawn `tsnet:` dials immediately without waiting on OS MagicDNS resolution.
@@ -287,26 +364,23 @@ impl Linked {
                 let secret = self.secret.clone();
                 let host = host.clone();
                 let port = *port;
+                let reach = reach.to_vec();
                 race.spawn(async move {
-                    tokio::time::timeout(budget, tailscale::dial_tsnet_target(&home, &secret, target_id, &host, port))
-                        .await
-                        .ok()?
-                        .ok()
-                        .map(LinkConn::Tsnet)
+                    let dialing = tailscale::dial_tsnet_target(&home, &secret, target_id, &host, port);
+                    let conn = tokio::time::timeout(budget, dialing).await.ok()?.ok()?;
+                    lan::head_start(began, &reach).await;
+                    Some(conn.into())
                 });
             }
         }
         if let Some(dial_ep) = self.peer_endpoint_for(&peer_relays).await {
-            let peer_id = peer.clone();
-            let reach_vec = reach.to_vec();
-            let has_tsnet = !tsnet_targets.is_empty();
-            race.spawn(async move {
-                let addr = carrier::resolve_address(&peer_id, &reach_vec).await.ok()?;
-                if addr.addrs.is_empty() && peer_relays == Relays::Tailscale && has_tsnet {
-                    return None;
-                }
-                tokio::time::timeout(budget, dial_ep.connect(addr, ALPN)).await.ok()?.ok().map(LinkConn::Quic)
-            });
+            for to in carrier::candidates(static_addr, reach, !tsnet_targets.is_empty()) {
+                let dial_ep = dial_ep.clone();
+                race.spawn(async move {
+                    let to = to.await.ok()?;
+                    tokio::time::timeout(budget, dial_ep.connect(to, ALPN)).await.ok()?.ok().map(LinkConn::Quic)
+                });
+            }
         }
         while let Some(joined) = race.join_next().await {
             if let Ok(Some(conn)) = joined {
@@ -345,14 +419,16 @@ impl Linked {
         if *peer == self.host || !self.gate.trusts(&device) {
             return false;
         }
-        if self.live_peer_connection(peer).is_some() {
+        if let Some(live) = self.live_peer_connection(peer) {
+            self.seek_lan(&live, peer, reach);
             return true;
         }
         let _dial_guard = self.lock_peer_dial(peer).await;
         if !self.gate.trusts(&device) {
             return false;
         }
-        if self.live_peer_connection(peer).is_some() {
+        if let Some(live) = self.live_peer_connection(peer) {
+            self.seek_lan(&live, peer, reach);
             return true;
         }
         let peer_relays = relays::relays_of(reach);
@@ -386,23 +462,14 @@ impl Linked {
         }
         let stable_id = connection.stable_id();
         self.connections.lock().unwrap_or_else(|e| e.into_inner()).insert(stable_id, connection.clone());
-        let replaced =
-            self.outbound_peers.lock().unwrap_or_else(|e| e.into_inner()).insert(peer.clone(), connection.clone());
-        if let Some(old) = replaced
-            && old.stable_id() != stable_id
-        {
-            old.close(0, b"replaced");
-        }
+        self.peers.keep(peer, Made::Here, &connection);
         if !self.gate.trusts(&device) {
             self.connections.lock().unwrap_or_else(|e| e.into_inner()).remove(&stable_id);
-            let mut outbound = self.outbound_peers.lock().unwrap_or_else(|e| e.into_inner());
-            if outbound.get(peer).is_some_and(|c| c.stable_id() == stable_id) {
-                outbound.remove(peer);
-            }
-            drop(outbound);
+            self.peers.let_go(peer, Made::Here, stable_id);
             connection.close(0, b"device removed");
             return false;
         }
+        self.seek_lan(&connection, peer, reach);
         let linked = self.clone();
         let peer_id = peer.clone();
         let door = Door {
@@ -434,10 +501,7 @@ impl Linked {
                 });
             }
             linked.connections.lock().unwrap_or_else(|e| e.into_inner()).remove(&stable_id);
-            let mut map = linked.outbound_peers.lock().unwrap_or_else(|e| e.into_inner());
-            if map.get(&peer_id).is_some_and(|c| c.stable_id() == stable_id) {
-                map.remove(&peer_id);
-            }
+            linked.peers.let_go(&peer_id, Made::Here, stable_id);
         });
         true
     }
@@ -556,7 +620,7 @@ impl Linked {
                             tailscale::wire::accept_mtls_yamux(stream, &secret, Some(peer_addr.to_string())).await;
                         drop(permit);
                         if let Ok(conn) = accepted {
-                            door.accept_conn(LinkConn::Tsnet(conn)).await;
+                            door.accept_conn(conn.into()).await;
                         }
                     });
                 }
@@ -647,6 +711,7 @@ impl Linked {
     /// Nudges iroh to re-probe network interfaces and relay health (e.g. after wake or network change).
     pub async fn network_change(&self) {
         self.endpoint.network_change().await;
+        lan::look_again();
     }
 
     pub fn reach(&self) -> Reached {
@@ -732,12 +797,7 @@ impl Listening {
             }
         }
         linked.offers.end();
-        for (_, conn) in linked.outbound_peers.lock().unwrap_or_else(|e| e.into_inner()).drain() {
-            conn.close(0, b"closing");
-        }
-        for (_, conn) in linked.reverse_peers.lock().unwrap_or_else(|e| e.into_inner()).drain() {
-            conn.close(0, b"closing");
-        }
+        linked.peers.close(None, b"closing");
         for (_, conn) in linked.connections.lock().unwrap_or_else(|e| e.into_inner()).drain() {
             conn.close(0, b"closing");
         }
@@ -897,23 +957,9 @@ impl Door {
                 send.write_all(&[1]).await?;
                 let peer = HostId(device.0.clone());
                 let stable_id = connection.stable_id();
-                let replaced = self
-                    .linked
-                    .reverse_peers
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(peer.clone(), connection.clone());
-                if let Some(old) = replaced
-                    && old.stable_id() != stable_id
-                {
-                    old.close(0, b"replaced");
-                }
+                self.linked.peers.keep(&peer, Made::There, connection);
                 if !self.gate.trusts(&device) {
-                    let mut map = self.linked.reverse_peers.lock().unwrap_or_else(|e| e.into_inner());
-                    if map.get(&peer).is_some_and(|c| c.stable_id() == stable_id) {
-                        map.remove(&peer);
-                    }
-                    drop(map);
+                    self.linked.peers.let_go(&peer, Made::There, stable_id);
                     connection.close(0, b"device removed");
                     return Ok(());
                 }
@@ -923,10 +969,7 @@ impl Door {
                     () = connection.closed() => {}
                     _ = recv.read(&mut buf) => {}
                 }
-                let mut map = self.linked.reverse_peers.lock().unwrap_or_else(|e| e.into_inner());
-                if map.get(&peer).is_some_and(|c| c.stable_id() == stable_id) {
-                    map.remove(&peer);
-                }
+                self.linked.peers.let_go(&peer, Made::There, stable_id);
                 Ok(())
             }
             Open::Pair { name, far } => {
@@ -1074,8 +1117,7 @@ async fn listen_with_options(
         reach_tx: reach_tx.clone(),
         offers: Arc::default(),
         connections: Arc::default(),
-        reverse_peers: Arc::default(),
-        outbound_peers: Arc::default(),
+        peers: Peers::default(),
     };
     let watch_endpoint = endpoint.clone();
     let watch_relays = relays.clone();
@@ -1103,6 +1145,7 @@ async fn listen_with_options(
                             carrier::send_open(&mut send, &Open::Tcp { port }).await.ok()?;
                             Some(PeerBridgeOpened::Stream(send, recv))
                         }
+                        PeerBridgeReq::Way { peer } => linked.peers.ways(&peer).map(PeerBridgeOpened::Way),
                         PeerBridgeReq::Probe { peer, port } => {
                             let conn = linked.live_peer_connection(&peer)?;
                             let (mut send, mut recv) =
@@ -1273,7 +1316,7 @@ async fn listen_with_options(
                 let accepted = tailscale::wire::accept_mtls_yamux(stream, &secret, Some(remote_addr)).await;
                 drop(permit);
                 if let Ok(conn) = accepted {
-                    door.accept_conn(LinkConn::Tsnet(conn)).await;
+                    door.accept_conn(conn.into()).await;
                 }
             });
         }));
@@ -1291,8 +1334,110 @@ async fn listen_with_options(
 
 #[cfg(test)]
 mod tests {
+    use crate::bridge;
 
     use super::*;
+
+    /// One that trusts every device, and opens every port to it.
+    struct Open4All;
+
+    impl Gate for Open4All {
+        fn trusts(&self, _: &DeviceId) -> bool {
+            true
+        }
+
+        fn trust(&self, _: &DeviceId, _: &str) -> bool {
+            true
+        }
+
+        fn speak(&self, _: DeviceId, _hears: Hears, _says: Says) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            Box::pin(std::future::pending())
+        }
+
+        fn opens(&self, _: &DeviceId, _: u16) -> bool {
+            true
+        }
+    }
+
+    /// Has the tailnet address `at` lead to `to`.
+    fn through_tailscale(to: &Listening, at: &str) -> tailscale::test_mock::RouteGuard {
+        let front = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        front.set_nonblocking(true).unwrap();
+        let route = tailscale::test_mock::register(at, 44330, front.local_addr().unwrap());
+        let door = Door {
+            gate: Arc::new(Open4All),
+            linked: to.linked(),
+            untrusted: Arc::new(tokio::sync::Semaphore::new(UNTRUSTED_CONNECTIONS)),
+        };
+        let front = tokio::net::TcpListener::from_std(front).unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = front.accept().await {
+                let conn = tailscale::wire::accept_mtls_yamux(stream, &door.linked.secret, None).await.unwrap();
+                let door = door.clone();
+                tokio::spawn(async move { door.accept_conn(conn.into()).await });
+            }
+        });
+        route
+    }
+
+    #[tokio::test]
+    async fn a_link_through_tailscale_goes_over_the_local_network_and_the_bridge_tells_so() {
+        let base = std::env::temp_dir().join(format!("icebow-lan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let at = |name: &str| {
+            let home = base.join(name);
+            std::fs::create_dir_all(&home).unwrap();
+            home
+        };
+        let (here, there) = (at("a"), at("b"));
+        let a = listen(&here.join("key"), Arc::new(Open4All), &Relays::Off).await.unwrap();
+        let b = listen(&there.join("key"), Arc::new(Open4All), &Relays::Off).await.unwrap();
+
+        // Each as Tailscale leads there.
+        let _routes = [(&a, "100.99.42.94"), (&b, "100.99.42.93")].map(|(to, at)| through_tailscale(to, at));
+        let peer = b.linked().host.clone();
+        let reach = ["tsnet:100.99.42.93:44330".to_owned(), format!("127.0.0.1:{}", b.port().unwrap())];
+        assert!(a.linked().ensure_peer_link(&peer, &reach).await);
+        assert!(matches!(a.linked().live_peer_connection(&peer), Some(LinkConn::Tsnet(..))));
+
+        let peer_home = local::other(&here, &peer);
+        let (tell, mut ways) = tokio::sync::mpsc::unbounded_channel();
+        let (home, host) = (peer_home.clone(), peer.clone());
+        tokio::spawn(async move {
+            bridge::watch_bridged(&home, &host, &mut |way| tell.send(way).unwrap()).await;
+        });
+        let mut goes = async |by| {
+            let says = async { while ways.recv().await.expect("there is a link") != by {} };
+            tokio::time::timeout(Duration::from_secs(5), says).await.expect("it says so soon");
+        };
+        goes(Transport::Local).await;
+
+        let serves = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = serves.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = serves.accept().await.unwrap();
+            stream.write_all(b"tide").await.unwrap();
+        });
+        let (mut hears, _says) = bridge::open_bridged_tcp(&peer_home, &peer, port).await.unwrap();
+        let mut heard = [0; 4];
+        hears.read_exact(&mut heard).await.unwrap();
+        assert_eq!(&heard, b"tide");
+
+        // A link that the other one made takes over, and it tells how that goes.
+        let own = a.linked().host.clone();
+        let made = b.linked().dial_peer_conn(&own, &["tsnet:100.99.42.94:44330".to_owned()], OPEN_WAIT).await.unwrap();
+        let (mut send, mut recv) = made.open_bi().await.unwrap();
+        carrier::send_open(&mut send, &Open::Reverse {}).await.unwrap();
+        recv.read_exact(&mut [0]).await.unwrap();
+        goes(Transport::Tailscale).await;
+        made.close(0, b"bye");
+        goes(Transport::Local).await;
+
+        a.close().await;
+        b.close().await;
+        assert_eq!(ways.recv().await, None, "it ends with the last link");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn network_health_nudge_fires_on_tailscale_toggle_or_dropped_relay() {

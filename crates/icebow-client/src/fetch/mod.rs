@@ -1,4 +1,4 @@
-//! The results a host serves, by their addresses.
+//! The results a host serves, and the files it takes, by their addresses.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod saved;
@@ -6,7 +6,11 @@ mod saved;
 mod unsaved;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) use saved::hand;
+#[cfg(not(target_arch = "wasm32"))]
 pub use saved::{fetch_bytes, save};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use unsaved::hand;
 #[cfg(target_arch = "wasm32")]
 pub use unsaved::{fetch_bytes, save};
 

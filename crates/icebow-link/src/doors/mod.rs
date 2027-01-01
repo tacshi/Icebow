@@ -19,7 +19,7 @@ use tokio::{
 
 use crate::{
     PortProbe, Transport, bridge,
-    carrier::{Open, PROBE_CLOSED, PROBE_DENIED, PROBE_OPEN, classify_addr, classify_connection, runtime, send_open},
+    carrier::{Open, PROBE_CLOSED, PROBE_DENIED, PROBE_OPEN, runtime, send_open},
     conn::LinkConn,
 };
 
@@ -82,7 +82,7 @@ pub(crate) async fn connect_loopback(port: u16) -> std::io::Result<TcpStream> {
 #[derive(Clone)]
 pub(crate) enum WayInner {
     Direct(LinkConn),
-    Bridged { peer_home: PathBuf, target: HostId },
+    Bridged { peer_home: PathBuf, target: HostId, used: watch::Sender<()> },
 }
 
 impl WayInner {
@@ -103,44 +103,25 @@ impl Way {
     }
 
     pub(crate) fn bridged(peer_home: PathBuf, target: HostId) -> Self {
-        Self(WayInner::Bridged { peer_home, target })
+        Self(WayInner::Bridged { peer_home, target, used: watch::Sender::new(()) })
     }
 
-    /// Returns the transport currently carrying this connection (local LAN, Tailscale, direct P2P, or relay).
-    pub fn transport(&self) -> Option<Transport> {
-        match &self.0 {
-            WayInner::Direct(conn) => conn.transport(),
-            WayInner::Bridged { .. } => Some(Transport::Relay),
-        }
-    }
-
-    /// Watches for path changes on this connection and invokes `on_change` whenever the selected
-    /// transport changes (e.g. from Relay to Direct or Tailscale). Ends when the connection closes.
+    /// Tells `on_change` how this way goes (over the local network, Tailscale, straight to the host, or
+    /// a relay), now and each time that changes, until it ends.
     pub fn watch_transport(&self, mut on_change: impl FnMut(Transport) + Send + 'static) {
         match &self.0 {
-            WayInner::Direct(LinkConn::Quic(conn)) => {
-                let connection = conn.clone();
+            WayInner::Direct(connection) => {
+                runtime().spawn(connection.clone().watch_transport(on_change));
+            }
+            WayInner::Bridged { peer_home, target, used } => {
+                let (peer_home, target, mut unused) = (peer_home.clone(), target.clone(), used.subscribe());
                 runtime().spawn(async move {
-                    let mut last = classify_connection(&connection);
-                    if let Some(transport) = last {
-                        on_change(transport);
-                    }
-                    let mut stream = connection.paths_stream();
-                    while let Some(path) = stream
-                        .wait_any(|path| path.is_selected() && Some(classify_addr(path.remote_addr())) != last)
-                        .await
-                    {
-                        let next = classify_addr(path.remote_addr());
-                        last = Some(next);
-                        on_change(next);
+                    tokio::select! {
+                        // Nothing is ever sent: it ends with the last clone of this way.
+                        _ = unused.changed() => {}
+                        () = bridge::watch_bridged(&peer_home, &target, &mut on_change) => {}
                     }
                 });
-            }
-            WayInner::Direct(LinkConn::Tsnet(_)) => {
-                on_change(Transport::Tailscale);
-            }
-            WayInner::Bridged { .. } => {
-                on_change(Transport::Relay);
             }
         }
     }
@@ -304,7 +285,7 @@ async fn probe_with_way(way: Option<WayInner>, remote: u16) -> PortProbe {
             };
             tokio::time::timeout(REMOTE_PROBE_WAIT, check).await.unwrap_or(PortProbe::Unavailable)
         }
-        WayInner::Bridged { peer_home, target } => {
+        WayInner::Bridged { peer_home, target, .. } => {
             let answer =
                 tokio::time::timeout(REMOTE_PROBE_WAIT, bridge::probe_bridged_port(&peer_home, &target, remote));
             PortProbe::answered(answer.await.ok().flatten())
@@ -384,7 +365,7 @@ async fn carry(mut here: TcpStream, remote: u16, local: u16, remap: bool, mut wa
             let mut there = tokio::io::join(recv, send);
             let _ = tokio::io::copy_bidirectional(&mut here, &mut there).await;
         }
-        WayInner::Bridged { peer_home, target } => {
+        WayInner::Bridged { peer_home, target, .. } => {
             let Some((recv, mut send)) = bridge::open_bridged_tcp(&peer_home, &target, remote).await else {
                 return;
             };

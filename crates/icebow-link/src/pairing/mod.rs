@@ -509,7 +509,7 @@ async fn connect_any_for_pair(
                 .await
                 .ok()?
                 .ok()
-                .map(LinkConn::Tsnet)
+                .map(LinkConn::from)
         });
     }
     let ep = endpoint.clone();

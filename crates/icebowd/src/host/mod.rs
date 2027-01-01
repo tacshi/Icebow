@@ -735,6 +735,7 @@ impl Host {
                 let sessions = sessions.clone();
                 tokio::task::spawn_blocking(move || sessions.attach(id.as_deref(), &name, at, &data.0)).await?
             }
+            Call::TakeFile { name, bytes } => Ok(serde_json::to_value(results.take(&name, bytes)?)?),
             Call::Settle { session } => sessions.settle_explicit(&session).map(done),
             Call::SettleHelper { session } => sessions.settle_helper(&session).map(done),
             Call::Archive { session, archived } => sessions.archive(&session, archived).map(done),

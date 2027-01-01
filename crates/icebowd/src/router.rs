@@ -69,7 +69,7 @@ struct Served {
 /// The doors that are open, for [`handed`].
 static OPEN: Mutex<Vec<Weak<Served>>> = Mutex::new(Vec::new());
 
-fn secret() -> Result<String> {
+pub(crate) fn secret() -> Result<String> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes).map_err(|why| anyhow::anyhow!("the host could not make a secret: {why}"))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
@@ -398,7 +398,7 @@ pub(crate) async fn head_of(stream: &mut TcpStream) -> Option<Vec<u8>> {
 
 async fn serve(mut stream: TcpStream, served: &Served) -> std::io::Result<()> {
     let Ok(Some(head)) = tokio::time::timeout(SLOW, head_of(&mut stream)).await else { return Ok(()) };
-    answer(&head, served).await.send(stream).await
+    answer(&head, served).await.send(&mut stream).await
 }
 
 impl Reply {
@@ -407,7 +407,7 @@ impl Reply {
         self.status
     }
 
-    pub(crate) async fn send(self, mut stream: TcpStream) -> std::io::Result<()> {
+    pub(crate) async fn send(self, stream: &mut TcpStream) -> std::io::Result<()> {
         let mut reply = self;
         let length = reply.file.as_ref().map_or(reply.body.len() as u64, |(_, length)| *length);
         let mut sent = format!(
@@ -425,7 +425,7 @@ impl Reply {
             match reply.file.as_mut() {
                 Some((file, length)) => {
                     let mut limited = file.take(*length);
-                    let _ = tokio::time::timeout(SERVING, tokio::io::copy(&mut limited, &mut stream)).await;
+                    let _ = tokio::time::timeout(SERVING, tokio::io::copy(&mut limited, stream)).await;
                 }
                 None => stream.write_all(&reply.body).await?,
             }

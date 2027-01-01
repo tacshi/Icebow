@@ -1248,6 +1248,7 @@ impl Connection {
                 | Call::JobStatus { .. }
                 | Call::StopJob { .. }
                 | Call::Attach { .. }
+                | Call::TakeFile { .. }
                 | Call::GitHubList { .. }
                 | Call::GitHubDetail { .. }
                 | Call::ForgeQuery { .. }

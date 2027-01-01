@@ -1,6 +1,7 @@
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     path::Path,
+    pin::Pin,
     str::FromStr,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
@@ -330,6 +331,8 @@ pub(crate) fn id_of(path: &Path) -> Result<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PathTier {
     Primary,
+    /// Through Tailscale, which takes its own share of the time a path with no tunnel does not.
+    Tailnet,
     Backup,
 }
 
@@ -349,7 +352,8 @@ pub(crate) fn path_sort_key(kind: CandidatePathKind, rtt: Duration, allow_tailne
                 return None;
             }
             let bias = if ipv6 { -(IPV6_RTT_ADVANTAGE.as_nanos() as i128) } else { 0 };
-            Some((PathTier::Primary, (rtt.as_nanos() as i128).saturating_add(bias)))
+            let tier = if on_tailnet(remote) { PathTier::Tailnet } else { PathTier::Primary };
+            Some((tier, (rtt.as_nanos() as i128).saturating_add(bias)))
         }
         CandidatePathKind::Relay => Some((PathTier::Backup, rtt.as_nanos() as i128)),
         CandidatePathKind::Other => Some((PathTier::Primary, rtt.as_nanos() as i128)),
@@ -756,6 +760,22 @@ pub(crate) fn classify_connection(connection: &Connection) -> Option<Transport> 
     Some(classify_addr(path.remote_addr()))
 }
 
+/// Tells the transport of `connection`, now and each time it changes, until it closes.
+pub(crate) async fn follow(connection: &Connection, mut tell: impl FnMut(Transport)) {
+    let mut last = classify_connection(connection);
+    if let Some(transport) = last {
+        tell(transport);
+    }
+    let mut paths = connection.paths_stream();
+    while let Some(path) =
+        paths.wait_any(|path| path.is_selected() && Some(classify_addr(path.remote_addr())) != last).await
+    {
+        let next = classify_addr(path.remote_addr());
+        last = Some(next);
+        tell(next);
+    }
+}
+
 pub(crate) fn tailnet(endpoint: &Endpoint) -> Vec<SocketAddr> {
     endpoint.addr().ip_addrs().copied().filter(|at| on_tailnet(at.ip())).collect()
 }
@@ -890,22 +910,31 @@ pub(crate) fn address(host: &HostId, reach: &[String]) -> Result<EndpointAddr> {
 /// Builds an [`EndpointAddr`] from `reach`, also resolving any `ts:<magic-dns>:<port>` entries
 /// within a brief timeout when `Relays::Tailscale` is in use.
 pub(crate) async fn resolve_address(host: &HostId, reach: &[String]) -> Result<EndpointAddr> {
-    let relays = relays_of(reach);
-    let mut resolved = address(host, reach)?;
-    if relays != Relays::Tailscale {
-        return Ok(resolved);
+    Ok(with_names(address(host, reach)?, names(reach)).await)
+}
+
+/// The MagicDNS names in `reach`, each with its port, where `Relays::Tailscale` is in use.
+fn names(reach: &[String]) -> Vec<(String, u16)> {
+    if relays_of(reach) != Relays::Tailscale {
+        return Vec::new();
     }
-    let dns_entries: Vec<(String, u16)> = reach
-        .iter()
-        .filter_map(|place| tailscale::parse_magic_dns(place))
-        .map(|(host, port)| (host.to_owned(), port))
-        .collect();
-    if dns_entries.is_empty() {
-        return Ok(resolved);
+    let named = reach.iter().filter_map(|place| tailscale::parse_magic_dns(place));
+    named.map(|(host, port)| (host.to_owned(), port)).collect()
+}
+
+/// `known`, and where `names` lead, as far as that is heard within a brief timeout.
+async fn with_names(mut known: EndpointAddr, names: Vec<(String, u16)>) -> EndpointAddr {
+    if names.is_empty() {
+        return known;
     }
     let lookup = async {
         let mut addrs = Vec::new();
-        for (name, port) in dns_entries {
+        for (name, port) in names {
+            #[cfg(test)]
+            if let Some(found) = tailscale::test_mock::look_up(&name, port).await {
+                addrs.extend(found);
+                continue;
+            }
             if let Ok(found) = tokio::net::lookup_host((name.as_str(), port)).await {
                 addrs.extend(found);
             }
@@ -914,18 +943,40 @@ pub(crate) async fn resolve_address(host: &HostId, reach: &[String]) -> Result<E
     };
     if let Ok(addrs) = tokio::time::timeout(MAGIC_DNS_RESOLVE_WAIT, lookup).await {
         let has_direct_ipv6_tailnet =
-            resolved.ip_addrs().any(|sock| sock.ip().to_canonical().is_ipv6() && on_tailnet(sock.ip()));
+            known.ip_addrs().any(|sock| sock.ip().to_canonical().is_ipv6() && on_tailnet(sock.ip()));
         for addr in addrs {
             let ip = addr.ip().to_canonical();
             if ip.is_ipv6() && has_direct_ipv6_tailnet {
                 continue;
             }
-            if allows_ip_for_relays(ip, &relays) {
-                resolved = resolved.with_ip_addr(SocketAddr::new(ip, addr.port()));
+            if allows_ip_for_relays(ip, &Relays::Tailscale) {
+                known = known.with_ip_addr(SocketAddr::new(ip, addr.port()));
             }
         }
     }
-    Ok(resolved)
+    known
+}
+
+type Candidate = Pin<Box<dyn Future<Output = Result<EndpointAddr>> + Send>>;
+
+/// What to dial at the same time to reach a host: what is `known` of it from `reach`, at once, and where
+/// its names lead, once that is heard. A name takes its time where Tailscale is off, and a host on the
+/// local network is not to wait for it. `tsnet` says that it is dialed another way besides, so that it
+/// need not be known at all.
+pub(crate) fn candidates(known: EndpointAddr, reach: &[String], tsnet: bool) -> Vec<Candidate> {
+    let names = names(reach);
+    let mut all: Vec<Candidate> = Vec::with_capacity(2);
+    if !known.addrs.is_empty() || (names.is_empty() && !tsnet) {
+        all.push(Box::pin(std::future::ready(Ok(known.clone()))));
+    }
+    if !names.is_empty() {
+        all.push(Box::pin(async move {
+            let named = with_names(known.clone(), names).await;
+            anyhow::ensure!(named != known, "its names lead nowhere else");
+            Ok(named)
+        }));
+    }
+    all
 }
 
 /// Whether dialing a host with cached `relays` should fall back to n0 public relays + Pkarr/DNS
@@ -1010,6 +1061,43 @@ pub(crate) fn public_fallback_addrs(base: &EndpointAddr) -> Vec<EndpointAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_known_address_is_dialed_without_waiting_for_a_name() {
+        let host = HostId(SecretKey::generate().public().to_string());
+        let slow = Duration::from_millis(200);
+        let _named = tailscale::test_mock::name("slow.tide.ts.net", slow, "100.99.42.95".parse().unwrap());
+        let reach = |places: &[&str]| places.iter().map(|&place| place.to_owned()).collect::<Vec<_>>();
+        let dialed = |places: &[&str], tsnet| {
+            let reach = reach(places);
+            candidates(address(&host, &reach).unwrap(), &reach, tsnet)
+        };
+        let ips = |to: &EndpointAddr| to.ip_addrs().map(ToString::to_string).collect::<Vec<_>>();
+
+        let began = Instant::now();
+        let mut all = dialed(&["ts:slow.tide.ts.net:44330", "192.168.1.20:44330"], true).into_iter();
+        assert_eq!(ips(&all.next().unwrap().await.unwrap()), ["192.168.1.20:44330"]);
+        assert!(began.elapsed() < slow);
+        assert_eq!(ips(&all.next().unwrap().await.unwrap()), ["100.99.42.95:44330", "192.168.1.20:44330"]);
+        assert!(all.next().is_none());
+
+        // What leads nowhere new is not dialed again.
+        let known = dialed(&["ts:slow.tide.ts.net:44330", "100.99.42.95:44330"], false);
+        assert_eq!(known.len(), 2);
+        assert!(known.into_iter().next_back().unwrap().await.is_err());
+        assert_eq!(dialed(&["tsnet:slow.tide.ts.net:44330"], true).len(), 0);
+        assert_eq!(dialed(&["ts:slow.tide.ts.net:44330"], false).len(), 1);
+        assert_eq!(dialed(&["192.168.1.20:44330"], false).len(), 1);
+    }
+
+    #[test]
+    fn a_path_with_no_tunnel_comes_before_tailscales_and_both_before_a_relay() {
+        let ip = |ip: &str| CandidatePathKind::Ip { remote: ip.parse().unwrap(), local: None, ipv6: false };
+        let key = |kind, millis| path_sort_key(kind, Duration::from_millis(millis), true).unwrap();
+        let (near, tailnet) = (key(ip("192.168.1.20"), 40), key(ip("100.99.42.90"), 2));
+        assert!(near < tailnet && tailnet < key(CandidatePathKind::Relay, 1));
+        assert!(should_switch_path(Some(tailnet), near));
+    }
 
     #[test]
     fn a_tailnets_addresses_are_tailscales_two_ranges_and_no_others() {

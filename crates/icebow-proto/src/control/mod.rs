@@ -238,6 +238,8 @@ pub enum Call {
     Attached { session: SessionId },
     #[serde(rename = "sessions.describe")]
     Describe { session: SessionId },
+    /// Gives the host a file a part at a time, for a page in a browser: it has no way to
+    /// the address that `files.take` gives.
     #[serde(rename = "files.put")]
     Attach {
         #[serde(default)]
@@ -246,6 +248,10 @@ pub enum Call {
         at: u64,
         data: Bytes,
     },
+    /// Asks for an address that takes the file `name`, of `bytes` bytes, as one stream. Answered with
+    /// [`FileTaking`](crate::FileTaking).
+    #[serde(rename = "files.take")]
+    TakeFile { name: String, bytes: u64 },
     #[serde(rename = "sessions.settle")]
     Settle { session: SessionId },
     /// Settles a helper session started by another session when its parent settles, only if it is
