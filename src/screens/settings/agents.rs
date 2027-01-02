@@ -790,7 +790,7 @@ fn configured_catalog_rows(desk: Desk, hosts: &[Host], pinned: &[String]) -> Vec
     kept
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct AvailableAgent {
     id: String,
     name: String,
@@ -864,7 +864,9 @@ fn add_agent_modal(
             .value(move || query.get())
             .on_change(move |v: &str| query.set(v.to_owned()));
 
-    let list = dynamic(move || {
+    // Rows made again lose a press already on its way to them, so they are only when what they show
+    // changes, not whenever a host says anything of its settings (as when it has checked its agents).
+    let offered = computed(move || {
         let q = query.get();
         let available: Vec<AvailableAgent> = available_to_add(desk, &hosts(), &pinned.get())
             .into_iter()
@@ -874,8 +876,13 @@ fn add_agent_modal(
             })
             .collect();
         let custom_title = tr("settings.agents.another_agent");
-        let custom_about = tr("settings.agents.another_agent_about");
         let show_custom = matches_agent_query(&q, &format!("{custom_title} custom acp command"), AGENT_CUSTOM);
+        (available, show_custom)
+    });
+    let list = dynamic(move || {
+        let (available, show_custom) = offered.get();
+        let custom_title = tr("settings.agents.another_agent");
+        let custom_about = tr("settings.agents.another_agent_about");
         untracked(move || {
             let mut col = view().gap_4().test_id("agents-add-picker");
             let mut focus = 100u16;
