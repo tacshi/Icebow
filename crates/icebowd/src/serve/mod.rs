@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use icebow_link::{Hears, LocalDoor, Says};
-use icebow_proto::{Answer, Call, DeviceId, Feature, Frame, Hello, Reader, SessionId, Shell, TerminalId, agree};
+use icebow_proto::{Answer, Call, DeviceId, Feature, Frame, Hello, SessionId, Shell, TerminalId, agree};
 use serde_json::{Value, json};
-use tokio::{io::AsyncReadExt, sync::broadcast::error::RecvError};
+use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
     errand::{self, Asked, AskedJob, Errands},
@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod delivery;
+mod hearing;
 mod link;
 mod permit;
 mod policy;
@@ -34,13 +35,11 @@ pub(crate) use web::keep_open;
 
 use self::{
     delivery::Delivery,
+    hearing::{Hearing, Incoming},
     policy::{is_slow, screen_input},
     rex_watch::RexWatches,
     terminals::Following,
 };
-
-/// How much is read at once of what a client sends.
-const READ_AT_ONCE: usize = 64 * 1024;
 
 pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Terminals>) -> Result<()> {
     let errands = Arc::new(Errands::default());
@@ -116,43 +115,10 @@ impl Drop for Present<'_> {
     }
 }
 
-enum Incoming {
-    Hello(Hello),
-    Asked {
-        id: u64,
-        call: Box<Call>,
-    },
-    Other,
-    /// A request that this host does not know.
-    Unknown {
-        id: u64,
-    },
-    Closed,
-}
-
-impl Incoming {
-    fn of(frame: &[u8]) -> Result<Self> {
-        Ok(match serde_json::from_slice(frame) {
-            Ok(Frame::Hello(hello)) => Self::Hello(hello),
-            Ok(Frame::Req { id, call }) => Self::Asked { id, call: Box::new(call) },
-            Ok(_) => Self::Other,
-            Err(_) => {
-                let frame: Value = serde_json::from_slice(frame)?;
-                match (frame["frame"].as_str(), frame["id"].as_u64()) {
-                    (Some("req"), Some(id)) => Self::Unknown { id },
-                    _ => Self::Other,
-                }
-            }
-        })
-    }
-}
-
 struct Connection {
     host: Arc<Host>,
     terminals: Arc<Terminals>,
-    read: Hears,
-    chunk: Box<[u8]>,
-    reader: Reader,
+    hearing: Hearing,
     device: Option<DeviceId>,
     peer_pid: Option<u32>,
     agent_peer: bool,
@@ -190,9 +156,7 @@ impl Connection {
             following,
             host,
             terminals,
-            read,
-            chunk: vec![0; READ_AT_ONCE].into(),
-            reader: Reader::default(),
+            hearing: Hearing::of(read),
             device,
             peer_pid: None,
             agent_peer: false,
@@ -226,19 +190,6 @@ impl Connection {
         self.client.send(&Frame::Res { id, answer }).await
     }
 
-    async fn next(read: &mut Hears, chunk: &mut [u8], reader: &mut Reader) -> Result<Incoming> {
-        loop {
-            if let Some(frame) = reader.next_raw_frame()? {
-                return Incoming::of(&frame);
-            }
-            let n = read.read(chunk).await?;
-            if n == 0 {
-                return Ok(Incoming::Closed);
-            }
-            reader.feed(&chunk[..n]);
-        }
-    }
-
     async fn run(mut self) -> Result<()> {
         let home = projects::canonical_home().map(|home| home.to_string_lossy().into_owned());
         let ours = Hello { name: self.host.name(), home, ..Hello::ours(env!("CARGO_PKG_VERSION")) }
@@ -259,12 +210,9 @@ impl Connection {
             .with(Feature::SimulatorTools, true)
             .with(Feature::MoveSessions, true)
             .with(Feature::DetachedStart, true);
-        let hello_wait = tokio::time::timeout(
-            std::time::Duration::from_secs(15),
-            Self::next(&mut self.read, &mut self.chunk, &mut self.reader),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("timed out waiting for client hello"))??;
+        let hello_wait = tokio::time::timeout(std::time::Duration::from_secs(15), self.hearing.next())
+            .await
+            .map_err(|_| anyhow::anyhow!("timed out waiting for client hello"))??;
         let Incoming::Hello(theirs) = hello_wait else {
             return self.client.send(&Frame::Bye { reason: "This host expected a hello first.".into() }).await;
         };
@@ -361,7 +309,7 @@ impl Connection {
                         None => {}
                     }
                 }
-                incoming = Self::next(&mut self.read, &mut self.chunk, &mut self.reader) => match incoming? {
+                incoming = self.hearing.next() => match incoming? {
                     Incoming::Closed => return Ok(()),
                     Incoming::Asked { id, call } => {
                         self.check_access()?;

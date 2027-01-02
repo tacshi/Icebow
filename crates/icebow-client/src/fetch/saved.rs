@@ -258,21 +258,22 @@ fn length_of(reply: &mut impl BufRead) -> io::Result<u64> {
 }
 
 fn keep(body: impl Read, length: u64, folder: &Path, name: &str) -> io::Result<PathBuf> {
-    keep_within(body, length, folder, name, TRANSFERS)
+    keep_by(Instant::now, body, length, folder, name)
 }
 
-fn keep_within(body: impl Read, length: u64, folder: &Path, name: &str, idle_timeout: Duration) -> io::Result<PathBuf> {
+/// As [`keep`], with the time that `now` tells.
+fn keep_by(now: impl Fn() -> Instant, body: impl Read, length: u64, folder: &Path, name: &str) -> io::Result<PathBuf> {
     std::fs::create_dir_all(folder)?;
     let mut part = tempfile::NamedTempFile::new_in(folder)?;
     let mut limited = body.take(length);
     let mut copied: u64 = 0;
     let mut chunk = [0u8; 32 * 1024];
-    let mut last_progress = Instant::now();
+    let mut last_progress = now();
     loop {
         let n = match limited.read(&mut chunk) {
             Ok(n) => n,
             Err(err) if err.kind() == io::ErrorKind::Interrupted => {
-                if last_progress.elapsed() >= idle_timeout {
+                if now() - last_progress >= TRANSFERS {
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "the transfer timed out"));
                 }
                 continue;
@@ -282,10 +283,10 @@ fn keep_within(body: impl Read, length: u64, folder: &Path, name: &str, idle_tim
         if n == 0 {
             break;
         }
-        if last_progress.elapsed() >= idle_timeout {
+        if now() - last_progress >= TRANSFERS {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "the transfer timed out"));
         }
-        last_progress = Instant::now();
+        last_progress = now();
         part.write_all(&chunk[..n])?;
         copied += n as u64;
     }
@@ -415,16 +416,18 @@ mod tests {
 
     #[test]
     fn slow_steady_download_longer_than_idle_timeout_succeeds_and_stalled_download_times_out() {
-        struct Trickle {
+        /// Gives its chunks one by one, each after `delay` on `clock`.
+        struct Trickle<'a> {
             chunks: Vec<&'static [u8]>,
             delay: Duration,
+            clock: &'a std::cell::Cell<Instant>,
         }
-        impl Read for Trickle {
+        impl Read for Trickle<'_> {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
                 if self.chunks.is_empty() {
                     return Ok(0);
                 }
-                std::thread::sleep(self.delay);
+                self.clock.set(self.clock.get() + self.delay);
                 let next = self.chunks.remove(0);
                 let n = next.len().min(buf.len());
                 buf[..n].copy_from_slice(&next[..n]);
@@ -433,14 +436,16 @@ mod tests {
         }
 
         let folder = tempfile::tempdir().unwrap();
-        // 5 chunks * 25ms = 125ms total wall time > 60ms idle_timeout, but each chunk < 60ms -> succeeds!
-        let steady = Trickle { chunks: vec![b"aa", b"bb", b"cc", b"dd", b"ee"], delay: Duration::from_millis(25) };
-        let path = keep_within(steady, 10, folder.path(), "big.bin", Duration::from_millis(60)).unwrap();
+        let clock = std::cell::Cell::new(Instant::now());
+        let now = || clock.get();
+        // All of it takes longer than it may say nothing, but no chunk does.
+        let chunks: Vec<&'static [u8]> = vec![b"aa", b"bb", b"cc", b"dd", b"ee"];
+        let steady = Trickle { chunks, delay: TRANSFERS / 2, clock: &clock };
+        let path = keep_by(now, steady, 10, folder.path(), "big.bin").unwrap();
         assert_eq!(std::fs::read(path).unwrap(), b"aabbccddee");
 
-        // A single chunk taking 80ms > 40ms idle_timeout -> fails with TimedOut!
-        let stalled = Trickle { chunks: vec![b"aa"], delay: Duration::from_millis(80) };
-        let err = keep_within(stalled, 2, folder.path(), "stalled.bin", Duration::from_millis(40)).unwrap_err();
+        let stalled = Trickle { chunks: vec![b"aa"], delay: TRANSFERS, clock: &clock };
+        let err = keep_by(now, stalled, 2, folder.path(), "stalled.bin").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 }

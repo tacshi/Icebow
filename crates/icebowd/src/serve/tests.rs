@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use icebow_proto::{Event, Seq, SessionId};
-use tokio::io::AsyncWriteExt;
+use icebow_proto::{Event, Reader, Seq, SessionId};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{delivery::WatchedSessions, policy::is_allowed_agent_local_call, *};
 
@@ -696,5 +696,21 @@ async fn a_client_that_fell_behind_is_told_how_everything_stands() {
         named && closed && busy
     });
     all.await;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// As an agent's tools do, which write all they ask before they read on.
+#[tokio::test]
+async fn a_client_may_write_a_long_request_while_it_is_told_something_it_has_not_read() {
+    let (home, host, terminals) = host_in("both-ways");
+    let mut phone = Client::of(&host, &terminals, 64).await;
+    let renamed = Call::Set { key: "name".into(), value: "Studio".into() };
+    host.answer_on(renamed, None, Screen::Own).await.unwrap();
+
+    // Longer than the pipe to the host holds, which is full the other way.
+    let asks = Frame::Req { id: 1, call: Call::Set { key: "name".into(), value: "Attic".repeat(50_000) } };
+    let said = tokio::time::timeout(Duration::from_secs(20), phone.say(&asks)).await;
+    said.expect("the host reads while it writes");
+    phone.until("what came of it", |frame| matches!(frame, Frame::Res { id: 1, .. })).await;
     let _ = std::fs::remove_dir_all(&home);
 }
