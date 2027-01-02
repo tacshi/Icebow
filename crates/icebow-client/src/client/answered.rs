@@ -1,9 +1,9 @@
 use std::sync::atomic::Ordering;
 
 use icebow_link::{Code, Given};
-use icebow_proto::{Answer, GitHubDetail, HostId, SessionId, Shell};
+use icebow_proto::{Answer, Call, GitHubDetail, HostId, SessionId, Shell};
 
-use super::{Asking, Invitation, Keeper, Printed, Said, Update, emit};
+use super::{Asking, Invitation, Keeper, Printed, Said, SubscribeMode, Update, emit};
 
 impl Keeper {
     pub(super) fn answered(&mut self, id: u64, answer: Answer) {
@@ -48,6 +48,7 @@ impl Keeper {
                         if let Some(session) = value.get("session").and_then(|session| session.as_str()) {
                             let session = SessionId(session.to_owned());
                             self.shared.watch(&session);
+                            self.follow_light(&session);
                             if !follow_up {
                                 emit(&self.hear, Update::Started(session.clone()));
                             }
@@ -256,6 +257,7 @@ impl Keeper {
                 if let Some(session) = value.get("session").and_then(|session| session.as_str()) {
                     let session = SessionId(session.to_owned());
                     self.shared.watch(&session);
+                    self.follow_light(&session);
                     emit(&self.hear, Update::Started(session.clone()));
                     let (turn, held) = (value["turn"].as_u64(), value["held"].as_str().map(str::to_owned));
                     if turn.is_some() || held.is_some() {
@@ -550,6 +552,17 @@ impl Keeper {
                 }
                 _ => emit(&self.hear, Update::Refused(why)),
             },
+        }
+    }
+
+    /// Narrows a `SubscribeMode::Light { session: None }` subscription to `session` once started,
+    /// so a shell sequence gap or reconnect fetches that session instead of an empty snapshot.
+    fn follow_light(&mut self, session: &SessionId) {
+        if let SubscribeMode::Light { session: tracked @ None } = &mut self.subscribe {
+            *tracked = Some(session.clone());
+            if self.shared.light_errand.load(Ordering::Relaxed) {
+                let _ = self.shared.awaited(Call::SubscribeLight { session: Some(session.clone()) }, Asking::Subscribe);
+            }
         }
     }
 }

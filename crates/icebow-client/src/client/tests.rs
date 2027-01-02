@@ -1324,3 +1324,100 @@ fn read_file_correlates_by_request_id_for_worktree_remap_and_drops_superseded_re
     );
     host.end();
 }
+
+#[test]
+fn light_subscription_tracks_started_session_across_shell_gaps() {
+    let (mut peer_read, client_write) = std::io::pipe().unwrap();
+    let (client_read, mut peer_write) = std::io::pipe().unwrap();
+    let host = Host::Here(PathBuf::from("/tmp/icebow-light-gap-test"));
+    let shared = test_shared();
+    let client = Client { host: host.clone(), shared: Arc::clone(&shared) };
+    let (updates_tx, updates_rx) = mpsc::channel();
+
+    let mut keeper = Keeper {
+        host,
+        subscribe: SubscribeMode::Light { session: None },
+        shared,
+        hear: Arc::new(Mutex::new(Box::new(move |event| {
+            let _ = updates_tx.send(event);
+        }))),
+        sessions: Sessions::default(),
+        timelines: HashMap::new(),
+        dialed: None,
+        watchdog: WatchdogConfig::default(),
+        subscribe_synced: None,
+        last_link: None,
+    };
+
+    let runner = std::thread::spawn(move || {
+        let line =
+            Line { read: Box::new(client_read), write: Box::new(client_write), hang_up: Box::new(|| {}), way: None };
+        let _ = keeper.run_line(line);
+    });
+
+    let (reqs_tx, reqs_rx) = mpsc::channel();
+    let reader_thread = std::thread::spawn(move || {
+        let mut reader = Reader::default();
+        while let Ok(frame) = next(&mut peer_read, &mut reader) {
+            if reqs_tx.send(frame).is_err() {
+                break;
+            }
+        }
+    });
+    let send = |out: &mut std::io::PipeWriter, frame: &Frame| {
+        let wire = try_encode_wire(&serde_json::to_value(frame).unwrap(), false).unwrap();
+        out.write_all(&wire).unwrap();
+    };
+    let next_req = || match reqs_rx.recv_timeout(Duration::from_secs(2)) {
+        Ok(Frame::Req { id, call }) => (id, call),
+        other => panic!("expected request frame, got {other:?}"),
+    };
+
+    assert!(matches!(reqs_rx.recv_timeout(Duration::from_secs(2)), Ok(Frame::Hello(_))));
+    let ours = Hello::ours("test").with(icebow_proto::Feature::LightErrand, true);
+    send(&mut peer_write, &Frame::Hello(ours));
+
+    let (sub_id, sub_call) = next_req();
+    assert_eq!(sub_call, Call::SubscribeLight { session: None });
+    send(&mut peer_write, &Frame::Event(Event::Snapshot { seq: Seq(1), sessions: Vec::new(), projects: Vec::new() }));
+    send(&mut peer_write, &Frame::Res { id: sub_id, answer: Answer::Ok(serde_json::Value::Null) });
+
+    // Start a session via `ask(Call::Send)` as `errand::follow` does.
+    assert!(client.ask(Call::Send(icebow_proto::Saying { text: "Please note it".into(), ..Default::default() })));
+    let (send_id, send_call) = next_req();
+    assert!(matches!(send_call, Call::Send(_)));
+    let child = SessionId("w-child".into());
+    send(
+        &mut peer_write,
+        &Frame::Res { id: send_id, answer: Answer::Ok(serde_json::json!({ "session": child.0, "turn": 1 })) },
+    );
+
+    // Starting the session must both watch its timeline and narrow SubscribeLight to `Some(child)`.
+    let mut saw_watch = false;
+    let mut narrowed_id = None;
+    for _ in 0..2 {
+        let (id, call) = next_req();
+        match call {
+            Call::Watch { session, .. } if session == child => saw_watch = true,
+            Call::SubscribeLight { session } => {
+                assert_eq!(session, Some(child.clone()), "light subscription must narrow to the started session");
+                narrowed_id = Some(id);
+            }
+            other => panic!("unexpected call after starting session: {other:?}"),
+        }
+    }
+    assert!(saw_watch && narrowed_id.is_some());
+    send(&mut peer_write, &Frame::Event(Event::Snapshot { seq: Seq(2), sessions: Vec::new(), projects: Vec::new() }));
+    send(&mut peer_write, &Frame::Res { id: narrowed_id.unwrap(), answer: Answer::Ok(serde_json::Value::Null) });
+
+    // A later sequence gap must re-request `Some(child)`, not `None`.
+    send(&mut peer_write, &Frame::Event(Event::Devices { seq: Seq(4), devices: Vec::new() }));
+    let (_, gap_call) = next_req();
+    assert_eq!(gap_call, Call::SubscribeLight { session: Some(child) });
+
+    client.close();
+    drop(peer_write);
+    drop(updates_rx);
+    runner.join().unwrap();
+    reader_thread.join().unwrap();
+}
