@@ -292,6 +292,67 @@ fn agy_says_which_product_it_is_where_agents_are_added_and_is_found_by_it() -> R
     Ok(())
 }
 
+/// A host tells its settings whenever any of them changes, as when it has checked its agents: a press
+/// on an agent to add must reach it all the same.
+#[test]
+fn an_agent_to_add_takes_a_press_while_the_host_tells_its_settings() -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const ABSENT: usize = 10;
+    let bench = Bench::new("agents-add-told");
+    let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
+    let known = |id: String, name: String, found: bool| icebowd::KnownAgent {
+        id,
+        name,
+        command: vec![scripted.clone()],
+        found,
+        listed: None,
+    };
+    let mut agents = vec![known("quill-acp".into(), "Quill".into(), true)];
+    agents.extend((0..ABSENT).map(|n| known(format!("absent-{n}"), format!("Absent {n}"), false)));
+    let _host = icebowd::start(Config {
+        home: bench.home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents,
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(icebow_link::Relays::Off),
+    })
+    .unwrap();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("label:Settings")?;
+    app.press("text:/^Agents$/")?;
+    app.wait_for("label:/^Quill, .*Selected$/")?;
+
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let telling = scope.spawn(|| {
+            let mut told = 0;
+            while !done.load(Ordering::Relaxed) {
+                let value = if told % 2 == 0 { "false" } else { "true" };
+                let call = icebow_proto::Call::Set { key: "prefer_global_agents".into(), value: value.into() };
+                if icebow_client::ask_once(&bench.home, call).is_ok() {
+                    told += 1;
+                }
+            }
+            told
+        });
+        let added = (0..ABSENT).try_for_each(|n| {
+            app.press("label:Add agent")?;
+            app.press(&format!("id:agents-add-absent-{n}"))?;
+            app.wait_for(&format!("id:agents-detail-header >> text:/^Absent {n}$/"))
+        });
+        done.store(true, Ordering::Relaxed);
+        let told = telling.join().unwrap();
+        added?;
+        assert!(told >= ABSENT, "the host told its settings only {told} times");
+        Ok(())
+    })
+}
+
 #[test]
 fn escape_closes_settings_rather_than_an_open_quote_and_returns_focus_to_the_quote() -> Result<(), String> {
     let bench = Bench::new("settings-over-quote");
