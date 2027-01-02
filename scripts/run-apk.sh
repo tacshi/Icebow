@@ -359,6 +359,7 @@ version = str(nsh["version"])
 build = str(nsh.get("build", 1))
 schemes = [str(s) for s in nsh.get("schemes", []) if s]
 android_cfg = nsh.get("android") or {}
+target_sdk = str(android_cfg.get("targetSdk", 35))
 extra_perms = [str(p) for p in android_cfg.get("permissions", []) if p]
 has_icon = sys.argv[3] == "1"
 root_dir = sys.argv[4]
@@ -406,7 +407,7 @@ lines = [
     f'    package="{escape(app_id)}"',
     f'    android:versionCode="{escape(build)}"',
     f'    android:versionName="{escape(version)}">',
-    '    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />',
+    f'    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="{escape(target_sdk)}" />',
     f'    <permission android:name="{escape(app_id)}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"',
     '        android:protectionLevel="signature" />',
 ]
@@ -693,7 +694,7 @@ embed_tsnet_so_in_apk() {
     cp "$src" "$tmp/lib/$abi/libicebow_tsnet.so"
     added=1
   done
-  if ((added == 0)); then
+  if ((added == 0)) && [[ -z "${ICEBOW_ANDROID_KEYSTORE:-}" ]]; then
     return 0
   fi
 
@@ -702,7 +703,9 @@ embed_tsnet_so_in_apk() {
   cp "$apk" "$tmp/work.apk"
   # Remove stale v1 signatures before mutating and re-signing.
   zip -q -d "$tmp/work.apk" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' >/dev/null 2>&1 || true
-  (cd "$tmp" && zip -0 -q "$tmp/work.apk" lib/*/libicebow_tsnet.so)
+  if ((added > 0)); then
+    (cd "$tmp" && zip -0 -q "$tmp/work.apk" lib/*/libicebow_tsnet.so)
+  fi
   zipalign_and_sign "$tmp/work.apk" "$apk" "$bt"
 }
 
@@ -758,7 +761,8 @@ fi
 
 if [[ "$AAB" == true ]]; then
   echo "Building $APP_NAME $VERSION for Google Play ($ABIS)"
-  nsh_package android "$PACKAGE" --format aab --abi "$ABIS"
+  # Google Play updates Play-installed apps itself: leave out nsh.json's self-updater in AAB builds.
+  ICEBOW_NO_SELF_UPDATE=1 nsh_package android "$PACKAGE" --format aab --abi "$ABIS"
   APK="$(find "$PACKAGE" -name '*.aab' -type f | head -n 1)"
   [[ -n "$APK" ]] || die "nsh made no .aab in $PACKAGE (log: $LOG)"
   finish_aab "$APK"
