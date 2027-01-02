@@ -282,7 +282,7 @@ development_identities() {
 }
 
 distribution_identities() {
-  security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[^"]*"\(\(Apple\|iPhone\) Distribution:[^"]*\)".*/\1/p'
+  security find-identity -v -p codesigning 2>/dev/null | sed -En 's/^[^"]*"((Apple|iPhone) Distribution:[^"]*)".*/\1/p'
 }
 
 profile_signing_meta() {

@@ -70,6 +70,7 @@ RUN mkdir -p src \
         crates/icebowd/src/main.rs \
         crates/icebow-android/src/lib.rs \
         patches/ghostty-vt/src/lib.rs \
+        patches/ghostty-vt-sys/build.rs \
         patches/ghostty-vt-sys/src/lib.rs \
         patches/nsh-base/src/lib.rs \
         patches/nsh-engine/src/lib.rs \
@@ -77,6 +78,7 @@ RUN mkdir -p src \
         patches/nsh-platform-ios/src/lib.rs \
         patches/nsh-platform-macos/src/lib.rs \
         patches/nsh-system-controls/src/lib.rs \
+        patches/sherpa-onnx-sys/build.rs \
         patches/sherpa-onnx-sys/src/lib.rs
 
 COPY crates/icebow-relay/src ./crates/icebow-relay/src

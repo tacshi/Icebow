@@ -60,10 +60,10 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
-      - name: Install clang and brotli
+      - name: Install clang, brotli, and host build libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang llvm brotli
+          sudo apt-get install -y --no-install-recommends clang llvm brotli pkg-config libgtk-4-dev libssl-dev
       - name: Install nsh
         run: |
           version="$(awk '$0 == "name = \"nsh-core\"" { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)"

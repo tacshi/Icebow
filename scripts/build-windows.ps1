@@ -499,6 +499,9 @@ try {
         # app.log can be read (scripts/read-backtrace.sh).
         $env:CARGO_PROFILE_RELEASE_DEBUG = 'line-tables-only'
         $env:CARGO_PROFILE_RELEASE_STRIP = 'none'
+        # Use parallel ThinLTO across all CPU cores instead of single-threaded fat LTO in nsh's runner profile.
+        if (-not $env:CARGO_PROFILE_RUNNER_LTO) { $env:CARGO_PROFILE_RUNNER_LTO = 'thin' }
+        if (-not $env:CARGO_PROFILE_RUNNER_CODEGEN_UNITS) { $env:CARGO_PROFILE_RUNNER_CODEGEN_UNITS = '16' }
         $Stage = Join-Path $Out 'nsh-package'
         Initialize-NshPackageStage $Stage
         $prevTargetDir = $env:CARGO_TARGET_DIR
@@ -636,14 +639,18 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $SymbolsDir = Join-Path $Out 'symbols'
 if (Test-Path -LiteralPath $SymbolsDir) { Remove-Item -LiteralPath $SymbolsDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $SymbolsDir | Out-Null
+$SymbolRoots = @($Target, (Join-Path $Stage '.nsh\rust-describe\target') |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -Unique)
 foreach ($program in "$Name.exe", 'icebowd.exe') {
     $path = Join-Path $Built $program
     $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($path))
     if ($text -notmatch '(?s)RSDS.{20}([^\0]{1,1024}\.pdb)\0') { Stop-Build "$program names no .pdb, so a crash of this release could not be read." }
     $pdb = Split-Path -Leaf $Matches[1]
-    $found = Get-ChildItem -Path $Target -Recurse -Filter $pdb -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -match '\\release\\' } | Sort-Object LastWriteTimeUtc | Select-Object -Last 1
-    if (-not $found) { Stop-Build "the symbols of $program, $pdb, are not in $Target" }
+    $found = if ($SymbolRoots.Count -gt 0) {
+        Get-ChildItem -Path $SymbolRoots -Recurse -Filter $pdb -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\(release|runner)\\' } | Sort-Object LastWriteTimeUtc | Select-Object -Last 1
+    }
+    if (-not $found) { Stop-Build "the symbols of $program, $pdb, are not in $($SymbolRoots -join ', ')" }
     Copy-Item -LiteralPath $path, $found.FullName -Destination $SymbolsDir
 }
 $SymbolsZip = Join-Path $Out "$Release-symbols.zip"
