@@ -248,7 +248,7 @@ fn a_lead_is_told_what_is_still_to_come_and_no_later_than_it_asked_to_be() {
         assert!(mac.device.does(Call::MovesUnasked { host, unasked: true }));
     }
     let moves = |more: serde_json::Value| {
-        let mut asked = json!({ "session": member.0, "computer": "ROCKYPC", "seconds": 4 });
+        let mut asked = json!({ "session": member.0, "computer": "ROCKYPC", "seconds": 10 });
         asked.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         uses("move_session", asked)
     };
@@ -260,8 +260,25 @@ fn a_lead_is_told_what_is_still_to_come_and_no_later_than_it_asked_to_be() {
     );
     mac.hears(&lead, &moves(json!({})), &["goes on at ROCKYPC", "your board does not have it there yet"]);
     mac.moved(&member, MoveStage::Left);
+    // Start waiting before removing the fault so the background retry cannot update the board first.
+    assert!(mac.device.send(&moves(json!({ "seconds": 90 })), &[], Some(&lead), None));
+    eventually(|| {
+        let arrived = mac
+            .told(&lead, "")
+            .into_iter()
+            .filter(|(by, text)| *by == By::Agent && text == "\u{201c}Please note it\u{201d} goes on at ROCKYPC")
+            .count();
+        (arrived >= 2).then_some(())
+    });
     mac.keeps("DROP TRIGGER lost");
-    mac.hears(&lead, &moves(json!({ "seconds": 90 })), &["goes on at ROCKYPC now", "reach it there"]);
+    let told = mac.told(&lead, "goes on at ROCKYPC now");
+    assert!(
+        told.iter().any(|(by, text)| {
+            *by != By::Person && text.contains("goes on at ROCKYPC now") && text.contains("reach it there")
+        }),
+        "{told:#?}"
+    );
+    mac.when(&lead, |known| known.state == SessionState::Done);
     assert_eq!(mac.member(&lead, &member, |_| true).host, Some(pc.id()));
 
     // The computer it is on does not answer, and then the one it is to go to.

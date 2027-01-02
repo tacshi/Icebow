@@ -318,7 +318,8 @@ fn use_tool(program: &str, arguments: &[String], tool: &str, mut given: Value, w
         return Err(format!("Icebow\u{2019}s tools offer no {tool}."));
     }
     call("tools/call", json!({ "name": "list_computers", "arguments": {} }))?;
-    if given["seconds"].is_null() {
+    // Only errand tools loop with `wait_for_session`; other tools keep their own default wait.
+    if matches!(tool, "start_session" | "message_session") && given["seconds"].is_null() {
         given["seconds"] = json!(1);
     }
     let mut said = call("tools/call", json!({ "name": tool, "arguments": given }))?;
