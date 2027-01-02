@@ -128,6 +128,8 @@ with open(os.path.join(root, "nsh.json"), "r", encoding="utf-8") as fh:
 app_version = str(manifest.get("version", "0.1.0"))
 app_id = str(manifest.get("id", "dev.icebow.app"))
 manifest["rust"] = "."
+if os.environ.get("ICEBOW_NO_SELF_UPDATE", "").strip().lower() in ("1", "true", "yes"):
+    manifest.pop("updater", None)
 for key in ("icon", "theme"):
     if key in manifest:
         manifest[key] = rebase_path(manifest[key])

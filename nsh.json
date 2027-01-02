@@ -26,6 +26,7 @@
     "publicKey": "PAMBVRMjsCdoTdZLMM4MMXAKs+PMOrsoNXmM/ORkUMk="
   },
   "android": {
+    "targetSdk": 36,
     "permissions": [
       "android.permission.CAMERA",
       "android.permission.RECORD_AUDIO",
