@@ -256,7 +256,14 @@ nsh_package() {
   remove_stale_builds
   local stage="$OUT/nsh-package"
   prepare_nsh_package_stage "$stage"
-  (cd "$ROOT" && quiet env CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}" nsh package --target "$target" --out "$out" "$@" "$stage")
+  # Use parallel ThinLTO across all CPU cores instead of single-threaded fat LTO in nsh's runner/web profiles.
+  (cd "$ROOT" && quiet env \
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}" \
+    CARGO_PROFILE_RUNNER_LTO="${CARGO_PROFILE_RUNNER_LTO:-thin}" \
+    CARGO_PROFILE_RUNNER_CODEGEN_UNITS="${CARGO_PROFILE_RUNNER_CODEGEN_UNITS:-16}" \
+    CARGO_PROFILE_WEB_LTO="${CARGO_PROFILE_WEB_LTO:-thin}" \
+    CARGO_PROFILE_WEB_CODEGEN_UNITS="${CARGO_PROFILE_WEB_CODEGEN_UNITS:-16}" \
+    nsh package --target "$target" --out "$out" "$@" "$stage")
 }
 
 # NSH 0.11.1 can put the single-scene flag at the plist root and rejects
